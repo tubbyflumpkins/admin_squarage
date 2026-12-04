@@ -456,6 +456,35 @@ export const labsSettings = pgTable('labs_settings', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 })
 
+// Squarage Labs' saved nests (a job's parts laid out on sheets) and saved toolpaths (a nest's cut
+// list and tabs), one list each for the whole studio. Declared here so drizzle-kit push leaves
+// them alone; created by scripts/add-labs-nest-tables.ts. Soft-deleted like labs_designs, so a
+// browser that still holds one in localStorage cannot bring it back when it imports.
+export const labsNests = pgTable('labs_nests', {
+  id: varchar('id', { length: 255 }).primaryKey(),              // client-minted `nest-<ms>-<rand>`: toolpaths and the selection reference it
+  name: varchar('name', { length: 255 }).notNull(),
+  designId: varchar('design_id', { length: 255 }).notNull(),    // the job's first design (labs_designs id, a preset id or an uploaded design's)
+  data: jsonb('data').$type<Record<string, unknown>>().notNull(), // the rest of labs' SavedNest: items, sheets, sheet sizes, the CNC params it was saved at
+  createdBy: varchar('created_by', { length: 255 }),
+  updatedBy: varchar('updated_by', { length: 255 }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  deletedAt: timestamp('deleted_at'),
+})
+
+export const labsToolpaths = pgTable('labs_toolpaths', {
+  id: varchar('id', { length: 255 }).primaryKey(),              // client-minted `toolpath-<ms>-<rand>`
+  name: varchar('name', { length: 255 }).notNull(),
+  designId: varchar('design_id', { length: 255 }).notNull(),
+  nestId: varchar('nest_id', { length: 255 }),                  // labs_nests id; null on rows saved without a nest
+  data: jsonb('data').$type<Record<string, unknown>>().notNull(), // { editorState: { cutOps, sheetTabs } }: the G-code is rebuilt from it, never stored
+  createdBy: varchar('created_by', { length: 255 }),
+  updatedBy: varchar('updated_by', { length: 255 }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  deletedAt: timestamp('deleted_at'),
+})
+
 // Type exports for new email tables
 export type EmailTemplate = typeof emailTemplates.$inferSelect
 export type NewEmailTemplate = typeof emailTemplates.$inferInsert
