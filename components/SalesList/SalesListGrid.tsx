@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils'
 import useSalesStore from '@/lib/salesStore'
 import SalesItem from './SalesItem'
 import SalesItemEditable from './SalesItemEditable'
+import { SALES_GRID_COLS } from './salesGrid'
 import CollectionProductEditModal from './CollectionProductEditModal'
 import SalesFilterDropdown from './SalesFilterDropdown'
 import type { Sale } from '@/lib/salesTypes'
@@ -230,7 +231,7 @@ export default function SalesListGrid({ isFullPage = false, isGlassView = false 
 
       {/* Column Headers */}
       <div className="bg-squarage-white/50 rounded-t-lg border border-brown-light/30">
-        <div className="grid grid-cols-[14px_110px_1fr_100px_60px_80px_120px_100px_105px_30px_32px] text-xs font-semibold text-brown-medium tracking-wide">
+        <div className={cn('grid text-xs font-semibold text-brown-medium tracking-wide', SALES_GRID_COLS)}>
           <div className="px-2 py-1.5" /> {/* Space for drag handle */}
           <div className="px-2 py-1.5 text-center border-l border-brown-light/20">Status</div>
           

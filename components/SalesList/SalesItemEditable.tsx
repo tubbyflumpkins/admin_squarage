@@ -12,6 +12,7 @@ import DeliveryMethodDropdown from './DeliveryMethodDropdown'
 import ProductDropdown from './ProductDropdown'
 import ColorSelector from './ColorSelector'
 import ChannelDropdown from './ChannelDropdown'
+import { SALES_GRID_COLS } from './salesGrid'
 
 interface SalesItemEditableProps {
   sale?: Sale
@@ -81,7 +82,7 @@ export default function SalesItemEditable({ sale, isNew = false, onSave, onCance
         isNew && 'ring-2 ring-squarage-green'
       )}
     >
-      <div className="grid grid-cols-[14px_110px_1fr_100px_60px_80px_120px_100px_140px_30px_32px] text-sm">
+      <div className={cn('grid text-sm', SALES_GRID_COLS)}>
         {/* Drag handle (disabled) */}
         <div className="py-1 flex items-center justify-center text-gray-300">
           <span className="text-xs">⋮⋮</span>

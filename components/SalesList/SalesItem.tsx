@@ -12,6 +12,7 @@ import ProductDropdown from './ProductDropdown'
 import ColorSelector from './ColorSelector'
 import SaleSubtaskList from './SaleSubtaskList'
 import ChannelDropdown from './ChannelDropdown'
+import { SALES_GRID_COLS } from './salesGrid'
 import type { Sale, SaleStatus } from '@/lib/salesTypes'
 import { cn, hexToPastel } from '@/lib/utils'
 
@@ -197,7 +198,7 @@ export default function SalesItem({ sale, onEdit, onDelete, isGlassView = false 
           currentStatus === 'dead' && 'bg-red-200/80'
         )}
       >
-        <div className="grid grid-cols-[14px_110px_1fr_100px_60px_80px_120px_100px_105px_30px_32px] text-sm relative">
+        <div className={cn('grid text-sm relative', SALES_GRID_COLS)}>
           {/* Strike-through line for dead sales only */}
           {currentStatus === 'dead' && (
             <div 
