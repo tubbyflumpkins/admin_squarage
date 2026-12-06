@@ -1,4 +1,4 @@
-import { pgTable, serial, text, varchar, timestamp, boolean, integer, jsonb, index, real } from 'drizzle-orm/pg-core'
+import { pgTable, serial, text, varchar, timestamp, boolean, integer, jsonb, index, real, primaryKey, customType } from 'drizzle-orm/pg-core'
 import { relations } from 'drizzle-orm'
 import type { CollectionColor } from '../salesTypes'
 
@@ -484,6 +484,21 @@ export const labsToolpaths = pgTable('labs_toolpaths', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
   deletedAt: timestamp('deleted_at'),
 })
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' })
+
+// The G-code a labs toolpath was saved with, so another computer downloads it instead of
+// rebuilding it: the zip of its .nc files, cut into chunks a request can carry (3 MB). A set is
+// whole once `total` rows are there. No soft delete: deleting the toolpath removes its rows.
+export const labsToolpathGcode = pgTable('labs_toolpath_gcode', {
+  toolpathId: varchar('toolpath_id', { length: 255 }).notNull(), // labs_toolpaths id
+  seq: integer('seq').notNull(),                                 // 0-based chunk number
+  total: integer('total').notNull(),                             // chunks in the set
+  bytes: bytea('bytes').notNull(),
+  meta: jsonb('meta').$type<Record<string, unknown>>().notNull(), // { machine, feeds, files, size, sha }, the same on every chunk
+  createdBy: varchar('created_by', { length: 255 }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [primaryKey({ columns: [table.toolpathId, table.seq] })])
 
 // Type exports for new email tables
 export type EmailTemplate = typeof emailTemplates.$inferSelect
