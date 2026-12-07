@@ -1,7 +1,7 @@
 'use client'
 
 import { useId } from 'react'
-import { Field, controlProps, inputClass } from './TextField'
+import { Field, controlProps, inputClass } from './Field'
 
 /** One choice from a short list, with the browser's own menu. The empty first option hands on null. */
 export default function Select<T extends string>({

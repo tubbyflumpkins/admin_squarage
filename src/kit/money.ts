@@ -3,15 +3,16 @@
  * through a float, so "19.99" is 1999 cents exactly.
  */
 
-// Optional $, whole dollars (plain, or grouped by commas in threes), optional one or two cent digits
-const AMOUNT = /^\$?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?$/
+// Optional $, then whole dollars (plain, or grouped by commas in threes) with an optional dot and up
+// to two cent digits ("$1,850." is whole dollars), or only a dot and one or two cent digits (".50")
+const AMOUNT = /^\$?(?:(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{0,2}))?|\.(\d{1,2}))$/
 
 /** Cents for a typed amount like "$1,850.50"; null when it is empty or not an amount. */
 export function parseMoney(text: string): number | null {
   const match = AMOUNT.exec(text.trim())
   if (!match) return null
-  const dollars = match[1].replace(/,/g, '')
-  const cents = (match[2] ?? '').padEnd(2, '0')
+  const dollars = (match[1] ?? '0').replace(/,/g, '')
+  const cents = (match[2] ?? match[3] ?? '').padEnd(2, '0')
   const total = Number(dollars + cents)
   return Number.isSafeInteger(total) ? total : null
 }

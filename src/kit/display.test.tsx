@@ -15,6 +15,6 @@ test('PageHeader has the one h1', () => { render(<PageHeader title="Orders" />);
 test('DisplayDemo renders no h1 and logs no errors', () => { const err = vi.spyOn(console, 'error'); render(<DisplayDemo />); expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0); expect(err).not.toHaveBeenCalled() })
 test('Card title is a level-3 heading', () => { render(<Card title="To-do">x</Card>); expect(screen.getByRole('heading', { level: 3, name: 'To-do' })).toBeInTheDocument() })
 test('Card with an empty title draws no heading', () => { render(<Card title="">x</Card>); expect(screen.queryAllByRole('heading')).toHaveLength(0) })
-test('PersonChip names the whole person to a screen reader', () => { render(<PersonChip name="Thomas Reed" />); expect(screen.getByText('Thomas Reed')).toBeInTheDocument() })
+test('PersonChip names the whole person to a screen reader', () => { render(<PersonChip name="Thomas Reed" />); expect(screen.getByText('Thomas Reed')).toBeInTheDocument(); expect(screen.getByText('Thomas')).toHaveAttribute('aria-hidden', 'true') })
 test('SectionLabel is a level-2 heading', () => { render(<SectionLabel>Inputs</SectionLabel>); expect(screen.getByRole('heading', { level: 2, name: 'Inputs' })).toBeInTheDocument() })
 test('A disabled danger button is drawn disabled', () => { render(<Button variant="danger" disabled>Delete</Button>); const b = screen.getByRole('button', { name: 'Delete' }); expect(b).toBeDisabled(); expect(b.className).toContain('disabled:text-gray-400') })

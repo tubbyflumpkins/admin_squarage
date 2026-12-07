@@ -2,7 +2,7 @@
 
 import { useId } from 'react'
 import type { Day } from './days'
-import { Field, controlProps, inputClass } from './TextField'
+import { Field, controlProps, inputClass } from './Field'
 
 /** A day, picked with the browser's own date input. Clearing it hands on null. */
 export default function DateField({
