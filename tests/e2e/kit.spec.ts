@@ -102,12 +102,12 @@ test('buttons: one height per size across the variants, and a busy one keeps its
   expect((await busy.boundingBox())!.width).toBeCloseTo((await idle.boundingBox())!.width, 0)
 })
 
-test('icon buttons are named, round and 36px', async ({ page }) => {
+test('icon buttons are named, round and 38px, the height of a Button', async ({ page }) => {
   await openKit(page)
   const icons = part(page, 'Icon button')
   for (const name of ['Previous week', 'Next week', 'Add an event', 'Close', 'More']) {
     const box = (await icons.getByRole('button', { name }).boundingBox())!
-    expect([box.width, box.height]).toEqual([36, 36])
+    expect([box.width, box.height]).toEqual([38, 38])
   }
   await expect(icons.getByRole('link', { name: 'Back to the kit' })).toHaveAttribute('href', '/kit')
   await expect(icons.getByRole('button', { name: 'Add, disabled' })).toBeDisabled()

@@ -16,9 +16,9 @@ const paths = {
   ),
 }
 
-const className = `inline-flex size-9 shrink-0 items-center justify-center rounded-full text-squarage-black/60 transition-colors hover:bg-squarage-black/5 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-transparent ${focusRing}`
+const className = `inline-flex size-[38px] shrink-0 items-center justify-center rounded-full text-squarage-black/60 transition-colors hover:bg-squarage-black/5 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-transparent ${focusRing}`
 
-/** A round, quiet button with a small drawn icon, such as the week's arrows. `label` is what a screen reader says. With href it is a link. */
+/** A round, quiet 38px button (the height of Button and the fields) with a small drawn icon, such as the week's arrows. `label` is what a screen reader says. With href it is a link. */
 export default function IconButton({
   label,
   icon,
