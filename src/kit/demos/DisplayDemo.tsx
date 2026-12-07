@@ -1,8 +1,12 @@
 import type { ReactNode } from 'react'
 import Button from '../Button'
 import Card from '../Card'
+import Divider from '../Divider'
 import EmptyState from '../EmptyState'
+import IconButton from '../IconButton'
+import Loading from '../Loading'
 import Logo from '../Logo'
+import Notice from '../Notice'
 import PersonChip from '../PersonChip'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
@@ -96,8 +100,71 @@ export default function DisplayDemo() {
               <Button variant="danger" href="/kit">Danger link</Button>
               <Button variant="primary" href="/kit" disabled>Disabled link</Button>
             </Row>
+            <Row>
+              <Button variant="primary" busy>Save</Button>
+              <Button variant="secondary" busy>Cancel</Button>
+              <Button variant="danger" busy>Delete</Button>
+              <Text as="span" size="sm" tone="muted">Busy: while it saves. Same width, not clickable.</Text>
+            </Row>
+            <Row>
+              <Button size="sm" variant="primary">Add</Button>
+              <Button size="sm" variant="secondary">Edit</Button>
+              <Button size="sm" variant="danger">Remove</Button>
+              <Button size="sm" variant="secondary" href="/kit">Small link</Button>
+              <Button size="sm" variant="primary" disabled>Add</Button>
+              <Button size="sm" variant="secondary" disabled>Edit</Button>
+              <Button size="sm" variant="danger" disabled>Remove</Button>
+              <Button size="sm" variant="primary" busy>Add</Button>
+              <Text as="span" size="sm" tone="muted">Small, 32px. The rest are 38px.</Text>
+            </Row>
           </div>
         </Card>
+      </Part>
+
+      <Part name="Icon button">
+        <Card>
+          <Row>
+            <IconButton label="Previous week" icon="left" />
+            <IconButton label="Next week" icon="right" />
+            <IconButton label="Add an event" icon="plus" />
+            <IconButton label="Close" icon="close" />
+            <IconButton label="More" icon="more" />
+            <IconButton label="Back to the kit" icon="left" href="/kit" />
+            <IconButton label="Add, disabled" icon="plus" disabled />
+            <IconButton label="Next, a disabled link" icon="right" href="/kit" disabled />
+          </Row>
+        </Card>
+      </Part>
+
+      <Part name="Notice">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <Notice tone="danger">That did not save. Try again.</Notice>
+            <Notice tone="ok">Saved.</Notice>
+            <Notice tone="neutral">Everyone in the studio sees this.</Notice>
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Divider">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <Text size="sm" tone="muted">Above the line.</Text>
+            <Divider />
+            <Text size="sm" tone="muted">Below the line.</Text>
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Loading">
+        <div className="grid grid-cols-2 gap-4">
+          <Card>
+            <Loading />
+          </Card>
+          <Card>
+            <Loading label="Loading the week" />
+          </Card>
+        </div>
       </Part>
 
       <Part name="Card">

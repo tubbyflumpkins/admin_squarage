@@ -6,11 +6,13 @@ import CheckCircle from '../CheckCircle'
 import DateField from '../DateField'
 import type { Day } from '../days'
 import MoneyField from '../MoneyField'
+import NumberField from '../NumberField'
 import SectionLabel from '../SectionLabel'
 import Segmented from '../Segmented'
 import Select from '../Select'
 import Text from '../Text'
 import TextField from '../TextField'
+import TimeField from '../TimeField'
 import Toggle from '../Toggle'
 
 function Part({ name, children }: { name: string; children: ReactNode }) {
@@ -40,6 +42,16 @@ function LiveMoney({ label, initial = null, error }: { label: string; initial?: 
 function LiveDate({ label, initial = null, error }: { label: string; initial?: Day | null; error?: string }) {
   const [value, setValue] = useState(initial)
   return <DateField label={label} value={value} onChange={setValue} error={error} />
+}
+
+function LiveTime({ label, initial = null, error }: { label: string; initial?: string | null; error?: string }) {
+  const [value, setValue] = useState(initial)
+  return <TimeField label={label} value={value} onChange={setValue} error={error} />
+}
+
+function LiveNumber({ label, initial = null, min, max, suffix, error }: { label: string; initial?: number | null; min?: number; max?: number; suffix?: string; error?: string }) {
+  const [value, setValue] = useState(initial)
+  return <NumberField label={label} value={value} onChange={setValue} min={min} max={max} suffix={suffix} error={error} />
 }
 
 const owners = [
@@ -124,6 +136,33 @@ export default function InputsDemo() {
         </Card>
       </Part>
 
+      <Part name="Time field">
+        <Card>
+          <Grid>
+            <LiveTime label="Starts" />
+            <LiveTime label="Ends" initial="14:30" />
+            <LiveTime label="Pick up" initial="08:00" error="Before the shop opens" />
+          </Grid>
+        </Card>
+      </Part>
+
+      <Part name="Number field">
+        <Card>
+          <div className="flex flex-col gap-6">
+            <Grid>
+              <LiveNumber label="Count" />
+              <LiveNumber label="Pieces" initial={12} min={1} />
+              <LiveNumber label="Copies" initial={0} min={1} error="At least 1" />
+            </Grid>
+            <Grid>
+              <LiveNumber label="Repeat every" initial={2} min={1} max={365} suffix="weeks" />
+              <LiveNumber label="Remind me" suffix="days before" />
+              <LiveNumber label="Lead time" initial={400} max={365} suffix="days" error="At most 365" />
+            </Grid>
+          </div>
+        </Card>
+      </Part>
+
       <Part name="Select">
         <Card>
           <Grid>
@@ -141,6 +180,8 @@ export default function InputsDemo() {
             <MoneyField label="Disabled amount" cents={185000} onChange={() => {}} disabled />
             <DateField label="Disabled day" value="2026-12-13" onChange={() => {}} disabled />
             <Select label="Disabled choice" value="mateo" options={owners} onChange={() => {}} disabled />
+            <TimeField label="Disabled time" value="09:30" onChange={() => {}} disabled />
+            <NumberField label="Disabled number" value={3} onChange={() => {}} suffix="days" disabled />
           </Grid>
         </Card>
       </Part>

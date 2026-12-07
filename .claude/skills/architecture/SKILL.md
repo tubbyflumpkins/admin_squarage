@@ -18,6 +18,7 @@ src/app/api/auth/[...nextauth]/route.ts    the next-auth handler
 src/app/(office)/layout.tsx                signed-in shell: the bar, ToastProvider, <main>
 src/app/(office)/page.tsx                  Home
 src/app/(office)/error.tsx                 what a failed office page shows (never the error's message)
+src/app/(office)/loading.tsx               what shows under the bar while an office page loads (the kit's Loading)
 src/app/(office)/{projects,calendar,orders,products,expenses,settings}/page.tsx
 src/app/(office)/kit/page.tsx              every kit part on one page (admin only)
 src/middleware.ts                          the sign-in guard
@@ -64,6 +65,7 @@ scripts/e2eDatabase.ts                     e2eDatabaseLabel: the e2e run writes 
 - `npm run dev` serves `http://127.0.0.1:3100` (`next dev -H 127.0.0.1`, so Next does not warn about cross-origin requests from that address). Use 127.0.0.1, never localhost: cookies ignore ports, so a localhost cookie from this app would clobber the website's dev session (its secret differs). Playwright uses the same address.
 - `npm run check` runs the typecheck, the unit tests, the kit rule and the guards check. `npm run build` runs the kit rule and the guards check before `next build`, so either one stops a deploy.
 - `npm run build` and the dev server share `.next`, and a build there breaks the running server. Verify a build with `npm run build:check`: it sets `NEXT_DIST_DIR=.next-check` (read as `distDir` in `next.config.ts`; git-ignored) and runs the same build there. `tsconfig.json` already includes `.next-check/types`, so the build leaves it unchanged; it does rewrite the git-ignored `next-env.d.ts` to point at `.next-check`, which typechecks either way and the dev server puts back on its next start. Plain `npm run build` (what Vercel runs) still builds into `.next`.
+- Office pages stream in behind `(office)/loading.tsx`, so a Playwright spec that reads the page straight after `goto` (an `evaluate`, a `boundingBox`, `evaluateAll`) must first wait for something on it, such as its h1 (`tests/e2e/kit.spec.ts` has `openKit`). Locator actions and `expect` wait on their own.
 - Every answer carries `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff` and `strict-origin-when-cross-origin`, and every page asks not to be indexed.
 
 ## The shape of a tool

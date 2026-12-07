@@ -64,19 +64,25 @@ Each is a default export of its own file, imported as `@/kit/<Name>`. There is n
 - `PageHeader`: the top of a page and its one h1. `title`, `actions?` (right side), `children?` (a quiet line beneath).
 - `SectionLabel`: a section's h2 inside a page. `children`. Copied from labs.
 - `Card`: a white rounded box. `title?` (h3), `href?` (the title links to the tool's full page), `action?` (right of the title), `children`. The parent places it.
-- `Button`: a pill action, all three variants the same height. `variant?: 'primary' | 'secondary' | 'danger'` (default secondary), `type?: 'button' | 'submit'`, `href?` (renders a link), `disabled?`, `onClick?`, `children`. One `primary` per view.
+- `Button`: a pill action. `variant?: 'primary' | 'secondary' | 'danger'` (default secondary), `size?: 'md' | 'sm'` (md 38px tall, the fields' height; sm 32px, 13px type; every variant the same height per size), `type?: 'button' | 'submit'`, `href?` (renders a link), `disabled?`, `busy?` (while it saves: disabled, `aria-busy`, a small ring over its words, which keep its width and its name; a busy link is drawn as a disabled button), `onClick?`, `children`. One `primary` per view.
+- `IconButton`: a round, quiet 36px button with a small drawn icon, such as the week's arrows. `label` (its accessible name), `icon: 'left' | 'right' | 'plus' | 'close' | 'more'`, `onClick?`, `href?` (renders a link), `disabled?`.
 - `Pill`: a small status tag. `tone?: 'neutral' | 'green' | 'orange' | 'red' | 'blue'`, `children`.
 - `PersonChip`: an owner's initials badge and first name. `name: string | null` (null shows "Nobody").
 - `Stat`: one number with its label. `label`, `value` (a formatted string), `note?`.
 - `EmptyState`: what an empty list or card shows. `title`, `hint?`, `action?`.
+- `Notice`: the message a form shows above its buttons. `tone: 'danger' | 'ok' | 'neutral'`, `children`. A soft rounded box tinted by its tone; `danger` is `role="alert"`, so it is announced. Show an action's `message` in one.
+- `Divider`: a thin gray line. No props; the parent spaces it.
+- `Loading`: a quiet centred line while something loads, `role="status"`. `label?` (default "Loading"). The office's `loading.tsx` shows it under the bar while a page loads.
 
 **Inputs** (all controlled: every change is handed on at once)
 
-The four fields take the same `name?`, `required?` and `disabled?`, handed to the control. Disabled, every input wears one look, the secondary Button's (`disabledLook`).
+The six fields take the same `name?`, `required?` and `disabled?`, handed to the control. Disabled, every input wears one look, the secondary Button's (`disabledLook`).
 
 - `TextField`: `label`, `value`, `onChange(text)`, `type?: 'text' | 'email' | 'password' | 'url'`, `name?`, `placeholder?`, `required?`, `disabled?`, `multiline?`, `hideLabel?`, `autoFocus?`, `autoComplete?`, `error?`.
 - `MoneyField`: an amount in cents, shown as "$1,850" when not being edited. `label`, `cents: number | null`, `onChange(cents | null)`, `name?`, `required?`, `disabled?`, `error?`. See the warning below.
 - `DateField`: a day, with the browser's date input. `label`, `value: Day | null`, `onChange(day | null)`, `name?`, `required?`, `disabled?`, `error?`.
+- `TimeField`: a time of day, with the browser's time input. `label`, `value: string | null` (`'HH:MM'`, 24-hour), `onChange(time | null)`, `name?`, `required?`, `disabled?`, `error?`.
+- `NumberField`: a whole number, such as a count of days. `label`, `value: number | null`, `onChange(n | null)`, `min?`, `max?`, `suffix?` (a word after the box, such as "days"; it describes the input), `name?`, `required?`, `disabled?`, `error?`. Emptied it hands on null; a fraction is never handed on (the browser marks it invalid, so a real `<form>` will not submit it).
 - `Select`: one choice from a short list, with the browser's menu. `label`, `value: T | null`, `options: { value, label }[]`, `onChange(value | null)`, `placeholder?`, `name?`, `required?`, `disabled?`, `error?`. The empty first option hands on null.
 - `Segmented`: a green pill that glides between a few options. `label` (its accessible name), `options`, `value`, `onChange`, `compact?`, `className?` (layout only). Copied from labs.
 - `Toggle`: an on/off switch with its label beside it. `checked`, `onChange(on)`, `label`, `disabled?`.
@@ -93,11 +99,12 @@ The four fields take the same `name?`, `required?` and `disabled?`, handed to th
 
 **List** (`@/kit/List`, the one list every tool uses)
 
-`columns: { key, header?, width?, align?: 'left' | 'right', render(row) }[]`, `rows?` or `groups?: { key, label, rows, tone?: 'danger' }[]`, `rowKey(row)`, `rowHref?(row)`, `leading?(row)`, `trailing?(row)`, `showHeader?`, `dense?` (the Home card size), `empty: { title, hint? }`, `footer?`.
+`columns: { key, header?, width?, align?: 'left' | 'right', render(row) }[]`, `rows?` or `groups?: { key, label, rows, tone?: 'danger' }[]`, `rowKey(row)`, `rowHref?(row)` or `onRowSelect?(row)` (never both: a type error), `leading?(row)`, `trailing?(row)`, `showHeader?`, `dense?` (the Home card size), `empty: { title, hint? }`, `footer?`.
 
 - It is one grid and every row is a subgrid, so columns line up across rows and groups whatever their content. `width` is a grid track; the first column defaults to `1fr`, the rest to `max-content`. Any fractional track (`2fr`) is kept from widening (`minmax(0,2fr)`).
 - A group with no rows is not drawn. With no rows at all it shows `EmptyState` from `empty`.
 - With `rowHref` the whole row opens the page, and the first column is wrapped in that link: keep it plain content. Controls go in `leading` (a 28px slot, made for a `CheckCircle`) or `trailing` (as wide as its content, made for a row `Menu`, never clipped), never in a column. Both sit above the row's link. A link in a later column still works; a button there does not.
+- With `onRowSelect` the whole row is pressable instead (to open a dialog, say): the first column is wrapped in the kit's own button, stretched over the row, so a click anywhere on it, or Enter or Space on it, hands the row on. The same rules hold: plain content in the first column, controls in `leading` and `trailing`, which sit above it and never select the row. The list keeps no hooks: the page's client component holds what is selected.
 - It has no hooks, so a server page can pass it render functions.
 
 ## Values

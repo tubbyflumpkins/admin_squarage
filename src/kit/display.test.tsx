@@ -8,6 +8,11 @@ import PageHeader from './PageHeader'
 import SectionLabel from './SectionLabel'
 import DisplayDemo from './demos/DisplayDemo'
 import Logo from './Logo'
+import Notice from './Notice'
+import IconButton from './IconButton'
+import Divider from './Divider'
+import Loading from './Loading'
+import userEvent from '@testing-library/user-event'
 
 afterEach(() => vi.restoreAllMocks())
 // jsdom has no ResizeObserver; AnimatedLogo measures itself with one
@@ -30,3 +35,75 @@ test('Text numeric uses tabular figures', () => { render(<><Text numeric>$1,280.
 test('DisplayDemo shows a TextLink', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Text link' })).toBeInTheDocument() })
 test('Logo is labs\' logo and "Admin", read as "Squarage Admin"; still, the word shows at once', () => { render(<Logo instanceId="t" still />); expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument(); expect(screen.getByText('Admin')).toHaveStyle({ opacity: '1' }); expect(screen.getByRole('img').parentElement).toHaveTextContent('Admin') })
 test('DisplayDemo shows the logo', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Logo' })).toBeInTheDocument(); expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument() })
+
+test('Button sm is a size smaller, every variant one height per size', () => {
+  render(<><Button>Cancel</Button><Button variant="primary">Save</Button><Button variant="danger">Delete</Button><Button size="sm">Edit</Button><Button size="sm" variant="primary">Add</Button><Button size="sm" variant="danger">Remove</Button></>)
+  for (const name of ['Cancel', 'Save', 'Delete']) expect(screen.getByRole('button', { name }).className.split(/\s+/)).toContain('h-[38px]')
+  for (const name of ['Edit', 'Add', 'Remove']) { const c = screen.getByRole('button', { name }).className.split(/\s+/); expect(c).toContain('h-8'); expect(c).toContain('text-[13px]'); expect(c).not.toContain('text-sm') }
+})
+test('a busy Button is disabled, marked busy, keeps its words for its width, and cannot be clicked', async () => {
+  const onClick = vi.fn()
+  render(<><Button variant="primary" busy onClick={onClick}>Save</Button><Button busy href="/a">Open</Button></>)
+  const b = screen.getByRole('button', { name: 'Save' })
+  expect(b).toBeDisabled()
+  expect(b).toHaveAttribute('aria-busy', 'true')
+  expect(b).toHaveTextContent('Save')
+  await userEvent.click(b)
+  expect(onClick).not.toHaveBeenCalled()
+  expect(screen.queryByRole('link', { name: 'Open' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Open' })).toBeDisabled()
+})
+test('a Button that is not busy is not marked busy', () => { render(<Button>Save</Button>); expect(screen.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-busy') })
+
+test('Notice: danger is an alert, ok and neutral are not', () => {
+  render(<><Notice tone="danger">That did not save.</Notice><Notice tone="ok">Saved.</Notice><Notice tone="neutral">Two people can see this.</Notice></>)
+  expect(screen.getByRole('alert')).toHaveTextContent('That did not save.')
+  expect(screen.getAllByRole('alert')).toHaveLength(1)
+  expect(screen.getByText('Saved.')).toBeInTheDocument()
+  expect(screen.getByText('Two people can see this.')).toBeInTheDocument()
+})
+
+test('IconButton is named by its label, draws its icon, and runs onClick', async () => {
+  const onClick = vi.fn()
+  render(<IconButton label="Next week" icon="right" onClick={onClick} />)
+  const b = screen.getByRole('button', { name: 'Next week' })
+  expect(b).toHaveAttribute('type', 'button')
+  expect(b.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  expect(b.className).toContain('rounded-full')
+  expect(b.className).toContain('focus-visible:outline-squarage-green')
+  await userEvent.click(b)
+  expect(onClick).toHaveBeenCalledTimes(1)
+})
+test('IconButton draws a different icon for each kind', () => {
+  render(<>{(['left', 'right', 'plus', 'close', 'more'] as const).map((icon) => <IconButton key={icon} label={icon} icon={icon} />)}</>)
+  const drawn = (['left', 'right', 'plus', 'close', 'more'] as const).map((icon) => screen.getByRole('button', { name: icon }).innerHTML)
+  expect(new Set(drawn).size).toBe(5)
+})
+test('IconButton with href is a link; disabled it is a disabled button that cannot be clicked', async () => {
+  const onClick = vi.fn()
+  render(<><IconButton label="Back" icon="left" href="/calendar" /><IconButton label="Add" icon="plus" disabled onClick={onClick} /><IconButton label="Forward" icon="right" href="/x" disabled /></>)
+  expect(screen.getByRole('link', { name: 'Back' })).toHaveAttribute('href', '/calendar')
+  const add = screen.getByRole('button', { name: 'Add' })
+  expect(add).toBeDisabled()
+  expect(add.className).toContain('disabled:cursor-not-allowed')
+  await userEvent.click(add)
+  expect(onClick).not.toHaveBeenCalled()
+  expect(screen.queryByRole('link', { name: 'Forward' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Forward' })).toBeDisabled()
+})
+
+test('Divider is a thin gray line', () => { render(<Divider />); const hr = screen.getByRole('separator'); expect(hr.className).toContain('border-gray-200') })
+
+test('Loading says Loading unless told otherwise, as a status', () => {
+  render(<><Loading /><Loading label="Loading the week" /></>)
+  const [a, b] = screen.getAllByRole('status')
+  expect(a).toHaveTextContent(/^Loading$/)
+  expect(b).toHaveTextContent('Loading the week')
+})
+
+test('DisplayDemo shows every new display part and Button state', () => {
+  render(<DisplayDemo />)
+  for (const name of ['Notice', 'Icon button', 'Divider', 'Loading']) expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
+  expect(screen.getAllByRole('button', { busy: true }).length).toBeGreaterThan(0)
+  expect(screen.getAllByRole('separator').length).toBeGreaterThan(0)
+})

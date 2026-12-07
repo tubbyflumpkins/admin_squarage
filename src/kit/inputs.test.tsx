@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { Field, controlProps, disabledLook, inputClass } from './Field'
 import DateField from './DateField'
 import { secondaryPill } from './pillClasses'
@@ -11,6 +11,8 @@ import Select from './Select'
 import Toggle from './Toggle'
 import CheckCircle from './CheckCircle'
 import InputsDemo from './demos/InputsDemo'
+import TimeField from './TimeField'
+import NumberField from './NumberField'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -54,3 +56,65 @@ test('TextField takes type url', () => { render(<TextField label="Site" type="ur
 test('a disabled Toggle cannot be flipped and wears the disabled look', async () => { const onChange = vi.fn(); render(<Toggle label="On the website" checked={false} onChange={onChange} disabled />); const t = screen.getByRole('switch', { name: 'On the website' }); expect(t).toBeDisabled(); await userEvent.click(t); expect(onChange).not.toHaveBeenCalled(); expect(t.className).toContain(disabledLook) })
 test('a disabled CheckCircle wears the same disabled look', () => { render(<CheckCircle label="Paid" checked disabled onChange={() => {}} />); const c = screen.getByRole('checkbox', { name: 'Paid' }); expect(c).toBeDisabled(); expect(c.className).toContain(disabledLook); expect(c.className).not.toContain('opacity-40') })
 test('InputsDemo shows every field disabled', () => { render(<InputsDemo />); for (const label of ['Disabled text', 'Disabled amount', 'Disabled day', 'Disabled choice']) expect(screen.getByLabelText(label)).toBeDisabled(); expect(screen.getByRole('switch', { name: 'Locked' })).toBeDisabled() })
+
+test('TimeField is the browser time input, found by its label, handing on HH:MM or null', async () => {
+  const onChange = vi.fn()
+  const { rerender } = render(<TimeField label="Starts" value="09:30" onChange={onChange} />)
+  const input = screen.getByLabelText('Starts')
+  expect(input).toHaveAttribute('type', 'time')
+  expect(input).toHaveValue('09:30')
+  expect(input.className).toContain('h-[38px]')
+  await userEvent.clear(input)
+  expect(onChange).toHaveBeenLastCalledWith(null)
+  rerender(<TimeField label="Starts" value={null} onChange={onChange} />)
+  // jsdom cannot type into a time input key by key; the browser hands on the whole time at once
+  fireEvent.change(screen.getByLabelText('Starts'), { target: { value: '14:05' } })
+  expect(onChange).toHaveBeenLastCalledWith('14:05')
+})
+test('TimeField shows its error', () => { render(<TimeField label="Ends" value={null} onChange={() => {}} error="Ends before it starts" />); expect(screen.getByLabelText('Ends')).toHaveAttribute('aria-invalid', 'true'); expect(screen.getByRole('alert')).toHaveTextContent('Ends before it starts') })
+
+test('NumberField takes whole numbers, hands on null when emptied, and passes min and max', async () => {
+  const onChange = vi.fn()
+  function F() { const [n, setN] = useState<number | null>(3); return <NumberField label="Remind me" value={n} onChange={(v) => { onChange(v); setN(v) }} min={0} max={30} /> }
+  render(<F />)
+  const input = screen.getByLabelText('Remind me')
+  expect(input).toHaveValue(3)
+  expect(input).toHaveAttribute('min', '0')
+  expect(input).toHaveAttribute('max', '30')
+  expect(input).toHaveAttribute('step', '1')
+  expect(input.className).toContain('h-[38px]')
+  await userEvent.clear(input)
+  expect(onChange).toHaveBeenLastCalledWith(null)
+  await userEvent.type(input, '14')
+  expect(onChange).toHaveBeenLastCalledWith(14)
+})
+test('NumberField never hands on a fraction', async () => {
+  const onChange = vi.fn()
+  render(<NumberField label="Count" value={null} onChange={onChange} />)
+  await userEvent.type(screen.getByLabelText('Count'), '2.5')
+  expect(onChange).not.toHaveBeenCalledWith(2.5)
+  for (const [n] of onChange.mock.calls) expect(n === null || Number.isInteger(n)).toBe(true)
+})
+test('NumberField shows its suffix beside it, tied to the input, and its error', () => {
+  render(<NumberField label="Repeat every" value={2} onChange={() => {}} suffix="days" error="At least 1" />)
+  const input = screen.getByLabelText('Repeat every')
+  expect(input).toHaveAccessibleDescription(/days/)
+  expect(input).toHaveAccessibleDescription(/At least 1/)
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByRole('alert')).toHaveTextContent('At least 1')
+})
+test('TimeField and NumberField hand name, required and disabled to their control, with the disabled look', () => {
+  render(<><TimeField label="Starts" name="starts" required disabled value={null} onChange={() => {}} /><NumberField label="Days" name="days" required disabled value={null} onChange={() => {}} /></>)
+  for (const [label, name] of [['Starts', 'starts'], ['Days', 'days']]) {
+    const control = screen.getByLabelText(label)
+    expect(control).toHaveAttribute('name', name)
+    expect(control).toBeRequired()
+    expect(control).toBeDisabled()
+    expect(control.className).toContain(disabledLook)
+  }
+})
+test('InputsDemo shows the time and number fields, and each disabled', () => {
+  render(<InputsDemo />)
+  for (const name of ['Time field', 'Number field']) expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
+  for (const label of ['Disabled time', 'Disabled number']) expect(screen.getByLabelText(label)).toBeDisabled()
+})
