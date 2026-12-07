@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import List, { listTemplate, type ListColumn } from './List'
 import ListDemo from './demos/ListDemo'
 
@@ -46,3 +47,33 @@ test('in a linked row, a link in a later column sits above the row link; a butto
 })
 test('ListDemo has a row menu in the to-do list', () => { render(<ListDemo />); expect(screen.getAllByRole('button', { name: /^Actions: File sales tax$/ }).length).toBeGreaterThan(0) })
 test('ListDemo styles nothing itself: its footer is a TextLink and its totals are numeric Text', () => { render(<ListDemo />); expect(screen.getAllByRole('link', { name: 'Done (14)' })[0].className).toContain('hover:text-squarage-green'); for (const el of screen.getAllByText('$1,280.00')) expect(el.className).toContain('tabular-nums') })
+
+test('onRowSelect: the whole row is pressable, by click, Enter and Space', async () => {
+  const onRowSelect = vi.fn()
+  render(<List columns={cols} rows={[a, b]} rowKey={(r) => r.id} onRowSelect={onRowSelect} empty={{ title: 'x' }} />)
+  const first = screen.getByRole('button', { name: /File sales tax/ })
+  expect(first.closest('[data-list-cell="title"]')).not.toBeNull()
+  await userEvent.click(first)
+  expect(onRowSelect).toHaveBeenLastCalledWith(a)
+  screen.getByRole('button', { name: /Print price cards/ }).focus()
+  await userEvent.keyboard('{Enter}')
+  expect(onRowSelect).toHaveBeenLastCalledWith(b)
+  await userEvent.keyboard(' ')
+  expect(onRowSelect).toHaveBeenCalledTimes(3)
+  expect(screen.queryAllByRole('link')).toHaveLength(0)
+})
+test('onRowSelect: the leading and trailing controls work and do not select the row', async () => {
+  const onRowSelect = vi.fn(), onCheck = vi.fn(), onMore = vi.fn()
+  render(<List columns={cols} rows={[a]} rowKey={(r) => r.id} onRowSelect={onRowSelect} leading={() => <button onClick={onCheck}>check</button>} trailing={() => <button onClick={onMore}>more</button>} empty={{ title: 'x' }} />)
+  await userEvent.click(screen.getByRole('button', { name: 'check' }))
+  await userEvent.click(screen.getByRole('button', { name: 'more' }))
+  expect(onCheck).toHaveBeenCalledTimes(1)
+  expect(onMore).toHaveBeenCalledTimes(1)
+  expect(onRowSelect).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'check' }).closest('[data-list-select]')).toBeNull()
+})
+test('rowHref and onRowSelect together do not typecheck', () => {
+  // @ts-expect-error a row either opens a page or is selected, never both
+  render(<List columns={cols} rows={[a]} rowKey={(r) => r.id} rowHref={() => '/x'} onRowSelect={() => {}} empty={{ title: 'x' }} />)
+})
+test('ListDemo has a list whose rows are selected', () => { render(<ListDemo />); expect(screen.getByRole('heading', { level: 2, name: 'List, rows that select' })).toBeInTheDocument() })

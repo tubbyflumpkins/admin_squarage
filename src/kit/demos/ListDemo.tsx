@@ -98,6 +98,31 @@ function TodoList({ dense = false }: { dense?: boolean }) {
   )
 }
 
+/** The to-do list with rows that select instead of opening a page: pressing a row names it beneath. */
+function SelectableList() {
+  const [done, setDone] = useState<ReadonlySet<string>>(new Set())
+  const [selected, setSelected] = useState<Task | null>(null)
+  return (
+    <div className="flex flex-col gap-3">
+      <List
+        columns={taskColumns}
+        rows={taskGroups[1].rows}
+        rowKey={(t) => t.id}
+        onRowSelect={setSelected}
+        leading={(t) => (
+          <CheckCircle
+            checked={done.has(t.id)}
+            onChange={(c) => setDone((prev) => (c ? new Set(prev).add(t.id) : new Set([...prev].filter((id) => id !== t.id))))}
+            label={`Done: ${t.title}`}
+          />
+        )}
+        empty={{ title: 'Nothing to do' }}
+      />
+      <Text size="sm" tone="muted">{selected ? `Selected: ${selected.title}` : 'Press a row, or Tab to it and press Enter.'}</Text>
+    </div>
+  )
+}
+
 type Order = { id: string; number: string; customer: string; status: 'Paid' | 'Waiting' | 'Shipped'; total: string }
 
 const orders: Order[] = [
@@ -138,6 +163,12 @@ export default function ListDemo() {
       <Part name="List, grouped">
         <Card>
           <TodoList />
+        </Card>
+      </Part>
+
+      <Part name="List, rows that select">
+        <Card>
+          <SelectableList />
         </Card>
       </Part>
 

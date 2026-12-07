@@ -18,18 +18,13 @@ export interface ListGroup<Row> {
   tone?: 'danger'
 }
 
-export interface ListProps<Row> {
+interface ListBaseProps<Row> {
   columns: readonly ListColumn<Row>[]
   /** A flat list… */
   rows?: readonly Row[]
   /** …or a grouped one. A group with no rows is not drawn. */
   groups?: readonly ListGroup<Row>[]
   rowKey: (row: Row) => string
-  /**
-   * The row opens this page. The first column is wrapped in the row's link, so keep it plain content.
-   * Controls go in `leading` or `trailing`, never in a column.
-   */
-  rowHref?: (row: Row) => string
   /** A 28px slot before the columns, its full width free: a 20px check circle fits with room. Never inside the row's link. */
   leading?: (row: Row) => ReactNode
   /** A slot after the columns, as wide as its content: a row's Menu. Never inside the row's link, never clipped. */
@@ -41,6 +36,27 @@ export interface ListProps<Row> {
   /** e.g. a "Done (14)" link. */
   footer?: ReactNode
 }
+
+/** A row either opens a page or is selected (to open a dialog, say), never both. */
+export type ListProps<Row> = ListBaseProps<Row> &
+  (
+    | {
+        /**
+         * The row opens this page. The first column is wrapped in the row's link, so keep it plain content.
+         * Controls go in `leading` or `trailing`, never in a column.
+         */
+        rowHref?: (row: Row) => string
+        onRowSelect?: never
+      }
+    | {
+        /**
+         * Pressing the row (a click, or Enter or Space on it) hands it here. The first column is wrapped in the
+         * kit's own button, so keep it plain content. Controls go in `leading` or `trailing`, never in a column.
+         */
+        onRowSelect?: (row: Row) => void
+        rowHref?: never
+      }
+  )
 
 const LEADING_TRACK = '28px'
 
@@ -72,6 +88,8 @@ const lineClass = `${spanAll} items-center -mx-2 px-2`
 // A link in a later column of a linked row sits above the row link's stretched hit area. Controls do not:
 // they belong in `leading` or `trailing`, which are raised whole.
 const raised = '[&_a]:relative [&_a]:z-10'
+// The first cell's link or button stretches over the whole row (after:absolute inset-0), with the focus ring on that stretch
+const stretched = `block w-full truncate outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-offset-[-2px] focus-visible:after:outline-squarage-green`
 // The trailing slot, above the row link. While its menu is open it rises over the later rows' slots too,
 // so the menu's panel is never painted under them.
 const trailingClass = 'relative z-10 flex items-center justify-end has-[[aria-expanded=true]]:z-20'
@@ -86,6 +104,7 @@ export default function List<Row>({
   groups,
   rowKey,
   rowHref,
+  onRowSelect,
   leading,
   trailing,
   showHeader = false,
@@ -102,13 +121,14 @@ export default function List<Row>({
 
   function renderRow(row: Row, index: number) {
     const href = rowHref?.(row)
+    const pressable = href !== undefined || onRowSelect !== undefined
     return (
       <div
         key={rowKey(row)}
         role="row"
         data-list-row=""
         style={subgrid}
-        className={`${lineClass} ${rowHeight} relative text-squarage-black ${index > 0 ? 'border-t border-gray-100' : ''} ${href ? 'transition-colors duration-150 hover:bg-gray-50' : ''}`}
+        className={`${lineClass} ${rowHeight} relative text-squarage-black ${index > 0 ? 'border-t border-gray-100' : ''} ${pressable ? 'transition-colors duration-150 hover:bg-gray-50' : ''}`}
       >
         {leading && (
           <div role="cell" className="relative z-10 flex items-center">
@@ -120,17 +140,23 @@ export default function List<Row>({
           if (href && i === 0) {
             return (
               <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 ${align}`}>
-                <Link
-                  href={href}
-                  className={`block truncate outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-offset-[-2px] focus-visible:after:outline-squarage-green`}
-                >
+                <Link href={href} className={stretched}>
                   {column.render(row)}
                 </Link>
               </div>
             )
           }
+          if (onRowSelect && i === 0) {
+            return (
+              <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 ${align}`}>
+                <button type="button" data-list-select="" onClick={() => onRowSelect(row)} className={`${stretched} cursor-pointer ${align || 'text-left'}`}>
+                  {column.render(row)}
+                </button>
+              </div>
+            )
+          }
           return (
-            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 truncate *:align-middle ${align} ${href ? raised : ''}`}>
+            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 truncate *:align-middle ${align} ${pressable ? raised : ''}`}>
               {column.render(row)}
             </div>
           )
