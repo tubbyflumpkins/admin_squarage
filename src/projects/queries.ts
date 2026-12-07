@@ -20,8 +20,10 @@ export type Project = {
 }
 
 // The earliest due day of the project's open tasks, and how many are open. Task 6 adds upcoming event days.
-const nextDay = sql<string | null>`(select min(t.due_day)::text from tasks t where t.project_id = ${projects.id} and t.completed_at is null)`
-const openTasks = sql<number>`(select count(*)::int from tasks t where t.project_id = ${projects.id} and t.completed_at is null)`
+// `projects.id` is written out: drizzle renders a column of a one-table select unqualified ("id"), which
+// inside these subqueries would be the task's own id.
+const nextDay = sql<string | null>`(select min(t.due_day)::text from tasks t where t.project_id = projects.id and t.completed_at is null)`
+const openTasks = sql<number>`(select count(*)::int from tasks t where t.project_id = projects.id and t.completed_at is null)`
 
 /**
  * Open projects by their next date (none last), then name; done ones newest first. Each with its next date
