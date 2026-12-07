@@ -1,0 +1,39 @@
+import Link from 'next/link'
+import type { ReactNode } from 'react'
+import { focusRing } from './pillClasses'
+
+/** A white, rounded card. With href its title links to the tool's full page. The parent places it. */
+export default function Card({
+  title,
+  href,
+  action,
+  children,
+}: {
+  title?: string
+  href?: string
+  action?: ReactNode
+  children: ReactNode
+}) {
+  const hasHeader = title !== undefined || action !== undefined
+  return (
+    <section className="rounded-2xl border border-gray-200 bg-white px-5 py-4 shadow-[0_1px_2px_rgba(51,51,51,0.04)]">
+      {hasHeader && (
+        <div className="mb-3 flex items-center justify-between gap-4">
+          {title !== undefined && (
+            <h2 className="text-[17px] font-medium text-squarage-black">
+              {href ? (
+                <Link href={href} className={`rounded-md hover:text-squarage-green ${focusRing}`}>
+                  {title}
+                </Link>
+              ) : (
+                title
+              )}
+            </h2>
+          )}
+          {action !== undefined && <div className="ml-auto flex items-center gap-2">{action}</div>}
+        </div>
+      )}
+      {children}
+    </section>
+  )
+}
