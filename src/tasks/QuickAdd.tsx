@@ -22,7 +22,8 @@ export default function QuickAdd({ defaults }: { defaults: { ownerId?: string; p
     let message: string | null
     try {
       const result = await addTask({ title: typed, ownerId: defaults.ownerId, projectId: defaults.projectId })
-      message = result.ok ? null : (result.fields?.title ?? result.message)
+      // The one line marks no field, so a field's own message is the one shown
+      message = result.ok ? null : (Object.values(result.fields ?? {})[0] ?? result.message)
     } catch {
       message = 'That did not save. Try again.'
     }

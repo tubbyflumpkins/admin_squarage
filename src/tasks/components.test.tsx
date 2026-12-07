@@ -45,11 +45,12 @@ test('the dialog saves through a real form submit', async () => {
   render(<TaskDialog task={task()} people={people} projects={projects} onClose={onClose} />)
   const title = screen.getByLabelText('Title')
   await userEvent.clear(title)
-  await userEvent.type(title, 'Send the final invoice{Enter}')
+  await userEvent.type(title, 'Send the final invoice')
   await userEvent.selectOptions(screen.getByLabelText('Repeat'), 'monthly')
   await userEvent.selectOptions(screen.getByLabelText('Project'), 'p1')
   await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-  expect(updateTask).toHaveBeenLastCalledWith({
+  expect(updateTask).toHaveBeenCalledTimes(1)
+  expect(updateTask).toHaveBeenCalledWith({
     id: 't1',
     title: 'Send the final invoice',
     ownerId: 'u1',
@@ -99,6 +100,13 @@ test('a failed add shows a Notice and gives the words back', async () => {
   await userEvent.type(line, 'Order the plywood{Enter}')
   expect(await screen.findByRole('alert')).toHaveTextContent('You cannot do that.')
   expect(line).toHaveValue('Order the plywood')
+})
+
+test('a refused owner or project says which, since the one line marks no field', async () => {
+  vi.mocked(addTask).mockResolvedValue({ ok: false, message: 'Check the marked fields.', fields: { ownerId: 'Pick someone from the list.' } })
+  render(<QuickAdd defaults={{ ownerId: 'gone' }} />)
+  await userEvent.type(screen.getByLabelText('New task'), 'Order the plywood{Enter}')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Pick someone from the list.')
 })
 
 function renderList(rows: TaskRow[], over: Partial<Parameters<typeof TaskList>[0]> = {}) {
