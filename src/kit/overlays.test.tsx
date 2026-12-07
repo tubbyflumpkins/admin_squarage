@@ -30,3 +30,15 @@ test('the demo dialog opens with its fields and closes from Cancel, with no erro
 test('Tab and Shift+Tab stay inside the dialog', async () => { render(<><button>Behind</button><Dialog open onClose={() => {}} title="Add task" hideClose><button>One</button><button>Two</button></Dialog></>); screen.getByRole('button', { name: 'Two' }).focus(); await userEvent.tab(); expect(screen.getByRole('button', { name: 'One' })).toHaveFocus(); await userEvent.tab({ shift: true }); expect(screen.getByRole('button', { name: 'Two' })).toHaveFocus() })
 test('the close button is the first stop of the trap', async () => { render(<Dialog open onClose={() => {}} title="Add task"><button>One</button><button>Two</button></Dialog>); screen.getByRole('button', { name: 'Two' }).focus(); await userEvent.tab(); expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus(); await userEvent.tab({ shift: true }); expect(screen.getByRole('button', { name: 'Two' })).toHaveFocus() })
 test('only the newest dialog traps Tab', async () => { render(<><Dialog open onClose={() => {}} title="One" hideClose><button>A1</button><button>A2</button></Dialog><Dialog open onClose={() => {}} title="Two" hideClose><button>B1</button><button>B2</button></Dialog></>); screen.getByRole('button', { name: 'B2' }).focus(); await userEvent.tab(); expect(screen.getByRole('button', { name: 'B1' })).toHaveFocus(); screen.getByRole('button', { name: 'A2' }).focus(); await userEvent.tab(); expect(screen.getByRole('button', { name: 'B1' })).toHaveFocus() })
+test('a re-render of the older dialog with a new inline onClose does not make it the newest', async () => {
+  const a = vi.fn(), b = vi.fn()
+  const view = (n: number) => <><Dialog open onClose={() => a(n)} title="One" hideClose><button>A1</button><button>A2</button></Dialog><Dialog open onClose={b} title="Two" hideClose><button>B1</button><button>B2</button></Dialog></>
+  const { rerender } = render(view(1))
+  rerender(view(2))
+  screen.getByRole('button', { name: 'B2' }).focus()
+  await userEvent.tab()
+  expect(screen.getByRole('button', { name: 'B1' })).toHaveFocus()
+  await userEvent.keyboard('{Escape}')
+  expect(b).toHaveBeenCalledTimes(1)
+  expect(a).not.toHaveBeenCalled()
+})

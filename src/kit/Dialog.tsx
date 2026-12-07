@@ -43,13 +43,20 @@ export default function Dialog({
 
   const frameRef = useRef<HTMLDivElement>(null);
 
+  // The latest onClose, read when a key is pressed, so the stack effect below runs only when `open`
+  // changes: a parent re-rendering with a new inline onClose must not move its dialog to the top
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
     const token = Symbol('modal');
     openModals.push(token);
     const onKey = (e: KeyboardEvent) => {
       if (openModals[openModals.length - 1] !== token) return;
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
       else if (e.key === 'Tab' && frameRef.current) trapTab(e, frameRef.current);
     };
     window.addEventListener('keydown', onKey);
@@ -58,7 +65,7 @@ export default function Dialog({
       const at = openModals.indexOf(token);
       if (at >= 0) openModals.splice(at, 1);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   // Keyboard focus moves into the dialog when it opens (unless a field in it took focus) and back to the
   // opener when it closes. The opener is noted in state as `open` turns true, during that render, so it
