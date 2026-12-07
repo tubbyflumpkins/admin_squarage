@@ -32,7 +32,14 @@ export const authOptions: NextAuthOptions = {
       },
       async authorize(credentials) {
         if (!credentials?.email || !credentials?.password) return null
-        return verifyCredentials(credentials.email, credentials.password, findUser)
+        // Keep the row, so the token gets the stored role raw, as labs' does
+        const found: { row: UserRecord | null } = { row: null }
+        const user = await verifyCredentials(credentials.email, credentials.password, async (email) => {
+          found.row = await findUser(email)
+          return found.row
+        })
+        if (!user || !found.row) return null
+        return { ...user, role: found.row.role }
       },
     }),
   ],
@@ -45,7 +52,7 @@ export const authOptions: NextAuthOptions = {
       if (user) {
         // The stored role, raw, as labs puts it; roleOf is applied wherever a role is read
         token.id = user.id
-        token.role = user.role ?? ''
+        token.role = user.role
       }
       return token
     },

@@ -2,8 +2,9 @@ import type { DefaultSession } from 'next-auth'
 import type { Role } from '@/auth/credentials'
 
 declare module 'next-auth' {
+  // The stored role, raw (labs' 'user', 'admin', ...); read it through roleOf
   interface User {
-    role?: string
+    role: string
   }
 
   interface Session {
@@ -15,9 +16,10 @@ declare module 'next-auth' {
 }
 
 declare module 'next-auth/jwt' {
-  // Optional: a token minted by labs or the old admin may lack either
+  // Set at sign-in: the user's id and stored role, raw. Read the role through roleOf.
+  // A token minted elsewhere may lack them, so reads still check.
   interface JWT {
     id?: string
-    role?: string
+    role: string
   }
 }
