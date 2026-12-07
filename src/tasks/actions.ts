@@ -127,12 +127,16 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
     const store = database()
     for (let attempt = 0; attempt < 3; attempt++) {
       const [task] = await store
-        .select({ dueDay: tasks.dueDay, repeat: tasks.repeat, repeatAnchorDay: tasks.repeatAnchorDay, completedAt: tasks.completedAt })
+        .select({ dueDay: tasks.dueDay, repeat: tasks.repeat, repeatAnchorDay: tasks.repeatAnchorDay, completedAt: tasks.completedAt, projectId: tasks.projectId })
         .from(tasks)
         .where(eq(tasks.id, taskId))
         .limit(1)
       if (!task) return fail('That task is gone.')
-      if (task.completedAt) return ok()
+      // Done already (by someone else, a moment ago, perhaps): the pages are refreshed so they show it
+      if (task.completedAt) {
+        revalidateTaskPages(task.projectId)
+        return ok()
+      }
       const repeats = task.repeat !== null && task.dueDay !== null
       const anchor = task.repeatAnchorDay ?? (task.dueDay ? anchorDayOf(task.dueDay) : null)
       const next = repeats ? nextDueDay(task.dueDay!, task.repeat!, anchor!) : null
