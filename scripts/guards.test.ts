@@ -35,6 +35,42 @@ export default async function close() {
 export type Saved = { id: string }
 `)
   })
+  test('a try that is the last statement, or whose catch always exits, or with a finally that calls nothing', () => {
+    passes('src/orders/actions.ts', `'use server'\n${IMPORT}export async function save(x = 1, { y = 'a' } = {}) {
+  try {
+    await requireSectionForAction('orders')
+    await db.write()
+  } catch (error) {
+    console.error(error)
+  }
+}
+export async function remove() {
+  try {
+    await requireSectionForAction('orders')
+  } catch (error) {
+    if (x) console.error(error)
+    return failureOf(error)
+  }
+  await db.delete()
+}
+export async function archive() {
+  try {
+    await requireSectionForAction('orders')
+  } catch (error) {
+    throw error
+  }
+  await db.archive()
+}
+export async function close() {
+  try {
+    await requireSectionForAction('orders')
+    await db.close()
+  } finally {
+    busy = false
+  }
+}
+`)
+  })
   test('a route handler beside config exports, and handlers handed on by name', () => {
     passes('src/app/api/orders/route.ts', `${IMPORT}
 export const dynamic = 'force-dynamic'
@@ -104,6 +140,24 @@ describe('what fails', () => {
     fails('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save() {\n  try { await write(); await requireSectionForAction('projects') } catch {}\n}`)
     fails('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save() {\n  await requireSectionForAction(section)\n}`)
   })
+  test('a try whose catch swallows the refusal, with code after it', () => {
+    fails('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save() {\n  try { await requireSectionForAction('home') } catch {}\n  await db.delete()\n}`)
+    fails('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save() {\n  try {\n    await requireSectionForAction('home')\n  } catch (error) {\n    console.error(error)\n  }\n  await db.delete()\n}`)
+    fails('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save() {\n  try {\n    await requireSectionForAction('home')\n  } catch (error) {\n    if (x) return null\n  }\n  await db.delete()\n}`)
+  })
+  test('a finally runs after a refusal, so it may not call anything', () => {
+    fails('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save() {\n  try {\n    await requireSectionForAction('home')\n  } finally {\n    await db.delete()\n  }\n}`)
+    fails('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save() {\n  try {\n    await requireSectionForAction('home')\n  } catch (e) {\n    return failureOf(e)\n  } finally {\n    log()\n  }\n}`)
+  })
+  test('code in a parameter default runs before the guard', () => {
+    fails('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save(x = await db.delete()) {\n  await requireSectionForAction('home')\n}`)
+    fails('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save({ id = wipe() }: { id?: string }) {\n  await requireSectionForAction('home')\n}`)
+    fails('src/projects/actions.ts', `'use server'\n${IMPORT}export const save = async (x = new Thing()) => {\n  await requireSectionForAction('home')\n}`)
+    expect(problems('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save(x = await db.delete()) {\n  await requireSectionForAction('home')\n}`)).toEqual([
+      '3 save runs code in its parameters before await requireSectionForAction',
+    ])
+  })
+
   test('one exported action guarded and another not', () => {
     expect(problems('src/projects/actions.ts', `'use server'\n${IMPORT}export async function save() {\n  await requireSectionForAction('projects')\n}\nexport async function remove() {\n  await db.delete()\n}`)).toEqual([
       '6 remove does not start with await requireSectionForAction',

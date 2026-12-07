@@ -80,12 +80,40 @@ function isGuardStatement(statement: ts.Statement | undefined): boolean {
 
 const isAsync = (fn: FunctionNode) => fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false
 
-/** The function is async and its first statement, at top level or first inside a try, awaits the guard. */
-function startsWithGuard(fn: FunctionNode): boolean {
-  if (!isAsync(fn) || !fn.body || !ts.isBlock(fn.body)) return false
-  const [first] = afterPrologue(fn.body.statements)
-  if (first && ts.isTryStatement(first)) return isGuardStatement(first.tryBlock.statements[0])
-  return isGuardStatement(first)
+/** Code that runs something: a call, a new, an await or a tagged template, anywhere inside the node. */
+function runsCode(node: ts.Node): boolean {
+  if (ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isAwaitExpression(node) || ts.isTaggedTemplateExpression(node)) return true
+  return ts.forEachChild(node, runsCode) ?? false
+}
+
+/** A block that never falls through: its last statement returns or throws. */
+const alwaysExits = (block: ts.Block) => {
+  const last = block.statements[block.statements.length - 1]
+  return last !== undefined && (ts.isReturnStatement(last) || ts.isThrowStatement(last))
+}
+
+/**
+ * A try that starts with the guard lets a refusal stop the action: nothing runs after the try unless its
+ * catch always exits, and its finally (which runs after a refusal too) calls nothing.
+ */
+function tryKeepsRefusal(statement: ts.TryStatement, isLast: boolean): boolean {
+  if (statement.finallyBlock && runsCode(statement.finallyBlock)) return false
+  return isLast || !statement.catchClause || alwaysExits(statement.catchClause.block)
+}
+
+/**
+ * Why the function is not guarded, or null when it is: it must be async, run nothing in its parameters, and its
+ * first statement, at top level or first inside a try that keeps the refusal, must await the guard.
+ */
+function guardProblem(fn: FunctionNode): string | null {
+  if (fn.parameters.some(runsCode)) return `runs code in its parameters before await ${GUARD}`
+  if (!isAsync(fn) || !fn.body || !ts.isBlock(fn.body)) return NOT_GUARDED
+  const body = afterPrologue(fn.body.statements)
+  const [first] = body
+  if (first && ts.isTryStatement(first)) {
+    return isGuardStatement(first.tryBlock.statements[0]) && tryKeepsRefusal(first, body.length === 1) ? null : NOT_GUARDED
+  }
+  return isGuardStatement(first) ? null : NOT_GUARDED
 }
 
 /** Every name a binding declares: `{ GET, post: POST }` → GET, POST. */
@@ -238,8 +266,8 @@ function checkFile({ path, source }: SourceFile): Problem[] | null {
   const checked = new Set<FunctionNode>()
   const check = (name: string, node: ts.Node, fn: FunctionNode | null, unreadable = 'cannot be read') => {
     if (fn) checked.add(fn)
-    if (!fn) problems.push({ path, line: lineOf(node), what: `${name} ${unreadable}` })
-    else if (!startsWithGuard(fn)) problems.push({ path, line: lineOf(node), what: `${name} ${NOT_GUARDED}` })
+    const problem = fn ? guardProblem(fn) : unreadable
+    if (problem) problems.push({ path, line: lineOf(node), what: `${name} ${problem}` })
   }
 
   for (const entry of exportsOf(file)) {
