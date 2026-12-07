@@ -123,11 +123,35 @@ test('a project: created, a dated task, a link, notes, marked done, then deleted
   expect(errors).toEqual([])
 })
 
-test('a creator sees the projects; an unknown project is not found', async ({ page, context, baseURL }) => {
+test('a creator creates a project, adds a task to it and deletes it; an unknown project is not found', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(creator, baseURL)])
+  const errors = errorsOf(page)
+  const name = `${PREFIX}creator project`
+  const taskTitle = `${PREFIX}creator task`
+
   await page.goto('/projects')
+  await page.getByRole('button', { name: 'New project' }).click()
+  const create = page.getByRole('dialog', { name: 'New project' })
+  await create.getByLabel('Name').fill(name)
+  await create.getByRole('button', { name: 'Create' }).click()
+  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
+
+  const line = page.getByLabel('New task')
+  await line.fill(taskTitle)
+  await line.press('Enter')
+  await expect(page.getByRole('button', { name: taskTitle, exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Project actions' }).click()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+  const confirm = page.getByRole('dialog', { name: 'Delete this project?' })
+  await expect(confirm).toContainText('Its 1 task goes with it. Calendar events stay.')
+  await confirm.getByRole('button', { name: 'Delete' }).click()
+  await expect(page).toHaveURL(/\/projects$/)
   await expect(page.getByRole('heading', { level: 1, name: 'Projects' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'New project' })).toBeVisible()
+  expect(await database()`select id from projects where name = ${name}`).toEqual([])
+  expect(await database()`select id from tasks where title = ${taskTitle}`).toEqual([])
+  expect(errors).toEqual([])
+
   // The page streams in behind the loading line, so the answer is already 200: the page itself says it
   await page.goto('/projects/no-such-project')
   await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible()
