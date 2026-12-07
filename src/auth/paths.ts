@@ -14,7 +14,6 @@ const HOME = '/'
 const ORIGIN = 'http://admin.invalid'
 const MAX_LENGTH = 2000
 
-// eslint-disable-next-line no-control-regex
 const UNSAFE = /[\\\u0000-\u001f\u007f]/
 
 /** A path on this site, one slash at the start, no backslash, nothing unprintable. */

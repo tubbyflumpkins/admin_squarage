@@ -1,5 +1,8 @@
-@import "tailwindcss";
-@source not "../../docs";
+/* Classes come from the app's own code only: src/, its .ts and .tsx files, tests left out. Docs, scripts
+   and tests mention classes they do not use, and must not put them in the built CSS. */
+@import "tailwindcss" source(none);
+@source "../**/*.{ts,tsx}";
+@source not "../**/*.test.{ts,tsx}";
 
 /* Popover.tsx (a verbatim labs copy) builds its anchored panel's classes at run time when `sheet` is
    false, by stripping `lg:` from the classes below. Tailwind only sees the `lg:` forms in the source,

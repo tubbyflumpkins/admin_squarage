@@ -51,3 +51,27 @@ test('a dialog taller than the screen keeps its buttons on screen', async ({ pag
   }
   expect(await fullyShown(dialog.getByRole('button', { name: 'Add customer' }))).toBe(true)
 })
+
+/** The List inside the demo part with this name. */
+const listIn = (page: import('@playwright/test').Page, name: string) =>
+  page.locator('section', { has: page.getByRole('heading', { level: 2, name, exact: true }) }).locator('[data-list-grid]')
+
+test('a grouped list lines its columns up across every row and group', async ({ page }) => {
+  await page.goto('/kit')
+  const grid = listIn(page, 'List, grouped')
+  const lefts = await grid.locator('[data-list-cell]').evaluateAll((cells) =>
+    cells.map((c) => [c.getAttribute('data-list-cell'), Math.round(c.getBoundingClientRect().left * 10) / 10] as const),
+  )
+  const byKey = new Map<string, Set<number>>()
+  for (const [key, left] of lefts) byKey.set(key!, (byKey.get(key!) ?? new Set()).add(left))
+  expect([...byKey.keys()]).toEqual(['title', 'owner', 'due'])
+  expect(lefts.length).toBe(7 * 3)
+  for (const [key, set] of byKey) expect({ key, lefts: [...set] }).toEqual({ key, lefts: [[...set][0]] })
+})
+
+test('a fixed-width last column gets its whole width', async ({ page }) => {
+  await page.goto('/kit')
+  const widths = await listIn(page, 'List, a fixed last column').locator('[data-list-cell="total"]').evaluateAll((cells) => cells.map((c) => c.getBoundingClientRect().width))
+  expect(widths).toHaveLength(4)
+  for (const w of widths) expect(w).toBeCloseTo(120, 0)
+})

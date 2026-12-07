@@ -37,6 +37,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# data files
-/data/todos.json
-/data/todos-backup-*.json
+# working notes
+/.superpowers/

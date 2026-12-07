@@ -36,7 +36,7 @@ beforeAll(async () => {
 type Authorize = (c: Record<string, string>, req: unknown) => Promise<JwtArgs['user'] | null>
 const authorize: Authorize = (c, req) =>
   (authOptions.providers[0] as unknown as { options: { authorize: Authorize } }).options.authorize(c, req)
-const stored = (role: string) => ({ id: 'u1', email: 'thomas@squarage.com', name: 'Thomas', password: hash, role })
+const stored = (role: string) => ({ id: 'u1', email: 'thomas@example.com', name: 'Thomas', password: hash, role })
 
 const row = (id: string, email: string): UserRecord => ({ id, email, name: id, password: 'x', role: 'admin' })
 
@@ -48,14 +48,14 @@ const session = async (token: JWT) =>
 
 test('onlyUser takes exactly one row, and refuses none or two', () => {
   expect(onlyUser([])).toBeNull()
-  expect(onlyUser([row('u1', 'thomas@squarage.com')])).toEqual(row('u1', 'thomas@squarage.com'))
-  expect(onlyUser([row('u1', 'thomas@squarage.com'), row('u2', 'Thomas@squarage.com')])).toBeNull()
+  expect(onlyUser([row('u1', 'thomas@example.com')])).toEqual(row('u1', 'thomas@example.com'))
+  expect(onlyUser([row('u1', 'thomas@example.com'), row('u2', 'Thomas@example.com')])).toBeNull()
 })
 
 test('with no database, findUser finds nobody and logs one fixed line', async () => {
   const err = vi.spyOn(console, 'error').mockImplementation(() => {})
   try {
-    expect(await findUser('thomas@squarage.com')).toBeNull()
+    expect(await findUser('thomas@example.com')).toBeNull()
     expect(err.mock.calls).toEqual([['Sign-in: the user lookup failed']])
   } finally {
     err.mockRestore()
@@ -66,7 +66,7 @@ test('with no database, sign-in fails closed', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const compare = vi.spyOn(bcrypt, 'compare')
   try {
-    expect(await authorize({ email: 'thomas@squarage.com', password: 'secret' }, {})).toBeNull()
+    expect(await authorize({ email: 'thomas@example.com', password: 'secret' }, {})).toBeNull()
     // The dummy comparison still runs, so the refusal takes as long
     expect(compare).toHaveBeenCalledTimes(1)
   } finally {
@@ -77,30 +77,30 @@ test('with no database, sign-in fails closed', async () => {
 
 test('a real sign-in: the token stores the stored role raw, as labs does; the session reads it through roleOf', async () => {
   fake.rows = [stored('user')]
-  const user = await authorize({ email: 'Thomas@Squarage.com', password: 'secret' }, {})
+  const user = await authorize({ email: 'Thomas@Example.com', password: 'secret' }, {})
   expect(user).toMatchObject({ id: 'u1', role: 'user' })
   const token = await jwt({ token: {} as JWT, user: user! })
   expect(token).toMatchObject({ id: 'u1', role: 'user' })
   expect((await session(token)).user).toMatchObject({ id: 'u1', role: 'creator' })
 
   fake.rows = [stored('admin')]
-  const admin = await jwt({ token: {} as JWT, user: (await authorize({ email: 'thomas@squarage.com', password: 'secret' }, {}))! })
+  const admin = await jwt({ token: {} as JWT, user: (await authorize({ email: 'thomas@example.com', password: 'secret' }, {}))! })
   expect(admin.role).toBe('admin')
   expect((await session(admin)).user.role).toBe('admin')
 })
 
 test('a refused sign-in gives null from authorize', async () => {
   fake.rows = [stored('admin')]
-  expect(await authorize({ email: 'thomas@squarage.com', password: 'nope' }, {})).toBeNull()
+  expect(await authorize({ email: 'thomas@example.com', password: 'nope' }, {})).toBeNull()
   fake.rows = []
-  expect(await authorize({ email: 'nobody@squarage.com', password: 'secret' }, {})).toBeNull()
-  fake.rows = [stored('admin'), { ...stored('admin'), id: 'u2', email: 'Thomas@squarage.com' }]
-  expect(await authorize({ email: 'thomas@squarage.com', password: 'secret' }, {})).toBeNull()
+  expect(await authorize({ email: 'nobody@example.com', password: 'secret' }, {})).toBeNull()
+  fake.rows = [stored('admin'), { ...stored('admin'), id: 'u2', email: 'Thomas@example.com' }]
+  expect(await authorize({ email: 'thomas@example.com', password: 'secret' }, {})).toBeNull()
 })
 
 test('findUser asks for at least two rows, so a case-only duplicate is seen and refused', async () => {
   fake.rows = [stored('admin')]
-  await findUser('thomas@squarage.com')
+  await findUser('thomas@example.com')
   expect(fake.limit).toHaveBeenCalledTimes(1)
   expect(fake.limit.mock.calls[0][0]).toBeGreaterThanOrEqual(2)
 })

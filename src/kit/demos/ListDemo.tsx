@@ -125,6 +125,9 @@ const orderColumns: ListColumn<Order>[] = [
   },
 ]
 
+// The same orders with a fixed-width last column: its cell gets the whole 120px
+const fixedTotalColumns: ListColumn<Order>[] = orderColumns.map((c) => (c.key === 'total' ? { ...c, width: '120px' } : c))
+
 const longTitle =
   'Measure the stairwell, the landing and the turn at the top before the client signs off on the walnut bookcase, because the last one we built for that building had to come apart at the top to fit through'
 
@@ -148,6 +151,12 @@ export default function ListDemo() {
             showHeader
             empty={{ title: 'No orders yet' }}
           />
+        </Card>
+      </Part>
+
+      <Part name="List, a fixed last column">
+        <Card>
+          <List columns={fixedTotalColumns} rows={orders} rowKey={(o) => o.id} rowHref={() => '/kit'} showHeader empty={{ title: 'No orders yet' }} />
         </Card>
       </Part>
 

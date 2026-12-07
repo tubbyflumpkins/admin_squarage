@@ -12,9 +12,9 @@ Squarage's admin (`admin.squarage.com`): the office of a three-person furniture 
 Next.js 15 App Router, React 19, TypeScript strict, Tailwind v4 (theme in `src/app/globals.css`), drizzle-orm on Neon, next-auth v4 (credentials, JWT), zod, vitest, Playwright. Path alias `@/*` is `src/*`.
 
 ```bash
-npm run dev     # http://localhost:3100 (3000 is the website's)
-npm run check   # typecheck, unit tests, the kit rule
-npm run build
+npm run dev     # http://127.0.0.1:3100 (never localhost: its cookies clash with the website's)
+npm run check   # typecheck, unit tests, the kit rule, the guards check
+npm run build   # the kit rule and the guards check, then next build
 npm run e2e     # Playwright; starts the dev server if none is running
 ```
 
@@ -25,7 +25,7 @@ Unit tests sit beside their file as `*.test.ts(x)`; Playwright specs live in `te
 Every visual part lives in `src/kit`. Code outside it only assembles kit parts and lays them out. It never defines a card, table, field, button or colour of its own.
 
 - Outside `src/kit`, `src/shell/Navigation.tsx` and `src/shell/AccountMenu.tsx`, a `className` holds layout classes only (flex, grid, gap, margin, padding, width, height, position, overflow, z), and the raw `<button>`, `<input>`, `<select>`, `<textarea>` and `<table>` are not used.
-- `scripts/verify-kit-rule.ts` enforces it as part of `npm run check`. Fix a violation with a kit part. Never widen the rule or the exempt list.
+- `scripts/verify-kit-rule.ts` enforces it in `npm run check` and `npm run build`. Fix a violation with a kit part. Never widen the rule or the exempt list.
 - A part the kit lacks is added to the kit, with a demo on `/kit` and a test, never built on a page.
 - Import each part from its own file (`@/kit/List`); there is no barrel.
 - Read the `kit` skill before building any page.
@@ -34,7 +34,8 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 - One Neon Postgres is shared with labs (`~/code/labs`). This repo owns the schema: `src/db/schema.ts` declares every table, labs' included, and labs mirrors it.
 - Never run `drizzle-kit push`: it drops tables it does not know. Migrations are SQL files in the repo, applied deliberately.
-- Development runs against a copy (the Neon branch `rebuild`), never production.
+- Development runs against a copy (the Neon branch `rebuild`), never production. Production is migrated only at a checkpoint, with Dylan's go, after a Neon snapshot, never from a feature branch on its own.
+- New users are stored with lower-case emails: labs matches the stored email exactly.
 - Changes are additive only. Old tables are dropped only on Dylan's word.
 - Never edit `.env.local` or print what is in it. Its `NEXTAUTH_SECRET` is for development; the live one is only in Vercel.
 
@@ -44,7 +45,7 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 - Roles: `admin` sees everything; `creator` sees Home, Projects and Calendar. Any stored role but exactly `admin` is `creator`.
 - Every page calls `requireSection(<its section>)` itself; the layout only proves someone is signed in.
-- An API route or server action checks the role itself and never uses `requireSection` (it redirects). The middleware answers a signed-out `/api/*` with 401 and checks no roles.
+- An API route or server action calls `requireSectionForAction(<section>)` first (it throws, never redirects; `refusal` turns that into a 401 or 403 answer). `scripts/verify-guards.ts` checks every one does; only `// public: <reason>` on line 1 opts out. The middleware answers a signed-out `/api/*` with 401 and checks no roles.
 - `POST /api/email-capture/public/subscribe` is called by the public website. Its address, request and response must not change. It is not rebuilt yet; the live admin on `main` still serves it.
 
 ## Conventions

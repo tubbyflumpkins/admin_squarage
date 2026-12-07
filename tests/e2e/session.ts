@@ -1,7 +1,7 @@
 import { encode } from 'next-auth/jwt'
 import type { SessionUser } from '@/auth/roles'
 
-/** The host name of a local origin; anything else throws, so no session is ever minted for a deployed site. */
+/** The host name of a local origin (the admin runs at 127.0.0.1); anything else throws, so no session is ever minted for a deployed site. */
 function localHost(baseURL: string | undefined): string {
   let url: URL
   try {
@@ -10,12 +10,12 @@ function localHost(baseURL: string | undefined): string {
     throw new Error('sessionCookie needs a local base URL: pass one or set NEXTAUTH_URL')
   }
   if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
-    throw new Error(`sessionCookie mints sessions for localhost only, not ${url.hostname}`)
+    throw new Error(`sessionCookie mints sessions for a local host only, not ${url.hostname}`)
   }
   return url.hostname
 }
 
-/** A signed session cookie, as a real sign-in would set it, without a password or a database. Local origins only. */
+/** A signed session cookie for the base URL's host (127.0.0.1), as a real sign-in would set it, without a password or a database. Local origins only. */
 export async function sessionCookie(
   user: SessionUser,
   baseURL: string | undefined = process.env.NEXTAUTH_URL,
