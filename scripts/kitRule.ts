@@ -104,7 +104,7 @@ export function findKitRuleViolations(source: string, file: string): Violation[]
     return j + 1
   }
 
-  /** Reads a template literal opening at i: static parts checked, ${…} parts skipped. */
+  /** Reads a template literal opening at i: its static parts and the strings inside its ${…} parts are checked. */
   const readTemplate = (i: number, check: boolean): number => {
     let j = i + 1
     let partStart = j
@@ -112,7 +112,7 @@ export function findKitRuleViolations(source: string, file: string): Violation[]
       if (source[j] === '\\') j += 2
       else if (source[j] === '$' && source[j + 1] === '{') {
         if (check) checkClasses(partStart, j)
-        j = readExpression(j + 2, '}', false)
+        j = readExpression(j + 2, '}', check)
         partStart = j
       } else j++
     }

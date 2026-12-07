@@ -24,11 +24,11 @@ Outside the exempt files (`src/kit/`, `src/shell/Navigation.tsx`, `src/shell/Acc
 It reads:
 
 - `className="…"` and `className='…'`
-- inside `className={…}`: quoted strings, the static parts of template literals, and string arguments to the class helpers `cn`, `clsx`, `classNames`, `classnames`, `cx`, `twMerge`, `twJoin`, including inside conditionals, arrays and object keys
+- inside `className={…}`: quoted strings, template literals (their static parts, and the strings inside their `${…}` parts, nested templates included), and string arguments to the class helpers `cn`, `clsx`, `classNames`, `classnames`, `cx`, `twMerge`, `twJoin`, including inside conditionals, arrays and object keys
 
 It does not see, so review must:
 
-- the `${…}` parts of a template literal (`` `flex ${open ? 'bg-white' : ''}` `` passes)
+- the parts of an expression that are not strings: `${tone}` or `${classesFor(x)}` inside a template is skipped
 - a `className` it cannot read: a bare variable, a property, or a call to any other function (`className={styles}`, `className={toneOf(x)}`). Strings inside such a call are not read either
 - strings compared with `===`, `!==`, `==` or `!=` (they are values, not classes), and index keys like `map['key']`
 - class strings built anywhere outside the `className` attribute, such as a constant at the top of the file

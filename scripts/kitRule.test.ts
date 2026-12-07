@@ -24,7 +24,11 @@ describe('the other ways to write a className', () => {
     expect(v('<div className={pillClasses(tone)} />')).toEqual([])
     expect(v('<div className={a.b[c]} />')).toEqual([])
   })
-  test('the ${…} parts of a template are skipped, nested templates too', () => expect(v('<div className={`flex ${a ? `ring-1 p-2` : "bg-white"} italic`} />')).toEqual(['italic']))
+  test('strings inside a template\'s ${…} parts are checked', () => {
+    expect(v("<div className={`flex ${open ? 'bg-white' : ''}`} />")).toEqual(['bg-white'])
+    expect(v("<div className={`grid ${cols === 3 ? 'grid-cols-3' : 'grid-cols-2'}`} />")).toEqual([])
+  })
+  test('a template nested inside ${…} has its static parts checked', () => expect(v('<div className={`flex ${a ? `ring-1 p-2 ${b ? "shadow" : ""}` : "bg-white"} italic`} />')).toEqual(['ring-1', 'shadow', 'bg-white', 'italic']))
   test('strings that are not classes are not read', () => {
     expect(v(`<div className={tab === 'orders' ? 'flex' : 'grid'} />`)).toEqual([])
     expect(v(`<div className={'notes' !== x ? 'flex' : 'grid'} />`)).toEqual([])
