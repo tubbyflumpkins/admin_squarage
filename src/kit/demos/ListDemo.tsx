@@ -1,6 +1,5 @@
 'use client'
 
-import Link from 'next/link'
 import { useState, type ReactNode } from 'react'
 import Card from '../Card'
 import CheckCircle from '../CheckCircle'
@@ -10,7 +9,7 @@ import PersonChip from '../PersonChip'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
 import Text from '../Text'
-import { focusRing } from '../pillClasses'
+import TextLink from '../TextLink'
 
 function Part({ name, children }: { name: string; children: ReactNode }) {
   return (
@@ -67,11 +66,7 @@ const taskColumns: ListColumn<Task>[] = [
   },
 ]
 
-const doneLink = (
-  <Link href="/kit" className={`rounded-md text-squarage-black/60 hover:text-squarage-green ${focusRing}`}>
-    Done (14)
-  </Link>
-)
+const doneLink = <TextLink href="/kit">Done (14)</TextLink>
 
 function TodoList({ dense = false }: { dense?: boolean }) {
   const [done, setDone] = useState<ReadonlySet<string>>(new Set())
@@ -118,7 +113,16 @@ const orderColumns: ListColumn<Order>[] = [
   { key: 'number', header: 'Order', width: '80px', render: (o) => o.number },
   { key: 'customer', header: 'Customer', width: '1fr', render: (o) => o.customer },
   { key: 'status', header: 'Status', render: (o) => <Pill tone={statusTone[o.status]}>{o.status}</Pill> },
-  { key: 'total', header: 'Total', align: 'right', render: (o) => <span className="tabular-nums">{o.total}</span> },
+  {
+    key: 'total',
+    header: 'Total',
+    align: 'right',
+    render: (o) => (
+      <Text as="span" numeric>
+        {o.total}
+      </Text>
+    ),
+  },
 ]
 
 const longTitle =

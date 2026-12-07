@@ -15,7 +15,6 @@
   "dependencies": {
     "@neondatabase/serverless": "^1.0.2",
     "bcryptjs": "^3.0.3",
-    "date-fns": "^4.4.0",
     "drizzle-orm": "^0.45.4",
     "next": "^15.5.12",
     "next-auth": "^4.24.13",

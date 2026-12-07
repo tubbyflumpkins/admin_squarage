@@ -40,3 +40,55 @@ export function formatDay(day: Day, today: Day): string {
   const label = `${MONTHS[m - 1]} ${d}`
   return y === split(today)[0] ? label : `${label}, ${y}`
 }
+
+/** A day from its calendar parts, through Date.UTC, so no time zone or clock change can shift it. */
+function fromUtc(ms: number): Day {
+  const at = new Date(ms)
+  const y = String(at.getUTCFullYear()).padStart(4, '0')
+  const m = String(at.getUTCMonth() + 1).padStart(2, '0')
+  const d = String(at.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function toUtc(day: Day): number {
+  const [y, m, d] = split(day)
+  return Date.UTC(y, m - 1, d)
+}
+
+/** The day `n` days after `day` (before it, when `n` is negative). */
+export function addDays(day: Day, n: number): Day {
+  const [y, m, d] = split(day)
+  return fromUtc(Date.UTC(y, m - 1, d + n))
+}
+
+/** -1 when `a` comes first, 1 when `b` does, 0 for the same day. */
+export function compareDays(a: Day, b: Day): -1 | 0 | 1 {
+  const diff = toUtc(a) - toUtc(b)
+  return diff < 0 ? -1 : diff > 0 ? 1 : 0
+}
+
+/** The Monday of the week `day` is in. Weeks start on Monday. */
+export function startOfWeek(day: Day): Day {
+  // getUTCDay: Sunday 0, Monday 1 … Saturday 6; days since Monday
+  const sinceMonday = (new Date(toUtc(day)).getUTCDay() + 6) % 7
+  return addDays(day, -sinceMonday)
+}
+
+/** The Sunday that ends the week `day` is in. */
+export function endOfWeek(day: Day): Day {
+  return addDays(startOfWeek(day), 6)
+}
+
+/** The studio day a moment falls on, such as the day an order was placed. */
+export function dayOfInstant(at: Date): Day {
+  return todayInStudio(at)
+}
+
+/** True for a real calendar date written 'YYYY-MM-DD' (no 2027-02-29, no 2026-04-31). */
+export function isDay(value: string): value is Day {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [y, m, d] = split(value)
+  if (m < 1 || m > 12 || d < 1) return false
+  // A day past the month's end rolls over into the next month, so it does not come back as itself
+  return fromUtc(Date.UTC(y, m - 1, d)) === value
+}

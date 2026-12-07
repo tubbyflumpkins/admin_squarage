@@ -1,6 +1,8 @@
 import { render, screen } from '@testing-library/react'
 import Card from './Card'
 import Button from './Button'
+import TextLink from './TextLink'
+import Text from './Text'
 import PersonChip from './PersonChip'
 import PageHeader from './PageHeader'
 import SectionLabel from './SectionLabel'
@@ -19,3 +21,6 @@ test('PersonChip names the whole person to a screen reader', () => { render(<Per
 test('SectionLabel is a level-2 heading', () => { render(<SectionLabel>Inputs</SectionLabel>); expect(screen.getByRole('heading', { level: 2, name: 'Inputs' })).toBeInTheDocument() })
 test('A disabled danger button is drawn disabled', () => { render(<Button variant="danger" disabled>Delete</Button>); const b = screen.getByRole('button', { name: 'Delete' }); expect(b).toBeDisabled(); expect(b.className).toContain('disabled:text-gray-400') })
 test('the danger button is the size of the others', () => { render(<><Button>Cancel</Button><Button variant="danger">Delete</Button><Button variant="primary">Save</Button></>); for (const name of ['Cancel', 'Delete', 'Save']) { const c = screen.getByRole('button', { name }).className.split(/\s+/); expect(c).toContain('py-2'); expect(c).toContain('text-sm'); expect(c).not.toContain('py-1'); expect(c).not.toContain('text-[13px]') } })
+test('TextLink is a quiet link that turns green on hover, with the focus ring', () => { render(<><TextLink href="/done">Done (14)</TextLink><TextLink href="/x" tone="default">Plain</TextLink></>); const l = screen.getByRole('link', { name: 'Done (14)' }); expect(l).toHaveAttribute('href', '/done'); expect(l.className).toContain('text-squarage-black/60'); expect(l.className).toContain('hover:text-squarage-green'); expect(l.className).toContain('focus-visible:outline-squarage-green'); expect(screen.getByRole('link', { name: 'Plain' }).className).toContain('text-squarage-black ') })
+test('Text numeric uses tabular figures', () => { render(<><Text numeric>$1,280.00</Text><Text>words</Text></>); expect(screen.getByText('$1,280.00').className).toContain('tabular-nums'); expect(screen.getByText('words').className).not.toContain('tabular-nums') })
+test('DisplayDemo shows a TextLink', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Text link' })).toBeInTheDocument() })

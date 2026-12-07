@@ -7,6 +7,7 @@ import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
 import Stat from '../Stat'
 import Text from '../Text'
+import TextLink from '../TextLink'
 
 function Part({ name, children }: { name: string; children: ReactNode }) {
   return (
@@ -44,6 +45,23 @@ export default function DisplayDemo() {
               <Text as="span" weight="regular">Regular</Text>
               <Text as="span" weight="medium">Medium</Text>
               <Text as="span" weight="bold">Bold</Text>
+            </Row>
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Text link">
+        <Card>
+          <div className="flex flex-col gap-2">
+            <Text size="sm">
+              <TextLink href="/kit">Done (14)</TextLink>
+            </Text>
+            <Text>
+              A plain link inside a sentence: <TextLink href="/kit" tone="default">the order</TextLink>.
+            </Text>
+            <Row>
+              <Text as="span" numeric>$1,280.00</Text>
+              <Text as="span" tone="muted">Numeric text: figures in even columns.</Text>
             </Row>
           </div>
         </Card>

@@ -45,3 +45,4 @@ test('in a linked row, a link in a later column sits above the row link; a butto
   expect(cls).not.toContain('[&_button]')
 })
 test('ListDemo has a row menu in the to-do list', () => { render(<ListDemo />); expect(screen.getAllByRole('button', { name: /^Actions: File sales tax$/ }).length).toBeGreaterThan(0) })
+test('ListDemo styles nothing itself: its footer is a TextLink and its totals are numeric Text', () => { render(<ListDemo />); expect(screen.getAllByRole('link', { name: 'Done (14)' })[0].className).toContain('hover:text-squarage-green'); expect(screen.getByText('$1,280.00').className).toContain('tabular-nums') })
