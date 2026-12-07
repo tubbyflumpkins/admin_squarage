@@ -41,12 +41,16 @@ export default function Dialog({
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
+  const frameRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!open) return;
     const token = Symbol('modal');
     openModals.push(token);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && openModals[openModals.length - 1] === token) onClose();
+      if (openModals[openModals.length - 1] !== token) return;
+      if (e.key === 'Escape') onClose();
+      else if (e.key === 'Tab' && frameRef.current) trapTab(e, frameRef.current);
     };
     window.addEventListener('keydown', onKey);
     return () => {
@@ -57,21 +61,21 @@ export default function Dialog({
   }, [open, onClose]);
 
   // Keyboard focus moves into the dialog when it opens (unless a field in it took focus) and back to the
-  // opener when it closes. The opener is noted while rendering, before a field's autoFocus can move focus.
-  const frameRef = useRef<HTMLDivElement>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
-  if (open && openerRef.current === null && typeof document !== 'undefined') {
-    openerRef.current = document.activeElement as HTMLElement | null;
+  // opener when it closes. The opener is noted in state as `open` turns true, during that render, so it
+  // is read before a field's autoFocus can move focus (React's "adjust state when a prop changes").
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  if (open && opener === null && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+    setOpener(document.activeElement);
+  } else if (!open && opener !== null) {
+    setOpener(null);
   }
   useEffect(() => {
     if (!open || !mounted) return;
     if (frameRef.current && !frameRef.current.contains(document.activeElement)) frameRef.current.focus();
     return () => {
-      const opener = openerRef.current;
-      openerRef.current = null;
       if (opener?.isConnected) opener.focus();
     };
-  }, [open, mounted]);
+  }, [open, mounted, opener]);
 
   if (!open || !mounted) return null;
 
@@ -115,6 +119,30 @@ export default function Dialog({
     </div>,
     document.body,
   );
+}
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Tab past the last control comes round to the first, Shift+Tab before the first to the last: the page behind is never reached. */
+function trapTab(e: KeyboardEvent, frame: HTMLElement) {
+  const all = Array.from(frame.querySelectorAll<HTMLElement>(FOCUSABLE));
+  if (all.length === 0) {
+    e.preventDefault();
+    frame.focus();
+    return;
+  }
+  const first = all[0];
+  const last = all[all.length - 1];
+  const at = document.activeElement;
+  const inside = at instanceof Node && frame.contains(at) && at !== frame;
+  if (e.shiftKey && (!inside || at === first)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (!inside || at === last)) {
+    e.preventDefault();
+    first.focus();
+  }
 }
 
 /** A dialog's fields, stacked, inset to line up with its title. */

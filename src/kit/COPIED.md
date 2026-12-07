@@ -4,7 +4,7 @@ Kit files taken from Squarage Labs (`~/code/labs`). Recopy them from labs rather
 
 | File | Labs path | Copied | Changes |
 |------|-----------|--------|---------|
-| `Dialog.tsx` | `src/components/shared/Modal.tsx` | 2026-12-06 | changed: renamed Dialog; `backdrop` and `align` props dropped (no live scene behind an admin dialog); the frame is `role="dialog"` `aria-modal`, named by its title; focus moves into the frame on open and back to the opener on close; the X is `type="button"`; adds `DialogBody` and `DialogActions` |
+| `Dialog.tsx` | `src/components/shared/Modal.tsx` | 2026-12-06 | changed: renamed Dialog; `backdrop` and `align` props dropped (no live scene behind an admin dialog); the frame is `role="dialog"` `aria-modal`, named by its title; focus moves into the frame on open and back to the opener on close, and Tab / Shift+Tab wrap inside the newest open dialog (focus trap); the X is `type="button"`; adds `DialogBody` and `DialogActions` |
 | `pillClasses.ts` | `src/components/shared/pill.ts` | 2026-12-06 | contents verbatim; file renamed, because `pill.ts` beside `Pill.tsx` makes `@/kit/Pill` resolve to the class strings on a case-insensitive disk (macOS) |
 | `Popover.tsx` | `src/components/shared/Popover.tsx` | 2026-12-06 | verbatim |
 | `SectionLabel.tsx` | `src/components/shared/SectionLabel.tsx` | 2026-12-06 | changed: h3 → h2 |
