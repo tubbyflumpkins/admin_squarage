@@ -1,7 +1,8 @@
 -- Stage 2, the office tools: projects and their links, tasks, events, settings.
--- Creates only. Constraint and index names are the ones src/db/schema.ts gives drizzle.
+-- Creates only, with plain create: a name that is already taken fails the file, which rolls back.
+-- Constraint and index names are the ones src/db/schema.ts gives drizzle.
 
-create table if not exists projects (
+create table projects (
   id varchar(255) primary key,
   name text not null,
   notes text not null default '',
@@ -10,7 +11,7 @@ create table if not exists projects (
   updated_at timestamp with time zone not null default now()
 );
 
-create table if not exists project_links (
+create table project_links (
   id varchar(255) primary key,
   project_id varchar(255) not null
     constraint project_links_project_id_projects_id_fk references projects (id) on delete cascade,
@@ -21,7 +22,7 @@ create table if not exists project_links (
   updated_at timestamp with time zone not null default now()
 );
 
-create table if not exists tasks (
+create table tasks (
   id varchar(255) primary key,
   title text not null,
   owner_id varchar(255)
@@ -40,10 +41,10 @@ create table if not exists tasks (
   constraint tasks_repeat_check check (repeat is null or repeat in ('weekly', 'monthly', 'quarterly', 'yearly'))
 );
 
-create index if not exists tasks_completed_at_due_day_idx on tasks (completed_at, due_day);
-create index if not exists tasks_project_id_idx on tasks (project_id);
+create index tasks_completed_at_due_day_idx on tasks (completed_at, due_day);
+create index tasks_project_id_idx on tasks (project_id);
 
-create table if not exists events (
+create table events (
   id varchar(255) primary key,
   title text not null,
   start_day date not null,
@@ -64,10 +65,10 @@ create table if not exists events (
   constraint events_repeat_check check (repeat is null or repeat in ('daily', 'weekly', 'monthly', 'yearly'))
 );
 
-create index if not exists events_start_day_idx on events (start_day);
-create index if not exists events_project_id_idx on events (project_id);
+create index events_start_day_idx on events (start_day);
+create index events_project_id_idx on events (project_id);
 
-create table if not exists settings (
+create table settings (
   key varchar(100) primary key,
   value text not null,
   updated_at timestamp with time zone not null default now()
