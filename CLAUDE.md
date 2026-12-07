@@ -34,7 +34,7 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 ## Database
 
 - One Neon Postgres is shared with labs (`~/code/labs`). This repo owns the schema: `src/db/schema.ts` declares every table, labs' included, and labs mirrors it.
-- Never run `drizzle-kit push`: it drops tables it does not know. Migrations are SQL files in the repo, applied deliberately.
+- Never run `drizzle-kit` (`push` drops tables it does not know). Changes are hand-written SQL files in `migrations/` that only create, applied by `npm run migrate` (a dry run; `-- --apply` writes). The `architecture` skill has the rules.
 - Development runs against a copy (the Neon branch `rebuild`), never production. Production is migrated only at a checkpoint, with Dylan's go, after a Neon snapshot, never from a feature branch on its own.
 - New users are stored with lower-case emails: labs matches the stored email exactly.
 - Changes are additive only. Old tables are dropped only on Dylan's word.

@@ -29,6 +29,7 @@ src/auth/paths.ts                          public paths, safe callback URLs
 src/auth/options.ts                        next-auth options (reads users)
 src/auth/access.ts                         getSessionUser (reads the user's row), requireSection, requireSectionForAction, refusal (server only)
 src/db/index.ts, schema.ts                 the drizzle client; every table in the shared database
+src/settings/queries.ts                    getLeadTimeDays (the lead_time_days setting, 30 when unset or unreadable)
 src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)
 src/lib/action.ts                          failureOf: an action's catch, turned into what the person is told (server only)
 src/lib/url.ts                             safeHttpUrl: a typed address, only if it is http or https (pure)
@@ -42,6 +43,9 @@ scripts/build-check.ts                     npm run build:check: the build into .
 tests/e2e/session.ts, *.spec.ts            Playwright: a minted session, the specs
 tests/e2e/users.ts                         Playwright's global setup: the E2E users the minted sessions name, deleted after the run
 scripts/e2eDatabase.ts                     e2eDatabaseLabel: the e2e run writes only to the database E2E_ALLOWED_DB_HOST names
+migrations/NNNN_words.sql                  the database changes, hand-written, applied once each in name order
+scripts/migrations.ts, migrate.ts          npm run migrate: pendingMigrations and databaseLabel (pure), and the runner
+scripts/verify-schema.ts                   run by hand after a migration: zero rows from each new table, and the lead time
 ```
 
 ## Sign-in and roles
@@ -98,11 +102,21 @@ Route handlers exist only for what the outside world calls: the Stripe webhook, 
 ## The database
 
 - One Neon Postgres, shared with labs (`~/code/labs`). This repo owns the schema; labs mirrors it in its own `src/lib/db/schema.ts`. `src/db/schema.ts` keeps declaring every table, labs' and the old admin's included.
-- Never `drizzle-kit push` (it drops tables it does not know). Changes are additive SQL migration files in the repo, applied deliberately. Stage 1 has none: the first stage that adds a table sets the folder up and writes it down here.
+- Never `drizzle-kit` at all (`push` drops tables it does not know; there is no script for it). Changes are additive SQL migration files in `migrations/`, applied deliberately by `npm run migrate`.
 - New tables sit beside the old ones under new names. Tables whose shape does not change are used in place (`users`, `notes`, `quick_links`, `expenses` and its two lookups, `email_subscribers`). Labs' tables and `users` are never altered. Old tables are dropped only on Dylan's word.
 - Development and previews use a copy, the Neon branch `rebuild`. Never production.
 - Production is migrated only at a checkpoint, with Dylan's go, after a Neon snapshot. Never from a feature branch on its own.
 - `src/db/index.ts` exports `db`, which is null without `DATABASE_URL` (so the build runs without one); handle null as a failure.
+- The rebuild's tables (`projects`, `project_links`, `tasks`, `events`, `settings`, `admin_migrations`) use `timestamp with time zone` for instants and `date` read as strings (`mode: 'string'`) for days; the old tables use `timestamp` without a zone. Their constraint and index names in the SQL are the ones drizzle gives them, so the two declarations read the same.
+
+## Migrations
+
+- A migration is one hand-written SQL file, `migrations/NNNN_words.sql` (four digits, lower-case words joined by underscores; any other name stops the run). It only creates: `create table if not exists`, `create index if not exists`. It never alters, drops, renames or writes to a table that exists. A foreign key to `users` or between new tables is fine. Never edit a file once it is applied anywhere: add the next number.
+- Declare the same tables in `src/db/schema.ts`, constraint and index names included, and add each new table to `src/db/schema.test.ts`'s list.
+- `npm run migrate` is a dry run: it prints the database's host label (the first label of `DATABASE_URL`'s host, `-pooler` dropped; nothing else of the address), then the pending files, and writes nothing. Read the label before anything else. `npm run migrate -- --apply` applies each pending file in name order, each in one transaction with its `admin_migrations` row, and stops at the first that fails (that file leaves nothing behind; the files before it stay applied). It creates `admin_migrations` itself if missing. A file already recorded is skipped. `--dir <folder>` reads another folder, for a rehearsal against the copy.
+- One transaction per file needs a session: the runner uses the Neon driver's `Client` over a WebSocket (`begin`, the row, the file as one simple query, `commit`). The HTTP `neon()` client cannot: it runs one statement per query.
+- Order of work: write the file and the schema, dry run, apply to the copy, dry run again (nothing pending), then `npx tsx --conditions=react-server scripts/verify-schema.ts` (the condition loads `server-only` as Next's server does; extend its table list for new tables).
+- Production only at a checkpoint, with Dylan's go, after a Neon snapshot, by someone deliberate: point `DATABASE_URL` at production in the shell for that one command (never by editing `.env.local`), dry run, check the label, then `--apply`.
 
 ## The public endpoint
 
