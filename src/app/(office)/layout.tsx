@@ -6,6 +6,7 @@ import Navigation from '@/shell/Navigation'
 /** Every page of the office: the bar on top, the page beneath. Signed out, off to /login. */
 export default async function OfficeLayout({ children }: { children: React.ReactNode }) {
   const user = await getSessionUser()
+  // The middleware has already sent signed-out requests to /login with their callbackUrl; this is the fallback
   if (!user) redirect('/login')
   return (
     <ToastProvider>
