@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "next dev -H 127.0.0.1 -p 3100",
     "build": "tsx scripts/verify-kit-rule.ts && tsx scripts/verify-guards.ts && next build",
-    "build:check": "NEXT_DIST_DIR=.next-check npm run build",
+    "build:check": "tsx scripts/build-check.ts",
     "start": "next start -p 3100",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
