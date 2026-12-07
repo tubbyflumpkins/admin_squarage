@@ -12,6 +12,7 @@ What the app is, who uses it and how the work is staged: `docs/superpowers/specs
 ```
 src/app/layout.tsx, globals.css            root layout; the theme (labs' @theme block) and fonts
 src/app/not-found.tsx                      any unknown address
+src/app/global-error.tsx                   what shows if the root layout itself fails (its own html and body; never the error)
 src/app/login/page.tsx, LoginForm.tsx      sign-in (navigate.ts: the full navigation after it)
 src/app/api/auth/[...nextauth]/route.ts    the next-auth handler
 src/app/(office)/layout.tsx                signed-in shell: the bar, ToastProvider, <main>
@@ -25,35 +26,41 @@ src/auth/credentials.ts                    normalizeEmail, verifyCredentials (bc
 src/auth/sections.ts                       SECTIONS, canSee
 src/auth/paths.ts                          public paths, safe callback URLs
 src/auth/options.ts                        next-auth options (reads users)
-src/auth/access.ts                         getSessionUser, requireSection, requireSectionForAction, refusal (server only)
+src/auth/access.ts                         getSessionUser (reads the user's row), requireSection, requireSectionForAction, refusal (server only)
 src/db/index.ts, schema.ts                 the drizzle client; every table in the shared database
+src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)
+src/lib/action.ts                          failureOf: an action's catch, turned into what the person is told (server only)
+src/lib/url.ts                             safeHttpUrl: a typed address, only if it is http or https (pure)
 src/kit/                                   every visual part (see the kit skill); COPIED.md; demos/
 src/shell/nav.ts                           the bar's items by role, which one is current
 src/shell/Navigation.tsx, AccountMenu.tsx  the bar and the account menu
 scripts/kitRule.ts, verify-kit-rule.ts     the kit rule and its check
-scripts/guards.ts, verify-guards.ts        every server action and API route calls requireSectionForAction
+scripts/guards.ts, verify-guards.ts        every server action and route handler starts with await requireSectionForAction
 next.config.ts                             security headers on every answer; no powered-by
 tests/e2e/session.ts, *.spec.ts            Playwright: a minted session, the specs
+tests/e2e/users.ts                         Playwright's global setup: the E2E users the minted sessions name, deleted after the run
 ```
 
 ## Sign-in and roles
 
 - next-auth v4, credentials, JWT sessions for 30 days, the shared `users` table and the same `NEXTAUTH_SECRET` as labs. Login checks the email lower-cased and trimmed.
-- The token carries the role exactly as stored. Every read goes through `roleOf`: exactly `admin` is `admin`, anything else (labs' `user`, empty, `ADMIN`) is `creator`. A role change takes effect at the next sign-in.
-- `canSee(role, section)`: `admin` sees every section; `creator` sees `home`, `projects`, `calendar`. A new section is added to `SECTIONS` in `src/auth/sections.ts` (and to `NAV_ITEMS` in `src/shell/nav.ts` if it belongs in the bar).
+- The session reads the row: the token only names the user (its id). `getSessionUser` reads their `users` row on every request and hands back the row's name, email and role, so a role change or a removed user takes effect on the next request. No row, or no database, is signed out. The middleware stays token-only (it never imports the database): it only proves someone is signed in.
+- The token still carries the role as stored at sign-in, as labs' tokens do; nothing here trusts it. Every read of a role goes through `roleOf`: exactly `admin` is `admin`, anything else (labs' `user`, empty, `ADMIN`) is `creator`.
+- `canSee(role, section)`: `admin` sees every section; `creator` sees `home`, `projects`, `calendar` and `account` (their own password). A new section is added to `SECTIONS` in `src/auth/sections.ts` (and to `NAV_ITEMS` in `src/shell/nav.ts` if it belongs in the bar).
 - The middleware sends a signed-out page request to `/login?callbackUrl=…` and answers a signed-out `/api/*` with 401. It checks no roles.
 - The `(office)` layout only proves someone is signed in. Every page calls `await requireSection('<section>')` itself, first.
-- An API route or server action is protected one way only: it calls `await requireSectionForAction('<section>')` first. That throws an `AccessError` (401 signed out, 403 for a role that may not), never redirects. A route handler turns it into its answer with `refusal`: `catch (e) { const refused = refusal(e); if (refused) return refused; throw e }`. Never `requireSection` there: it redirects.
-- `scripts/verify-guards.ts` fails `check` and `build` when a file with a `'use server'` directive, or a `route.ts` under `src/app/api/` (but `api/auth/`), does not call `requireSectionForAction(`. A route the outside world calls opts out only with `// public: <reason>` as its first line, and then checks its caller itself.
-- `getSessionUser` is wrapped in React's `cache`: the layout and the page share one session read per request.
+- An API route or server action is protected one way only: its first statement is `await requireSectionForAction('<section>')` (or `const user = await …`), at top level or first inside `try`. That throws an `AccessError` (401 signed out, 403 for a role that may not), never redirects. A route handler turns it into its answer with `refusal`: `catch (e) { const refused = refusal(e); if (refused) return refused; throw e }`. Never `requireSection` there: it redirects.
+- `scripts/verify-guards.ts` fails `check` and `build` on any action or handler that does not start that way. It parses each file with TypeScript's parser (so a comment or a string never counts) under `src/`, `.js` included, and checks, each on its own: every export of a file whose prologue is `'use server'`, every function whose own body starts with `'use server'`, and every `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`/`HEAD` of a `route.*` anywhere under `src/app` (but `src/app/api/auth/`). The guard must be the named import from `@/auth/access`, unrenamed, and nothing in the file may declare that name again. An export it cannot follow (a re-export, `export *`, a function wrapped in a call, a destructured export) is reported, not trusted: write the function out in the file. A file under `src/pages/` is reported (this app has no Pages Router).
+- What it cannot see, so review must: whether the section is the right one, and anything after the guard (an action that guards `home` and then writes orders passes). A route the outside world calls opts out only with `// public: <reason>` as its first line, and then checks its caller itself.
+- `getSessionUser` is wrapped in React's `cache`: the layout and the page share one session read and one row read per request.
 - `src/auth/roles.ts`, `sections.ts` and `paths.ts` have no next-auth, next, bcrypt or database imports, so client code may import from them. `access.ts`, `options.ts` and `src/db/index.ts` start with `import 'server-only'`; client code and the middleware never import them.
-- A sign-in whose user lookup fails (no database, or it throws) logs one fixed line, `Sign-in: the user lookup failed`, and the person sees the usual refusal.
+- A sign-in whose user lookup fails (no database, or it throws) logs one fixed line, `Sign-in: the user lookup failed`, and the person sees the usual refusal. Only next-auth's credentials refusal (401, `CredentialsSignin`) shows "Wrong email or password."; a request that fails, or any other answer, shows "Could not reach the server. Try again."
 - Users are stored with lower-case emails. Labs matches the stored email exactly, so a user added with capitals could sign in here and not there.
-- `tests/e2e/session.ts` mints a session cookie from `.env.local`'s development `NEXTAUTH_SECRET`, for a local host only. The live secret is only in Vercel.
+- `tests/e2e/session.ts` mints a session cookie from `.env.local`'s development `NEXTAUTH_SECRET`, for a local host only. The live secret is only in Vercel. Since the session reads the row, a minted session needs a real user: use `admin` or `creator` from `tests/e2e/users.ts`, whose rows Playwright's global setup makes before the run and deletes after it.
 
 ## Development
 
-- `npm run dev` serves `http://127.0.0.1:3100`. Use 127.0.0.1, never localhost: cookies ignore ports, so a localhost cookie from this app would clobber the website's dev session (its secret differs). Playwright uses the same address.
+- `npm run dev` serves `http://127.0.0.1:3100` (`next dev -H 127.0.0.1`, so Next does not warn about cross-origin requests from that address). Use 127.0.0.1, never localhost: cookies ignore ports, so a localhost cookie from this app would clobber the website's dev session (its secret differs). Playwright uses the same address.
 - `npm run check` runs the typecheck, the unit tests, the kit rule and the guards check. `npm run build` runs the kit rule and the guards check before `next build`, so either one stops a deploy.
 - Every answer carries `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff` and `strict-origin-when-cross-origin`, and every page asks not to be indexed.
 
@@ -62,7 +69,22 @@ tests/e2e/session.ts, *.spec.ts            Playwright: a minted session, the spe
 Every tool (tasks and projects, calendar, expenses, orders, products) has the same four pieces:
 
 1. **Tables and queries.** Tables are declared in `src/db/schema.ts` beside the rest. Reads are plain functions in the tool's own folder under `src/` (for example `src/orders/queries.ts`), called from server components.
-2. **Actions.** Every write is a server action in the tool's folder (`actions.ts`): it checks the session and role, validates its input with zod, writes, and revalidates the paths it changed. No client stores, no hand-written CRUD API routes.
+2. **Actions.** Every write is a server action in the tool's folder (`actions.ts`): it takes `unknown`, guards, validates with zod, writes, revalidates the paths it changed, and returns an `ActionResult`. It never throws to the client and never returns a raw error message. No client stores, no hand-written CRUD API routes. The shape:
+
+   ```ts
+   export async function saveThing(input: unknown): Promise<ActionResult<{ id: string }>> {
+     try {
+       await requireSectionForAction('projects')
+       const data = thingSchema.parse(input)
+       // write, revalidatePath(…)
+       return ok({ id })
+     } catch (error) {
+       return failureOf(error)
+     }
+   }
+   ```
+
+   `failureOf` turns a 401 into "You are signed out. Sign in again.", a 403 into "You cannot do that.", a `ZodError` into "Check the marked fields." with `fields` keyed by each issue's first path segment (the first message for it), and anything else into "That did not save. Try again.", logging the error on the server. A form shows `message`, and each field's `fields[name]` as its `error`. An address a person types that the app renders as a link is stored only through `safeHttpUrl` (trimmed, `https://` added to a bare `example.com/x`, null for anything but http and https, `javascript:` and `data:` included). `redirect()` and `notFound()` work by throwing: call them after the `try`, never inside it, or `failureOf` swallows them as a failure.
 3. **The page.** `src/app/(office)/<tool>/page.tsx`: `requireSection`, read, then `PageHeader` and kit parts. Client components only where something is interactive.
 4. **The Home card** (where it has one): a `Card` with `href` to the page, holding the same `List` the page renders, with `dense`.
 

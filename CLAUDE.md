@@ -24,8 +24,8 @@ Unit tests sit beside their file as `*.test.ts(x)`; Playwright specs live in `te
 
 Every visual part lives in `src/kit`. Code outside it only assembles kit parts and lays them out. It never defines a card, table, field, button or colour of its own.
 
-- Outside `src/kit`, `src/shell/Navigation.tsx` and `src/shell/AccountMenu.tsx`, a `className` holds layout classes only (flex, grid, gap, margin, padding, width, height, position, overflow, z), and the raw `<button>`, `<input>`, `<select>`, `<textarea>` and `<table>` are not used.
-- `scripts/verify-kit-rule.ts` enforces it in `npm run check` and `npm run build`. Fix a violation with a kit part. Never widen the rule or the exempt list.
+- Outside `src/kit`, `src/shell/Navigation.tsx` and `src/shell/AccountMenu.tsx`, a `className` holds layout classes only (flex, grid, gap, margin, padding, width, height, position, overflow, z), and the raw `<button>`, `<input>`, `<select>`, `<textarea>`, `<table>`, `<style>` and `dangerouslySetInnerHTML` are not used.
+- `scripts/verify-kit-rule.ts` enforces it in `npm run check` and `npm run build`. It is a light scanner, not a parser: the `kit` skill says what it cannot see, which review must. Fix a violation with a kit part. Never widen the rule or the exempt list.
 - A part the kit lacks is added to the kit, with a demo on `/kit` and a test, never built on a page.
 - Import each part from its own file (`@/kit/List`); there is no barrel.
 - Read the `kit` skill before building any page.
@@ -43,9 +43,10 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 `/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/settings` and `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`.
 
-- Roles: `admin` sees everything; `creator` sees Home, Projects and Calendar. Any stored role but exactly `admin` is `creator`.
+- Roles: `admin` sees everything; `creator` sees Home, Projects, Calendar and their own account. Any stored role but exactly `admin` is `creator`. The session reads the user's row on every request, so a role change or a removed user takes effect at once.
 - Every page calls `requireSection(<its section>)` itself; the layout only proves someone is signed in.
-- An API route or server action calls `requireSectionForAction(<section>)` first (it throws, never redirects; `refusal` turns that into a 401 or 403 answer). `scripts/verify-guards.ts` checks every one does; only `// public: <reason>` on line 1 opts out. The middleware answers a signed-out `/api/*` with 401 and checks no roles.
+- Every server action and route handler starts with `await requireSectionForAction('<section>')`, at top level or first inside `try` (it throws, never redirects; `refusal` turns that into a 401 or 403 answer). An action takes `unknown`, validates with zod and returns `ActionResult` (`src/lib/result.ts`); its catch returns `failureOf(error)` (`src/lib/action.ts`). A typed address rendered as a link goes through `safeHttpUrl` (`src/lib/url.ts`).
+- `scripts/verify-guards.ts` parses every file under `src/` and checks each exported action of a `'use server'` file, each inline action and each HTTP handler of any `route.*` under `src/app` (but `api/auth/`). It cannot see what an action does after the guard, or whether the section is the right one: review must. Only `// public: <reason>` on line 1 opts out. The middleware answers a signed-out `/api/*` with 401 and checks no roles.
 - `POST /api/email-capture/public/subscribe` is called by the public website. Its address, request and response must not change. It is not rebuilt yet; the live admin on `main` still serves it.
 
 ## Conventions

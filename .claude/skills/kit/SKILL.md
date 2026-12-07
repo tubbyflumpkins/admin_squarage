@@ -14,9 +14,9 @@ Outside the exempt files (`src/kit/`, `src/shell/Navigation.tsx`, `src/shell/Acc
 - Every class in a `className` is a layout class. Variant prefixes (`md:`, `hover:`, `[&>p]:`) and `!` marks are stripped first, so `hover:bg-gray-100` is still `bg-gray-100` and still refused.
 - Layout classes are `flex`, `inline-flex`, `grid`, `block`, `inline-block`, `hidden`, `contents`, `relative`, `absolute`, `sticky`, `fixed`, `truncate`, `sr-only`, `grow`, `shrink`, and anything starting `flex-`, `grid-`, `col-`, `row-`, `gap-`, `space-`, `items-`, `justify-`, `self-`, `place-`, `content-`, `order-`, `basis-`, `grow-`, `shrink-`, the margins and paddings (`m-` `mx-` `my-` `mt-` `mr-` `mb-` `ml-` `p-` `px-` `py-` `pt-` `pr-` `pb-` `pl-`), `w-`, `h-`, `min-w-`, `min-h-`, `max-w-`, `max-h-`, `size-`, `inset-`, `top-`, `right-`, `bottom-`, `left-`, `z-`, `overflow-`, and their negatives (`-mt-2`).
 - `inset-ring*`, `inset-shadow*`, `content-[…]` and `content-(…)` look like layout but are not.
-- The raw elements `<button`, `<input`, `<select`, `<textarea` and `<table` are not used. `Button`, the fields and `List` are.
+- The raw elements `<button`, `<input`, `<select`, `<textarea` and `<table` are not used. `Button`, the fields and `List` are. Nor is a `<style` element or `dangerouslySetInnerHTML`: a page has no styles or markup the rule cannot read.
 - `style={{…}}` sets layout keys only: `width`, `height`, `minWidth`, `maxWidth`, `minHeight`, `maxHeight`, `gridTemplateColumns`, `gridTemplateRows`, `gridColumn`, `gridRow`, `gap`, `flex`, `flexBasis`, `order`, `top`, `right`, `bottom`, `left`.
-- No class constants: a string anywhere in a `.ts` or `.tsx` file that reads as two or more classes, one of them decoration (`bg-`, `text-`, `rounded`, `border`, `shadow`, `font-`, `ring`, `opacity-`, `tracking-`, `leading-`, `underline`, `italic`, `uppercase`, `divide-`, `outline`, `fill-`, `stroke-`), is a violation even outside a `className`.
+- No class constants: a string anywhere in a `.ts` or `.tsx` file that reads as a class list is a violation even outside a `className`. It needs two tokens shaped like real classes, at least one of them decoration (`bg-`, `text-`, `rounded`, `border`, `shadow`, `font-`, `ring`, `opacity-`, `tracking-`, `leading-`, `underline`, `italic`, `uppercase`, `divide-`, `outline`, `fill-`, `stroke-`). Real-class shape: a variant (`md:`, `hover:`, `data-[state=open]:`, `group-hover/item:`, `[&>p]:`, `*:`), a hyphen, a bracket or a slash (`text-sm`, `w-[3px]`, `bg-black/5`). A bare class that is also a word (`border`, `ring`, `shadow`, `outline`, `italic`, `underline`, `uppercase`, `rounded`, `flex`, `hidden`) counts only when every token in the string is a class, so `'shadow border'` is caught and `'thin border around the ring'` is not.
 - No stylesheet but `src/app/globals.css`: any other `.css` file under `src/`, a CSS module included, is a violation.
 
 `npx tsx scripts/verify-kit-rule.ts` walks every file under `src/` (the `.ts` and `.tsx` ones, skipping `*.test.*` and `.d.ts`, and every `.css`), prints `file:line  found` for each violation and exits 1. It runs in `npm run check` and before `next build` in `npm run build`, so a break stops the build. The rule itself is `scripts/kitRule.ts`, pure, tested in `scripts/kitRule.test.ts`.
@@ -31,6 +31,7 @@ It reads:
 - inside `className={…}`: quoted strings, template literals (their static parts, and the strings inside their `${…}` parts, nested templates included), and string arguments to the class helpers `cn`, `clsx`, `classNames`, `classnames`, `cx`, `twMerge`, `twJoin`, including inside conditionals, arrays and object keys
 - the keys of an object literal written straight into `style={{…}}`, quoted or shorthand
 - every other string literal and template in the file, comments and regular expressions skipped, for class constants
+- `<style` and `dangerouslySetInnerHTML` anywhere in the file
 - the path of every `.css` file under `src/`
 
 It does not see, so review must:
@@ -38,10 +39,12 @@ It does not see, so review must:
 - the parts of an expression that are not strings: `${tone}` or `${classesFor(x)}` inside a template is skipped
 - a `className` it cannot read: a bare variable, a property, or a call to any other function (`className={styles}`, `className={toneOf(x)}`). Strings inside such a call are not read either
 - strings compared with `===`, `!==`, `==` or `!=` (they are values, not classes), and index keys like `map['key']`
-- a class constant of one class (`'rounded'`), or of layout classes only, or whose decoration is none of the listed prefixes (`'flex size-4 animate-spin'`), or built up from pieces (`'bg-' + tone`)
+- a class constant of one class (`'rounded'`), or of layout classes only, or whose decoration is none of the listed prefixes (`'flex size-4 animate-spin'`), or built up from pieces (`'bg-' + tone`), or of bare words mixed with prose (`'a shadow border'`)
 - a `style` it cannot read: a variable (`style={box}`), a spread (`{...base}`), a computed key
 - props that take classes under another name: `Dialog`'s `width` and `height`, `Popover`'s `width`, `className` and `panelClassName`. Hand them layout classes only
 - the string scan is a light tokenizer, not a parser: an apostrophe in JSX text (`Don't`) or an unusual regular expression can make it skip or misread the strings after it on the page. Write `&apos;` in JSX text
+
+It can still raise a false alarm, which stops the build: a string of hyphenated words where one starts like decoration (`'text-only follow-up'`), or a lower-case phrase made only of class words (`'shadow outline'`). Reword it, or move the words into JSX text.
 
 It also matches `<button` and the rest anywhere in the file, comments and strings included. Write "button" without the angle bracket when talking about one.
 
