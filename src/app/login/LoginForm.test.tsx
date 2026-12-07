@@ -30,6 +30,17 @@ test('a request that fails says the server could not be reached', async () => {
   expect(navigate).not.toHaveBeenCalled()
 })
 
+test.each([
+  ['a server error', { ok: false, error: 'Configuration', status: 500, url: null }],
+  ['a refusal with an odd status', { ok: false, error: 'CredentialsSignin', status: 502, url: null }],
+  ['no answer at all', undefined],
+])('an answer that is not a credentials refusal (%s) says the server could not be reached', async (_, answer) => {
+  vi.mocked(signIn).mockResolvedValue(answer as never)
+  await submit()
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the server. Try again.')
+  expect(navigate).not.toHaveBeenCalled()
+})
+
 test('a sign-in goes on to the page asked for', async () => {
   vi.mocked(signIn).mockResolvedValue({ ok: true, error: null, status: 200, url: '/', code: undefined } as never)
   await submit('/orders?tab=open')

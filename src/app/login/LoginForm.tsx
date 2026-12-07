@@ -29,7 +29,8 @@ export default function LoginForm({ callbackUrl }: { callbackUrl: string }) {
         navigate(safeCallbackUrl(callbackUrl))
         return
       }
-      setError(REFUSED)
+      // Only next-auth's own refusal is a wrong password; any other answer is the server failing
+      setError(result?.status === 401 && result.error === 'CredentialsSignin' ? REFUSED : UNREACHABLE)
     } catch {
       // The request never got an answer (the network is down): not a wrong password
       setError(UNREACHABLE)
