@@ -106,3 +106,5 @@ test('a press that starts on the backdrop and ends inside does not close the dia
   fireEvent.click(backdrop)
   expect(onClose).toHaveBeenCalledTimes(1)
 })
+
+test('Menu with no trigger draws the kit\'s round more icon, named by its label', async () => { const onSelect = vi.fn(); render(<Menu label="Link actions: Venue" items={[{ label: 'Edit', onSelect }]} />); const button = screen.getByRole('button', { name: 'Link actions: Venue' }); expect(button.querySelector('svg circle')).not.toBeNull(); expect(button.className).toContain('size-[38px]'); await userEvent.click(button); await userEvent.click(screen.getByRole('menuitem', { name: 'Edit' })); expect(onSelect).toHaveBeenCalled() })

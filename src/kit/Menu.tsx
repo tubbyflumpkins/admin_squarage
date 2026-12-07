@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Icon, iconButtonClass } from './IconButton'
 import Popover from './Popover'
 import { focusRing } from './pillClasses'
 
@@ -11,7 +12,8 @@ const itemClass =
   'block w-full rounded-xl px-3 py-2 text-left text-[14px] font-medium outline-none transition-colors hover:bg-squarage-black/5 focus-visible:bg-squarage-black/5'
 
 /**
- * A short list of actions behind a button, on labs' Popover. Click outside or Escape closes it, and so
+ * A short list of actions behind a button, on labs' Popover. With no `trigger` the button is the kit's round
+ * more icon (IconButton's look), the one every row and page menu uses. Click outside or Escape closes it, and so
  * does choosing an item. Arrow keys move between the items; Escape hands focus back to the button.
  */
 export default function Menu({
@@ -20,7 +22,7 @@ export default function Menu({
   align = 'right',
   items,
 }: {
-  trigger: ReactNode
+  trigger?: ReactNode
   label: string
   align?: 'left' | 'right'
   items: readonly MenuItem[]
@@ -77,9 +79,9 @@ export default function Menu({
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
-          className={`inline-flex items-center rounded-full transition-colors hover:bg-squarage-black/5 ${focusRing}`}
+          className={trigger === undefined ? iconButtonClass : `inline-flex items-center rounded-full transition-colors hover:bg-squarage-black/5 ${focusRing}`}
         >
-          {trigger}
+          {trigger ?? <Icon icon="more" />}
         </button>
       }
     >

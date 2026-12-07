@@ -87,7 +87,6 @@ function TodoList({ dense = false }: { dense?: boolean }) {
       trailing={(t) => (
         <Menu
           label={`Actions: ${t.title}`}
-          trigger={<span className="px-2"><Text as="span" tone="muted">⋯</Text></span>}
           items={[{ label: 'Edit', href: '/kit' }, { label: 'Delete', onSelect: () => {}, tone: 'danger' }]}
         />
       )}

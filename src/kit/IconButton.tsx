@@ -16,7 +16,17 @@ const paths = {
   ),
 }
 
-const className = `inline-flex size-[38px] shrink-0 items-center justify-center rounded-full text-squarage-black/60 transition-colors hover:bg-squarage-black/5 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-transparent ${focusRing}`
+/** The round, quiet look, shared with `Menu`'s own more trigger. Kit only. */
+export const iconButtonClass = `inline-flex size-[38px] shrink-0 items-center justify-center rounded-full text-squarage-black/60 transition-colors hover:bg-squarage-black/5 hover:text-squarage-black disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-transparent ${focusRing}`
+
+/** One of the kit's small drawn icons, hidden from a screen reader (its button carries the name). Kit only. */
+export function Icon({ icon }: { icon: keyof typeof paths }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      {paths[icon]}
+    </svg>
+  )
+}
 
 /** A round, quiet 38px button (the height of Button and the fields) with a small drawn icon, such as the week's arrows. `label` is what a screen reader says. With href it is a link. */
 export default function IconButton({
@@ -32,21 +42,17 @@ export default function IconButton({
   href?: string
   disabled?: boolean
 }) {
-  const drawn = (
-    <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      {paths[icon]}
-    </svg>
-  )
+  const drawn = <Icon icon={icon} />
   // A link cannot be disabled, so a disabled one is drawn as a disabled button, as Button does
   if (href && !disabled) {
     return (
-      <Link href={href} onClick={onClick} aria-label={label} className={className}>
+      <Link href={href} onClick={onClick} aria-label={label} className={iconButtonClass}>
         {drawn}
       </Link>
     )
   }
   return (
-    <button type="button" aria-label={label} disabled={disabled} onClick={onClick} className={className}>
+    <button type="button" aria-label={label} disabled={disabled} onClick={onClick} className={iconButtonClass}>
       {drawn}
     </button>
   )
