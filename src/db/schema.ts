@@ -1,5 +1,5 @@
-import { pgTable, serial, text, varchar, timestamp, boolean, integer, jsonb, index, real, primaryKey, customType } from 'drizzle-orm/pg-core'
-import { relations } from 'drizzle-orm'
+import { pgTable, serial, text, varchar, timestamp, boolean, integer, jsonb, index, real, primaryKey, customType, date, smallint, check } from 'drizzle-orm/pg-core'
+import { relations, sql } from 'drizzle-orm'
 
 export interface CollectionColor {
   value: string
@@ -503,6 +503,89 @@ export const labsToolpathGcode = pgTable('labs_toolpath_gcode', {
   createdBy: varchar('created_by', { length: 255 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 }, (table) => [primaryKey({ columns: [table.toolpathId, table.seq] })])
+
+// The rebuild's tables (stage 2, the office tools). Created by migrations/0001_office_tools.sql, applied by
+// scripts/migrate.ts; this declares the same columns, constraints and indexes by the same names. Days are
+// 'YYYY-MM-DD' strings (`date`, read as strings), times 'HH:MM', instants timestamp with time zone.
+const createdAt = () => timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+const updatedAt = () => timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+
+export const projects = pgTable('projects', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: text('name').notNull(),
+  notes: text('notes').notNull().default(''),
+  doneAt: timestamp('done_at', { withTimezone: true }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+})
+
+export const projectLinks = pgTable('project_links', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  projectId: varchar('project_id', { length: 255 }).notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  label: text('label').notNull(),
+  url: text('url').notNull(),                                   // stored only through safeHttpUrl
+  position: integer('position').notNull().default(0),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+})
+
+export const TASK_REPEATS = ['weekly', 'monthly', 'quarterly', 'yearly'] as const
+export const tasks = pgTable('tasks', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  title: text('title').notNull(),
+  ownerId: varchar('owner_id', { length: 255 }).references(() => users.id, { onDelete: 'set null' }),
+  dueDay: date('due_day', { mode: 'string' }),
+  notes: text('notes').notNull().default(''),
+  projectId: varchar('project_id', { length: 255 }).references(() => projects.id, { onDelete: 'cascade' }),
+  repeat: varchar('repeat', { length: 20, enum: TASK_REPEATS }),
+  repeatAnchorDay: smallint('repeat_anchor_day'),               // the day of the month the series aims for
+  repeatOfId: varchar('repeat_of_id', { length: 255 }),         // the task whose completion made this one; no foreign key
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  legacyTodoId: varchar('legacy_todo_id', { length: 255 }).unique(), // the old todos row it was carried over from
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  index('tasks_completed_at_due_day_idx').on(table.completedAt, table.dueDay),
+  index('tasks_project_id_idx').on(table.projectId),
+  check('tasks_repeat_check', sql`${table.repeat} is null or ${table.repeat} in ('weekly', 'monthly', 'quarterly', 'yearly')`),
+])
+
+export const EVENT_REPEATS = ['daily', 'weekly', 'monthly', 'yearly'] as const
+export const events = pgTable('events', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  title: text('title').notNull(),
+  startDay: date('start_day', { mode: 'string' }).notNull(),
+  endDay: date('end_day', { mode: 'string' }).notNull(),
+  startTime: varchar('start_time', { length: 5 }),             // both times null: all day
+  endTime: varchar('end_time', { length: 5 }),
+  location: text('location').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  repeat: varchar('repeat', { length: 20, enum: EVENT_REPEATS }),
+  repeatUntil: date('repeat_until', { mode: 'string' }),
+  projectId: varchar('project_id', { length: 255 }).references(() => projects.id, { onDelete: 'set null' }),
+  legacyEventId: varchar('legacy_event_id', { length: 255 }).unique(), // the old calendar_events row it was carried over from
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  index('events_start_day_idx').on(table.startDay),
+  index('events_project_id_idx').on(table.projectId),
+  check('events_days_check', sql`${table.endDay} >= ${table.startDay}`),
+  check('events_times_check', sql`(${table.startTime} is null) = (${table.endTime} is null)`),
+  check('events_repeat_check', sql`${table.repeat} is null or ${table.repeat} in ('daily', 'weekly', 'monthly', 'yearly')`),
+])
+
+// The office's settings, one text value per key (lead_time_days: src/settings/queries.ts).
+export const settings = pgTable('settings', {
+  key: varchar('key', { length: 100 }).primaryKey(),
+  value: text('value').notNull(),
+  updatedAt: updatedAt(),
+})
+
+// Which migrations/ files have been applied. Created by scripts/migrate.ts itself.
+export const adminMigrations = pgTable('admin_migrations', {
+  name: varchar('name', { length: 255 }).primaryKey(),
+  appliedAt: timestamp('applied_at', { withTimezone: true }).defaultNow().notNull(),
+})
 
 // Type exports for new email tables
 export type EmailTemplate = typeof emailTemplates.$inferSelect

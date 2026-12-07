@@ -5,10 +5,11 @@ import { PgTable } from 'drizzle-orm/pg-core'
 test('the schema still declares every table in the shared database', () => {
   const names = Object.values(schema).filter((v) => is(v, PgTable)).map((t) => getTableName(t as PgTable)).sort()
   expect(names).toEqual([
-    'calendar_events', 'calendar_types', 'categories', 'collections', 'email_campaigns', 'email_queue',
-    'email_sends', 'email_subscribers', 'email_templates', 'event_reminders', 'expense_categories',
-    'expense_paid_by', 'expenses', 'labs_designs', 'labs_nests', 'labs_settings', 'labs_toolpath_gcode',
-    'labs_toolpaths', 'notes', 'owners', 'products', 'quick_links', 'role_permissions', 'sale_channels',
-    'sale_subtasks', 'sales', 'shared_designs', 'subtasks', 'todos', 'users',
+    'admin_migrations', 'calendar_events', 'calendar_types', 'categories', 'collections', 'email_campaigns',
+    'email_queue', 'email_sends', 'email_subscribers', 'email_templates', 'event_reminders', 'events',
+    'expense_categories', 'expense_paid_by', 'expenses', 'labs_designs', 'labs_nests', 'labs_settings',
+    'labs_toolpath_gcode', 'labs_toolpaths', 'notes', 'owners', 'products', 'project_links', 'projects',
+    'quick_links', 'role_permissions', 'sale_channels', 'sale_subtasks', 'sales', 'settings', 'shared_designs',
+    'subtasks', 'tasks', 'todos', 'users',
   ])
 })
