@@ -19,6 +19,7 @@ src/projects/ProjectLinks.tsx  the Links card: Add link, each row's menu Edit an
 src/projects/ProjectNotes.tsx  the Notes card: one multi-line field and Save
 src/projects/ProjectActions.tsx the page's menu: Rename, Mark done or Reopen, Delete (asks first); deletionNote
 src/projects/NewProject.tsx    the list's primary button: one field, then on to the new project
+src/projects/ProjectsView.tsx  the Open and Done pages' header, tabs and list columns, shared (next date or done day, "N left")
 src/app/(office)/projects/page.tsx, done/page.tsx, [id]/page.tsx
 tests/e2e/projects.spec.ts
 ```
@@ -35,8 +36,11 @@ The three cards are separate so a second page (an order's, in stage 3) lays out 
 ## Rules
 
 - Pages use section `projects`, and so do all eight actions; a creator may do everything here.
-- The next date on the list and the page is the earliest due day of the project's open tasks, overdue ones included. Task 6 adds upcoming event days to both: `listProjects`' `nextDay` subquery, and the page's `rows[0]?.dueDay`. Open projects sort by it (none last), then name; done ones newest first.
+- The next date on the list and the page is the earliest due day of the project's open tasks, overdue ones included. Task 6 adds upcoming event days to both: `listProjects`' `nextDay` subquery (shown by `ProjectsView`), and the page's `rows[0]?.dueDay`. Open projects sort by it (none last), then name; done ones newest first.
 - A link's address is stored only through `safeHttpUrl`; anything else returns `fields.url`, "Use a web address that starts with http or https." Links render as `TextLink external`: a new tab, `rel="noopener noreferrer"`.
+- Removing a link already gone returns ok, on purpose: the person wanted it gone, and it is. The other link and project actions say "That link is gone." / "That project is gone."
+- A link's label and address are drawn by `TextLink external`, which runs `safeHttpUrl` again as it renders: a row stored any other way (a carry-over, a hand edit) with a `javascript:` address shows its label with no link.
+- Row and page menus use `Menu` with no `trigger` (the kit's round more icon).
 - Notes are saved whole with the button (busy while saving, pressable once changed). Leaving with unsaved notes is not guarded.
 - Marking done sets `done_at` only. Its tasks stay as they are, open ones included, and a done project drops out of the task pickers (`listProjectNames`); `TaskDialog` keeps a task's own project in its picker.
 - Delete asks first, in a dialog that says what goes ("Its 4 tasks and 2 links go with it. Calendar events stay."; one is "goes", none is not mentioned). The foreign keys do the work in one statement: `tasks` and `project_links` cascade, `events.project_id` is set null. An unknown id is `notFound()` on the page and ok false from the actions.
