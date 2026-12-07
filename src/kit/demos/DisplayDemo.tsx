@@ -172,7 +172,7 @@ export default function DisplayDemo() {
 
       <Part name="Card">
         <div className="grid grid-cols-3 gap-4">
-          <Card title="To-do" href="/kit" action={<Button variant="secondary">Add</Button>}>
+          <Card title="To-do" href="/kit" action={<Button size="sm">Add</Button>}>
             <Text size="sm" tone="muted">A title that links to the full page, and an action.</Text>
           </Card>
           <Card title="Notes">
