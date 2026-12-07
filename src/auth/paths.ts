@@ -5,8 +5,8 @@ export const PUBLIC_PREFIXES: readonly string[] = ['/login', '/api/auth', '/_nex
 const SEGMENT_PREFIXES = PUBLIC_PREFIXES.filter((p) => p !== '/favicon')
 
 export function isPublicPath(pathname: string): boolean {
-  // /favicon starts a file name in the site's root: /favicon.ico, /favicon.png
-  if (pathname.startsWith('/favicon') && !pathname.includes('/', 1)) return true
+  // /favicon starts a file name in the site's root: /favicon.ico, /favicon-32.png
+  if (/^\/favicon[.-][^/]*$/.test(pathname)) return true
   return SEGMENT_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
 }
 

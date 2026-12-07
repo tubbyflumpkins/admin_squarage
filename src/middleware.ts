@@ -35,6 +35,6 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // Static files skip the middleware; isPublicPath decides the rest
-  matcher: ['/((?!_next/static/|_next/image|fonts/|images/|favicon\\.ico).*)'],
+  // Only Next's static files and images skip the middleware; isPublicPath decides the rest
+  matcher: ['/((?!_next/static|_next/image).*)'],
 }

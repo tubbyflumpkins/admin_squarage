@@ -64,6 +64,11 @@ test('public paths', () => {
   ;['/', '/orders', '/api/tasks', '/loginx', '/kit'].forEach((p) => expect(isPublicPath(p)).toBe(false))
 })
 
+test('/favicon is public only as a file name: followed by a dot or a dash', () => {
+  ;['/favicon.ico', '/favicon.png', '/favicon-32.png'].forEach((p) => expect(isPublicPath(p)).toBe(true))
+  ;['/favicon', '/faviconsettings', '/favicon.ico/orders', '/favicon-x/orders'].forEach((p) => expect(isPublicPath(p)).toBe(false))
+})
+
 test('a public prefix counts only as a whole path segment', () => {
   ;['/login/', '/api/auth', '/_next', '/fonts', '/images', '/favicon.png'].forEach((p) => expect(isPublicPath(p)).toBe(true))
   ;['/api/authx', '/api/auth-bypass', '/_nextx', '/fontsx/a', '/images2/a', '/imagesx', '/api', '/favicon/../orders'].forEach((p) =>

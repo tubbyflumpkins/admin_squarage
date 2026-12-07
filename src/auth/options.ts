@@ -5,15 +5,20 @@ import { db } from '@/db'
 import { users } from '@/db/schema'
 import { roleOf, verifyCredentials, type UserRecord } from './credentials'
 
-/** The one user whose email, in lower case, is this one. Two such rows refuse the sign-in. */
-async function findUser(email: string): Promise<UserRecord | null> {
+/** The one row, or null: none, or two emails differing only in case, refuse the sign-in. */
+export function onlyUser(rows: UserRecord[]): UserRecord | null {
+  return rows.length === 1 ? rows[0] : null
+}
+
+/** The user whose email, in lower case, is this one. No database finds nobody. */
+export async function findUser(email: string): Promise<UserRecord | null> {
   if (!db) return null
   const rows = await db
     .select({ id: users.id, email: users.email, name: users.name, password: users.password, role: users.role })
     .from(users)
     .where(eq(sql`lower(${users.email})`, email))
     .limit(2)
-  return rows.length === 1 ? rows[0] : null
+  return onlyUser(rows)
 }
 
 // Session and cookie settings are NextAuth's defaults, as in labs, so one secret serves both sites
@@ -38,8 +43,9 @@ export const authOptions: NextAuthOptions = {
   callbacks: {
     async jwt({ token, user }) {
       if (user) {
+        // The stored role, raw, as labs puts it; roleOf is applied wherever a role is read
         token.id = user.id
-        token.role = roleOf(user.role ?? '')
+        token.role = user.role ?? ''
       }
       return token
     },
