@@ -9,7 +9,8 @@
     "start": "next start -p 3100",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "check": "npm run typecheck && npm run test && tsx scripts/verify-kit-rule.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.0.2",

@@ -1,0 +1,61 @@
+# CLAUDE.md
+
+Squarage's admin (`admin.squarage.com`): the office of a three-person furniture studio. Dylan (owner, uses everything), Thomas (co-founder, money and taxes), Mateo (graphics; watches the calendar and his to-dos). Desktop only. Rebuilt from scratch: the design is `docs/superpowers/specs/2026-12-06-admin-rebuild-design.md`, read it before planning a tool.
+
+## Where this is
+
+- This folder, `~/code/admin_rebuild`, is the branch `rebuild`. The live admin is `main`, in `~/code/admin_squarage`. Never touch that folder, `~/code/labs` or `~/code/squarage` except to read files in them.
+- Stages: 1 foundation and kit, 2 office tools, 3 orders and schedule, 4 products, 5 Stripe. The spec says what each holds.
+
+## Stack and commands
+
+Next.js 15 App Router, React 19, TypeScript strict, Tailwind v4 (theme in `src/app/globals.css`), drizzle-orm on Neon, next-auth v4 (credentials, JWT), zod, vitest, Playwright. Path alias `@/*` is `src/*`.
+
+```bash
+npm run dev     # http://localhost:3100 (3000 is the website's)
+npm run check   # typecheck, unit tests, the kit rule
+npm run build
+npm run e2e     # Playwright; starts the dev server if none is running
+```
+
+Unit tests sit beside their file as `*.test.ts(x)`; Playwright specs live in `tests/e2e/`. Run `npm run check` before every commit.
+
+## The kit rule
+
+Every visual part lives in `src/kit`. Code outside it only assembles kit parts and lays them out. It never defines a card, table, field, button or colour of its own.
+
+- Outside `src/kit`, `src/shell/Navigation.tsx` and `src/shell/AccountMenu.tsx`, a `className` holds layout classes only (flex, grid, gap, margin, padding, width, height, position, overflow, z), and the raw `<button>`, `<input>`, `<select>`, `<textarea>` and `<table>` are not used.
+- `scripts/verify-kit-rule.ts` enforces it as part of `npm run check`. Fix a violation with a kit part. Never widen the rule or the exempt list.
+- A part the kit lacks is added to the kit, with a demo on `/kit` and a test, never built on a page.
+- Import each part from its own file (`@/kit/List`); there is no barrel.
+- Read the `kit` skill before building any page.
+
+## Database
+
+- One Neon Postgres is shared with labs (`~/code/labs`). This repo owns the schema: `src/db/schema.ts` declares every table, labs' included, and labs mirrors it.
+- Never run `drizzle-kit push`: it drops tables it does not know. Migrations are SQL files in the repo, applied deliberately.
+- Development runs against a copy (the Neon branch `rebuild`), never production.
+- Changes are additive only. Old tables are dropped only on Dylan's word.
+- Never edit `.env.local` or print what is in it. Its `NEXTAUTH_SECRET` is for development; the live one is only in Vercel.
+
+## Routes
+
+`/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/settings` and `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`.
+
+- Roles: `admin` sees everything; `creator` sees Home, Projects and Calendar. Any stored role but exactly `admin` is `creator`.
+- Every page calls `requireSection(<its section>)` itself; the layout only proves someone is signed in.
+- An API route or server action checks the role itself and never uses `requireSection` (it redirects). The middleware answers a signed-out `/api/*` with 401 and checks no roles.
+- `POST /api/email-capture/public/subscribe` is called by the public website. Its address, request and response must not change. It is not rebuilt yet; the live admin on `main` still serves it.
+
+## Conventions
+
+- Days are `'YYYY-MM-DD'` strings in the studio's time zone (`src/kit/days.ts`). Money is integer cents (`src/kit/money.ts`).
+- Every page has exactly one h1, from `PageHeader`.
+- Writing anything a person reads in the app: short sentences, plain words, no em dashes.
+- Git: small commits, one coherent change each, made as the work goes. Never push without being asked.
+- No secrets, connection strings, database ids or email addresses in docs or code comments.
+
+## Skills
+
+- `.claude/skills/kit`: every kit part, its props, what the rule script can and cannot see
+- `.claude/skills/architecture`: the file layout, auth, and the shape every tool follows
