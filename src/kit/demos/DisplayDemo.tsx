@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import Button from '../Button'
 import Card from '../Card'
 import EmptyState from '../EmptyState'
+import Logo from '../Logo'
 import PersonChip from '../PersonChip'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
@@ -29,6 +30,15 @@ function Row({ children }: { children: ReactNode }) {
 export default function DisplayDemo() {
   return (
     <div className="flex flex-col gap-12">
+      <Part name="Logo">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <Logo instanceId="kit" />
+            <Text size="sm" tone="muted">Labs&apos; logo. It rolls in once a page load, then &quot;Admin&quot; fades in. With reduced motion it shows at once.</Text>
+          </div>
+        </Card>
+      </Part>
+
       <Part name="Text">
         <Card>
           <div className="flex flex-col gap-2">

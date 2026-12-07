@@ -7,8 +7,12 @@ import PersonChip from './PersonChip'
 import PageHeader from './PageHeader'
 import SectionLabel from './SectionLabel'
 import DisplayDemo from './demos/DisplayDemo'
+import Logo from './Logo'
 
 afterEach(() => vi.restoreAllMocks())
+// jsdom has no ResizeObserver; AnimatedLogo measures itself with one
+beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))
+afterEach(() => vi.unstubAllGlobals())
 
 test('Card with href links its title to the full page', () => { render(<Card title="To-do" href="/projects">x</Card>); expect(screen.getByRole('link', { name: 'To-do' })).toHaveAttribute('href', '/projects') })
 test('Button with href is a link, without it a button', () => { render(<><Button href="/a">Go</Button><Button>Save</Button></>); expect(screen.getByRole('link', { name: 'Go' })).toBeInTheDocument(); expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('type', 'button') })
@@ -24,3 +28,5 @@ test('the danger button is the size of the others', () => { render(<><Button>Can
 test('TextLink is a quiet link that turns green on hover, with the focus ring', () => { render(<><TextLink href="/done">Done (14)</TextLink><TextLink href="/x" tone="default">Plain</TextLink></>); const l = screen.getByRole('link', { name: 'Done (14)' }); expect(l).toHaveAttribute('href', '/done'); expect(l.className).toContain('text-squarage-black/60'); expect(l.className).toContain('hover:text-squarage-green'); expect(l.className).toContain('focus-visible:outline-squarage-green'); expect(screen.getByRole('link', { name: 'Plain' }).className).toContain('text-squarage-black ') })
 test('Text numeric uses tabular figures', () => { render(<><Text numeric>$1,280.00</Text><Text>words</Text></>); expect(screen.getByText('$1,280.00').className).toContain('tabular-nums'); expect(screen.getByText('words').className).not.toContain('tabular-nums') })
 test('DisplayDemo shows a TextLink', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Text link' })).toBeInTheDocument() })
+test('Logo is labs\' logo and "Admin", read as "Squarage Admin"; still, the word shows at once', () => { render(<Logo instanceId="t" still />); expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument(); expect(screen.getByText('Admin')).toHaveStyle({ opacity: '1' }); expect(screen.getByRole('img').parentElement).toHaveTextContent('Admin') })
+test('DisplayDemo shows the logo', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Logo' })).toBeInTheDocument(); expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument() })

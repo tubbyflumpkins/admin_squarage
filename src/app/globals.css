@@ -156,3 +156,12 @@
     @apply bg-cream text-squarage-black font-sans antialiased;
   }
 }
+
+/* Soap, the logo's letters (copied from labs with AnimatedLogo) */
+@font-face {
+  font-family: 'Soap Regular';
+  src: url('/fonts/Soap Regular.ttf') format('truetype');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}

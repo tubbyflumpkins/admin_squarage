@@ -58,6 +58,7 @@ Each is a default export of its own file, imported as `@/kit/<Name>`. There is n
 
 **Display**
 
+- `Logo`: labs' rolling green tiles and "Admin", read as "Squarage Admin". `instanceId` (unique on the page), `still?` (shown finished, as on the login page; it also stops the bar's logo rolling on that page load). Rolls once a page load; with reduced motion it shows at once. Wraps `AnimatedLogo`, copied verbatim from labs (named exports `hasAnimatedThisPageLoad`, `skipAnimation`); reach for `Logo`.
 - `Text`: words, the only way a page styles them. `as?: 'p' | 'span' | 'h2' | 'h3'`, `size?: 'sm' | 'md' | 'lg'`, `tone?: 'default' | 'muted' | 'danger' | 'green'`, `weight?: 'regular' | 'medium' | 'bold'`, `numeric?` (figures in even columns, for amounts and counts), `children`.
 - `TextLink`: a link in words, such as a list's "Done (14)": quiet, green on hover, the focus ring. `href`, `tone?: 'muted' | 'default'` (muted by default), `children`. It takes the size of the text around it (put it inside a `Text`). Server-safe.
 - `PageHeader`: the top of a page and its one h1. `title`, `actions?` (right side), `children?` (a quiet line beneath).
