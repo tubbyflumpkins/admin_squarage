@@ -15,3 +15,12 @@ export async function deleteTasksTitled(prefix: string): Promise<void> {
   if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteTasksTitled needs a spec prefix starting "E2E "')
   await e2eDatabase()`delete from tasks where left(title, length(${prefix})) = ${prefix}`
 }
+
+/**
+ * Deletes the projects whose name starts with `prefix`: one spec's own. Their tasks and links go with them
+ * (the foreign keys cascade). The prefix must start "E2E " and should name the spec ("E2E projects: ").
+ */
+export async function deleteProjectsNamed(prefix: string): Promise<void> {
+  if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteProjectsNamed needs a spec prefix starting "E2E "')
+  await e2eDatabase()`delete from projects where left(name, length(${prefix})) = ${prefix}`
+}
