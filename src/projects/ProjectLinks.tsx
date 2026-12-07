@@ -120,11 +120,6 @@ export default function ProjectLinks({ projectId, links }: { projectId: string; 
         trailing={(link) => (
           <Menu
             label={`Link actions: ${link.label}`}
-            trigger={
-              <span className="px-2">
-                <Text as="span" tone="muted">⋯</Text>
-              </span>
-            }
             items={[
               { label: 'Edit', onSelect: () => setEditing(link) },
               { label: 'Remove', onSelect: () => void remove(link), tone: 'danger' },

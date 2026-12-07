@@ -116,11 +116,6 @@ export default function ProjectActions({
     <>
       <Menu
         label="Project actions"
-        trigger={
-          <span className="px-3 py-1">
-            <Text as="span" size="lg" tone="muted">⋯</Text>
-          </span>
-        }
         items={[
           { label: 'Rename', onSelect: () => setOpen('rename') },
           { label: project.done ? 'Reopen' : 'Mark done', onSelect: () => void toggleDone() },

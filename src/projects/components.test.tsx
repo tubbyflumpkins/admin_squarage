@@ -36,10 +36,16 @@ function renderLinks(rows = links) {
 
 test('each link opens its address in a new tab, with noopener noreferrer', () => {
   renderLinks()
-  const link = screen.getByRole('link', { name: 'Venue contract' })
+  const link = screen.getByRole('link', { name: 'Venue contract (opens in a new tab)' })
   expect(link).toHaveAttribute('href', 'https://example.com/contract')
   expect(link).toHaveAttribute('target', '_blank')
   expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+})
+
+test('a stored address that is not http or https shows its label with no link', () => {
+  renderLinks([{ id: 'l9', label: 'Old trick', url: 'javascript:alert(1)' }])
+  expect(screen.getByText('Old trick')).toBeInTheDocument()
+  expect(screen.queryByRole('link')).toBeNull()
 })
 
 test('adding a link sends its label and address, and the dialog closes', async () => {
@@ -94,7 +100,7 @@ test('removing a link takes it off the card at once', async () => {
   await userEvent.click(screen.getByRole('menuitem', { name: 'Remove' }))
   expect(removeProjectLink).toHaveBeenCalledWith({ id: 'l1' })
   expect(screen.queryByRole('link', { name: 'Venue contract' })).toBeNull()
-  expect(screen.getByRole('link', { name: 'Booth layout' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Booth layout (opens in a new tab)' })).toBeInTheDocument()
 })
 
 test('a remove that fails puts the link back and says so', async () => {
@@ -103,7 +109,7 @@ test('a remove that fails puts the link back and says so', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Link actions: Venue contract' }))
   await userEvent.click(screen.getByRole('menuitem', { name: 'Remove' }))
   expect(await screen.findByText('You cannot do that.')).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'Venue contract' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Venue contract (opens in a new tab)' })).toBeInTheDocument()
 })
 
 test('notes save with a busy button, and Save waits for a change', async () => {
