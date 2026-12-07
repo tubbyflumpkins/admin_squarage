@@ -1,9 +1,9 @@
+import { notFound, redirect } from 'next/navigation'
 import { z } from 'zod'
 import { AccessError } from '@/auth/access'
 import { failureOf } from './action'
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
-vi.mock('next/navigation', () => ({ redirect: vi.fn() }))
 vi.mock('@/auth/options', () => ({ authOptions: {} }))
 vi.mock('@/db', () => ({ db: null }))
 
@@ -30,4 +30,23 @@ test('anything else is logged and never shown', () => {
   expect(result).toEqual({ ok: false, message: 'That did not save. Try again.' })
   expect(log).toHaveBeenCalledWith(error)
   expect(failureOf('a string')).toEqual({ ok: false, message: 'That did not save. Try again.' })
+})
+
+test('a root-level issue (an object refine) becomes the message, so something is always said', () => {
+  const schema = z.object({ from: z.string(), to: z.string() }).refine((v) => v.from <= v.to, 'The end must come after the start.')
+  expect(failureOf(schema.safeParse({ from: 'b', to: 'a' }).error)).toEqual({ ok: false, message: 'The end must come after the start.' })
+})
+
+test('redirect() and notFound() inside an action are thrown on, never swallowed', () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  for (const navigate of [() => redirect('/projects'), () => notFound()]) {
+    let thrown: unknown
+    try {
+      navigate()
+    } catch (e) {
+      thrown = e
+    }
+    expect(() => failureOf(thrown)).toThrow(thrown as Error)
+  }
+  expect(log).not.toHaveBeenCalled()
 })
