@@ -36,7 +36,7 @@ function unlockPage() {
 
 /**
  * Standard center-screen modal with backdrop blur, rounded corners,
- * and soft shadow. No hard section dividers — children control their
+ * and soft shadow. No hard section dividers: children control their
  * own spacing for a modern look. Rendered into document.body, so a
  * modal opened from inside a card (whose backdrop blur would otherwise
  * contain a fixed overlay) still covers the page.
