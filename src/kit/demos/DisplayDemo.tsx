@@ -2,7 +2,6 @@ import type { ReactNode } from 'react'
 import Button from '../Button'
 import Card from '../Card'
 import EmptyState from '../EmptyState'
-import PageHeader from '../PageHeader'
 import PersonChip from '../PersonChip'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
@@ -22,18 +21,13 @@ function Row({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap items-center gap-3">{children}</div>
 }
 
-/** The display parts, each in every variant: the first half of the /kit page. */
+/**
+ * The display parts, each in every variant: the first half of the /kit page.
+ * No PageHeader here: the /kit page's own header is its example, and a page has one h1.
+ */
 export default function DisplayDemo() {
   return (
     <div className="flex flex-col gap-12">
-      <Part name="Page header">
-        <Card>
-          <PageHeader title="Orders" actions={<Button variant="primary">New order</Button>}>
-            Everything sold, newest first.
-          </PageHeader>
-        </Card>
-      </Part>
-
       <Part name="Text">
         <Card>
           <div className="flex flex-col gap-2">
