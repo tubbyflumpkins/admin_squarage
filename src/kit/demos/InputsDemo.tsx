@@ -1,0 +1,169 @@
+'use client'
+
+import { useState, type ReactNode } from 'react'
+import Card from '../Card'
+import CheckCircle from '../CheckCircle'
+import DateField from '../DateField'
+import type { Day } from '../days'
+import MoneyField from '../MoneyField'
+import SectionLabel from '../SectionLabel'
+import Segmented from '../Segmented'
+import Select from '../Select'
+import Text from '../Text'
+import TextField from '../TextField'
+import Toggle from '../Toggle'
+
+function Part({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-4">
+      <SectionLabel>{name}</SectionLabel>
+      {children}
+    </section>
+  )
+}
+
+function Grid({ children }: { children: ReactNode }) {
+  return <div className="grid grid-cols-3 items-start gap-6">{children}</div>
+}
+
+function LiveText(props: { label: string; initial?: string; error?: string; type?: 'text' | 'email' | 'password'; placeholder?: string; multiline?: boolean; hideLabel?: boolean }) {
+  const { initial = '', ...rest } = props
+  const [value, setValue] = useState(initial)
+  return <TextField {...rest} value={value} onChange={setValue} />
+}
+
+function LiveMoney({ label, initial = null, error }: { label: string; initial?: number | null; error?: string }) {
+  const [cents, setCents] = useState(initial)
+  return <MoneyField label={label} cents={cents} onChange={setCents} error={error} />
+}
+
+function LiveDate({ label, initial = null, error }: { label: string; initial?: Day | null; error?: string }) {
+  const [value, setValue] = useState(initial)
+  return <DateField label={label} value={value} onChange={setValue} error={error} />
+}
+
+const owners = [
+  { value: 'thomas', label: 'Thomas' },
+  { value: 'mateo', label: 'Mateo' },
+  { value: 'dylan', label: 'Dylan' },
+] as const
+type Owner = (typeof owners)[number]['value']
+
+function LiveSelect({ label, initial = null, error }: { label: string; initial?: Owner | null; error?: string }) {
+  const [value, setValue] = useState<Owner | null>(initial)
+  return <Select label={label} value={value} options={owners} placeholder="Nobody" onChange={setValue} error={error} />
+}
+
+const views = [
+  { value: 'week', label: 'Week' },
+  { value: 'month', label: 'Month' },
+  { value: 'year', label: 'Year' },
+] as const
+
+function LiveSegmented({ compact = false }: { compact?: boolean }) {
+  const [value, setValue] = useState<(typeof views)[number]['value']>('month')
+  return <Segmented label="View" options={views} value={value} onChange={setValue} compact={compact} />
+}
+
+function LiveToggle({ label, initial }: { label: string; initial: boolean }) {
+  const [checked, setChecked] = useState(initial)
+  return <Toggle label={label} checked={checked} onChange={setChecked} />
+}
+
+function LiveCheck({ label, initial, disabled }: { label: string; initial: boolean; disabled?: boolean }) {
+  const [checked, setChecked] = useState(initial)
+  return (
+    <div className="flex items-center gap-3">
+      <CheckCircle label={label} checked={checked} onChange={setChecked} disabled={disabled} />
+      <Text as="span" tone={disabled ? 'muted' : 'default'}>{label}</Text>
+    </div>
+  )
+}
+
+/**
+ * The form inputs, each in every state: the second half of the /kit page.
+ * Every one is live, so it can be typed into and clicked. No h1 here.
+ */
+export default function InputsDemo() {
+  return (
+    <div className="flex flex-col gap-12">
+      <Part name="Text field">
+        <Card>
+          <div className="flex flex-col gap-6">
+            <Grid>
+              <LiveText label="Name" placeholder="Who is it for?" />
+              <LiveText label="Email" type="email" initial="thomas@example.com" />
+              <LiveText label="Phone" initial="555" error="Enter a whole phone number" />
+            </Grid>
+            <Grid>
+              <LiveText label="Password" type="password" initial="secret" />
+              <LiveText label="Search" hideLabel placeholder="Search, label hidden" />
+              <LiveText label="Notes" multiline placeholder="Anything to remember" />
+            </Grid>
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Money field">
+        <Card>
+          <Grid>
+            <LiveMoney label="Price" />
+            <LiveMoney label="Deposit" initial={69216} />
+            <LiveMoney label="Balance" initial={185000} error="More than the price" />
+          </Grid>
+        </Card>
+      </Part>
+
+      <Part name="Date field">
+        <Card>
+          <Grid>
+            <LiveDate label="Due" />
+            <LiveDate label="Ships" initial="2026-12-13" />
+            <LiveDate label="Delivered" initial="2026-10-31" error="Before it shipped" />
+          </Grid>
+        </Card>
+      </Part>
+
+      <Part name="Select">
+        <Card>
+          <Grid>
+            <LiveSelect label="Owner" />
+            <LiveSelect label="Maker" initial="mateo" />
+            <LiveSelect label="Driver" error="Pick who delivers it" />
+          </Grid>
+        </Card>
+      </Part>
+
+      <Part name="Segmented">
+        <Card>
+          <div className="flex flex-col gap-4">
+            <div className="w-80">
+              <LiveSegmented />
+            </div>
+            <LiveSegmented compact />
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Toggle">
+        <Card>
+          <div className="flex flex-col items-start gap-4">
+            <LiveToggle label="On the website" initial={false} />
+            <LiveToggle label="Taking orders" initial />
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Check">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <LiveCheck label="Print price cards" initial={false} />
+            <LiveCheck label="Order the plywood" initial />
+            <LiveCheck label="Waiting on the client" initial={false} disabled />
+            <LiveCheck label="Paid in full" initial disabled />
+          </div>
+        </Card>
+      </Part>
+    </div>
+  )
+}
