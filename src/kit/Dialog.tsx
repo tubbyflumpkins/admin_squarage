@@ -101,7 +101,8 @@ export default function Dialog({
     };
   }, [open, mounted, opener]);
 
-  // A press that starts inside (selecting a field's text) and is let go over the backdrop is not a click outside
+  // A press that starts inside (selecting a field's text) and is let go over the backdrop is not a click outside;
+  // only a press that starts and ends on the backdrop closes the dialog
   const pressedBackdrop = useRef(false);
 
   if (!open || !mounted) return null;
@@ -111,6 +112,11 @@ export default function Dialog({
       className="fixed inset-0 z-50 flex items-center justify-center bg-squarage-black/20 backdrop-blur-md animate-fadeIn p-4"
       onPointerDown={(e) => {
         pressedBackdrop.current = e.target === e.currentTarget;
+      }}
+      // A press that starts on the backdrop and is let go inside is not one either: its click lands on the
+      // backdrop (the nearest element holding both ends), so where it was let go is noted here
+      onPointerUp={(e) => {
+        if (e.target !== e.currentTarget) pressedBackdrop.current = false;
       }}
       onClick={(e) => {
         const outside = pressedBackdrop.current && e.target === e.currentTarget;

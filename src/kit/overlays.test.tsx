@@ -92,3 +92,17 @@ test('a press that starts inside and ends on the backdrop does not close the dia
 })
 test('a danger toast is an alert', () => { function T() { const { show } = useToast(); return <button onClick={() => show('Could not save', 'danger')}>go</button> } render(<ToastProvider><T /></ToastProvider>); fireEvent.click(screen.getByText('go')); expect(screen.getByRole('alert')).toHaveTextContent('Could not save') })
 test('OverlaysDemo has a long dialog and a delete dialog', async () => { render(<OverlaysDemo />); await userEvent.click(screen.getByRole('button', { name: 'Long form' })); expect(screen.getByRole('dialog', { name: 'New customer' })).toBeInTheDocument(); await userEvent.keyboard('{Escape}'); await userEvent.click(screen.getByRole('button', { name: 'Delete order' })); expect(screen.getByRole('dialog', { name: 'Delete this order?' })).toBeInTheDocument() })
+test('a press that starts on the backdrop and ends inside does not close the dialog', () => {
+  const onClose = vi.fn()
+  render(<Dialog open onClose={onClose} title="T"><input aria-label="Name" /></Dialog>)
+  const backdrop = screen.getByRole('dialog').parentElement!
+  // The browser sends the click to the nearest element holding both ends of the press: the backdrop
+  fireEvent.pointerDown(backdrop)
+  fireEvent.pointerUp(screen.getByLabelText('Name'))
+  fireEvent.click(backdrop)
+  expect(onClose).not.toHaveBeenCalled()
+  fireEvent.pointerDown(backdrop)
+  fireEvent.pointerUp(backdrop)
+  fireEvent.click(backdrop)
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
