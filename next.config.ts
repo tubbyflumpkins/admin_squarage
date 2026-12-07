@@ -9,6 +9,8 @@ const SECURITY_HEADERS = [
 ]
 
 const nextConfig: NextConfig = {
+  // npm run build:check builds into .next-check, so it never breaks the dev server's .next
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   poweredByHeader: false,
   async headers() {
     return [{ source: '/:path*', headers: SECURITY_HEADERS }]
