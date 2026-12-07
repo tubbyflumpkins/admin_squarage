@@ -1,11 +1,13 @@
 'use client'
 
-import { useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { Field, controlProps, inputClass } from './Field'
 
 /**
- * A whole number, such as a count of days. Emptying it hands on null. A fraction is never handed on: the
- * input keeps it and the browser marks it invalid (step 1), so a real form will not submit it.
+ * A whole number, such as a count of days. Emptying it hands on null. What is not a whole number in range
+ * ("2.5", "40" past max, or text the browser cannot read) is never handed on: the box keeps it and is marked
+ * invalid (setCustomValidity), so a real form will not submit while the parent holds the last good value.
+ * A whole number in range, an empty box, or a new value from the parent clears the mark.
  */
 export default function NumberField({
   label,
@@ -32,6 +34,11 @@ export default function NumberField({
   error?: string
 }) {
   const id = useId()
+  const inputRef = useRef<HTMLInputElement>(null)
+  // The parent set a value: whatever unreadable text was marked gives way to it
+  useEffect(() => {
+    inputRef.current?.setCustomValidity('')
+  }, [value])
   const control = controlProps(id, error)
   const suffixId = `${id}-suffix`
   const describedBy = [suffix ? suffixId : null, control['aria-describedby']].filter(Boolean).join(' ') || undefined
@@ -51,11 +58,15 @@ export default function NumberField({
             required={required}
             disabled={disabled}
             value={value ?? ''}
+            ref={inputRef}
             onChange={(e) => {
-              const text = e.target.value.trim()
-              if (text === '') return onChange(null)
-              const n = Number(text)
-              if (Number.isInteger(n)) onChange(n)
+              const input = e.target
+              const text = input.value.trim()
+              // An empty value with badInput is text the browser could not read as a number, not an empty box
+              const n = text === '' ? null : Number(text)
+              const readable = !input.validity.badInput && (n === null || (Number.isInteger(n) && (min === undefined || n >= min) && (max === undefined || n <= max)))
+              input.setCustomValidity(readable ? '' : wholeNumberMessage(min, max))
+              if (readable && n !== value) onChange(n)
             }}
             className={`${inputClass} tabular-nums`}
           />
@@ -68,4 +79,12 @@ export default function NumberField({
       </div>
     </Field>
   )
+}
+
+/** What the browser says when a form is sent with the box unreadable. */
+function wholeNumberMessage(min?: number, max?: number): string {
+  if (min !== undefined && max !== undefined) return `Enter a whole number from ${min} to ${max}`
+  if (min !== undefined) return `Enter a whole number, ${min} or more`
+  if (max !== undefined) return `Enter a whole number, ${max} or less`
+  return 'Enter a whole number'
 }

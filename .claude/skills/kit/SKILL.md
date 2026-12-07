@@ -65,12 +65,12 @@ Each is a default export of its own file, imported as `@/kit/<Name>`. There is n
 - `SectionLabel`: a section's h2 inside a page. `children`. Copied from labs.
 - `Card`: a white rounded box. `title?` (h3), `href?` (the title links to the tool's full page), `action?` (right of the title), `children`. The parent places it.
 - `Button`: a pill action. `variant?: 'primary' | 'secondary' | 'danger'` (default secondary), `size?: 'md' | 'sm'` (md 38px tall, the fields' height; sm 32px, 13px type; every variant the same height per size), `type?: 'button' | 'submit'`, `href?` (renders a link), `disabled?`, `busy?` (while it saves: disabled, `aria-busy`, a small ring over its words, which keep its width and its name; a busy link is drawn as a disabled button), `onClick?`, `children`. One `primary` per view.
-- `IconButton`: a round, quiet 36px button with a small drawn icon, such as the week's arrows. `label` (its accessible name), `icon: 'left' | 'right' | 'plus' | 'close' | 'more'`, `onClick?`, `href?` (renders a link), `disabled?`.
+- `IconButton`: a round, quiet 38px button (a md Button's height, so they line up in a toolbar) with a small drawn icon, such as the week's arrows. `label` (its accessible name), `icon: 'left' | 'right' | 'plus' | 'close' | 'more'`, `onClick?`, `href?` (renders a link), `disabled?`.
 - `Pill`: a small status tag. `tone?: 'neutral' | 'green' | 'orange' | 'red' | 'blue'`, `children`.
 - `PersonChip`: an owner's initials badge and first name. `name: string | null` (null shows "Nobody").
 - `Stat`: one number with its label. `label`, `value` (a formatted string), `note?`.
 - `EmptyState`: what an empty list or card shows. `title`, `hint?`, `action?`.
-- `Notice`: the message a form shows above its buttons. `tone: 'danger' | 'ok' | 'neutral'`, `children`. A soft rounded box tinted by its tone; `danger` is `role="alert"`, so it is announced. Show an action's `message` in one.
+- `Notice`: the message a form shows above its buttons. `tone: 'danger' | 'ok' | 'neutral'`, `children`. A soft rounded box tinted by its tone; `danger` is `role="alert"` (announced at once), `ok` is `role="status"` (announced politely), `neutral` neither. Show an action's `message` in one.
 - `Divider`: a thin gray line. No props; the parent spaces it.
 - `Loading`: a quiet centred line while something loads, `role="status"`. `label?` (default "Loading"). The office's `loading.tsx` shows it under the bar while a page loads.
 
@@ -82,7 +82,7 @@ The six fields take the same `name?`, `required?` and `disabled?`, handed to the
 - `MoneyField`: an amount in cents, shown as "$1,850" when not being edited. `label`, `cents: number | null`, `onChange(cents | null)`, `name?`, `required?`, `disabled?`, `error?`. See the warning below.
 - `DateField`: a day, with the browser's date input. `label`, `value: Day | null`, `onChange(day | null)`, `name?`, `required?`, `disabled?`, `error?`.
 - `TimeField`: a time of day, with the browser's time input. `label`, `value: string | null` (`'HH:MM'`, 24-hour), `onChange(time | null)`, `name?`, `required?`, `disabled?`, `error?`.
-- `NumberField`: a whole number, such as a count of days. `label`, `value: number | null`, `onChange(n | null)`, `min?`, `max?`, `suffix?` (a word after the box, such as "days"; it describes the input), `name?`, `required?`, `disabled?`, `error?`. Emptied it hands on null; a fraction is never handed on (the browser marks it invalid, so a real `<form>` will not submit it).
+- `NumberField`: a whole number, such as a count of days. `label`, `value: number | null`, `onChange(n | null)`, `min?`, `max?`, `suffix?` (a word after the box, such as "days"; it describes the input), `name?`, `required?`, `disabled?`, `error?`. Emptied it hands on null; anything else that is not a whole number in range is never handed on (see below).
 - `Select`: one choice from a short list, with the browser's menu. `label`, `value: T | null`, `options: { value, label }[]`, `onChange(value | null)`, `placeholder?`, `name?`, `required?`, `disabled?`, `error?`. The empty first option hands on null.
 - `Segmented`: a green pill that glides between a few options. `label` (its accessible name), `options`, `value`, `onChange`, `compact?`, `className?` (layout only). Copied from labs.
 - `Toggle`: an on/off switch with its label beside it. `checked`, `onChange(on)`, `label`, `disabled?`.
@@ -113,9 +113,11 @@ The six fields take the same `name?`, `required?` and `disabled?`, handed to the
 - Money is integer cents (`src/kit/money.ts`). `parseMoney(text)` reads "$1,850.50" exactly, or returns null. `formatMoney(cents, { cents?: 'auto' | 'always' })`.
 - `initials(name)` is in `src/kit/format.ts`.
 
-## MoneyField and forms
+## MoneyField, NumberField and forms
 
 `MoneyField` hands on cents at every keystroke that parses. While the text cannot be read it keeps the last good amount and marks its input invalid (`setCustomValidity`). That only protects a real form submit. So a form holding a `MoneyField` must be a real `<form>`, without `noValidate`, submitted through `onSubmit`. Never save from a button's `onClick` beside the fields.
+
+`NumberField` works the same way: while its box holds what is not a whole number in `min`..`max` ("2.5", "40" past max, text the browser cannot read) the parent keeps the last good value and the input is marked invalid (`setCustomValidity`), so it too needs a real `<form>` submitted through `onSubmit`.
 
 ## Copied from labs
 
