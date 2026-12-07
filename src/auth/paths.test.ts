@@ -26,7 +26,36 @@ test.each([
   ['/loginx', '/loginx'],
   ['/orders#top', '/orders#top'],
   ['/projects/42?view=list', '/projects/42?view=list'],
+  // dot segments that resolve to a scheme-relative address
+  ['/.//evil.example', '/'],
+  ['/..//evil.example', '/'],
+  ['/%2e//evil.example', '/'],
+  ['/%2E%2E//evil.example', '/'],
+  ['/orders/..//evil.example', '/'],
+  ['/././/evil.example', '/'],
+  ['/.///evil.example', '/'],
+  // the login page however it is spelled
+  ['/orders/../login', '/'],
+  ['/%6Cogin', '/'],
+  ['/LOGIN', '/'],
+  ['/login/', '/'],
+  ['/Login?x=1', '/'],
 ])('safeCallbackUrl(%j) = %s', (raw, out) => expect(safeCallbackUrl(raw)).toBe(out))
+
+test('an address too long to be a page anyone was sent to is refused', () => {
+  expect(safeCallbackUrl(`/${'a'.repeat(5000)}`)).toBe('/')
+  expect(safeCallbackUrl(`/${'a'.repeat(1999)}`)).toBe(`/${'a'.repeat(1999)}`)
+})
+
+test('encoded slashes and backslashes never come back as another origin', () => {
+  for (const raw of ['/%5Cevil.example', '/%2F%2Fevil.example', '/%2f%2fevil.example', '/%5C%5Cevil.example']) {
+    const out = safeCallbackUrl(raw)
+    expect(out.startsWith('/')).toBe(true)
+    expect(out.startsWith('//')).toBe(false)
+    expect(out).not.toContain('\\')
+    expect(new URL(out, 'https://admin.example').origin).toBe('https://admin.example')
+  }
+})
 
 test('public paths', () => {
   ;['/login', '/api/auth/session', '/_next/static/a.js', '/fonts/a.woff2', '/images/logo_main.png', '/favicon.ico'].forEach((p) =>

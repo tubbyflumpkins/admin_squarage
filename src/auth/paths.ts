@@ -12,26 +12,54 @@ export function isPublicPath(pathname: string): boolean {
 
 const HOME = '/'
 const ORIGIN = 'http://admin.invalid'
+const MAX_LENGTH = 2000
 
-/** Where a sign-in may send someone: a path on this site, or '/'. Guards against an open redirect. */
-export function safeCallbackUrl(raw: string | null | undefined): string {
-  if (!raw) return HOME
-  // A path, not a scheme-relative URL
-  if (!raw.startsWith('/') || raw.startsWith('//')) return HOME
-  // Browsers read a backslash as a slash, and drop tabs and newlines: refuse them all
-  // eslint-disable-next-line no-control-regex
-  if (/[\\\u0000-\u001f\u007f]/.test(raw)) return HOME
+// eslint-disable-next-line no-control-regex
+const UNSAFE = /[\\\u0000-\u001f\u007f]/
 
-  let url: URL
+/** A path on this site, one slash at the start, no backslash, nothing unprintable. */
+function isPlainPath(value: string): boolean {
+  return value.startsWith('/') && !value.startsWith('//') && !UNSAFE.test(value)
+}
+
+/** The path, query and hash a value means on this site, or null if it means another origin. */
+function resolve(value: string): string | null {
   try {
-    url = new URL(raw, ORIGIN)
+    const url = new URL(value, ORIGIN)
+    return url.origin === ORIGIN ? url.pathname + url.search + url.hash : null
   } catch {
-    return HOME
+    return null
   }
-  if (url.origin !== ORIGIN) return HOME
-  // Never back to the login page
-  if (url.pathname === '/login' || url.pathname.startsWith('/login/')) return HOME
-  return url.pathname + url.search + url.hash
+}
+
+/** True for the login page however it is spelled: capitals, percent-encoding, a trailing slash, anything under it. */
+function isLoginPath(path: string): boolean {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(path)
+  } catch {
+    return true
+  }
+  const lower = decoded.toLowerCase()
+  return lower === '/login' || lower.startsWith('/login/')
+}
+
+/**
+ * Where a sign-in may send someone: a path on this site, or '/'. Guards against an open redirect.
+ * The input is checked, and so is the output: parsing drops '.' and '..' segments, so a path
+ * like '/.//evil.example' only becomes '//evil.example' once it is built.
+ */
+export function safeCallbackUrl(raw: string | null | undefined): string {
+  if (!raw || raw.length > MAX_LENGTH || !isPlainPath(raw)) return HOME
+
+  const out = resolve(raw)
+  if (out === null || !isPlainPath(out)) return HOME
+  // A fixed point: what is returned means exactly itself on this site
+  if (resolve(out) !== out) return HOME
+
+  const pathname = new URL(out, ORIGIN).pathname
+  if (isLoginPath(pathname)) return HOME
+  return out
 }
 
 /** The login URL for a signed-out request, carrying the page asked for (the root carries nothing). */
