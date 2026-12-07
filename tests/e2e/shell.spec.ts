@@ -25,3 +25,12 @@ test('the account menu opens under its button, lined up on the right, at least 2
   expect(p.width).toBeGreaterThanOrEqual(200)
 })
 test('every page has exactly one h1', async ({ page, context, baseURL }) => { await context.addCookies([await sessionCookie(admin, baseURL)]); for (const path of ['/', '/projects', '/calendar', '/orders', '/products', '/expenses', '/settings', '/kit']) { await page.goto(path); await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1) } })
+test('every answer carries the security headers and no powered-by', async ({ request }) => {
+  const headers = (await request.get('/login')).headers()
+  expect(headers['x-frame-options']).toBe('DENY')
+  expect(headers['content-security-policy']).toBe("frame-ancestors 'none'")
+  expect(headers['x-content-type-options']).toBe('nosniff')
+  expect(headers['referrer-policy']).toBe('strict-origin-when-cross-origin')
+  expect(headers['x-powered-by']).toBeUndefined()
+})
+test('pages ask not to be indexed', async ({ page }) => { await page.goto('/login'); await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex, nofollow') })

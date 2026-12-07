@@ -1,6 +1,6 @@
 import { getServerSession } from 'next-auth'
 import { redirect } from 'next/navigation'
-import { SECTIONS, canSee, getSessionUser, requireSection } from './access'
+import { AccessError, SECTIONS, canSee, getSessionUser, refusal, requireSection, requireSectionForAction } from './access'
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
 // Like the real one, redirect throws, so nothing after it runs
@@ -56,4 +56,39 @@ test('requireSection hands back a user who may see the section', async () => {
   session({ id: 'u2', email: 'b@b.c', name: 'B', role: 'admin' })
   expect(await requireSection('settings')).toMatchObject({ id: 'u2', role: 'admin' })
   expect(redirect).not.toHaveBeenCalled()
+})
+
+test('requireSectionForAction refuses a signed-out caller with 401, and never redirects', async () => {
+  session(undefined)
+  const error = await requireSectionForAction('orders').catch((e: unknown) => e)
+  expect(error).toBeInstanceOf(AccessError)
+  expect(error).toMatchObject({ status: 401 })
+  expect(redirect).not.toHaveBeenCalled()
+})
+
+test('requireSectionForAction refuses a role that may not see the section with 403', async () => {
+  session({ id: 'u1', email: 'a@b.c', name: 'A', role: 'creator' })
+  const error = await requireSectionForAction('orders').catch((e: unknown) => e)
+  expect(error).toBeInstanceOf(AccessError)
+  expect(error).toMatchObject({ status: 403 })
+  expect((error as Error).message).not.toMatch(/creator|orders|a@b\.c/)
+  expect(redirect).not.toHaveBeenCalled()
+})
+
+test('requireSectionForAction hands back a user who may see the section', async () => {
+  session({ id: 'u1', email: 'a@b.c', name: 'A', role: 'creator' })
+  expect(await requireSectionForAction('calendar')).toMatchObject({ id: 'u1', role: 'creator' })
+  session({ id: 'u2', email: 'b@b.c', name: 'B', role: 'admin' })
+  expect(await requireSectionForAction('orders')).toMatchObject({ id: 'u2', role: 'admin' })
+})
+
+test('refusal turns an AccessError into a JSON answer, and anything else into null', async () => {
+  const unauthorized = refusal(new AccessError(401))!
+  expect(unauthorized.status).toBe(401)
+  expect(await unauthorized.json()).toEqual({ error: expect.any(String) })
+  const forbidden = refusal(new AccessError(403))!
+  expect(forbidden.status).toBe(403)
+  expect(await forbidden.json()).toEqual({ error: expect.any(String) })
+  expect(refusal(new Error('boom'))).toBeNull()
+  expect(refusal('nope')).toBeNull()
 })

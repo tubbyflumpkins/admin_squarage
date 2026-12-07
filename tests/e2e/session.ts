@@ -1,5 +1,5 @@
 import { encode } from 'next-auth/jwt'
-import type { SessionUser } from '@/auth/credentials'
+import type { SessionUser } from '@/auth/roles'
 
 /** The host name of a local origin; anything else throws, so no session is ever minted for a deployed site. */
 function localHost(baseURL: string | undefined): string {

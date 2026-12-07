@@ -4,6 +4,8 @@ import './globals.css'
 export const metadata: Metadata = {
   title: 'Squarage Admin',
   icons: { icon: '/images/favicon.png' },
+  // A private office: no search engine lists it
+  robots: { index: false, follow: false },
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

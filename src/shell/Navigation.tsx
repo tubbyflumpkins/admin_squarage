@@ -3,7 +3,7 @@
 import Image from 'next/image'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import type { SessionUser } from '@/auth/credentials'
+import type { SessionUser } from '@/auth/roles'
 import { focusRing } from '@/kit/pillClasses'
 import AccountMenu from './AccountMenu'
 import { isActive, navFor } from './nav'

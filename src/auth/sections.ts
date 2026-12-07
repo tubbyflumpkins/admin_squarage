@@ -1,4 +1,4 @@
-import type { Role } from './credentials'
+import type { Role } from './roles'
 
 // Pure: no next-auth, no database, no next imports, so client components can use it
 

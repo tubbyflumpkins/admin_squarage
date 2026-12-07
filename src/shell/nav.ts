@@ -1,4 +1,4 @@
-import type { Role } from '@/auth/credentials'
+import type { Role } from '@/auth/roles'
 import { canSee, type Section } from '@/auth/sections'
 
 // Pure: the bar's items and which one is current, for server and client alike

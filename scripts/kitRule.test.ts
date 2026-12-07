@@ -1,4 +1,4 @@
-import { EXEMPT, findKitRuleViolations, isLayoutClass } from './kitRule'
+import { EXEMPT, findKitRuleViolations, isForbiddenCssFile, isLayoutClass } from './kitRule'
 
 const v = (src: string, file = 'src/app/(office)/orders/page.tsx') => findKitRuleViolations(src, file).map((x) => x.found)
 
@@ -59,3 +59,55 @@ describe('isLayoutClass', () => {
 })
 
 test('the exempt list is the kit and the two shell parts', () => expect(EXEMPT).toEqual(['src/kit/', 'src/shell/Navigation.tsx', 'src/shell/AccountMenu.tsx']))
+
+describe('the holes closed in the final review', () => {
+  test('a .css file under src/ other than globals.css is a violation, CSS modules included', () => {
+    expect(isForbiddenCssFile('src/app/globals.css')).toBe(false)
+    expect(isForbiddenCssFile('src/app/(office)/orders/page.module.css')).toBe(true)
+    expect(isForbiddenCssFile('src/kit/extra.css')).toBe(true)
+    expect(isForbiddenCssFile('src/app/(office)/orders/page.tsx')).toBe(false)
+  })
+  test('inline style takes layout keys only', () => {
+    expect(v('<div style={{ width: 120, gridTemplateColumns: cols, gap: 8, top: 0 }} />')).toEqual([])
+    expect(v("<div style={{ width: 120, color: 'red', backgroundColor: x }} />")).toEqual(['style: color', 'style: backgroundColor'])
+    expect(v("<div style={{ 'font-size': 12, \"height\": 4 }} />")).toEqual(['style: font-size'])
+    expect(v('<div style={{ width: calc(a, b), boxShadow: f({ x: 1, y: 2 }) }} />')).toEqual(['style: boxShadow'])
+    expect(v('<div style={{ width, opacity }} />')).toEqual(['style: opacity'])
+    expect(v('<div style={{ color: "red" }} />', 'src/kit/Card.tsx')).toEqual([])
+  })
+  test('what inline style it cannot read is not a violation', () => {
+    expect(v('<div style={styles} />')).toEqual([])
+    expect(v('<div style={{ ...base, width: 1 }} />')).toEqual([])
+  })
+  test('a class constant outside a className is caught, in .tsx and .ts files', () => {
+    expect(v("const card = 'rounded-2xl border bg-white p-4'\nexport default function P() { return <div className={card} /> }")).toEqual(['rounded-2xl border bg-white p-4'])
+    expect(v('export const look = "flex text-sm font-medium"', 'src/orders/look.ts')).toEqual(['flex text-sm font-medium'])
+    expect(v('const c = `rounded-xl ${tone} border`', 'src/orders/look.ts')).toEqual(['rounded-xl border'])
+    expect(v("const hover = 'hover:bg-gray-50 md:shadow'", 'src/orders/look.ts')).toEqual(['hover:bg-gray-50 md:shadow'])
+  })
+  test('strings that are not class constants pass', () => {
+    for (const src of [
+      "const a = 'Wrong email or password.'",
+      "const a = 'flex gap-2 items-center'",
+      "const a = 'rounded'",
+      "const a = 'text and more'",
+      "const a = '/orders /projects'",
+      "const a = 'neutral green orange'",
+      "// const a = 'rounded border'",
+      "/* 'rounded border' */",
+      "const re = /'rounded border'/",
+      "const a = 'Sign-in: the user lookup failed'",
+      "<div style={{ gridTemplateColumns: 'minmax(0,1fr) max-content' }} />",
+      "import x from 'text-foo bar-baz'",
+    ]) expect(v(src, 'src/orders/x.tsx')).toEqual([])
+  })
+  test('a className string is checked as a class, not again as a constant', () => {
+    expect(v("<div className=\"flex border bg-white\" />")).toEqual(['border', 'bg-white'])
+    expect(v("<div className={cn('flex rounded border')} />")).toEqual(['rounded', 'border'])
+  })
+  test('a class constant in the kit is fine', () => expect(v("const card = 'rounded-2xl border bg-white'", 'src/kit/Card.tsx')).toEqual([]))
+  test('inset-ring, inset-shadow and arbitrary content are not layout', () => {
+    for (const c of ['inset-ring-2', 'inset-ring-gray-200', 'inset-shadow-sm', "content-['']", 'content-(--label)']) expect(isLayoutClass(c)).toBe(false)
+    for (const c of ['inset-0', 'inset-x-4', 'content-center', 'content-between']) expect(isLayoutClass(c)).toBe(true)
+  })
+})

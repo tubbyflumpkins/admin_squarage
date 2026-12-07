@@ -1,13 +1,8 @@
 import bcrypt from 'bcryptjs'
+import { roleOf, type SessionUser } from './roles'
 
-export type Role = 'admin' | 'creator'
-
-export interface SessionUser {
-  id: string
-  email: string
-  name: string
-  role: Role
-}
+// The shared types live in roles.ts (no bcrypt); handed on here so older imports keep working
+export { roleOf, type Role, type SessionUser } from './roles'
 
 /** A row of the shared users table, as the sign-in reads it. */
 export interface UserRecord {
@@ -31,11 +26,6 @@ export const LOOKUP_FAILED = 'Sign-in: the user lookup failed'
 /** The email as stored: trimmed, lower case. */
 export function normalizeEmail(typed: string): string {
   return typed.trim().toLowerCase()
-}
-
-/** 'admin' is admin. Anything else (labs' 'user', an empty value, 'ADMIN') gets the least access. */
-export function roleOf(stored: string): Role {
-  return stored === 'admin' ? 'admin' : 'creator'
 }
 
 async function passwordMatches(password: string, hash: string): Promise<boolean> {

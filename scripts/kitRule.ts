@@ -7,7 +7,7 @@ export interface Violation {
   file: string
   line: number
   found: string
-  why: 'class' | 'element'
+  why: 'class' | 'element' | 'style' | 'constant' | 'css'
 }
 
 /** Files that may style things themselves: the kit, and the two shell parts that are kit-like. */
@@ -32,11 +32,48 @@ const RAW_ELEMENTS = /<(button|input|select|textarea|table)(?![\w$-])/g
 /** Class helpers whose string arguments are class names. Strings inside any other call are not read. */
 const HELPERS = new Set(['cn', 'clsx', 'classNames', 'classnames', 'cx', 'twMerge', 'twJoin'])
 
+/** Prefixes that look like layout but are not: an inset ring or shadow, and generated content. */
+const NOT_LAYOUT_PREFIXES = ['inset-ring', 'inset-shadow', 'content-[', 'content-(']
+
 /** A class with its variant prefixes and important marks already stripped. */
 export function isLayoutClass(token: string): boolean {
   if (LAYOUT_WORDS.has(token)) return true
   const base = token.startsWith('-') ? token.slice(1) : token
+  if (NOT_LAYOUT_PREFIXES.some((prefix) => base.startsWith(prefix))) return false
   return LAYOUT_PREFIXES.some((prefix) => base.startsWith(prefix) && base.length > prefix.length)
+}
+
+/** The one stylesheet: any other .css file under src/ (a CSS module included) is a violation. */
+export function isForbiddenCssFile(path: string): boolean {
+  return path.startsWith('src/') && path.endsWith('.css') && path !== 'src/app/globals.css'
+}
+
+/** Inline style keys a page may set: layout values the classes cannot express. */
+export const STYLE_LAYOUT_KEYS: ReadonlySet<string> = new Set([
+  'width', 'height', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight', 'gridTemplateColumns', 'gridTemplateRows',
+  'gridColumn', 'gridRow', 'gap', 'flex', 'flexBasis', 'order', 'top', 'right', 'bottom', 'left',
+])
+
+/** Classes that are decoration, not layout: a string holding one of these looks like a class constant. */
+const DECORATION_PREFIXES = ['bg-', 'text-', 'font-', 'opacity-', 'tracking-', 'leading-', 'divide-', 'fill-', 'stroke-', 'underline-']
+const DECORATION_STEMS = ['rounded', 'border', 'shadow', 'ring', 'outline']
+const DECORATION_WORDS = new Set(['underline', 'italic', 'uppercase'])
+
+function isDecoration(base: string): boolean {
+  return DECORATION_WORDS.has(base)
+    || DECORATION_PREFIXES.some((p) => base.startsWith(p) && base.length > p.length)
+    || DECORATION_STEMS.some((stem) => base === stem || base.startsWith(`${stem}-`))
+}
+
+/**
+ * Shaped like a Tailwind class: lower case, optional variants (`md:`, `[&>p]:`), an optional `!` or `-`,
+ * then a name with an optional `/opacity` and an optional bracketed or parenthesised value.
+ */
+const CLASS_SHAPE = /^(?:(?:[a-z0-9-]+|\[[^\]\s]+\]):)*!?-?[a-z][a-z0-9.-]*(?:\/[a-z0-9.]+)?(?:-?\[[^\]\s]+\]|-?\([^)\s]+\))?(?:\/[a-z0-9.]+)?!?$/
+
+/** A string that reads as a list of classes with some decoration in it: two or more, all class-shaped. */
+function isClassConstant(tokens: readonly string[]): boolean {
+  return tokens.length >= 2 && tokens.every((t) => CLASS_SHAPE.test(t)) && tokens.some((t) => isDecoration(baseClass(t)))
 }
 
 /** `md:hover:!bg-white` → `bg-white`: the part after the last colon outside brackets, without `!`. */
@@ -144,13 +181,34 @@ export function findKitRuleViolations(source: string, file: string): Violation[]
     return i
   }
 
+  // The className values read above; their strings are classes, not constants
+  const classNameRanges: [number, number][] = []
   for (const match of source.matchAll(/className\s*=\s*/g)) {
     const before = source[match.index - 1]
     if (isIdent(before) || before === '-') continue
     const at = match.index + match[0].length
     const c = source[at]
-    if (c === '"' || c === "'") readString(at, true)
-    else if (c === '{') readExpression(at + 1, '}', true)
+    if (c === '"' || c === "'") classNameRanges.push([at, readString(at, true)])
+    else if (c === '{') classNameRanges.push([at, readExpression(at + 1, '}', true)])
+  }
+
+  // Inline style: every key of a literal object must be a layout key. A spread or a variable is not read.
+  for (const match of source.matchAll(/style\s*=\s*\{\s*\{/g)) {
+    const before = source[match.index - 1]
+    if (isIdent(before) || before === '-') continue
+    for (const { key, offset } of objectKeys(source, match.index + match[0].length)) {
+      if (STYLE_LAYOUT_KEYS.has(key)) continue
+      found.push({ offset, violation: { file, line: lineOf(offset), found: `style: ${key}`, why: 'style' } })
+    }
+  }
+
+  // Class constants: a string anywhere else that reads as classes with decoration in it
+  for (const { start, text } of stringLiterals(source)) {
+    if (classNameRanges.some(([from, to]) => start >= from && start < to)) continue
+    if (/(?:\bfrom|\bimport|\brequire\()\s*$/.test(source.slice(Math.max(0, start - 12), start))) continue
+    const tokens = text.split(/\s+/).filter(Boolean)
+    if (!isClassConstant(tokens)) continue
+    found.push({ offset: start, violation: { file, line: lineOf(start), found: tokens.join(' '), why: 'constant' } })
   }
 
   for (const match of source.matchAll(RAW_ELEMENTS)) {
@@ -158,4 +216,130 @@ export function findKitRuleViolations(source: string, file: string): Violation[]
   }
 
   return found.sort((a, b) => a.offset - b.offset).map((f) => f.violation)
+}
+
+/** Skips a quoted string opening at i; returns the index after it. */
+function skipString(source: string, i: number): number {
+  const quote = source[i]
+  let j = i + 1
+  while (j < source.length && source[j] !== quote && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1
+  return j + 1
+}
+
+/** The keys at the top level of an object literal whose body starts at i, with their offsets. */
+function objectKeys(source: string, i: number): { key: string; offset: number }[] {
+  const keys: { key: string; offset: number }[] = []
+  let depth = 0
+  let segment = i
+  const take = (end: number) => {
+    const text = source.slice(segment, end)
+    const lead = text.length - text.trimStart().length
+    const m = /^\s*(?:(['"])([^'"]+)\1|([A-Za-z_$][\w$]*))\s*(?::|$)/.exec(text)
+    if (m && !text.trimStart().startsWith('...')) keys.push({ key: m[2] ?? m[3], offset: segment + lead })
+  }
+  while (i < source.length) {
+    const c = source[i]
+    if (c === '"' || c === "'" || c === '`') {
+      i = c === '`' ? skipTemplate(source, i) : skipString(source, i)
+      continue
+    }
+    if (c === '(' || c === '[' || c === '{') depth++
+    else if (c === ')' || c === ']' || c === '}') {
+      if (depth === 0) {
+        take(i)
+        return keys
+      }
+      depth--
+    } else if (c === ',' && depth === 0) {
+      take(i)
+      segment = i + 1
+    }
+    i++
+  }
+  return keys
+}
+
+function skipTemplate(source: string, i: number): number {
+  let j = i + 1
+  let depth = 0
+  while (j < source.length) {
+    const c = source[j]
+    if (c === '\\') j += 2
+    else if (depth === 0 && c === '`') return j + 1
+    else if (c === '$' && source[j + 1] === '{') {
+      depth++
+      j += 2
+    } else if (depth > 0 && c === '}') {
+      depth--
+      j++
+    } else j++
+  }
+  return j
+}
+
+/** Characters after which a `/` starts a regular expression, not a division. */
+const BEFORE_REGEX = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '>', '~', '^'])
+
+/**
+ * Every string literal in the source, comments and regular expressions skipped. A template is given as its
+ * static parts joined by a space, and the strings inside its ${…} parts are given too.
+ */
+function stringLiterals(source: string): { start: number; text: string }[] {
+  const out: { start: number; text: string }[] = []
+  const lex = (i: number, closer: string | null): number => {
+    while (i < source.length) {
+      const c = source[i]
+      if (closer !== null && c === closer) return i + 1
+      if (c === '"' || c === "'") {
+        const end = skipString(source, i)
+        out.push({ start: i, text: source.slice(i + 1, end - 1) })
+        i = end
+      } else if (c === '`') {
+        const start = i
+        const parts: string[] = []
+        let j = i + 1
+        let partStart = j
+        while (j < source.length && source[j] !== '`') {
+          if (source[j] === '\\') j += 2
+          else if (source[j] === '$' && source[j + 1] === '{') {
+            parts.push(source.slice(partStart, j))
+            j = lex(j + 2, '}')
+            partStart = j
+          } else j++
+        }
+        parts.push(source.slice(partStart, j))
+        out.push({ start, text: parts.join(' ') })
+        i = j + 1
+      } else if (c === '/' && source[i + 1] === '/') {
+        const nl = source.indexOf('\n', i)
+        i = nl === -1 ? source.length : nl
+      } else if (c === '/' && source[i + 1] === '*') {
+        const end = source.indexOf('*/', i + 2)
+        i = end === -1 ? source.length : end + 2
+      } else if (c === '/') {
+        let b = i - 1
+        while (b >= 0 && /\s/.test(source[b])) b--
+        const prev = b >= 0 ? source[b] : ''
+        const word = /(?:return|typeof|case|in|of)$/.test(source.slice(Math.max(0, b - 6), b + 1))
+        if (BEFORE_REGEX.has(prev) || word) {
+          // A regular expression: on to its closing slash, not counting one inside [...]
+          let j = i + 1
+          let inClass = false
+          while (j < source.length && source[j] !== '\n') {
+            if (source[j] === '\\') j++
+            else if (source[j] === '[') inClass = true
+            else if (source[j] === ']') inClass = false
+            else if (source[j] === '/' && !inClass) break
+            j++
+          }
+          i = j + 1
+        } else i++
+      } else if (c === '{' && closer === '}') {
+        i = lex(i + 1, '}')
+      } else i++
+    }
+    return i
+  }
+  lex(0, null)
+  return out
 }

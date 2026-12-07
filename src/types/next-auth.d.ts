@@ -1,5 +1,5 @@
 import type { DefaultSession } from 'next-auth'
-import type { Role } from '@/auth/credentials'
+import type { Role } from '@/auth/roles'
 
 declare module 'next-auth' {
   // The stored role, raw (labs' 'user', 'admin', ...); read it through roleOf
