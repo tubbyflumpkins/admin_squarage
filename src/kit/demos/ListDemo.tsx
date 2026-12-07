@@ -1,0 +1,170 @@
+'use client'
+
+import Link from 'next/link'
+import { useState, type ReactNode } from 'react'
+import Card from '../Card'
+import CheckCircle from '../CheckCircle'
+import List, { type ListColumn, type ListGroup } from '../List'
+import PersonChip from '../PersonChip'
+import Pill from '../Pill'
+import SectionLabel from '../SectionLabel'
+import Text from '../Text'
+import { focusRing } from '../pillClasses'
+
+function Part({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-4">
+      <SectionLabel>{name}</SectionLabel>
+      {children}
+    </section>
+  )
+}
+
+type Task = { id: string; title: string; owner: string | null; due: string; overdue?: boolean }
+
+const taskGroups: ListGroup<Task>[] = [
+  {
+    key: 'overdue',
+    label: 'Overdue',
+    tone: 'danger',
+    rows: [
+      { id: 't1', title: 'File sales tax', owner: 'Dylan Selden', due: 'Oct 31', overdue: true },
+      { id: 't2', title: 'Call the powder coater about the Warped legs', owner: 'Thomas Reed', due: 'Nov 28', overdue: true },
+    ],
+  },
+  {
+    key: 'week',
+    label: 'This week',
+    rows: [
+      { id: 't3', title: 'Print price cards', owner: 'Mateo', due: 'Dec 9' },
+      { id: 't4', title: 'Order walnut for the Tiled run', owner: 'Thomas Reed', due: 'Dec 10' },
+      { id: 't5', title: 'Photograph the new shelf', owner: null, due: 'Dec 12' },
+    ],
+  },
+  { key: 'today', label: 'Today', rows: [] },
+  {
+    key: 'later',
+    label: 'Later',
+    rows: [
+      { id: 't6', title: 'Plan the spring show', owner: 'Dylan Selden', due: 'Jan 15' },
+      { id: 't7', title: 'Renew the shop insurance', owner: null, due: 'Feb 2' },
+    ],
+  },
+]
+
+const taskColumns: ListColumn<Task>[] = [
+  { key: 'title', render: (t) => t.title },
+  { key: 'owner', width: '140px', render: (t) => <PersonChip name={t.owner} /> },
+  {
+    key: 'due',
+    width: '64px',
+    align: 'right',
+    render: (t) => (
+      <Text as="span" size="sm" tone={t.overdue ? 'danger' : 'muted'}>
+        {t.due}
+      </Text>
+    ),
+  },
+]
+
+const doneLink = (
+  <Link href="/kit" className={`rounded-md text-squarage-black/60 hover:text-squarage-green ${focusRing}`}>
+    Done (14)
+  </Link>
+)
+
+function TodoList({ dense = false }: { dense?: boolean }) {
+  const [done, setDone] = useState<ReadonlySet<string>>(new Set())
+  const toggle = (id: string, checked: boolean) =>
+    setDone((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  return (
+    <List
+      columns={taskColumns}
+      groups={taskGroups}
+      rowKey={(t) => t.id}
+      rowHref={() => '/kit'}
+      leading={(t) => <CheckCircle checked={done.has(t.id)} onChange={(c) => toggle(t.id, c)} label={`Done: ${t.title}`} />}
+      dense={dense}
+      empty={{ title: 'Nothing to do', hint: 'Add a task above.' }}
+      footer={doneLink}
+    />
+  )
+}
+
+type Order = { id: string; number: string; customer: string; status: 'Paid' | 'Waiting' | 'Shipped'; total: string }
+
+const orders: Order[] = [
+  { id: 'o1', number: '#1042', customer: 'Ana Ruiz', status: 'Paid', total: '$1,280.00' },
+  { id: 'o2', number: '#1041', customer: 'Marcus Lee', status: 'Waiting', total: '$640.00' },
+  { id: 'o3', number: '#1040', customer: 'Juniper Studio', status: 'Shipped', total: '$12,450.00' },
+  { id: 'o4', number: '#1039', customer: 'Sam Okafor', status: 'Paid', total: '$95.00' },
+]
+
+const statusTone = { Paid: 'green', Waiting: 'orange', Shipped: 'blue' } as const
+
+const orderColumns: ListColumn<Order>[] = [
+  { key: 'number', header: 'Order', width: '80px', render: (o) => o.number },
+  { key: 'customer', header: 'Customer', width: '1fr', render: (o) => o.customer },
+  { key: 'status', header: 'Status', width: '100px', render: (o) => <Pill tone={statusTone[o.status]}>{o.status}</Pill> },
+  { key: 'total', header: 'Total', width: '110px', align: 'right', render: (o) => <span className="tabular-nums">{o.total}</span> },
+]
+
+const longTitle =
+  'Measure the stairwell, the landing and the turn at the top before the client signs off on the walnut bookcase, because the last one we built for that building had to come apart at the top to fit through'
+
+/** The List in each variant: the to-do list grouped, orders with a header, the Home card, empty, and a very long title. */
+export default function ListDemo() {
+  return (
+    <div className="flex flex-col gap-12">
+      <Part name="List, grouped">
+        <Card>
+          <TodoList />
+        </Card>
+      </Part>
+
+      <Part name="List with a header">
+        <Card>
+          <List
+            columns={orderColumns}
+            rows={orders}
+            rowKey={(o) => o.id}
+            rowHref={() => '/kit'}
+            showHeader
+            empty={{ title: 'No orders yet' }}
+          />
+        </Card>
+      </Part>
+
+      <Part name="List, dense">
+        <div className="grid grid-cols-2 gap-4">
+          <Card title="To-do" href="/kit">
+            <TodoList dense />
+          </Card>
+        </div>
+      </Part>
+
+      <Part name="List, empty">
+        <Card>
+          <List columns={orderColumns} rows={[]} rowKey={(o) => o.id} showHeader empty={{ title: 'No orders yet', hint: 'New orders show up here.' }} />
+        </Card>
+      </Part>
+
+      <Part name="List, a long title">
+        <Card>
+          <List
+            columns={taskColumns}
+            rows={[{ id: 'long', title: longTitle.slice(0, 200), owner: 'Thomas Reed', due: 'Dec 13' }, taskGroups[1].rows[0]]}
+            rowKey={(t) => t.id}
+            rowHref={() => '/kit'}
+            empty={{ title: 'Nothing to do' }}
+          />
+        </Card>
+      </Part>
+    </div>
+  )
+}

@@ -1,0 +1,21 @@
+import { render, screen } from '@testing-library/react'
+import List, { listTemplate, type ListColumn } from './List'
+import ListDemo from './demos/ListDemo'
+
+afterEach(() => vi.restoreAllMocks())
+
+type R = { id: string; title: string; due: string }
+const cols: ListColumn<R>[] = [{ key: 'title', render: (r) => r.title }, { key: 'due', header: 'Due', width: '90px', align: 'right', render: (r) => r.due }]
+const a = { id: '1', title: 'File sales tax', due: 'Oct 31' }, b = { id: '2', title: 'Print price cards', due: 'Dec 13' }
+test('listTemplate', () => { expect(listTemplate(cols, true)).toBe('28px minmax(0,1fr) 90px'); expect(listTemplate([{}, {}], false)).toBe('minmax(0,1fr) max-content') })
+test('groups show their label, and an empty group is not drawn', () => { render(<List columns={cols} rowKey={(r) => r.id} empty={{ title: 'Nothing to do' }} groups={[{ key: 'o', label: 'Overdue', rows: [a] }, { key: 't', label: 'Today', rows: [] }, { key: 'w', label: 'This week', rows: [b] }]} />); expect(screen.getByText('Overdue')).toBeInTheDocument(); expect(screen.queryByText('Today')).toBeNull(); expect(screen.getByText('Print price cards')).toBeInTheDocument() })
+test('no rows at all shows the empty state', () => { render(<List columns={cols} rowKey={(r) => r.id} empty={{ title: 'Nothing to do', hint: 'Add a task above.' }} groups={[{ key: 'o', label: 'Overdue', rows: [] }]} />); expect(screen.getByText('Nothing to do')).toBeInTheDocument(); expect(screen.queryByText('Overdue')).toBeNull() })
+test('the header and every row share one column template', () => { const { container } = render(<List columns={cols} rows={[a, b]} rowKey={(r) => r.id} showHeader empty={{ title: 'x' }} />); const tracks = [...container.querySelectorAll<HTMLElement>('[data-list-row],[data-list-header]')].map((el) => el.style.gridTemplateColumns); expect(tracks).toHaveLength(3); expect(new Set(tracks).size).toBe(1) })
+test('a row opens its page, and the leading control is not inside the link', () => { render(<List columns={cols} rows={[a]} rowKey={(r) => r.id} rowHref={(r) => `/tasks/${r.id}`} leading={() => <button>check</button>} empty={{ title: 'x' }} />); expect(screen.getByRole('link', { name: /File sales tax/ })).toHaveAttribute('href', '/tasks/1'); expect(screen.getByRole('button', { name: 'check' }).closest('a')).toBeNull() })
+test('a very long title cannot push the columns', () => { const { container } = render(<List columns={cols} rows={[{ id: '3', title: 'x'.repeat(200), due: 'Dec 13' }]} rowKey={(r) => r.id} empty={{ title: 'x' }} />); expect(container.querySelector('[data-list-cell="title"]')!.className).toMatch(/min-w-0/) })
+
+test('it is a table: header cells are column headers, rows are rows', () => { render(<List columns={cols} rows={[a, b]} rowKey={(r) => r.id} showHeader empty={{ title: 'x' }} />); expect(screen.getByRole('table')).toBeInTheDocument(); expect(screen.getByRole('columnheader', { name: 'Due' })).toBeInTheDocument(); expect(screen.getAllByRole('row')).toHaveLength(3); expect(screen.getByRole('cell', { name: 'Oct 31' })).toBeInTheDocument() })
+test('group labels are h4, never above', () => { render(<List columns={cols} rowKey={(r) => r.id} empty={{ title: 'x' }} groups={[{ key: 'o', label: 'Overdue', rows: [a], tone: 'danger' }]} />); const h = screen.getByRole('heading', { name: 'Overdue' }); expect(h.tagName).toBe('H4'); expect(h.className).toContain('text-squarage-red') })
+test('the footer shows under the rows', () => { render(<List columns={cols} rows={[a]} rowKey={(r) => r.id} empty={{ title: 'x' }} footer={<span>Done (14)</span>} />); expect(screen.getByText('Done (14)')).toBeInTheDocument() })
+test('ListDemo renders no h1 and logs no errors', () => { const err = vi.spyOn(console, 'error'); render(<ListDemo />); expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0); expect(err).not.toHaveBeenCalled() })
+test('the shared template is the real one, leading slot included', () => { const { container } = render(<List columns={cols} rows={[a]} rowKey={(r) => r.id} leading={() => null} showHeader empty={{ title: 'x' }} />); expect(container.querySelector<HTMLElement>('[data-list-header]')!.style.gridTemplateColumns).toBe('28px minmax(0,1fr) 90px'); expect(container.querySelector<HTMLElement>('[data-list-row]')!.style.gridTemplateColumns).toBe('28px minmax(0,1fr) 90px') })
