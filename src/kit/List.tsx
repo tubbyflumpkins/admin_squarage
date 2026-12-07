@@ -27,7 +27,7 @@ export interface ListProps<Row> {
   rowKey: (row: Row) => string
   /** The row opens this page. */
   rowHref?: (row: Row) => string
-  /** A fixed 28px slot before the columns (the check circle). Never inside the row's link. */
+  /** A 28px slot before the columns, its full width free: a 20px check circle fits with room. Never inside the row's link. */
   leading?: (row: Row) => ReactNode
   showHeader?: boolean
   /** The Home card size. */
@@ -57,8 +57,10 @@ export function listTemplate(columns: readonly { width?: string }[], hasLeading:
  */
 const subgrid = { gridTemplateColumns: 'subgrid' } as const
 const spanAll = 'col-span-full grid'
-// Rows and header carry the same side padding; the list pulls itself out by it so text sits flush with its card.
-const lineClass = `${spanAll} items-center px-2`
+// The list pulls itself out by 8px and the grid pads itself back in, so the tracks sit flush with the card's
+// text and keep their stated widths. Each row reaches back out by the same 8px (-mx-2) and pads in again (px-2):
+// to a subgrid the two cancel, so no track loses width, while the row's hover and hairline span the whole list.
+const lineClass = `${spanAll} items-center -mx-2 px-2`
 // Controls inside a linked row sit above the link's stretched hit area.
 const raised = '[&_a]:relative [&_a]:z-10 [&_button]:relative [&_button]:z-10 [&_input]:relative [&_input]:z-10 [&_select]:relative [&_select]:z-10'
 
@@ -129,7 +131,7 @@ export default function List<Row>({
       {sections.length === 0 ? (
         <EmptyState title={empty.title} hint={empty.hint} />
       ) : (
-        <div role="table" data-list-grid="" style={{ gridTemplateColumns: template }} className="grid gap-x-4">
+        <div role="table" data-list-grid="" style={{ gridTemplateColumns: template }} className="grid gap-x-4 px-2">
           {showHeader && (
             <div role="rowgroup" style={subgrid} className={spanAll}>
               <div
@@ -154,7 +156,7 @@ export default function List<Row>({
           {sections.map((group, g) => (
             <div key={group.key} role="rowgroup" style={subgrid} className={`${spanAll} ${g > 0 ? (dense ? 'mt-4' : 'mt-6') : showHeader ? 'mt-1' : ''}`}>
               {group.label && (
-                <div role="row" style={subgrid} className={`${spanAll} px-2 pb-1`}>
+                <div role="row" style={subgrid} className={`${spanAll} -mx-2 px-2 pb-1`}>
                   <div role="cell" aria-colspan={colCount} className="col-span-full">
                     <h4
                       className={`text-[13px] font-medium ${group.tone === 'danger' ? 'text-squarage-red' : 'text-squarage-black/60'}`}
@@ -169,7 +171,7 @@ export default function List<Row>({
           ))}
         </div>
       )}
-      {footer !== undefined && <div className="mt-2 border-t border-gray-100 px-2 pt-3 text-[13px]">{footer}</div>}
+      {footer != null && <div data-list-footer="" className="mt-2 border-t border-gray-100 px-2 pt-3 text-[13px]">{footer}</div>}
     </div>
   )
 }

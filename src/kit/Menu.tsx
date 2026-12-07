@@ -47,6 +47,8 @@ export default function Menu({
     else if (e.key === 'Home') go(0)
     else if (e.key === 'End') go(all.length - 1)
     else if (e.key === 'Escape') {
+      // The menu's Escape is the menu's alone: a Dialog around it must not close too
+      e.stopPropagation()
       close()
       buttonRef.current?.focus()
     } else if (e.key === 'Tab') close()

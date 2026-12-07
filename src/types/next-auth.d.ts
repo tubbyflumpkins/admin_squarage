@@ -20,6 +20,6 @@ declare module 'next-auth/jwt' {
   // A token minted elsewhere may lack them, so reads still check.
   interface JWT {
     id?: string
-    role: string
+    role?: string
   }
 }
