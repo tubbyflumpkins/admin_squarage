@@ -1,0 +1,50 @@
+---
+name: projects
+description: Use when changing projects (the list, a project's page, its links or notes), showing a project's cards on another page (an order's page in stage 3), or deleting or closing a project
+---
+
+# Projects
+
+A project is something the studio is working toward: a pop-up, a product launch, and from stage 3 an order. Its page gathers its to-dos, its links, its notes and (Task 6) its calendar events. A project is open or done; nothing else.
+
+## Files
+
+```
+src/projects/queries.ts        listProjects('open' | 'done'), getProject(id) (links in order; null if none),
+                               listProjectNames() (open, by name, for pickers). Throw with no database
+src/projects/actions.ts        createProject, renameProject, saveProjectNotes, setProjectDone, deleteProject,
+                               addProjectLink, updateProjectLink, removeProjectLink (section projects)
+src/projects/ProjectTasks.tsx  the To-do card: QuickAdd with the project, TaskList (owner, no project column, flat), "Done (n)"
+src/projects/ProjectLinks.tsx  the Links card: Add link, each row's menu Edit and Remove, a dialog for one link
+src/projects/ProjectNotes.tsx  the Notes card: one multi-line field and Save
+src/projects/ProjectActions.tsx the page's menu: Rename, Mark done or Reopen, Delete (asks first); deletionNote
+src/projects/NewProject.tsx    the list's primary button: one field, then on to the new project
+src/app/(office)/projects/page.tsx, done/page.tsx, [id]/page.tsx
+tests/e2e/projects.spec.ts
+```
+
+## Using the cards elsewhere
+
+The three cards are separate so a second page (an order's, in stage 3) lays out the same ones with more on top. Their props are a contract:
+
+- `ProjectTasks`: `projectId`, `rows` (`listOpenTasks({ projectId })`), `doneCount` (`countDoneTasks(projectId)`), `today`, `people`, `projects`. No hooks: a server page renders it.
+- `ProjectLinks`: `projectId`, `links` (from `getProject`). `ProjectNotes`: `projectId`, `notes`.
+- `ProjectActions`: `project: { id, name, done }`, `taskCount` (open and done), `linkCount`, read by the page as it renders, so the Delete dialog's counts need no extra query.
+- They need the office layout's `ToastProvider` above them.
+
+## Rules
+
+- Pages use section `projects`, and so do all eight actions; a creator may do everything here.
+- The next date on the list and the page is the earliest due day of the project's open tasks, overdue ones included. Task 6 adds upcoming event days to both: `listProjects`' `nextDay` subquery, and the page's `rows[0]?.dueDay`. Open projects sort by it (none last), then name; done ones newest first.
+- A link's address is stored only through `safeHttpUrl`; anything else returns `fields.url`, "Use a web address that starts with http or https." Links render as `TextLink external`: a new tab, `rel="noopener noreferrer"`.
+- Notes are saved whole with the button (busy while saving, pressable once changed). Leaving with unsaved notes is not guarded.
+- Marking done sets `done_at` only. Its tasks stay as they are, open ones included, and a done project drops out of the task pickers (`listProjectNames`); `TaskDialog` keeps a task's own project in its picker.
+- Delete asks first, in a dialog that says what goes ("Its 4 tasks and 2 links go with it. Calendar events stay."; one is "goes", none is not mentioned). The foreign keys do the work in one statement: `tasks` and `project_links` cascade, `events.project_id` is set null. An unknown id is `notFound()` on the page and ok false from the actions.
+- Creating, renaming, marking done and deleting revalidate `/projects`, `/projects/done`, the project's page and the pages with task pickers (`/`, `/tasks`, `/tasks/done`, `/calendar`). Notes and links revalidate only the project's page. The tasks actions already revalidate `/projects` and the task's project page.
+
+## Traps
+
+- In a drizzle `sql` subquery inside a one-table select, `${projects.id}` renders as a bare `"id"`, which inside `from tasks t` is the task's id. Write `projects.id` out, as `listProjects` does.
+- These actions never write a task. A future one that does sets `updated_at = now()` (the `tasks` skill says why).
+- The e2e spec's projects and tasks are named `E2E projects: …` and deleted by that prefix after each test (`deleteProjectsNamed`, then `deleteTasksTitled`, in `tests/e2e/database.ts`).
+- An office page streams in behind `loading.tsx`, so a `notFound()` answers 200: a spec checks the page's "Page not found" heading, not the status.

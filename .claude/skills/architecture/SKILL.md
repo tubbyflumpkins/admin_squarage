@@ -42,7 +42,7 @@ next.config.ts                             security headers on every answer; no 
 scripts/build-check.ts                     npm run build:check: the build into .next-check, then that folder removed
 tests/e2e/session.ts, *.spec.ts            Playwright: a minted session, the specs
 tests/e2e/users.ts                         Playwright's global setup: the E2E users the minted sessions name, deleted after the run
-tests/e2e/database.ts                      e2eDatabase (the copy only, the same host check) and deleteTasksTitled(prefix): a spec's own rows out
+tests/e2e/database.ts                      e2eDatabase (the copy only, the same host check), deleteTasksTitled(prefix) and deleteProjectsNamed(prefix): a spec's own rows out
 scripts/e2eDatabase.ts                     e2eDatabaseLabel: the e2e run writes only to the database E2E_ALLOWED_DB_HOST names
 migrations/NNNN_words.sql                  the database changes, hand-written, applied once each in name order
 scripts/migrations.ts, migrate.ts          npm run migrate: pendingMigrations and databaseLabel (pure), and the runner
