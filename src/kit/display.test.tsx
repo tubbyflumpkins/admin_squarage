@@ -55,12 +55,13 @@ test('a busy Button is disabled, marked busy, keeps its words for its width, and
 })
 test('a Button that is not busy is not marked busy', () => { render(<Button>Save</Button>); expect(screen.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-busy') })
 
-test('Notice: danger is an alert, ok and neutral are not', () => {
+test('Notice: danger is an alert, ok a status, neutral neither', () => {
   render(<><Notice tone="danger">That did not save.</Notice><Notice tone="ok">Saved.</Notice><Notice tone="neutral">Two people can see this.</Notice></>)
   expect(screen.getByRole('alert')).toHaveTextContent('That did not save.')
   expect(screen.getAllByRole('alert')).toHaveLength(1)
-  expect(screen.getByText('Saved.')).toBeInTheDocument()
-  expect(screen.getByText('Two people can see this.')).toBeInTheDocument()
+  expect(screen.getByRole('status')).toHaveTextContent('Saved.')
+  expect(screen.getAllByRole('status')).toHaveLength(1)
+  expect(screen.getByText('Two people can see this.')).not.toHaveAttribute('role')
 })
 
 test('IconButton is named by its label, draws its icon, and runs onClick', async () => {
