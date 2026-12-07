@@ -1,7 +1,6 @@
 import { expect, test, type Locator } from '@playwright/test'
 import { sessionCookie } from './session'
-
-const admin = { id: 'e2e-admin', email: 'a@example.com', name: 'Dylan Test', role: 'admin' as const }
+import { admin } from './users'
 
 test.beforeEach(async ({ context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])

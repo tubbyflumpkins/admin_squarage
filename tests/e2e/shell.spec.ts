@@ -1,8 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { sessionCookie } from './session'
-
-const admin = { id: 'e2e-admin', email: 'a@example.com', name: 'Dylan Test', role: 'admin' as const }
-const creator = { id: 'e2e-creator', email: 'c@example.com', name: 'Mateo Test', role: 'creator' as const }
+import { admin, creator } from './users'
 
 test('signed out, a page sends you to login and remembers where you were going', async ({ page }) => { await page.goto('/orders'); await expect(page).toHaveURL(/\/login\?callbackUrl=%2Forders$/) })
 test('signed out, the API answers 401', async ({ request }) => { expect((await request.get('/api/anything')).status()).toBe(401) })
