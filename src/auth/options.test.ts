@@ -52,8 +52,18 @@ test('onlyUser takes exactly one row, and refuses none or two', () => {
   expect(onlyUser([row('u1', 'thomas@squarage.com'), row('u2', 'Thomas@squarage.com')])).toBeNull()
 })
 
-test('with no database, findUser finds nobody and sign-in fails closed', async () => {
-  expect(await findUser('thomas@squarage.com')).toBeNull()
+test('with no database, findUser finds nobody and logs one fixed line', async () => {
+  const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    expect(await findUser('thomas@squarage.com')).toBeNull()
+    expect(err.mock.calls).toEqual([['Sign-in: the user lookup failed']])
+  } finally {
+    err.mockRestore()
+  }
+})
+
+test('with no database, sign-in fails closed', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
   const compare = vi.spyOn(bcrypt, 'compare')
   try {
     expect(await authorize({ email: 'thomas@squarage.com', password: 'secret' }, {})).toBeNull()
@@ -61,6 +71,7 @@ test('with no database, findUser finds nobody and sign-in fails closed', async (
     expect(compare).toHaveBeenCalledTimes(1)
   } finally {
     compare.mockRestore()
+    vi.mocked(console.error).mockRestore()
   }
 })
 

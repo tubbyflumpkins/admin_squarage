@@ -1,6 +1,12 @@
 @import "tailwindcss";
 @source not "../../docs";
 
+/* Popover.tsx (a verbatim labs copy) builds its anchored panel's classes at run time when `sheet` is
+   false, by stripping `lg:` from the classes below. Tailwind only sees the `lg:` forms in the source,
+   so the plain ones are listed here, or the Menu's panel loses its place and width. Menu's width
+   classes are included. */
+@source inline("absolute z-50 inset-x-auto top-full bottom-auto mt-2 bottom-full top-auto mb-2 right-0 left-0 w-full w-max min-w-[200px] rounded-2xl");
+
 @theme {
   --color-cream: #fffaf4;
   --color-squarage-green: #4A9B4E;

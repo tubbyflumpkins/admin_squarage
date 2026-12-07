@@ -3,16 +3,19 @@ import CredentialsProvider from 'next-auth/providers/credentials'
 import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { users } from '@/db/schema'
-import { roleOf, verifyCredentials, type UserRecord } from './credentials'
+import { LOOKUP_FAILED, roleOf, verifyCredentials, type UserRecord } from './credentials'
 
 /** The one row, or null: none, or two emails differing only in case, refuse the sign-in. */
 export function onlyUser(rows: UserRecord[]): UserRecord | null {
   return rows.length === 1 ? rows[0] : null
 }
 
-/** The user whose email, in lower case, is this one. No database finds nobody. */
+/** The user whose email, in lower case, is this one. No database finds nobody, and says so in the server log. */
 export async function findUser(email: string): Promise<UserRecord | null> {
-  if (!db) return null
+  if (!db) {
+    console.error(LOOKUP_FAILED)
+    return null
+  }
   const rows = await db
     .select({ id: users.id, email: users.email, name: users.name, password: users.password, role: users.role })
     .from(users)

@@ -59,6 +59,31 @@ test('a lookup that throws is a refusal, not an error', async () => {
   expect(await verifyCredentials('thomas@squarage.com', 'secret', broken)).toBeNull()
 })
 
+test('a lookup that throws logs one fixed line, with no email and no error', async () => {
+  const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const broken = vi.fn(async (): Promise<UserRecord | null> => {
+      throw new Error('database unreachable at postgres://secret')
+    })
+    await verifyCredentials('thomas@squarage.com', 'secret', broken)
+    expect(err.mock.calls).toEqual([['Sign-in: the user lookup failed']])
+  } finally {
+    err.mockRestore()
+  }
+})
+
+test('a refused or accepted sign-in logs nothing', async () => {
+  const err = vi.spyOn(console, 'error')
+  try {
+    await verifyCredentials('thomas@squarage.com', 'nope', find(user('admin')))
+    await verifyCredentials('thomas@squarage.com', 'secret', find(user('admin')))
+    await verifyCredentials('x@y.com', 'secret', find(null))
+    expect(err).not.toHaveBeenCalled()
+  } finally {
+    err.mockRestore()
+  }
+})
+
 test('a stored password that is not a bcrypt hash is refused', async () => {
   const bad = { ...user('admin'), password: 'plain-text' }
   expect(await verifyCredentials('thomas@squarage.com', 'plain-text', find(bad))).toBeNull()

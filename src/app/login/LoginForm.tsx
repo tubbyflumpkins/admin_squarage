@@ -5,8 +5,11 @@ import { signIn } from 'next-auth/react'
 import TextField from '@/kit/TextField'
 import Button from '@/kit/Button'
 import Text from '@/kit/Text'
+import { safeCallbackUrl } from '@/auth/paths'
+import { navigate } from './navigate'
 
 const REFUSED = 'Wrong email or password.'
+const UNREACHABLE = 'Could not reach the server. Try again.'
 
 /** Email, password, Sign in. A refusal shows in place with both fields kept. */
 export default function LoginForm({ callbackUrl }: { callbackUrl: string }) {
@@ -22,14 +25,15 @@ export default function LoginForm({ callbackUrl }: { callbackUrl: string }) {
     try {
       const result = await signIn('credentials', { email, password, redirect: false })
       if (result?.ok && !result.error) {
-        // A full navigation, so the next page reads the new session cookie on the server
-        window.location.assign(callbackUrl)
+        // Checked again here: the page checks it too, but the form must not trust its prop
+        navigate(safeCallbackUrl(callbackUrl))
         return
       }
+      setError(REFUSED)
     } catch {
-      // The request failed: the same message, whatever the reason
+      // The request never got an answer (the network is down): not a wrong password
+      setError(UNREACHABLE)
     }
-    setError(REFUSED)
     setBusy(false)
   }
 

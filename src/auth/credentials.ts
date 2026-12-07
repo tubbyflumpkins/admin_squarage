@@ -22,6 +22,12 @@ export interface UserRecord {
 // against it, so a refusal takes as long whether the account exists or not.
 const DUMMY_HASH = '$2b$10$N/w3sfFKLqLwYwscxHFFk.fzrohejLqkz6smkdEZ8RFdzIVKySJiu'
 
+/**
+ * Logged on the server when the user lookup fails (the database is unreachable or not configured).
+ * A fixed line: never the email, the error or anything about the connection.
+ */
+export const LOOKUP_FAILED = 'Sign-in: the user lookup failed'
+
 /** The email as stored: trimmed, lower case. */
 export function normalizeEmail(typed: string): string {
   return typed.trim().toLowerCase()
@@ -54,6 +60,8 @@ export async function verifyCredentials(
   try {
     user = await findUser(normalized)
   } catch {
+    // The person still sees a plain refusal; the server log says why
+    console.error(LOOKUP_FAILED)
     return null
   }
 

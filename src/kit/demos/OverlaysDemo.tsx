@@ -107,6 +107,17 @@ export default function OverlaysDemo() {
             />
             <Text as="span" tone="muted">Picked: {picked}</Text>
           </Row>
+          <div className="flex justify-end">
+            <Menu
+              label="Order actions"
+              trigger={<span className="px-3 py-1"><Text as="span" size="sm">More</Text></span>}
+              align="right"
+              items={[
+                { label: 'Duplicate', onSelect: () => setPicked('Duplicate') },
+                { label: 'Delete', onSelect: () => setPicked('Delete'), tone: 'danger' },
+              ]}
+            />
+          </div>
         </Card>
       </Part>
 
