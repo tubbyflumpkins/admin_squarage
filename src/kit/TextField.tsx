@@ -17,6 +17,7 @@ export default function TextField({
   multiline = false,
   hideLabel,
   autoFocus,
+  autoComplete,
   error,
 }: {
   label: string
@@ -29,6 +30,8 @@ export default function TextField({
   multiline?: boolean
   hideLabel?: boolean
   autoFocus?: boolean
+  /** The browser's autofill hint, such as 'username' or 'current-password'. */
+  autoComplete?: string
   error?: string
 }) {
   const id = useId()
@@ -39,6 +42,7 @@ export default function TextField({
     placeholder,
     required,
     autoFocus,
+    autoComplete,
   }
   return (
     <Field id={id} label={label} hideLabel={hideLabel} error={error}>
