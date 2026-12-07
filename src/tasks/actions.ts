@@ -122,7 +122,9 @@ export async function updateTask(input: unknown): Promise<ActionResult> {
  * the same statement (the Neon HTTP driver has no interactive transactions, and one statement is atomic):
  * the update takes the row only while it is still open and still as it was read, and the insert copies from
  * the row the update returned, so two racing completions make one successor, and a completion never lands
- * without it. A completion that finds the row changed under it reads it again.
+ * without it. A completion that finds the row changed under it reads it again. No copy is made while an
+ * open one this task made already exists (it was kept, edited, when the task was reopened), so completing
+ * it again never leaves two.
  */
 export async function completeTask(input: unknown): Promise<ActionResult> {
   try {
@@ -156,6 +158,7 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
           insert into tasks (id, title, owner_id, due_day, notes, project_id, repeat, repeat_anchor_day, repeat_of_id)
           select ${crypto.randomUUID()}, title, owner_id, ${next}::date, notes, project_id, repeat, ${anchor}::smallint, id
           from done where ${next}::date is not null
+            and not exists (select 1 from tasks open_copy where open_copy.repeat_of_id = done.id and open_copy.completed_at is null)
           returning id
         )
         select done.project_id, (select id from next) as next_id from done

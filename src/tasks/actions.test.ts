@@ -183,6 +183,8 @@ test('completing a repeating task is one statement: the guarded update, and the 
   expect(text).toMatch(/^with done as \(update tasks set completed_at = now\(\), updated_at = now\(\) where id = \$1 and completed_at is null and /)
   expect(text).toContain('returning')
   expect(text).toMatch(/insert into tasks \(.*repeat_of_id\) select .* from done where /)
+  // never a second open copy: a task reopened and completed again keeps the copy it made, if still open
+  expect(text).toMatch(/from done where .* and not exists \(select 1 from tasks open_copy where open_copy\.repeat_of_id = done\.id and open_copy\.completed_at is null\)/)
   // the next due day, aimed at the anchor and clamped to February
   expect(statement.params).toContain('2026-02-28')
 })
