@@ -1,0 +1,517 @@
+import { pgTable, serial, text, varchar, timestamp, boolean, integer, jsonb, index, real, primaryKey, customType } from 'drizzle-orm/pg-core'
+import { relations } from 'drizzle-orm'
+
+export interface CollectionColor {
+  value: string
+  name: string
+}
+
+// Users table
+export const users = pgTable('users', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  email: varchar('email', { length: 255 }).notNull().unique(),
+  password: varchar('password', { length: 255 }).notNull(), // bcrypt hashed
+  role: varchar('role', { length: 50 }).notNull().default('user'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Categories table
+export const categories = pgTable('categories', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  color: varchar('color', { length: 7 }).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Owners table
+export const owners = pgTable('owners', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  color: varchar('color', { length: 7 }).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Todos table
+export const todos = pgTable('todos', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  title: text('title').notNull(),
+  category: varchar('category', { length: 255 }).notNull(),
+  owner: varchar('owner', { length: 255 }).notNull(),
+  userId: varchar('user_id', { length: 255 }).references(() => users.id, { onDelete: 'cascade' }), // Link to user who created it
+  priority: varchar('priority', { length: 10 }).notNull(),
+  status: varchar('status', { length: 20 }).notNull(),
+  dueDate: timestamp('due_date'),
+  completed: boolean('completed').default(false).notNull(),
+  notes: text('notes'),
+  createdAt: timestamp('created_at').notNull(),
+  updatedAt: timestamp('updated_at').notNull(),
+})
+
+// Subtasks table
+export const subtasks = pgTable('subtasks', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  todoId: varchar('todo_id', { length: 255 }).notNull().references(() => todos.id, { onDelete: 'cascade' }),
+  text: text('text').notNull(),
+  completed: boolean('completed').default(false).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Expense categories table
+export const expenseCategories = pgTable('expense_categories', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  color: varchar('color', { length: 7 }).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Expense paid-by table
+export const expensePaidBy = pgTable('expense_paid_by', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  color: varchar('color', { length: 7 }).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Expenses table
+export const expenses = pgTable('expenses', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  paidBy: varchar('paid_by', { length: 255 }).notNull(),
+  name: text('name').notNull(),
+  vendor: text('vendor').notNull().default(''),
+  costCents: integer('cost_cents').notNull(),
+  date: timestamp('date'),
+  category: varchar('category', { length: 255 }).notNull(),
+  createdAt: timestamp('created_at').notNull(),
+  updatedAt: timestamp('updated_at').notNull(),
+})
+
+
+// Collections table
+export const collections = pgTable('collections', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  color: varchar('color', { length: 7 }).notNull(), // Default hex color
+  availableColors: jsonb('available_colors').$type<CollectionColor[]>().default([]).notNull(), // Available colors for this collection
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Products table
+export const products = pgTable('products', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  revenue: integer('revenue').notNull(), // Store in cents to avoid decimal issues
+  collectionId: varchar('collection_id', { length: 255 }).notNull().references(() => collections.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Sales channel options table
+export const saleChannels = pgTable('sale_channels', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Sales table
+export const sales = pgTable('sales', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: text('name').notNull(), // Customer/order name (renamed from 'order')
+  productId: varchar('product_id', { length: 255 }).references(() => products.id, { onDelete: 'set null' }),
+  revenue: integer('revenue'), // Custom revenue for this sale (in cents, can override product default)
+  selectedColor: varchar('selected_color', { length: 7 }), // Selected color from collection's available colors
+  placementDate: timestamp('placement_date').notNull(),
+  deliveryMethod: varchar('delivery_method', { length: 20 }).notNull(), // 'shipping' or 'local'
+  channelId: varchar('channel_id', { length: 255 }).references(() => saleChannels.id, { onDelete: 'set null' }),
+  status: varchar('status', { length: 20 }).notNull(), // 'not_started', 'in_progress', 'fulfilled', 'dead'
+  notes: text('notes'),
+  createdAt: timestamp('created_at').notNull(),
+  updatedAt: timestamp('updated_at').notNull(),
+})
+
+// Sale subtasks table
+export const saleSubtasks = pgTable('sale_subtasks', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  saleId: varchar('sale_id', { length: 255 }).notNull().references(() => sales.id, { onDelete: 'cascade' }),
+  text: text('text').notNull(),
+  completed: boolean('completed').default(false).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+
+// Calendar Types table
+export const calendarTypes = pgTable('calendar_types', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  color: varchar('color', { length: 7 }).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Calendar Events table
+export const calendarEvents = pgTable('calendar_events', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  title: text('title').notNull(),
+  description: text('description'),
+  location: text('location'),
+  calendarTypeId: varchar('calendar_type_id', { length: 255 }).references(() => calendarTypes.id, { onDelete: 'set null' }),
+  startTime: timestamp('start_time').notNull(),
+  endTime: timestamp('end_time').notNull(),
+  allDay: boolean('all_day').default(false).notNull(),
+  recurringPattern: varchar('recurring_pattern', { length: 50 }), // 'none', 'daily', 'weekly', 'monthly', 'yearly'
+  recurringEndDate: timestamp('recurring_end_date'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})
+
+// Event Reminders table
+export const eventReminders = pgTable('event_reminders', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  eventId: varchar('event_id', { length: 255 }).notNull().references(() => calendarEvents.id, { onDelete: 'cascade' }),
+  minutesBefore: integer('minutes_before').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+
+// Quick Links table
+export const quickLinks = pgTable('quick_links', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  url: text('url').notNull(),
+  faviconUrl: text('favicon_url'),
+  orderIndex: integer('order_index').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})
+
+// Email Subscribers table
+export const emailSubscribers = pgTable('email_subscribers', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  email: varchar('email', { length: 255 }).notNull().unique(),
+  source: varchar('source', { length: 50 }).default('popup').notNull(),
+  discountCode: varchar('discount_code', { length: 50 }),
+  consentMarketing: boolean('consent_marketing').default(false).notNull(),
+  consentTimestamp: timestamp('consent_timestamp'),
+  ipAddress: varchar('ip_address', { length: 45 }), // Support IPv4 and IPv6
+  userAgent: text('user_agent'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})
+
+// Role Permissions table
+export const rolePermissions = pgTable('role_permissions', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  role: varchar('role', { length: 50 }).notNull(),
+  permission: varchar('permission', { length: 50 }).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// ============= RELATIONS DEFINITIONS (must come after all table definitions) =============
+
+// User relations
+export const usersRelations = relations(users, ({ many }) => ({
+  todos: many(todos),
+}))
+
+// Todo relations
+export const todosRelations = relations(todos, ({ many, one }) => ({
+  subtasks: many(subtasks),
+  user: one(users, {
+    fields: [todos.userId],
+    references: [users.id],
+  }),
+}))
+
+export const subtasksRelations = relations(subtasks, ({ one }) => ({
+  todo: one(todos, {
+    fields: [subtasks.todoId],
+    references: [todos.id],
+  }),
+}))
+
+// Collection relations
+export const collectionsRelations = relations(collections, ({ many }) => ({
+  products: many(products),
+}))
+
+export const productsRelations = relations(products, ({ one, many }) => ({
+  collection: one(collections, {
+    fields: [products.collectionId],
+    references: [collections.id],
+  }),
+  sales: many(sales),
+}))
+
+export const saleChannelsRelations = relations(saleChannels, ({ many }) => ({
+  sales: many(sales),
+}))
+
+// Sales relations
+export const salesRelations = relations(sales, ({ one, many }) => ({
+  product: one(products, {
+    fields: [sales.productId],
+    references: [products.id],
+  }),
+  channel: one(saleChannels, {
+    fields: [sales.channelId],
+    references: [saleChannels.id],
+  }),
+  subtasks: many(saleSubtasks),
+}))
+
+export const saleSubtasksRelations = relations(saleSubtasks, ({ one }) => ({
+  sale: one(sales, {
+    fields: [saleSubtasks.saleId],
+    references: [sales.id],
+  }),
+}))
+
+// Calendar relations
+export const calendarTypesRelations = relations(calendarTypes, ({ many }) => ({
+  events: many(calendarEvents),
+}))
+
+export const calendarEventsRelations = relations(calendarEvents, ({ one, many }) => ({
+  calendarType: one(calendarTypes, {
+    fields: [calendarEvents.calendarTypeId],
+    references: [calendarTypes.id],
+  }),
+  reminders: many(eventReminders),
+}))
+
+export const eventRemindersRelations = relations(eventReminders, ({ one }) => ({
+  event: one(calendarEvents, {
+    fields: [eventReminders.eventId],
+    references: [calendarEvents.id],
+  }),
+}))
+
+// Type exports for TypeScript
+export type User = typeof users.$inferSelect
+export type NewUser = typeof users.$inferInsert
+export type Category = typeof categories.$inferSelect
+export type NewCategory = typeof categories.$inferInsert
+export type Owner = typeof owners.$inferSelect
+export type NewOwner = typeof owners.$inferInsert
+export type ExpenseCategory = typeof expenseCategories.$inferSelect
+export type NewExpenseCategory = typeof expenseCategories.$inferInsert
+export type ExpensePaidBy = typeof expensePaidBy.$inferSelect
+export type NewExpensePaidBy = typeof expensePaidBy.$inferInsert
+export type Expense = typeof expenses.$inferSelect
+export type NewExpense = typeof expenses.$inferInsert
+export type Todo = typeof todos.$inferSelect
+export type NewTodo = typeof todos.$inferInsert
+export type Subtask = typeof subtasks.$inferSelect
+export type NewSubtask = typeof subtasks.$inferInsert
+export type Collection = typeof collections.$inferSelect
+export type NewCollection = typeof collections.$inferInsert
+export type Product = typeof products.$inferSelect
+export type NewProduct = typeof products.$inferInsert
+export type Sale = typeof sales.$inferSelect
+export type NewSale = typeof sales.$inferInsert
+export type SaleChannel = typeof saleChannels.$inferSelect
+export type NewSaleChannel = typeof saleChannels.$inferInsert
+export type SaleSubtask = typeof saleSubtasks.$inferSelect
+export type NewSaleSubtask = typeof saleSubtasks.$inferInsert
+export type CalendarType = typeof calendarTypes.$inferSelect
+export type NewCalendarType = typeof calendarTypes.$inferInsert
+export type CalendarEvent = typeof calendarEvents.$inferSelect
+export type NewCalendarEvent = typeof calendarEvents.$inferInsert
+export type EventReminder = typeof eventReminders.$inferSelect
+export type NewEventReminder = typeof eventReminders.$inferInsert
+export type QuickLink = typeof quickLinks.$inferSelect
+export type NewQuickLink = typeof quickLinks.$inferInsert
+export type EmailSubscriber = typeof emailSubscribers.$inferSelect
+export type NewEmailSubscriber = typeof emailSubscribers.$inferInsert
+export type Note = typeof notes.$inferSelect
+export type NewNote = typeof notes.$inferInsert
+
+// Notes table
+export const notes = pgTable('notes', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  userId: varchar('user_id', { length: 255 }).references(() => users.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(),
+  content: text('content').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})
+
+// Email Templates table
+export const emailTemplates = pgTable('email_templates', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  subject: text('subject').notNull(),
+  htmlContent: text('html_content'),
+  reactComponent: text('react_component'), // Stores the component name/type
+  variables: jsonb('variables').$type<Record<string, any>>(), // Variable schema for template
+  category: varchar('category', { length: 50 }).default('marketing').notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})
+
+// Email Campaigns table
+export const emailCampaigns = pgTable('email_campaigns', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  templateId: varchar('template_id', { length: 255 }).references(() => emailTemplates.id, { onDelete: 'set null' }),
+  status: varchar('status', { length: 50 }).default('draft').notNull(), // draft, scheduled, sending, sent, failed
+  scheduledAt: timestamp('scheduled_at'),
+  sentAt: timestamp('sent_at'),
+  recipientCount: integer('recipient_count').default(0).notNull(),
+  segmentRules: jsonb('segment_rules').$type<Record<string, any>>(), // Segmentation criteria
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})
+
+// Email Sends table (log of all sent emails)
+export const emailSends = pgTable('email_sends', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  campaignId: varchar('campaign_id', { length: 255 }).references(() => emailCampaigns.id, { onDelete: 'cascade' }),
+  recipientEmail: varchar('recipient_email', { length: 255 }).notNull(),
+  templateId: varchar('template_id', { length: 255 }).references(() => emailTemplates.id, { onDelete: 'set null' }),
+  status: varchar('status', { length: 50 }).notNull(), // pending, sent, delivered, opened, clicked, bounced, failed
+  sentAt: timestamp('sent_at'),
+  openedAt: timestamp('opened_at'),
+  clickedAt: timestamp('clicked_at'),
+  resendId: varchar('resend_id', { length: 255 }), // Resend's email ID for tracking
+  errorMessage: text('error_message'),
+  metadata: jsonb('metadata').$type<Record<string, any>>(), // Additional tracking data
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+// Email Queue table
+export const emailQueue = pgTable('email_queue', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  recipientEmail: varchar('recipient_email', { length: 255 }).notNull(),
+  templateId: varchar('template_id', { length: 255 }).references(() => emailTemplates.id, { onDelete: 'cascade' }),
+  variables: jsonb('variables').$type<Record<string, any>>(), // Template variables
+  priority: integer('priority').default(5).notNull(), // 1-10, higher = more priority
+  scheduledFor: timestamp('scheduled_for').defaultNow().notNull(),
+  attempts: integer('attempts').default(0).notNull(),
+  status: varchar('status', { length: 50 }).default('pending').notNull(), // pending, processing, sent, failed
+  errorMessage: text('error_message'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  processedAt: timestamp('processed_at'),
+})
+
+// Shared Designs table
+// Customer share links, written and read by LABS (labs /design -> squarage.com/custom/[token]).
+// Nothing in this app uses it. It is declared here because this repo owns the schema:
+// drizzle-kit push drops tables it does not know about. Created by scripts/add-shared-designs-table.ts.
+export const sharedDesigns = pgTable('shared_designs', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  // Unguessable link id. NOT unique: a link can carry several options, one row each, sharing the token
+  token: varchar('token', { length: 64 }).notNull(),
+  optionNumber: integer('option_number').notNull().default(1), // permanent within a link: never renumbered
+  status: varchar('status', { length: 20 }).notNull().default('open'), // open, paid, revoked
+  customerName: varchar('customer_name', { length: 255 }).notNull(),
+  customerEmail: varchar('customer_email', { length: 255 }),
+  priceCents: integer('price_cents').notNull(),
+  currency: varchar('currency', { length: 3 }).notNull().default('USD'),
+  shippingCents: integer('shipping_cents'), // null = Shopify calculates at checkout, 0 = free
+  // What Shopify weighs the custom line at when it calculates shipping, and the product it was borrowed from
+  shippingWeightLb: real('shipping_weight_lb'),
+  shipsLike: varchar('ships_like', { length: 255 }),
+  notes: text('notes').notNull().default(''),
+  variant: varchar('variant', { length: 20 }).notNull(), // standard, corner, console; or materials (an invoice of line items)
+  finish: varchar('finish', { length: 20 }).notNull(), // Walnut, Oak, Birch
+  design: jsonb('design').$type<Record<string, unknown>>().notNull(), // labs saved-design object (an invoice: its lines)
+  render: jsonb('render').$type<Record<string, unknown>>().notNull(), // resolved render params (an invoice: its lines again)
+  svgPreview: text('svg_preview'),
+  shopifyDraftOrderId: varchar('shopify_draft_order_id', { length: 255 }),
+  shopifyDraftOrderName: varchar('shopify_draft_order_name', { length: 50 }),
+  shopifyInvoiceUrl: text('shopify_invoice_url'),
+  shopifyOrderName: varchar('shopify_order_name', { length: 50 }),
+  statusCheckedAt: timestamp('status_checked_at'),
+  paidAt: timestamp('paid_at'),
+  revokedAt: timestamp('revoked_at'),
+  createdBy: varchar('created_by', { length: 255 }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('shared_designs_token_idx').on(table.token),
+])
+
+// Squarage Labs' studio data, written and read by LABS; nothing in this app uses either table.
+// Declared here because this repo owns the schema (drizzle-kit push drops tables it does not know about).
+// Created by scripts/add-labs-tables.ts.
+
+// Labs' saved designs (the /design Custom tab): one list for the whole studio, never filtered by user.
+export const labsDesigns = pgTable('labs_designs', {
+  id: varchar('id', { length: 255 }).primaryKey(),              // client-minted `design-<ms>`: labs' saved nests / toolpaths reference it
+  name: varchar('name', { length: 255 }).notNull(),
+  shelfType: varchar('shelf_type', { length: 20 }).notNull(),   // flat | corner | chair | tiled | hanger | saturn | blobbed
+  collection: varchar('collection', { length: 20 }).notNull(),  // warped | pose | tiled | lighting | blobbed
+  variant: varchar('variant', { length: 40 }),                  // standard, corner, console, hanger, chair, saturnV2, speaker...
+  params: jsonb('params').$type<Record<string, unknown>>().notNull(), // the design's flat param bag
+  svgPreview: text('svg_preview'),
+  createdBy: varchar('created_by', { length: 255 }),
+  updatedBy: varchar('updated_by', { length: 255 }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  deletedAt: timestamp('deleted_at'),                           // soft delete: the id stays taken, so a stale browser's import cannot bring it back
+})
+
+// Labs' studio-wide tooling, one jsonb document per key: bit-presets, materials, sheet-presets (later: nests, toolpaths...).
+export const labsSettings = pgTable('labs_settings', {
+  key: varchar('key', { length: 64 }).primaryKey(),
+  value: jsonb('value').$type<unknown>().notNull(),
+  version: integer('version').notNull().default(1),             // +1 per write; a PUT quotes the version it read, 409 otherwise
+  updatedBy: varchar('updated_by', { length: 255 }),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})
+
+// Squarage Labs' saved nests (a job's parts laid out on sheets) and saved toolpaths (a nest's cut
+// list and tabs), one list each for the whole studio. Declared here so drizzle-kit push leaves
+// them alone; created by scripts/add-labs-nest-tables.ts. Soft-deleted like labs_designs, so a
+// browser that still holds one in localStorage cannot bring it back when it imports.
+export const labsNests = pgTable('labs_nests', {
+  id: varchar('id', { length: 255 }).primaryKey(),              // client-minted `nest-<ms>-<rand>`: toolpaths and the selection reference it
+  name: varchar('name', { length: 255 }).notNull(),
+  designId: varchar('design_id', { length: 255 }).notNull(),    // the job's first design (labs_designs id, a preset id or an uploaded design's)
+  data: jsonb('data').$type<Record<string, unknown>>().notNull(), // the rest of labs' SavedNest: items, sheets, sheet sizes, the CNC params it was saved at
+  createdBy: varchar('created_by', { length: 255 }),
+  updatedBy: varchar('updated_by', { length: 255 }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  deletedAt: timestamp('deleted_at'),
+})
+
+export const labsToolpaths = pgTable('labs_toolpaths', {
+  id: varchar('id', { length: 255 }).primaryKey(),              // client-minted `toolpath-<ms>-<rand>`
+  name: varchar('name', { length: 255 }).notNull(),
+  designId: varchar('design_id', { length: 255 }).notNull(),
+  nestId: varchar('nest_id', { length: 255 }),                  // labs_nests id; null on rows saved without a nest
+  data: jsonb('data').$type<Record<string, unknown>>().notNull(), // { editorState: { cutOps, sheetTabs } }: the G-code is rebuilt from it, never stored
+  createdBy: varchar('created_by', { length: 255 }),
+  updatedBy: varchar('updated_by', { length: 255 }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  deletedAt: timestamp('deleted_at'),
+})
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' })
+
+// The G-code a labs toolpath was saved with, so another computer downloads it instead of
+// rebuilding it: the zip of its .nc files, cut into chunks a request can carry (3 MB). A set is
+// whole once `total` rows are there. No soft delete: deleting the toolpath removes its rows.
+export const labsToolpathGcode = pgTable('labs_toolpath_gcode', {
+  toolpathId: varchar('toolpath_id', { length: 255 }).notNull(), // labs_toolpaths id
+  seq: integer('seq').notNull(),                                 // 0-based chunk number
+  total: integer('total').notNull(),                             // chunks in the set
+  bytes: bytea('bytes').notNull(),
+  meta: jsonb('meta').$type<Record<string, unknown>>().notNull(), // { machine, feeds, files, size, sha }, the same on every chunk
+  createdBy: varchar('created_by', { length: 255 }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [primaryKey({ columns: [table.toolpathId, table.seq] })])
+
+// Type exports for new email tables
+export type EmailTemplate = typeof emailTemplates.$inferSelect
+export type NewEmailTemplate = typeof emailTemplates.$inferInsert
+export type EmailCampaign = typeof emailCampaigns.$inferSelect
+export type NewEmailCampaign = typeof emailCampaigns.$inferInsert
+export type EmailSend = typeof emailSends.$inferSelect
+export type NewEmailSend = typeof emailSends.$inferInsert
+export type EmailQueue = typeof emailQueue.$inferSelect
+export type NewEmailQueue = typeof emailQueue.$inferInsert
+export type RolePermission = typeof rolePermissions.$inferSelect
+export type NewRolePermission = typeof rolePermissions.$inferInsert
