@@ -88,7 +88,10 @@ test('a project: created, a dated task, a link, notes, marked done, then deleted
   await notes.fill('Load-in is 8am.')
   const save = page.getByRole('button', { name: 'Save' })
   await save.click()
+  // busy while it saves (and so disabled), then disabled because nothing is left to save
+  await expect(save).not.toHaveAttribute('aria-busy', 'true')
   await expect(save).toBeDisabled()
+  await expect.poll(async () => (await database()`select notes from projects where name = ${name}`)[0]?.notes).toBe('Load-in is 8am.')
   await page.reload()
   await expect(page.getByLabel('Notes')).toHaveValue('Load-in is 8am.')
   await expect(page.getByRole('link', { name: 'Venue contract' })).toBeVisible()
