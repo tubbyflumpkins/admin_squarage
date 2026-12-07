@@ -172,6 +172,11 @@ test('renaming, saving notes or changing a link that is gone says so', async () 
   expect(await updateProjectLink({ id: 'gone', label: 'Venue', url: 'https://example.com' })).toEqual({ ok: false, message: 'That link is gone.' })
 })
 
+test('removing a link that is already gone is ok, on purpose: the person wanted it gone, and it is', async () => {
+  fake.results = [[]]
+  expect(await removeProjectLink({ id: 'gone' })).toEqual({ ok: true, data: undefined })
+})
+
 test('with no database an action fails without throwing', async () => {
   fake.connected = false
   vi.spyOn(console, 'error').mockImplementation(() => {})
