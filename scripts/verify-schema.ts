@@ -6,12 +6,13 @@
  *   npx tsx --conditions=react-server scripts/verify-schema.ts
  *
  * --conditions=react-server resolves `server-only` to its empty module, as Next's server bundle does, so the
- * app's own db client and queries load here unchanged. Reads only.
+ * app's own db client and queries load here unchanged. Reads only. An error prints as a fixed line and its
+ * code (42P01 no such table, 42703 no such column), never its message, which can name the host or the role.
  */
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
-import { databaseLabel } from './migrations'
+import { RunnerError, databaseLabel, safeErrorLine } from './migrations'
 
 async function main(): Promise<number> {
   config({ path: join(fileURLToPath(new URL('..', import.meta.url)), '.env.local'), quiet: true })
@@ -20,7 +21,7 @@ async function main(): Promise<number> {
   const { db } = await import('@/db')
   const schema = await import('@/db/schema')
   const { getLeadTimeDays } = await import('@/settings/queries')
-  if (!db) throw new Error('No database.')
+  if (!db) throw new RunnerError('No database.')
 
   const tables = {
     projects: schema.projects,
@@ -37,14 +38,14 @@ async function main(): Promise<number> {
       console.log(`ok    ${name}`)
     } catch (error) {
       failed++
-      console.log(`FAIL  ${name}: ${error instanceof Error ? error.message : String(error)}`)
+      console.log(`FAIL  ${name}: ${safeErrorLine(error, 'could not read it.')}`)
     }
   }
   try {
     console.log(`ok    getLeadTimeDays() = ${await getLeadTimeDays()}`)
   } catch (error) {
     failed++
-    console.log(`FAIL  getLeadTimeDays(): ${error instanceof Error ? error.message : String(error)}`)
+    console.log(`FAIL  getLeadTimeDays(): ${safeErrorLine(error, 'could not read it.')}`)
   }
   return failed ? 1 : 0
 }
@@ -52,7 +53,7 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (error) => {
-    console.error(error instanceof Error ? error.message : String(error))
+    console.error(safeErrorLine(error, 'The check failed.'))
     process.exit(1)
   },
 )
