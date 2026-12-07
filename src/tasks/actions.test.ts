@@ -140,12 +140,32 @@ test('a task is added with a new id, its title trimmed', async () => {
   expect(values.id).toMatch(/^[0-9a-f-]{36}$/)
 })
 
-test('setting a repeat stores the due day of the month as its anchor', async () => {
-  fake.results = [[{ projectId: null }], [{ id: 't1' }]]
-  expect((await updateTask(task)).ok).toBe(true)
+/** Saves `task` with these changes over a stored row, and hands back what the update set. */
+async function saved(stored: Record<string, unknown> | undefined, changes: Record<string, unknown>) {
+  fake.results = [stored ? [{ projectId: null, ...stored }] : [], [{ id: 't1' }]]
+  expect((await updateTask({ ...task, ...changes })).ok).toBe(true)
   const update = fake.calls.find((c) => c.chain[0] === 'update')!
-  const set = update.args[update.chain.indexOf('set')][0] as Record<string, unknown>
+  return update.args[update.chain.indexOf('set')][0] as Record<string, unknown>
+}
+
+test('setting a repeat on a plain task stores the due day of the month as its anchor', async () => {
+  const set = await saved({ dueDay: '2026-01-31', repeat: null, repeatAnchorDay: null }, {})
   expect(set).toMatchObject({ repeat: 'monthly', repeatAnchorDay: 31, dueDay: '2026-01-31' })
+})
+
+test('saving the Feb 28 copy of a series set on the 31st, its day unchanged, keeps the anchor 31', async () => {
+  const set = await saved({ dueDay: '2026-02-28', repeat: 'monthly', repeatAnchorDay: 31 }, { dueDay: '2026-02-28', title: 'Fixed a typo' })
+  expect(set).toMatchObject({ repeatAnchorDay: 31 })
+})
+
+test('changing the due day of a repeating task sets the anchor to the new day', async () => {
+  const set = await saved({ dueDay: '2026-02-28', repeat: 'monthly', repeatAnchorDay: 31 }, { dueDay: '2026-03-03' })
+  expect(set).toMatchObject({ repeatAnchorDay: 3 })
+})
+
+test('clearing the repeat clears the anchor', async () => {
+  const set = await saved({ dueDay: '2026-02-28', repeat: 'monthly', repeatAnchorDay: 31 }, { dueDay: '2026-02-28', repeat: null })
+  expect(set).toMatchObject({ repeat: null, repeatAnchorDay: null })
 })
 
 test('completing a completed task makes no successor and returns ok', async () => {

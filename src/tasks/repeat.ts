@@ -37,3 +37,17 @@ export function nextDueDay(due: Day, repeat: Repeat, anchorDay: number): Day {
   const day = Math.min(Math.max(1, anchorDay), daysInMonth(year, month))
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
+
+/**
+ * The anchor a task keeps after a save. No repeat (or no due day), none. A series whose due day is unchanged
+ * keeps the anchor it has, so the Feb 28 copy of a series set on the 31st, saved for a typo, still aims for
+ * the 31st. A repeat newly set, or a due day moved, aims for the new day.
+ */
+export function anchorAfterSave(
+  stored: { dueDay: Day | null; repeat: Repeat | null; repeatAnchorDay: number | null } | undefined,
+  saved: { dueDay: Day | null; repeat: Repeat | null },
+): number | null {
+  if (saved.repeat === null || saved.dueDay === null) return null
+  if (stored && stored.repeat !== null && stored.dueDay === saved.dueDay && stored.repeatAnchorDay !== null) return stored.repeatAnchorDay
+  return anchorDayOf(saved.dueDay)
+}

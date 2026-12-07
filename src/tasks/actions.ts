@@ -9,28 +9,28 @@ import { projects, tasks, users } from '@/db/schema'
 import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
-import { REPEATS, anchorDayOf, nextDueDay } from './repeat'
+import { REPEATS, anchorAfterSave, anchorDayOf, nextDueDay } from './repeat'
 
 const id = z.string().min(1).max(255)
 const title = z.string().trim().min(1, 'Write a title.').max(500, 'Keep the title under 500 characters.')
-const personId = z.string().min(1).max(255).nullable()
+const referenceId = z.string().min(1).max(255).nullable()
 const dueDay = z.string().refine(isDay, 'Pick a real day.').nullable()
 
 const addSchema = z.object({
   title,
-  ownerId: personId.optional(),
+  ownerId: referenceId.optional(),
   dueDay: dueDay.optional(),
-  projectId: personId.optional(),
+  projectId: referenceId.optional(),
 })
 
 const updateSchema = z
   .object({
     id,
     title,
-    ownerId: personId,
+    ownerId: referenceId,
     dueDay,
     notes: z.string().max(10_000, 'Keep the notes under 10,000 characters.'),
-    projectId: personId,
+    projectId: referenceId,
     repeat: z.enum(REPEATS).nullable(),
   })
   .superRefine((task, ctx) => {
@@ -90,7 +90,11 @@ export async function updateTask(input: unknown): Promise<ActionResult> {
     const refused = await unknownReference(data.ownerId, data.projectId)
     if (refused) return refused
     const store = database()
-    const [before] = await store.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, data.id)).limit(1)
+    const [before] = await store
+      .select({ projectId: tasks.projectId, dueDay: tasks.dueDay, repeat: tasks.repeat, repeatAnchorDay: tasks.repeatAnchorDay })
+      .from(tasks)
+      .where(eq(tasks.id, data.id))
+      .limit(1)
     const [saved] = await store
       .update(tasks)
       .set({
@@ -100,7 +104,7 @@ export async function updateTask(input: unknown): Promise<ActionResult> {
         notes: data.notes,
         projectId: data.projectId,
         repeat: data.repeat,
-        repeatAnchorDay: data.repeat && data.dueDay ? anchorDayOf(data.dueDay) : null,
+        repeatAnchorDay: anchorAfterSave(before, data),
         updatedAt: sql`now()`,
       })
       .where(eq(tasks.id, data.id))
