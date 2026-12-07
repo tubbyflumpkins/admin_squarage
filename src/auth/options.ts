@@ -1,0 +1,59 @@
+import type { NextAuthOptions } from 'next-auth'
+import CredentialsProvider from 'next-auth/providers/credentials'
+import { eq, sql } from 'drizzle-orm'
+import { db } from '@/db'
+import { users } from '@/db/schema'
+import { roleOf, verifyCredentials, type UserRecord } from './credentials'
+
+/** The one user whose email, in lower case, is this one. Two such rows refuse the sign-in. */
+async function findUser(email: string): Promise<UserRecord | null> {
+  if (!db) return null
+  const rows = await db
+    .select({ id: users.id, email: users.email, name: users.name, password: users.password, role: users.role })
+    .from(users)
+    .where(eq(sql`lower(${users.email})`, email))
+    .limit(2)
+  return rows.length === 1 ? rows[0] : null
+}
+
+// Session and cookie settings are NextAuth's defaults, as in labs, so one secret serves both sites
+export const authOptions: NextAuthOptions = {
+  providers: [
+    CredentialsProvider({
+      name: 'credentials',
+      credentials: {
+        email: { label: 'Email', type: 'email' },
+        password: { label: 'Password', type: 'password' },
+      },
+      async authorize(credentials) {
+        if (!credentials?.email || !credentials?.password) return null
+        return verifyCredentials(credentials.email, credentials.password, findUser)
+      },
+    }),
+  ],
+  session: {
+    strategy: 'jwt',
+    maxAge: 30 * 24 * 60 * 60, // 30 days
+  },
+  callbacks: {
+    async jwt({ token, user }) {
+      if (user) {
+        token.id = user.id
+        token.role = roleOf(user.role ?? '')
+      }
+      return token
+    },
+    async session({ session, token }) {
+      if (session.user) {
+        session.user.id = typeof token.id === 'string' ? token.id : ''
+        session.user.role = roleOf(typeof token.role === 'string' ? token.role : '')
+      }
+      return session
+    },
+  },
+  pages: {
+    signIn: '/login',
+    error: '/login',
+  },
+  secret: process.env.NEXTAUTH_SECRET,
+}
