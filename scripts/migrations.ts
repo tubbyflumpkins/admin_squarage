@@ -4,12 +4,21 @@
  */
 const MIGRATION_NAME = /^\d{4}_[a-z0-9]+(?:_[a-z0-9]+)*\.sql$/
 
-/** The files not yet applied, in name order. Throws on any file whose name is not NNNN_words.sql. */
+/** An error of the scripts' own, whose message names nothing of the connection: safe to print as it is. */
+export class RunnerError extends Error {}
+
+/**
+ * The files not yet applied, in name order. Throws on any file whose name is not NNNN_words.sql, and on two
+ * files that share a number (their order would rest on the words).
+ */
 export function pendingMigrations(files: string[], applied: string[]): string[] {
   const bad = files.filter((file) => !MIGRATION_NAME.test(file))
-  if (bad.length > 0) throw new Error(`Not a migration name (NNNN_words.sql): ${bad.join(', ')}`)
+  if (bad.length > 0) throw new RunnerError(`Not a migration name (NNNN_words.sql): ${bad.join(', ')}`)
+  const sorted = [...files].sort()
+  const shared = sorted.filter((file, i) => sorted.some((other, j) => j !== i && other.slice(0, 4) === file.slice(0, 4)))
+  if (shared.length > 0) throw new RunnerError(`Two migrations share a number: ${shared.join(', ')}`)
   const done = new Set(applied)
-  return files.filter((file) => !done.has(file)).sort()
+  return sorted.filter((file) => !done.has(file))
 }
 
 /**
@@ -23,6 +32,26 @@ export function databaseLabel(databaseUrl: string | undefined): string {
   } catch {
     // reported below, without the address
   }
-  if (!host) throw new Error('DATABASE_URL is missing or cannot be read.')
+  if (!host) throw new RunnerError('DATABASE_URL is missing or cannot be read.')
   return host.split('.')[0].replace(/-pooler$/, '')
+}
+
+/** A plain error code (ENOTFOUND, 28P01), on the error or on its cause; anything else is not one. */
+function codeOf(error: unknown): string | null {
+  for (let at = error, depth = 0; at && typeof at === 'object' && depth < 3; at = (at as { cause?: unknown }).cause, depth++) {
+    const code = (at as { code?: unknown }).code
+    if (typeof code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(code)) return code
+  }
+  return null
+}
+
+/**
+ * What a script prints for an error that is not a migration's own SQL failing. A driver or connection error
+ * can carry the full host or the role name in its message, so only the fixed line and the error's code are
+ * printed; a RunnerError's message is the scripts' own and prints as it is.
+ */
+export function safeErrorLine(error: unknown, fixed: string): string {
+  if (error instanceof RunnerError) return error.message
+  const code = codeOf(error)
+  return code ? `${fixed} (${code})` : fixed
 }

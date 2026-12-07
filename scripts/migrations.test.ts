@@ -1,4 +1,4 @@
-import { databaseLabel, pendingMigrations } from './migrations'
+import { RunnerError, databaseLabel, pendingMigrations, safeErrorLine } from './migrations'
 
 test('pending files come in name order', () => {
   expect(pendingMigrations(['0003_c.sql', '0001_a.sql', '0002_b_more.sql'], [])).toEqual(['0001_a.sql', '0002_b_more.sql', '0003_c.sql'])
@@ -28,4 +28,29 @@ test('a missing or unreadable address is refused without echoing it', () => {
   expect(() => databaseLabel(undefined)).toThrow('DATABASE_URL')
   expect(() => databaseLabel('not a url secret')).toThrow('DATABASE_URL')
   expect(() => databaseLabel('not a url secret')).not.toThrow('secret')
+})
+
+test('two files with the same number are refused', () => {
+  expect(() => pendingMigrations(['0001_a.sql', '0002_a.sql', '0002_b.sql'], [])).toThrow('0002_a.sql, 0002_b.sql')
+  expect(() => pendingMigrations(['0002_a.sql', '0002_b.sql'], ['0002_a.sql'])).toThrow('0002')
+})
+
+test('the runner own errors print as they are', () => {
+  expect(safeErrorLine(new RunnerError('Not a migration name: x'), 'Failed.')).toBe('Not a migration name: x')
+  expect(() => databaseLabel(undefined)).toThrow(RunnerError)
+  expect(() => pendingMigrations(['bad'], [])).toThrow(RunnerError)
+})
+
+test('any other error prints as the fixed line and its code, never its message', () => {
+  const dns = Object.assign(new Error('getaddrinfo ENOTFOUND ep-secret-host.region.neon.tech'), { code: 'ENOTFOUND' })
+  expect(safeErrorLine(dns, 'Could not connect to ep-x.')).toBe('Could not connect to ep-x. (ENOTFOUND)')
+  const auth = Object.assign(new Error('password authentication failed for user "secret_role"'), { code: '28P01' })
+  expect(safeErrorLine(auth, 'Failed.')).toBe('Failed. (28P01)')
+  // drizzle wraps the driver error: the code is read from its cause
+  const wrapped = new Error('Failed query: select ...', { cause: Object.assign(new Error('column "x" does not exist'), { code: '42703' }) })
+  expect(safeErrorLine(wrapped, 'Failed.')).toBe('Failed. (42703)')
+  expect(safeErrorLine(new Error('host ep-secret'), 'Failed.')).toBe('Failed.')
+  expect(safeErrorLine('a string ep-secret', 'Failed.')).toBe('Failed.')
+  // a code that is not a plain code is not printed either
+  expect(safeErrorLine(Object.assign(new Error('x'), { code: 'user "secret_role"' }), 'Failed.')).toBe('Failed.')
 })
