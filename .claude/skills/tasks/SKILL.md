@@ -11,7 +11,7 @@ The studio's to-do list, and the reason for the rebuild: the old one felt like a
 
 ```
 src/tasks/groups.ts      TaskRow (what every list reads); groupTasks: Overdue, Today, This week, Later, No date (pure)
-src/tasks/repeat.ts      Repeat, REPEATS, REPEAT_LABELS, anchorDayOf, nextDueDay (pure)
+src/tasks/repeat.ts      Repeat, REPEATS, REPEAT_LABELS, anchorDayOf, anchorAfterSave, nextDueDay (pure)
 src/tasks/queries.ts     listOpenTasks({ ownerId?, projectId? }), listDoneTasks({ projectId?, limit? }) newest first (200),
                          countDoneTasks(projectId?), listPeople() (every user, by name). Throw with no database
 src/tasks/actions.ts     addTask, updateTask, completeTask, reopenTask, deleteTask (section home)
@@ -37,14 +37,15 @@ tests/e2e/tasks.spec.ts
 - `/tasks` and `/tasks/done` use section `home`, as do all five actions; they are not in the bar (Home links them). Mine is the default, Everyone is `?who=everyone`; on Mine the one-line add owns the task to you, on Everyone to nobody. `/tasks/done?project=<id>` narrows Done to one project.
 - Every action revalidates `/`, `/tasks`, `/tasks/done`, `/projects`, `/calendar` and the task's project page (both pages when the project changes). That refresh is what brings a successor onto the page.
 - An owner must be a real user and a project a real project (`fields.ownerId`, `fields.projectId`).
-- A repeat needs a due day (`fields.dueDay`). Setting one stores the due day's day of the month as `repeat_anchor_day`; monthly, quarterly and yearly aim for it and clamp to the month (Jan 31, Feb 28, Mar 31).
+- A repeat needs a due day (`fields.dueDay`). Setting one stores the due day's day of the month as `repeat_anchor_day`; monthly, quarterly and yearly aim for it and clamp to the month (Jan 31, Feb 28, Mar 31). A save keeps the stored anchor while the repeat stays and the due day is unchanged (`anchorAfterSave`), so the Feb 28 copy saved for a typo still aims for the 31st; a repeat newly set or a day moved takes the new day; no repeat, no anchor.
+- The dialog's Delete takes two presses ("Delete for good?"); typing, Escape or pressing elsewhere puts it back.
 - A checked row leaves at once and comes back with a danger toast if the action fails.
 
 ## Completing and reopening: one statement each
 
 The Neon HTTP driver (`src/db/index.ts`) has no interactive transactions (`db.transaction` throws on it), and one SQL statement is atomic. So:
 
-- `completeTask` reads the task, works out the next due day in TypeScript (`nextDueDay`, the one place that rule lives), then runs one statement: a CTE that updates the row `where completed_at is null` **and** its due day, repeat and anchor are still what was read, returning it, and an insert of the successor `select … from` that returned row. No row back means it was done already, or changed under it: it reads again (three tries). Two racing completions: the second update waits on the row lock, then finds `completed_at` set, returns nothing and inserts nothing. A task already done returns ok and still revalidates, so a second tab shows the successor.
+- `completeTask` reads the task, works out the next due day in TypeScript (`nextDueDay`, the one place that rule lives), then runs one statement: a CTE that updates the row `where completed_at is null` **and** its due day, repeat and anchor are still what was read, returning it, and an insert of the successor `select … from` that returned row. No row back means it was done already, or changed under it: it reads again (three tries). Two racing completions: the second update waits on the row lock, then finds `completed_at` set, returns nothing and inserts nothing. A task already done returns ok and still revalidates, so a second tab shows the successor. The insert is also skipped while an open task with `repeat_of_id` = this one exists (a `not exists` in the same statement): a task reopened while its edited copy stayed, then completed again, never leaves two open copies.
 - The successor copies title, owner, notes, project, repeat and anchor; `repeat_of_id` is the completed task. `created_at = updated_at` on it (both `now()` of one statement); `updateTask` sets `updated_at = now()`, so any save marks it edited.
 - `reopenTask` is one statement too: it clears `completed_at` and deletes the successor that row made only if it is still open and unedited (`updated_at = created_at`).
 - Never split these into separate queries, and never compute the next day in SQL: keep `nextDueDay` the only rule.
@@ -52,5 +53,6 @@ The Neon HTTP driver (`src/db/index.ts`) has no interactive transactions (`db.tr
 ## Traps
 
 - `TaskRow` is in `groups.ts`, `Repeat` in `repeat.ts`: both client-safe. Never import `queries.ts` or the schema from client code; `REPEATS` mirrors the schema's `TASK_REPEATS` (a test holds them equal).
-- The e2e spec deletes every task titled `E2E …` after each test, pass or fail. Any new spec that makes tasks names them that way.
+- **Every write to a task sets `updated_at = now()`.** Reopening deletes the successor only while `updated_at = created_at`, so a write that skips it makes an edited copy look unedited, and it is lost. Project pages, the calendar and any later writer keep to this.
+- The e2e spec's tasks are titled `E2E tasks: …` and deleted by that prefix after each test, pass or fail (`deleteTasksTitled` in `tests/e2e/database.ts`). Another spec uses its own prefix.
 - `listPeople` lists every user, the E2E users too while a run is going.
