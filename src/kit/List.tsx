@@ -51,8 +51,14 @@ export function listTemplate(columns: readonly { width?: string }[], hasLeading:
   return (hasLeading ? [LEADING_TRACK, ...tracks] : tracks).join(' ')
 }
 
+/**
+ * The table is the one grid; every rowgroup and row spans it and lays its cells on its tracks (subgrid),
+ * so a max-content track is sized once across the whole list and the columns line up whatever their content.
+ */
+const subgrid = { gridTemplateColumns: 'subgrid' } as const
+const spanAll = 'col-span-full grid'
 // Rows and header carry the same side padding; the list pulls itself out by it so text sits flush with its card.
-const lineClass = 'grid items-center gap-x-4 px-2'
+const lineClass = `${spanAll} items-center px-2`
 // Controls inside a linked row sit above the link's stretched hit area.
 const raised = '[&_a]:relative [&_a]:z-10 [&_button]:relative [&_button]:z-10 [&_input]:relative [&_input]:z-10 [&_select]:relative [&_select]:z-10'
 
@@ -86,7 +92,7 @@ export default function List<Row>({
         key={rowKey(row)}
         role="row"
         data-list-row=""
-        style={{ gridTemplateColumns: template }}
+        style={subgrid}
         className={`${lineClass} ${rowHeight} relative text-squarage-black ${index > 0 ? 'border-t border-gray-100' : ''} ${href ? 'transition-colors duration-150 hover:bg-gray-50' : ''}`}
       >
         {leading && (
@@ -109,7 +115,7 @@ export default function List<Row>({
             )
           }
           return (
-            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 truncate ${align} ${href ? raised : ''}`}>
+            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 truncate *:align-middle ${align} ${href ? raised : ''}`}>
               {column.render(row)}
             </div>
           )
@@ -123,13 +129,13 @@ export default function List<Row>({
       {sections.length === 0 ? (
         <EmptyState title={empty.title} hint={empty.hint} />
       ) : (
-        <div role="table">
+        <div role="table" data-list-grid="" style={{ gridTemplateColumns: template }} className="grid gap-x-4">
           {showHeader && (
-            <div role="rowgroup">
+            <div role="rowgroup" style={subgrid} className={spanAll}>
               <div
                 role="row"
                 data-list-header=""
-                style={{ gridTemplateColumns: template }}
+                style={subgrid}
                 className={`${lineClass} h-8 border-b border-gray-100 text-[12px] text-squarage-black/50`}
               >
                 {leading && <div role="columnheader" />}
@@ -146,10 +152,10 @@ export default function List<Row>({
             </div>
           )}
           {sections.map((group, g) => (
-            <div key={group.key} role="rowgroup" className={g > 0 ? (dense ? 'mt-4' : 'mt-6') : showHeader ? 'mt-1' : ''}>
+            <div key={group.key} role="rowgroup" style={subgrid} className={`${spanAll} ${g > 0 ? (dense ? 'mt-4' : 'mt-6') : showHeader ? 'mt-1' : ''}`}>
               {group.label && (
-                <div role="row" className="px-2 pb-1">
-                  <div role="cell" aria-colspan={colCount}>
+                <div role="row" style={subgrid} className={`${spanAll} px-2 pb-1`}>
+                  <div role="cell" aria-colspan={colCount} className="col-span-full">
                     <h4
                       className={`text-[13px] font-medium ${group.tone === 'danger' ? 'text-squarage-red' : 'text-squarage-black/60'}`}
                     >

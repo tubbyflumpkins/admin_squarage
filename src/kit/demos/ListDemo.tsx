@@ -36,8 +36,8 @@ const taskGroups: ListGroup<Task>[] = [
     key: 'week',
     label: 'This week',
     rows: [
-      { id: 't3', title: 'Print price cards', owner: 'Mateo', due: 'Dec 9' },
-      { id: 't4', title: 'Order walnut for the Tiled run', owner: 'Thomas Reed', due: 'Dec 10' },
+      { id: 't3', title: 'Print price cards', owner: 'Mateo', due: 'Tomorrow' },
+      { id: 't4', title: 'Order walnut for the Tiled run', owner: 'Thomas Reed', due: 'Dec 9' },
       { id: 't5', title: 'Photograph the new shelf', owner: null, due: 'Dec 12' },
     ],
   },
@@ -54,10 +54,9 @@ const taskGroups: ListGroup<Task>[] = [
 
 const taskColumns: ListColumn<Task>[] = [
   { key: 'title', render: (t) => t.title },
-  { key: 'owner', width: '140px', render: (t) => <PersonChip name={t.owner} /> },
+  { key: 'owner', render: (t) => <PersonChip name={t.owner} /> },
   {
     key: 'due',
-    width: '64px',
     align: 'right',
     render: (t) => (
       <Text as="span" size="sm" tone={t.overdue ? 'danger' : 'muted'}>
@@ -110,8 +109,8 @@ const statusTone = { Paid: 'green', Waiting: 'orange', Shipped: 'blue' } as cons
 const orderColumns: ListColumn<Order>[] = [
   { key: 'number', header: 'Order', width: '80px', render: (o) => o.number },
   { key: 'customer', header: 'Customer', width: '1fr', render: (o) => o.customer },
-  { key: 'status', header: 'Status', width: '100px', render: (o) => <Pill tone={statusTone[o.status]}>{o.status}</Pill> },
-  { key: 'total', header: 'Total', width: '110px', align: 'right', render: (o) => <span className="tabular-nums">{o.total}</span> },
+  { key: 'status', header: 'Status', render: (o) => <Pill tone={statusTone[o.status]}>{o.status}</Pill> },
+  { key: 'total', header: 'Total', align: 'right', render: (o) => <span className="tabular-nums">{o.total}</span> },
 ]
 
 const longTitle =
