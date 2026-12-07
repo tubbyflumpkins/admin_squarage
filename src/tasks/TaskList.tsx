@@ -43,6 +43,14 @@ export default function TaskList({
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(new Set())
   const [selected, setSelected] = useState<TaskRow | null>(null)
 
+  // A row stays hidden only until the list it left comes back without it: should it return later (reopened
+  // in another tab, say), it shows again
+  const [seenRows, setSeenRows] = useState(rows)
+  if (rows !== seenRows) {
+    setSeenRows(rows)
+    setLeaving((now) => new Set([...now].filter((id) => rows.some((row) => row.id === id))))
+  }
+
   function setLeavingOne(id: string, on: boolean) {
     setLeaving((now) => {
       const next = new Set(now)

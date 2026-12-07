@@ -156,3 +156,27 @@ test('pressing a row opens it in the dialog', async () => {
   const dialog = screen.getByRole('dialog', { name: 'Task' })
   expect(within(dialog).getByLabelText('Title')).toHaveValue('Send the invoice')
 })
+
+test('a row checked off here and later reopened elsewhere shows again when it comes back', async () => {
+  vi.mocked(completeTask).mockResolvedValue({ ok: true, data: undefined })
+  const props = { today: '2026-12-09', people, projects, empty: { title: 'Nothing to do.' } }
+  const { rerender } = render(
+    <ToastProvider>
+      <TaskList rows={[task()]} {...props} />
+    </ToastProvider>,
+  )
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Send the invoice' }))
+  // the refresh after the action: the row is gone from the data
+  rerender(
+    <ToastProvider>
+      <TaskList rows={[]} {...props} />
+    </ToastProvider>,
+  )
+  // reopened in another tab: the next refresh brings it back
+  rerender(
+    <ToastProvider>
+      <TaskList rows={[task()]} {...props} />
+    </ToastProvider>,
+  )
+  expect(screen.getByText('Send the invoice')).toBeInTheDocument()
+})
