@@ -18,14 +18,30 @@ vi.mock('react', async (original) => {
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }))
 vi.mock('./options', () => ({ authOptions: {} }))
+const reads = vi.hoisted(() => ({ count: 0 }))
+vi.mock('@/db', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => {
+            reads.count++
+            return [{ id: 'u1', email: 'a@b.c', name: 'A', role: 'admin' }]
+          },
+        }),
+      }),
+    }),
+  },
+}))
 
 afterEach(() => memo.cleared.forEach((clear) => clear()))
 
-test('one request reads the session once, however many times the layout and the page ask', async () => {
+test('one request reads the session and the user row once, however many times the layout and the page ask', async () => {
   const { getSessionUser, requireSection } = await import('./access')
   vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'admin' }, expires: '' })
   await getSessionUser()
   await requireSection('orders')
   await getSessionUser()
   expect(getServerSession).toHaveBeenCalledTimes(1)
+  expect(reads.count).toBe(1)
 })

@@ -2,6 +2,9 @@ import 'server-only'
 import { getServerSession } from 'next-auth'
 import { redirect } from 'next/navigation'
 import { cache } from 'react'
+import { eq } from 'drizzle-orm'
+import { db } from '@/db'
+import { users } from '@/db/schema'
 import { roleOf, type SessionUser } from './roles'
 import { authOptions } from './options'
 import { canSee, type Section } from './sections'
@@ -9,19 +12,18 @@ import { canSee, type Section } from './sections'
 export { SECTIONS, canSee, type Section } from './sections'
 
 /**
- * Who is signed in, or null. A token from labs or the old admin is read through roleOf; one with no id is signed out.
- * Cached for the request, so the layout and the page share one session read.
+ * Who is signed in, or null. The token only names the user: their row is read on every request, so a role
+ * change or a removed user takes effect at once. The name, email and role are the row's, the role read
+ * through roleOf. A token with no id, a row that is gone, or no database is signed out.
+ * Cached for the request, so the layout and the page share one session read and one row read.
  */
 export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   const session = await getServerSession(authOptions)
-  const user = session?.user
-  if (!user || typeof user.id !== 'string' || !user.id) return null
-  return {
-    id: user.id,
-    email: user.email ?? '',
-    name: user.name ?? '',
-    role: roleOf(typeof user.role === 'string' ? user.role : ''),
-  }
+  const id = session?.user?.id
+  if (typeof id !== 'string' || !id || !db) return null
+  const [row] = await db.select({ id: users.id, email: users.email, name: users.name, role: users.role }).from(users).where(eq(users.id, id)).limit(1)
+  if (!row) return null
+  return { id: row.id, email: row.email, name: row.name, role: roleOf(row.role) }
 })
 
 /** The signed-in user, if they may see this section. Otherwise off to /login, or home. For pages only. */
