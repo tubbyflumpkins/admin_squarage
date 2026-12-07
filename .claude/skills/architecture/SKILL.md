@@ -42,6 +42,7 @@ next.config.ts                             security headers on every answer; no 
 scripts/build-check.ts                     npm run build:check: the build into .next-check, then that folder removed
 tests/e2e/session.ts, *.spec.ts            Playwright: a minted session, the specs
 tests/e2e/users.ts                         Playwright's global setup: the E2E users the minted sessions name, deleted after the run
+tests/e2e/database.ts                      e2eDatabase (the copy only, the same host check) and deleteTasksTitled(prefix): a spec's own rows out
 scripts/e2eDatabase.ts                     e2eDatabaseLabel: the e2e run writes only to the database E2E_ALLOWED_DB_HOST names
 migrations/NNNN_words.sql                  the database changes, hand-written, applied once each in name order
 scripts/migrations.ts, migrate.ts          npm run migrate: pendingMigrations and databaseLabel (pure), and the runner
@@ -64,6 +65,7 @@ scripts/verify-schema.ts                   run by hand after a migration: zero r
 - A sign-in whose user lookup fails (no database, or it throws) logs one fixed line, `Sign-in: the user lookup failed`, and the person sees the usual refusal. Only next-auth's credentials refusal (401, `CredentialsSignin`) shows "Wrong email or password."; a request that fails, or any other answer, shows "Could not reach the server. Try again."
 - Users are stored with lower-case emails. Labs matches the stored email exactly, so a user added with capitals could sign in here and not there.
 - `tests/e2e/session.ts` mints a session cookie from `.env.local`'s development `NEXTAUTH_SECRET`, for a local host only. The live secret is only in Vercel. Since the session reads the row, a minted session needs a real user: use `admin` or `creator` from `tests/e2e/users.ts`, whose rows Playwright's global setup makes before the run and deletes after it. It writes nothing unless the first label of `DATABASE_URL`'s host (`-pooler` dropped) equals, or starts with, `E2E_ALLOWED_DB_HOST` in `.env.local` (`scripts/e2eDatabase.ts`); otherwise the run stops, naming the label it saw.
+- A spec's rows are its own: every title starts `E2E <spec>: ` (`E2E tasks: `), and the spec deletes them by that prefix after each test, pass or fail, with `deleteTasksTitled` from `tests/e2e/database.ts` (it refuses a prefix that does not start `E2E `). Never delete every `E2E %` row: specs run side by side. A row checked off leaves the page before its action lands, so a spec that then reads the database waits for the write (`expect.poll`).
 
 ## Development
 

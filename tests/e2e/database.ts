@@ -1,0 +1,17 @@
+import { neon } from '@neondatabase/serverless'
+import { e2eDatabaseLabel } from '../../scripts/e2eDatabase'
+
+/** The database, only if it is the copy E2E_ALLOWED_DB_HOST names (both from .env.local); otherwise this throws. */
+export function e2eDatabase() {
+  e2eDatabaseLabel(process.env.DATABASE_URL, process.env.E2E_ALLOWED_DB_HOST)
+  return neon(process.env.DATABASE_URL!)
+}
+
+/**
+ * Deletes the tasks whose title starts with `prefix`: one spec's own, so specs running side by side never
+ * delete each other's. The prefix must start "E2E " and should name the spec ("E2E tasks: ").
+ */
+export async function deleteTasksTitled(prefix: string): Promise<void> {
+  if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteTasksTitled needs a spec prefix starting "E2E "')
+  await e2eDatabase()`delete from tasks where left(title, length(${prefix})) = ${prefix}`
+}

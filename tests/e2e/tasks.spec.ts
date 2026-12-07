@@ -1,20 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
-import { neon } from '@neondatabase/serverless'
 import type { SessionUser } from '@/auth/roles'
 import { formatDay, todayInStudio } from '@/kit/days'
 import { anchorDayOf, nextDueDay } from '@/tasks/repeat'
-import { e2eDatabaseLabel } from '../../scripts/e2eDatabase'
+import { deleteTasksTitled, e2eDatabase as database } from './database'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
-// Every task these specs make has a title starting "E2E ", and every one is deleted after each test, pass or
-// fail, straight from the database (only the copy E2E_ALLOWED_DB_HOST names).
-function database() {
-  e2eDatabaseLabel(process.env.DATABASE_URL, process.env.E2E_ALLOWED_DB_HOST)
-  return neon(process.env.DATABASE_URL!)
-}
-const cleanUp = () => database()`delete from tasks where title like 'E2E %'`
+// Every task this spec makes has a title starting "E2E tasks: ", and every one is deleted after each test, pass
+// or fail, straight from the database (only the copy E2E_ALLOWED_DB_HOST names). Other specs keep their own prefix.
+const PREFIX = 'E2E tasks: '
+const cleanUp = () => deleteTasksTitled(PREFIX)
 
 test.beforeAll(cleanUp)
 test.afterEach(cleanUp)
@@ -35,8 +31,8 @@ function errorsOf(page: Page): string[] {
 }
 
 for (const [who, user, title] of [
-  ['an admin', admin, 'E2E task'],
-  ['a creator', creator, 'E2E creator task'],
+  ['an admin', admin, `${PREFIX}task`],
+  ['a creator', creator, `${PREFIX}creator task`],
 ] as [string, SessionUser, string][]) {
   test(`${who} adds a task, makes it repeat monthly, checks it off, and un-completes it from Done`, async ({ page, context, baseURL }) => {
     await context.addCookies([await sessionCookie(user, baseURL)])
@@ -91,13 +87,13 @@ for (const [who, user, title] of [
 
 test('Mine shows only your tasks; Everyone shows the whole studio, in the address', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
-  await database()`insert into tasks (id, title, owner_id) values (${randomUUID()}, 'E2E someone else', ${creator.id})`
+  await database()`insert into tasks (id, title, owner_id) values (${randomUUID()}, ${`${PREFIX}someone else`}, ${creator.id})`
   await page.goto('/tasks')
   await expect(page.getByRole('heading', { level: 1, name: 'To-do' })).toBeVisible()
-  await expect(page.getByText('E2E someone else')).toHaveCount(0)
+  await expect(page.getByText(`${PREFIX}someone else`)).toHaveCount(0)
   await page.getByRole('button', { name: 'Everyone' }).click()
   await expect(page).toHaveURL(/\/tasks\?who=everyone$/)
-  await expect(page.getByText('E2E someone else')).toBeVisible()
+  await expect(page.getByText(`${PREFIX}someone else`)).toBeVisible()
 })
 
 test('two completions at once make one successor', async ({ browser, baseURL }) => {
@@ -110,21 +106,59 @@ test('two completions at once make one successor', async ({ browser, baseURL }) 
     }),
   )
   const today = todayInStudio()
-  for (let round = 1; round <= 3; round++) {
-    const id = randomUUID()
-    const title = `E2E race ${round}`
-    await database()`insert into tasks (id, title, owner_id, due_day, repeat, repeat_anchor_day)
-      values (${id}, ${title}, ${admin.id}, ${today}, 'monthly', ${anchorDayOf(today)})`
-    await Promise.all(pages.map((page) => page.goto('/tasks')))
-    const circles = pages.map((page) => page.getByRole('checkbox', { name: title }))
-    await Promise.all(circles.map((circle) => expect(circle).toHaveCount(1)))
-    await Promise.all(circles.map((circle) => circle.click()))
-    // both pages settle on one copy under Later
-    for (const page of pages) await expect(group(page, 'Later').getByRole('row').filter({ hasText: title })).toHaveCount(1)
-    const successors = await database()`select id from tasks where repeat_of_id = ${id}`
-    expect(successors).toHaveLength(1)
-    const [original] = await database()`select completed_at from tasks where id = ${id}`
-    expect(original.completed_at).not.toBeNull()
+  try {
+    for (let round = 1; round <= 3; round++) {
+      const id = randomUUID()
+      const title = `${PREFIX}race ${round}`
+      await database()`insert into tasks (id, title, owner_id, due_day, repeat, repeat_anchor_day)
+        values (${id}, ${title}, ${admin.id}, ${today}, 'monthly', ${anchorDayOf(today)})`
+      await Promise.all(pages.map((page) => page.goto('/tasks')))
+      const circles = pages.map((page) => page.getByRole('checkbox', { name: title }))
+      await Promise.all(circles.map((circle) => expect(circle).toHaveCount(1)))
+      await Promise.all(circles.map((circle) => circle.click()))
+      // both pages settle on one copy under Later
+      for (const page of pages) await expect(group(page, 'Later').getByRole('row').filter({ hasText: title })).toHaveCount(1)
+      const successors = await database()`select id from tasks where repeat_of_id = ${id}`
+      expect(successors).toHaveLength(1)
+      const [original] = await database()`select completed_at from tasks where id = ${id}`
+      expect(original.completed_at).not.toBeNull()
+    }
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()))
   }
-  await Promise.all(contexts.map((context) => context.close()))
+})
+
+test('a task reopened while its edited copy stays, then completed again, leaves one open copy', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const today = todayInStudio()
+  const id = randomUUID()
+  const title = `${PREFIX}again`
+  await database()`insert into tasks (id, title, owner_id, due_day, repeat, repeat_anchor_day)
+    values (${id}, ${title}, ${admin.id}, ${today}, 'monthly', ${anchorDayOf(today)})`
+  const openCopies = async () => (await database()`select id from tasks where repeat_of_id = ${id} and completed_at is null`).length
+
+  await page.goto('/tasks')
+  await group(page, 'Today').getByRole('checkbox', { name: title }).click()
+  const copy = group(page, 'Later').getByRole('row').filter({ hasText: title })
+  await expect(copy).toHaveCount(1)
+
+  // the copy is edited, so reopening the task keeps it
+  await copy.getByRole('button', { name: title }).click()
+  const dialog = page.getByRole('dialog', { name: 'Task' })
+  await dialog.getByLabel('Notes').fill('Edited')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toBeHidden()
+
+  await page.goto('/tasks/done')
+  await page.getByRole('checkbox', { name: title }).click()
+  await expect(page.getByRole('checkbox', { name: title })).toHaveCount(0)
+  expect(await openCopies()).toBe(1)
+
+  // completed again: no second copy
+  await page.goto('/tasks')
+  await group(page, 'Today').getByRole('checkbox', { name: title }).click()
+  // the row leaves at once: wait for the completion itself to land before counting
+  await expect.poll(async () => (await database()`select completed_at from tasks where id = ${id}`)[0].completed_at).not.toBeNull()
+  expect(await openCopies()).toBe(1)
+  await expect(group(page, 'Later').getByRole('row').filter({ hasText: title })).toHaveCount(1)
 })
