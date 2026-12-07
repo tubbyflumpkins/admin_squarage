@@ -1,7 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
-import { addTask, completeTask, reopenTask, updateTask } from './actions'
+import { addTask, completeTask, deleteTask, reopenTask, updateTask } from './actions'
 import type { TaskRow } from './groups'
 import QuickAdd from './QuickAdd'
 import TaskDialog from './TaskDialog'
@@ -76,6 +76,32 @@ test('a failed save shows a Notice and marks the field, and the dialog stays ope
 test('the dialog keeps a project that is not on the list, so a save does not drop it', () => {
   render(<TaskDialog task={task({ projectId: 'old', projectName: 'Last year' })} people={people} projects={projects} onClose={() => {}} />)
   expect(screen.getByLabelText('Project')).toHaveValue('old')
+})
+
+test('Delete takes two presses: the first asks, the second deletes', async () => {
+  vi.mocked(deleteTask).mockResolvedValue({ ok: true, data: undefined })
+  const onClose = vi.fn()
+  render(<TaskDialog task={task()} people={people} projects={projects} onClose={onClose} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  expect(deleteTask).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'Delete for good?' }))
+  expect(deleteTask).toHaveBeenCalledWith({ id: 't1' })
+  expect(onClose).toHaveBeenCalled()
+})
+
+test.each([
+  ['typing', async () => userEvent.type(screen.getByLabelText('Notes'), 'x')],
+  ['pressing elsewhere in the dialog', async () => userEvent.click(screen.getByLabelText('Title'))],
+  ['Escape', async () => userEvent.keyboard('{Escape}')],
+])('%s puts Delete back, and the dialog stays open', async (_, act) => {
+  const onClose = vi.fn()
+  render(<TaskDialog task={task()} people={people} projects={projects} onClose={onClose} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  expect(screen.getByRole('button', { name: 'Delete for good?' })).toBeInTheDocument()
+  await act()
+  expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  expect(deleteTask).not.toHaveBeenCalled()
+  expect(onClose).not.toHaveBeenCalled()
 })
 
 test('Enter in QuickAdd adds the task with its defaults and clears the line', async () => {

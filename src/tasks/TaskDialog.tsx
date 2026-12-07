@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent, type SyntheticEvent } from 'react'
 import Button from '@/kit/Button'
 import DateField from '@/kit/DateField'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
@@ -35,6 +35,12 @@ function TaskForm({ task, people, projects, onClose }: { task: TaskRow; people: 
   const [notes, setNotes] = useState(task.notes)
   const [busy, setBusy] = useState<'save' | 'delete' | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
+  // Delete takes two presses: the first arms it ("Delete for good?"), anything else in the dialog disarms it
+  const [armed, setArmed] = useState(false)
+  const deleteBox = useRef<HTMLDivElement>(null)
+  const disarmUnlessDelete = (e: SyntheticEvent) => {
+    if (armed && !(e.target instanceof Node && deleteBox.current?.contains(e.target))) setArmed(false)
+  }
 
   async function run(which: 'save' | 'delete', action: () => Promise<{ ok: true } | ({ ok: false } & Failure)>) {
     setBusy(which)
@@ -58,7 +64,19 @@ function TaskForm({ task, people, projects, onClose }: { task: TaskRow; people: 
   const error = (field: string) => failure?.fields?.[field]
 
   return (
-    <form onSubmit={save}>
+    <form
+      onSubmit={save}
+      onChange={() => setArmed(false)}
+      onPointerDown={disarmUnlessDelete}
+      onFocus={disarmUnlessDelete}
+      onKeyDown={(e) => {
+        // Escape first puts Delete back; only then does it close the dialog
+        if (armed && e.key === 'Escape') {
+          e.stopPropagation()
+          setArmed(false)
+        }
+      }}
+    >
       <DialogBody>
         <TextField label="Title" name="title" value={title} onChange={setTitle} required autoFocus error={error('title')} />
         <div className="grid grid-cols-2 gap-4">
@@ -71,9 +89,14 @@ function TaskForm({ task, people, projects, onClose }: { task: TaskRow; people: 
         {failure && <Notice tone="danger">{failure.message}</Notice>}
       </DialogBody>
       <DialogActions>
-        <div className="mr-auto">
-          <Button variant="danger" busy={busy === 'delete'} disabled={busy === 'save'} onClick={() => void run('delete', () => deleteTask({ id: task.id }))}>
-            Delete
+        <div ref={deleteBox} className="mr-auto">
+          <Button
+            variant="danger"
+            busy={busy === 'delete'}
+            disabled={busy === 'save'}
+            onClick={() => (armed ? void run('delete', () => deleteTask({ id: task.id })) : setArmed(true))}
+          >
+            {armed ? 'Delete for good?' : 'Delete'}
           </Button>
         </div>
         <Button onClick={onClose}>Cancel</Button>
