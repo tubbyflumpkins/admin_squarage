@@ -1,8 +1,11 @@
 import type { ReactNode } from 'react'
 
-/** Labs' input look (TextField): a 38px rounded box, thin gray line, green when focused, red with an error. */
+/** The kit's one disabled look, the secondary Button's: gray text, a not-allowed cursor, no hover. */
+export const disabledLook = 'disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:border-gray-300'
+
+/** Labs' input look (TextField): a 38px rounded box, thin gray line, green when focused, red with an error, gray when disabled. */
 export const look =
-  'w-full rounded-xl border border-gray-300 bg-white px-3 text-[15px] font-medium text-squarage-black outline-none transition-colors placeholder:font-normal placeholder:text-squarage-black/35 hover:border-gray-400 focus:border-squarage-green focus:ring-2 focus:ring-squarage-green/20 aria-[invalid=true]:border-squarage-red aria-[invalid=true]:focus:ring-squarage-red/20'
+  `w-full rounded-xl border border-gray-300 bg-white px-3 text-[15px] font-medium text-squarage-black outline-none transition-colors placeholder:font-normal placeholder:text-squarage-black/35 hover:border-gray-400 focus:border-squarage-green focus:ring-2 focus:ring-squarage-green/20 aria-[invalid=true]:border-squarage-red aria-[invalid=true]:focus:ring-squarage-red/20 ${disabledLook}`
 
 /** The one-line control's class string, for every field in the kit. */
 export const inputClass = `h-[38px] ${look}`

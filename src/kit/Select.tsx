@@ -10,6 +10,9 @@ export default function Select<T extends string>({
   options,
   onChange,
   placeholder = '',
+  name,
+  required,
+  disabled,
   error,
 }: {
   label: string
@@ -17,6 +20,9 @@ export default function Select<T extends string>({
   options: readonly { value: T; label: string }[]
   onChange: (value: T | null) => void
   placeholder?: string
+  name?: string
+  required?: boolean
+  disabled?: boolean
   error?: string
 }) {
   const id = useId()
@@ -25,6 +31,9 @@ export default function Select<T extends string>({
       <div className="relative">
         <select
           {...controlProps(id, error)}
+          name={name}
+          required={required}
+          disabled={disabled}
           value={value ?? ''}
           onChange={(e) => onChange(e.target.value === '' ? null : (e.target.value as T))}
           className={`${inputClass} appearance-none pr-9`}

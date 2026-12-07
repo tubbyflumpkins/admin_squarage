@@ -63,12 +63,72 @@ function DialogExample() {
   )
 }
 
+const LONG_FORM_FIELDS = ['Name', 'Email', 'Phone', 'Street', 'City', 'State', 'Zip', 'Company', 'Website', 'How they found us']
+
+/** A form taller than the screen: the body scrolls, the title and the buttons stay. */
+function LongDialogExample() {
+  const [open, setOpen] = useState(false)
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [notes, setNotes] = useState('')
+  const close = useCallback(() => setOpen(false), [])
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>Long form</Button>
+      <Dialog open={open} onClose={close} title="New customer">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            close()
+          }}
+        >
+          <DialogBody>
+            {LONG_FORM_FIELDS.map((label) => (
+              <TextField key={label} label={label} value={values[label] ?? ''} onChange={(v) => setValues((all) => ({ ...all, [label]: v }))} />
+            ))}
+            <TextField label="Notes" multiline value={notes} onChange={setNotes} />
+          </DialogBody>
+          <DialogActions>
+            <Button onClick={close}>Cancel</Button>
+            <Button variant="primary" type="submit">
+              Add customer
+            </Button>
+          </DialogActions>
+        </form>
+      </Dialog>
+    </>
+  )
+}
+
+/** Cancel and a danger button side by side, the same size. */
+function DeleteDialogExample() {
+  const [open, setOpen] = useState(false)
+  const close = useCallback(() => setOpen(false), [])
+  return (
+    <>
+      <Button variant="danger" onClick={() => setOpen(true)}>
+        Delete order
+      </Button>
+      <Dialog open={open} onClose={close} title="Delete this order?">
+        <DialogBody>
+          <Text tone="muted">It cannot be brought back.</Text>
+        </DialogBody>
+        <DialogActions>
+          <Button onClick={close}>Cancel</Button>
+          <Button variant="danger" onClick={close}>
+            Delete
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </>
+  )
+}
+
 function ToastButtons() {
   const { show } = useToast()
   return (
     <Row>
       <Button onClick={() => show('Saved')}>Show a saved toast</Button>
-      <Button variant="danger" onClick={() => show('Could not save. Try again.', 'error')}>
+      <Button variant="danger" onClick={() => show('Could not save. Try again.', 'danger')}>
         Show an error toast
       </Button>
     </Row>
@@ -87,6 +147,8 @@ export default function OverlaysDemo() {
         <Card>
           <Row>
             <DialogExample />
+            <LongDialogExample />
+            <DeleteDialogExample />
             <Text as="span" tone="muted">Escape, the X or a click outside closes it.</Text>
           </Row>
         </Card>

@@ -9,11 +9,17 @@ export default function DateField({
   label,
   value,
   onChange,
+  name,
+  required,
+  disabled,
   error,
 }: {
   label: string
   value: Day | null
   onChange: (value: Day | null) => void
+  name?: string
+  required?: boolean
+  disabled?: boolean
   error?: string
 }) {
   const id = useId()
@@ -22,6 +28,9 @@ export default function DateField({
       <input
         {...controlProps(id, error)}
         type="date"
+        name={name}
+        required={required}
+        disabled={disabled}
         value={value ?? ''}
         onChange={(e) => onChange(e.target.value || null)}
         className={inputClass}

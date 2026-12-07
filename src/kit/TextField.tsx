@@ -14,6 +14,7 @@ export default function TextField({
   name,
   placeholder,
   required,
+  disabled,
   multiline = false,
   hideLabel,
   autoFocus,
@@ -23,10 +24,11 @@ export default function TextField({
   label: string
   value: string
   onChange: (text: string) => void
-  type?: 'text' | 'email' | 'password'
+  type?: 'text' | 'email' | 'password' | 'url'
   name?: string
   placeholder?: string
   required?: boolean
+  disabled?: boolean
   multiline?: boolean
   hideLabel?: boolean
   autoFocus?: boolean
@@ -41,6 +43,7 @@ export default function TextField({
     value,
     placeholder,
     required,
+    disabled,
     autoFocus,
     autoComplete,
   }

@@ -21,3 +21,27 @@ test('ListDemo renders no h1 and logs no errors', () => { const err = vi.spyOn(c
 test('the grid template includes the leading slot, and grouped rows are subgrids too', () => { const { container } = render(<List columns={cols} rowKey={(r) => r.id} leading={() => null} showHeader empty={{ title: 'x' }} groups={[{ key: 'o', label: 'Overdue', rows: [a] }, { key: 'w', label: 'This week', rows: [b] }]} />); expect(container.querySelector<HTMLElement>('[data-list-grid]')!.style.gridTemplateColumns).toBe('28px minmax(0,1fr) 90px'); const subs = [...container.querySelectorAll<HTMLElement>('[role=rowgroup],[role=row]')]; expect(subs).toHaveLength(8); for (const el of subs) expect(el.style.gridTemplateColumns).toBe('subgrid') })
 test('footer={null} draws nothing', () => { const { container } = render(<List columns={cols} rows={[a]} rowKey={(r) => r.id} empty={{ title: 'x' }} footer={null} />); expect(container.querySelector('[data-list-footer]')).toBeNull(); expect(container.firstElementChild!.children).toHaveLength(1) })
 test('a footer that is there is marked', () => { const { container } = render(<List columns={cols} rows={[a]} rowKey={(r) => r.id} empty={{ title: 'x' }} footer={<span>Done (14)</span>} />); expect(container.querySelector('[data-list-footer]')).toHaveTextContent('Done (14)') })
+
+test('listTemplate takes a trailing slot, and keeps its two-argument form', () => { expect(listTemplate(cols, true, true)).toBe('28px minmax(0,1fr) 90px max-content'); expect(listTemplate(cols, false, true)).toBe('minmax(0,1fr) 90px max-content'); expect(listTemplate(cols, false)).toBe('minmax(0,1fr) 90px') })
+test('listTemplate keeps any fractional track from widening', () => { expect(listTemplate([{ width: '2fr' }, { width: '1.5fr' }, { width: '.5fr' }, { width: '120px' }], false)).toBe('minmax(0,2fr) minmax(0,1.5fr) minmax(0,.5fr) 120px') })
+test('the trailing slot is its own cell at the end, outside the row link, raised and not clipped', () => {
+  const { container } = render(<List columns={cols} rows={[a]} rowKey={(r) => r.id} rowHref={(r) => `/tasks/${r.id}`} trailing={() => <button>more</button>} showHeader empty={{ title: 'x' }} />)
+  expect(container.querySelector<HTMLElement>('[data-list-grid]')!.style.gridTemplateColumns).toBe('minmax(0,1fr) 90px max-content')
+  const button = screen.getByRole('button', { name: 'more' })
+  expect(button.closest('a')).toBeNull()
+  const cell = button.closest<HTMLElement>('[role=cell]')!
+  expect(cell).toHaveAttribute('data-list-trailing')
+  expect(cell.parentElement!.lastElementChild).toBe(cell)
+  expect(cell.className).toMatch(/\brelative\b/)
+  expect(cell.className).toMatch(/\bz-10\b/)
+  expect(cell.className).not.toMatch(/truncate|overflow-/)
+  expect(screen.getAllByRole('columnheader')).toHaveLength(3)
+})
+test('in a linked row, a link in a later column sits above the row link; a button there does not', () => {
+  const c: ListColumn<R>[] = [cols[0], { key: 'who', render: () => <><a href="/people/1">Ana</a><button>x</button></> }]
+  const { container } = render(<List columns={c} rows={[a]} rowKey={(r) => r.id} rowHref={() => '/t'} empty={{ title: 'x' }} />)
+  const cls = container.querySelector('[data-list-cell="who"]')!.className
+  expect(cls).toContain('[&_a]:relative')
+  expect(cls).not.toContain('[&_button]')
+})
+test('ListDemo has a row menu in the to-do list', () => { render(<ListDemo />); expect(screen.getAllByRole('button', { name: /^Actions: File sales tax$/ }).length).toBeGreaterThan(0) })

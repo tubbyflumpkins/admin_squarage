@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { focusRing } from './pillClasses';
 
 interface DialogProps {
   open: boolean;
@@ -18,6 +19,20 @@ interface DialogProps {
 
 /** The modals open right now, oldest first: only the newest answers Escape, so a picker over a form closes alone. */
 const openModals: symbol[] = [];
+
+/** The page's own overflow, kept while any dialog has the page's scroll locked. */
+let pageOverflow = '';
+
+/** The first dialog to open locks the page's scroll; the last to close gives it back as it was. */
+function lockPage() {
+  if (openModals.length === 0) {
+    pageOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+  }
+}
+function unlockPage() {
+  if (openModals.length === 0) document.body.style.overflow = pageOverflow;
+}
 
 /**
  * Standard center-screen modal with backdrop blur, rounded corners,
@@ -53,6 +68,7 @@ export default function Dialog({
   useEffect(() => {
     if (!open) return;
     const token = Symbol('modal');
+    lockPage();
     openModals.push(token);
     const onKey = (e: KeyboardEvent) => {
       if (openModals[openModals.length - 1] !== token) return;
@@ -64,6 +80,7 @@ export default function Dialog({
       window.removeEventListener('keydown', onKey);
       const at = openModals.indexOf(token);
       if (at >= 0) openModals.splice(at, 1);
+      unlockPage();
     };
   }, [open]);
 
@@ -84,12 +101,22 @@ export default function Dialog({
     };
   }, [open, mounted, opener]);
 
+  // A press that starts inside (selecting a field's text) and is let go over the backdrop is not a click outside
+  const pressedBackdrop = useRef(false);
+
   if (!open || !mounted) return null;
 
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-squarage-black/20 backdrop-blur-md animate-fadeIn p-4"
-      onClick={onClose}
+      onPointerDown={(e) => {
+        pressedBackdrop.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const outside = pressedBackdrop.current && e.target === e.currentTarget;
+        pressedBackdrop.current = false;
+        if (outside) onClose();
+      }}
     >
       <div
         ref={frameRef}
@@ -97,11 +124,11 @@ export default function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
-        className={`relative bg-cream rounded-3xl shadow-2xl shadow-squarage-black/20 animate-popIn flex flex-col overflow-hidden outline-none ${width} ${height ?? ''}`}
+        className={`relative bg-cream rounded-3xl shadow-2xl shadow-squarage-black/20 animate-popIn flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden outline-none ${width} ${height ?? ''}`}
         onClick={(e) => e.stopPropagation()}
       >
         {(title || !hideClose) && (
-          <div className="px-7 pt-6 pb-2 flex items-start justify-between gap-3">
+          <div className="px-7 pt-6 pb-2 flex shrink-0 items-start justify-between gap-3">
             {title ? (
               <h2 id={titleId} className="text-[22px] font-bold tracking-[0.01em] text-squarage-black leading-tight">
                 {title}
@@ -113,7 +140,7 @@ export default function Dialog({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-9 h-9 rounded-full flex items-center justify-center text-squarage-black/40 hover:text-squarage-black hover:bg-squarage-black/5 transition-colors text-[22px] shrink-0 -mr-1 -mt-1"
+                className={`w-9 h-9 rounded-full flex items-center justify-center text-squarage-black/40 hover:text-squarage-black hover:bg-squarage-black/5 transition-colors text-[22px] shrink-0 -mr-1 -mt-1 ${focusRing}`}
                 aria-label="Close"
               >
                 &times;
@@ -121,7 +148,9 @@ export default function Dialog({
             )}
           </div>
         )}
-        {children}
+        {/* The body scrolls between the title and the actions. A form around DialogBody and DialogActions is
+            this wrapper's child, so it is made a column too */}
+        <div className="flex min-h-0 flex-1 flex-col [&>form]:flex [&>form]:min-h-0 [&>form]:flex-1 [&>form]:flex-col">{children}</div>
       </div>
     </div>,
     document.body,
@@ -152,12 +181,12 @@ function trapTab(e: KeyboardEvent, frame: HTMLElement) {
   }
 }
 
-/** A dialog's fields, stacked, inset to line up with its title. */
+/** A dialog's fields, stacked, inset to line up with its title. Scrolls when the dialog is taller than the screen. */
 export function DialogBody({ children }: { children: ReactNode }) {
-  return <div className="px-7 pb-2 flex flex-col gap-4">{children}</div>;
+  return <div className="min-h-0 overflow-y-auto px-7 pb-2 flex flex-col gap-4">{children}</div>;
 }
 
 /** A dialog's buttons, right-aligned along its foot. */
 export function DialogActions({ children }: { children: ReactNode }) {
-  return <div className="px-7 pt-4 pb-6 flex items-center justify-end gap-2">{children}</div>;
+  return <div className="shrink-0 px-7 pt-4 pb-6 flex items-center justify-end gap-2">{children}</div>;
 }

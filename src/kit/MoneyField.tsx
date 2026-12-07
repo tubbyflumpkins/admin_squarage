@@ -17,11 +17,17 @@ export default function MoneyField({
   label,
   cents,
   onChange,
+  name,
+  required,
+  disabled,
   error,
 }: {
   label: string
   cents: number | null
   onChange: (cents: number | null) => void
+  name?: string
+  required?: boolean
+  disabled?: boolean
   error?: string
 }) {
   const id = useId()
@@ -60,6 +66,9 @@ export default function MoneyField({
       <input
         {...controlProps(id, message)}
         ref={inputRef}
+        name={name}
+        required={required}
+        disabled={disabled}
         type="text"
         inputMode="decimal"
         autoComplete="off"

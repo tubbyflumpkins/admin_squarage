@@ -25,10 +25,15 @@ export interface ListProps<Row> {
   /** …or a grouped one. A group with no rows is not drawn. */
   groups?: readonly ListGroup<Row>[]
   rowKey: (row: Row) => string
-  /** The row opens this page. */
+  /**
+   * The row opens this page. The first column is wrapped in the row's link, so keep it plain content.
+   * Controls go in `leading` or `trailing`, never in a column.
+   */
   rowHref?: (row: Row) => string
   /** A 28px slot before the columns, its full width free: a 20px check circle fits with room. Never inside the row's link. */
   leading?: (row: Row) => ReactNode
+  /** A slot after the columns, as wide as its content: a row's Menu. Never inside the row's link, never clipped. */
+  trailing?: (row: Row) => ReactNode
   showHeader?: boolean
   /** The Home card size. */
   dense?: boolean
@@ -39,16 +44,19 @@ export interface ListProps<Row> {
 
 const LEADING_TRACK = '28px'
 
+const TRAILING_TRACK = 'max-content'
+const FRACTION = /^(\d*\.?\d+)fr$/
+
 /**
  * The one grid-template-columns the header and every row share, so columns line up across groups.
- * A 1fr track is written minmax(0,1fr) so a long cell cannot widen it.
+ * A fractional track (1fr, 2fr, 1.5fr) is written minmax(0,Nfr) so a long cell cannot widen it.
  */
-export function listTemplate(columns: readonly { width?: string }[], hasLeading: boolean): string {
+export function listTemplate(columns: readonly { width?: string }[], hasLeading: boolean, hasTrailing = false): string {
   const tracks = columns.map((c, i) => {
     const width = c.width ?? (i === 0 ? '1fr' : 'max-content')
-    return width === '1fr' ? 'minmax(0,1fr)' : width
+    return FRACTION.test(width) ? `minmax(0,${width})` : width
   })
-  return (hasLeading ? [LEADING_TRACK, ...tracks] : tracks).join(' ')
+  return [...(hasLeading ? [LEADING_TRACK] : []), ...tracks, ...(hasTrailing ? [TRAILING_TRACK] : [])].join(' ')
 }
 
 /**
@@ -61,8 +69,12 @@ const spanAll = 'col-span-full grid'
 // text and keep their stated widths. Each row reaches back out by the same 8px (-mx-2) and pads in again (px-2):
 // to a subgrid the two cancel, so no track loses width, while the row's hover and hairline span the whole list.
 const lineClass = `${spanAll} items-center -mx-2 px-2`
-// Controls inside a linked row sit above the link's stretched hit area.
-const raised = '[&_a]:relative [&_a]:z-10 [&_button]:relative [&_button]:z-10 [&_input]:relative [&_input]:z-10 [&_select]:relative [&_select]:z-10'
+// A link in a later column of a linked row sits above the row link's stretched hit area. Controls do not:
+// they belong in `leading` or `trailing`, which are raised whole.
+const raised = '[&_a]:relative [&_a]:z-10'
+// The trailing slot, above the row link. While its menu is open it rises over the later rows' slots too,
+// so the menu's panel is never painted under them.
+const trailingClass = 'relative z-10 flex items-center justify-end has-[[aria-expanded=true]]:z-20'
 
 /**
  * Rows of anything: to-dos, orders, the schedule. A table to assistive tech (role="table", rows, cells).
@@ -75,16 +87,17 @@ export default function List<Row>({
   rowKey,
   rowHref,
   leading,
+  trailing,
   showHeader = false,
   dense = false,
   empty,
   footer,
 }: ListProps<Row>): JSX.Element {
-  const template = listTemplate(columns, leading !== undefined)
+  const template = listTemplate(columns, leading !== undefined, trailing !== undefined)
   const sections: readonly ListGroup<Row>[] = groups
     ? groups.filter((g) => g.rows.length > 0)
     : [{ key: '', label: '', rows: rows ?? [] }].filter((g) => g.rows.length > 0)
-  const colCount = columns.length + (leading ? 1 : 0)
+  const colCount = columns.length + (leading ? 1 : 0) + (trailing ? 1 : 0)
   const rowHeight = dense ? 'h-9 text-[13px]' : 'h-11 text-[15px]'
 
   function renderRow(row: Row, index: number) {
@@ -122,6 +135,11 @@ export default function List<Row>({
             </div>
           )
         })}
+        {trailing && (
+          <div role="cell" data-list-trailing="" className={trailingClass}>
+            {trailing(row)}
+          </div>
+        )}
       </div>
     )
   }
@@ -150,6 +168,7 @@ export default function List<Row>({
                     {column.header}
                   </div>
                 ))}
+                {trailing && <div role="columnheader" />}
               </div>
             </div>
           )}

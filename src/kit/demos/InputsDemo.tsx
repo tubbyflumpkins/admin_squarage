@@ -65,9 +65,9 @@ function LiveSegmented({ compact = false }: { compact?: boolean }) {
   return <Segmented label="View" options={views} value={value} onChange={setValue} compact={compact} />
 }
 
-function LiveToggle({ label, initial }: { label: string; initial: boolean }) {
+function LiveToggle({ label, initial, disabled }: { label: string; initial: boolean; disabled?: boolean }) {
   const [checked, setChecked] = useState(initial)
-  return <Toggle label={label} checked={checked} onChange={setChecked} />
+  return <Toggle label={label} checked={checked} onChange={setChecked} disabled={disabled} />
 }
 
 function LiveCheck({ label, initial, disabled }: { label: string; initial: boolean; disabled?: boolean }) {
@@ -134,6 +134,17 @@ export default function InputsDemo() {
         </Card>
       </Part>
 
+      <Part name="Disabled">
+        <Card>
+          <Grid>
+            <TextField label="Disabled text" value="Ana Ruiz" onChange={() => {}} disabled />
+            <MoneyField label="Disabled amount" cents={185000} onChange={() => {}} disabled />
+            <DateField label="Disabled day" value="2026-12-13" onChange={() => {}} disabled />
+            <Select label="Disabled choice" value="mateo" options={owners} onChange={() => {}} disabled />
+          </Grid>
+        </Card>
+      </Part>
+
       <Part name="Segmented">
         <Card>
           <div className="flex flex-col gap-4">
@@ -150,6 +161,8 @@ export default function InputsDemo() {
           <div className="flex flex-col items-start gap-4">
             <LiveToggle label="On the website" initial={false} />
             <LiveToggle label="Taking orders" initial />
+            <LiveToggle label="Locked" initial disabled />
+            <LiveToggle label="Locked off" initial={false} disabled />
           </div>
         </Card>
       </Part>

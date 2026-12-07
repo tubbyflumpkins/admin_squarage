@@ -5,6 +5,7 @@ import { useState, type ReactNode } from 'react'
 import Card from '../Card'
 import CheckCircle from '../CheckCircle'
 import List, { type ListColumn, type ListGroup } from '../List'
+import Menu from '../Menu'
 import PersonChip from '../PersonChip'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
@@ -88,6 +89,13 @@ function TodoList({ dense = false }: { dense?: boolean }) {
       rowKey={(t) => t.id}
       rowHref={() => '/kit'}
       leading={(t) => <CheckCircle checked={done.has(t.id)} onChange={(c) => toggle(t.id, c)} label={`Done: ${t.title}`} />}
+      trailing={(t) => (
+        <Menu
+          label={`Actions: ${t.title}`}
+          trigger={<span className="px-2"><Text as="span" tone="muted">⋯</Text></span>}
+          items={[{ label: 'Edit', href: '/kit' }, { label: 'Delete', onSelect: () => {}, tone: 'danger' }]}
+        />
+      )}
       dense={dense}
       empty={{ title: 'Nothing to do', hint: 'Add a task above.' }}
       footer={doneLink}

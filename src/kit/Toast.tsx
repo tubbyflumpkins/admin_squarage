@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-type Tone = 'ok' | 'error'
+type Tone = 'ok' | 'danger'
 type Toast = { id: number; message: string; tone: Tone }
 
 /** How long a toast stays, in milliseconds. */
@@ -40,17 +40,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      {/* Always present, so a screen reader is already listening when an ok toast arrives; errors are alerts */}
+      {/* Always present, so a screen reader is already listening when an ok toast arrives; danger toasts are alerts */}
       <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-6 z-[60] flex flex-col items-center gap-2">
         {toasts.map((t) => (
           <div
             key={t.id}
-            role={t.tone === 'error' ? 'alert' : undefined}
+            role={t.tone === 'danger' ? 'alert' : undefined}
             className="animate-popIn flex items-center gap-2.5 rounded-full border border-gray-200 bg-white px-5 py-2.5 text-sm font-medium text-squarage-black shadow-[0_10px_30px_rgba(51,51,51,0.14)]"
           >
             <span
               aria-hidden="true"
-              className={`h-2 w-2 shrink-0 rounded-full ${t.tone === 'error' ? 'bg-squarage-red' : 'bg-squarage-green'}`}
+              className={`h-2 w-2 shrink-0 rounded-full ${t.tone === 'danger' ? 'bg-squarage-red' : 'bg-squarage-green'}`}
             />
             {t.message}
           </div>

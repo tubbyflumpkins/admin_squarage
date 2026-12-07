@@ -74,7 +74,7 @@ Each is a default export of its own file, imported as `@/kit/<Name>`. There is n
 - `Menu`: a short list of actions behind a button. `trigger`, `label`, `align?: 'left' | 'right'`, `items: { label, href?, onSelect?, tone?: 'danger' }[]`. Escape closes the menu without closing a dialog around it.
 - `Popover`: the anchored panel under `Menu`. Copied verbatim from labs; reach for `Menu` or `Dialog` first.
 - `Tabs`: a page's views as links, so the tab is in the address. `label`, `tabs: { label, href }[]`, `current` (the href shown as current).
-- `Toast`: `useToast().show(message, tone?: 'ok' | 'error')`, a pill at the bottom for 4 seconds. Needs `ToastProvider` above it; the office layout already has one.
+- `Toast`: `useToast().show(message, tone?: 'ok' | 'danger')`, a pill at the bottom for 4 seconds. Needs `ToastProvider` above it; the office layout already has one.
 
 **List** (`@/kit/List`, the one list every tool uses)
 

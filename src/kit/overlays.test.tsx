@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import userEvent from '@testing-library/user-event'
-import Dialog from './Dialog'
+import Dialog, { DialogActions, DialogBody } from './Dialog'
 import Menu from './Menu'
 import Tabs from './Tabs'
 import { ToastProvider, useToast } from './Toast'
@@ -21,7 +21,7 @@ test('a toast shows and leaves after 4 seconds', () => { vi.useFakeTimers(); fun
 
 test('the dialog is modal and named by its title', () => { render(<Dialog open onClose={() => {}} title="Add task">x</Dialog>); const d = screen.getByRole('dialog', { name: 'Add task' }); expect(d).toHaveAttribute('aria-modal', 'true') })
 test('Menu closes on Escape and works from the keyboard', async () => { const onSelect = vi.fn(); render(<Menu label="Account" trigger={<span>Dylan</span>} items={[{ label: 'Profile', href: '/profile' }, { label: 'Sign out', onSelect, tone: 'danger' }]} />); await userEvent.tab(); await userEvent.keyboard('{Enter}'); expect(screen.getByRole('menuitem', { name: 'Profile' })).toHaveAttribute('href', '/profile'); await userEvent.keyboard('{Escape}'); expect(screen.queryByRole('menuitem')).toBeNull(); await userEvent.keyboard('{Enter}'); screen.getByRole('menuitem', { name: 'Sign out' }).focus(); await userEvent.keyboard('{Enter}'); expect(onSelect).toHaveBeenCalledTimes(1); expect(screen.queryByRole('menuitem')).toBeNull() })
-test('an error toast is an alert', () => { function T() { const { show } = useToast(); return <button onClick={() => show('Could not save', 'error')}>go</button> } render(<ToastProvider><T /></ToastProvider>); fireEvent.click(screen.getByText('go')); expect(screen.getByRole('alert')).toHaveTextContent('Could not save') })
+
 test('OverlaysDemo renders no h1 and logs no errors', () => { const err = vi.spyOn(console, 'error'); render(<OverlaysDemo />); expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0); expect(err).not.toHaveBeenCalled() })
 test('opening a dialog moves focus into it, closing hands focus back to the opener', async () => { function T() { const [open, setOpen] = useState(false); return <><button onClick={() => setOpen(true)}>Open</button><Dialog open={open} onClose={() => setOpen(false)} title="Add task">x</Dialog></> } render(<T />); await userEvent.click(screen.getByRole('button', { name: 'Open' })); expect(screen.getByRole('dialog')).toHaveFocus(); await userEvent.keyboard('{Escape}'); expect(screen.queryByRole('dialog')).toBeNull(); expect(screen.getByRole('button', { name: 'Open' })).toHaveFocus() })
 test('Menu arrow keys move between the items', async () => { render(<Menu label="Account" trigger={<span>Dylan</span>} items={[{ label: 'Settings' }, { label: 'Sign out' }]} />); await userEvent.click(screen.getByRole('button', { name: 'Account' })); expect(screen.getByRole('menuitem', { name: 'Settings' })).toHaveFocus(); await userEvent.keyboard('{ArrowDown}'); expect(screen.getByRole('menuitem', { name: 'Sign out' })).toHaveFocus(); await userEvent.keyboard('{ArrowDown}'); expect(screen.getByRole('menuitem', { name: 'Settings' })).toHaveFocus() })
@@ -53,3 +53,42 @@ test('Escape in a menu inside a dialog closes the menu only; a second Escape clo
   await userEvent.keyboard('{Escape}')
   expect(onClose).toHaveBeenCalledTimes(1)
 })
+
+test('an open dialog locks the page scroll; it comes back when the last one closes', () => {
+  document.body.style.overflow = 'scroll'
+  const view = (one: boolean, two: boolean) => <><Dialog open={one} onClose={() => {}} title="One">x</Dialog><Dialog open={two} onClose={() => {}} title="Two">y</Dialog></>
+  const { rerender, unmount } = render(view(true, false))
+  expect(document.body.style.overflow).toBe('hidden')
+  rerender(view(true, true))
+  expect(document.body.style.overflow).toBe('hidden')
+  rerender(view(false, true))
+  expect(document.body.style.overflow).toBe('hidden')
+  rerender(view(false, false))
+  expect(document.body.style.overflow).toBe('scroll')
+  rerender(view(true, false))
+  unmount()
+  expect(document.body.style.overflow).toBe('scroll')
+  document.body.style.overflow = ''
+})
+test('the dialog frame is capped at the screen, its body scrolls, its title and actions stay', () => {
+  render(<Dialog open onClose={() => {}} title="Long"><form><DialogBody><p>fields</p></DialogBody><DialogActions><button>Save</button></DialogActions></form></Dialog>)
+  const frame = screen.getByRole('dialog')
+  expect(frame.className).toMatch(/max-h-\[/)
+  expect(screen.getByText('fields').parentElement!.className).toMatch(/overflow-y-auto/)
+  expect(screen.getByText('fields').parentElement!.className).toMatch(/min-h-0/)
+  expect(screen.getByRole('button', { name: 'Save' }).parentElement!.className).toMatch(/shrink-0/)
+})
+test('the close button wears the focus ring', () => { render(<Dialog open onClose={() => {}} title="T">x</Dialog>); expect(screen.getByRole('button', { name: 'Close' }).className).toContain('focus-visible:outline-squarage-green') })
+test('a press that starts inside and ends on the backdrop does not close the dialog', () => {
+  const onClose = vi.fn()
+  render(<Dialog open onClose={onClose} title="T"><input aria-label="Name" /></Dialog>)
+  const backdrop = screen.getByRole('dialog').parentElement!
+  fireEvent.pointerDown(screen.getByLabelText('Name'))
+  fireEvent.click(backdrop)
+  expect(onClose).not.toHaveBeenCalled()
+  fireEvent.pointerDown(backdrop)
+  fireEvent.click(backdrop)
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+test('a danger toast is an alert', () => { function T() { const { show } = useToast(); return <button onClick={() => show('Could not save', 'danger')}>go</button> } render(<ToastProvider><T /></ToastProvider>); fireEvent.click(screen.getByText('go')); expect(screen.getByRole('alert')).toHaveTextContent('Could not save') })
+test('OverlaysDemo has a long dialog and a delete dialog', async () => { render(<OverlaysDemo />); await userEvent.click(screen.getByRole('button', { name: 'Long form' })); expect(screen.getByRole('dialog', { name: 'New customer' })).toBeInTheDocument(); await userEvent.keyboard('{Escape}'); await userEvent.click(screen.getByRole('button', { name: 'Delete order' })); expect(screen.getByRole('dialog', { name: 'Delete this order?' })).toBeInTheDocument() })
