@@ -62,3 +62,4 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 - `.claude/skills/kit`: every kit part, its props, what the rule script can and cannot see
 - `.claude/skills/architecture`: the file layout, auth, and the shape every tool follows
+- `.claude/skills/tasks`: the to-do list, its rules, and how completing a repeat stays atomic
