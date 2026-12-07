@@ -111,3 +111,32 @@ describe('the holes closed in the final review', () => {
     for (const c of ['inset-0', 'inset-x-4', 'content-center', 'content-between']) expect(isLayoutClass(c)).toBe(true)
   })
 })
+
+describe('class constants: English is not a class list', () => {
+  test('words and phrases pass', () => {
+    for (const src of [
+      "const a = 'Thin border around the ring'",
+      "const a = 'Shows the text-only version'",
+      '<Button aria-label="Show the shadow and outline">x</Button>',
+      "const a = 'Underline the italic words'",
+      "const a = 'thin border around the ring'",
+      "const a = 'shows the text-only version'",
+      '<Button aria-label="show the shadow and outline">x</Button>',
+      "const a = 'a fixed border'",
+    ]) expect(v(src, 'src/orders/x.tsx')).toEqual([])
+  })
+  test('class lists are caught', () => {
+    expect(v("const a = 'rounded-2xl border-gray-200'", 'src/orders/x.ts')).toEqual(['rounded-2xl border-gray-200'])
+    expect(v("const a = 'hover:bg-gray-100 text-sm'", 'src/orders/x.ts')).toEqual(['hover:bg-gray-100 text-sm'])
+    expect(v("const a = '[&>p]:text-red-500 font-bold'", 'src/orders/x.ts')).toEqual(['[&>p]:text-red-500 font-bold'])
+    expect(v("const a = 'shadow border'", 'src/orders/x.ts')).toEqual(['shadow border'])
+    expect(v("const a = 'flex border'", 'src/orders/x.ts')).toEqual(['flex border'])
+    expect(v("const a = 'data-[state=open]:bg-white group-hover/item:shadow-md'", 'src/orders/x.ts')).toEqual(['data-[state=open]:bg-white group-hover/item:shadow-md'])
+    expect(v("const a = 'aria-[sort=ascending]:font-bold *:mb-2'", 'src/orders/x.ts')).toEqual(['aria-[sort=ascending]:font-bold *:mb-2'])
+  })
+  test('a style element and raw HTML are caught', () => {
+    expect(v('<style>{`p { color: red }`}</style>')).toEqual(['<style'])
+    expect(v('<div dangerouslySetInnerHTML={{ __html: html }} />')).toEqual(['dangerouslySetInnerHTML'])
+    expect(v('<div style={{ width: 1 }} /><Styled />')).toEqual([])
+  })
+})

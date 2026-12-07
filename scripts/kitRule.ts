@@ -7,7 +7,7 @@ export interface Violation {
   file: string
   line: number
   found: string
-  why: 'class' | 'element' | 'style' | 'constant' | 'css'
+  why: 'class' | 'element' | 'html' | 'style' | 'constant' | 'css'
 }
 
 /** Files that may style things themselves: the kit, and the two shell parts that are kit-like. */
@@ -26,8 +26,11 @@ const LAYOUT_PREFIXES = [
   'inset-', 'top-', 'right-', 'bottom-', 'left-', 'z-', 'overflow-',
 ]
 
-/** The raw elements a page must not use: the kit has a part for each. */
-const RAW_ELEMENTS = /<(button|input|select|textarea|table)(?![\w$-])/g
+/** The raw elements a page must not use: the kit has a part for each, and a page has no stylesheet of its own. */
+const RAW_ELEMENTS = /<(button|input|select|textarea|table|style)(?![\w$-])/g
+
+/** Raw HTML: markup the rule cannot read. */
+const RAW_HTML = /\bdangerouslySetInnerHTML\b/g
 
 /** Class helpers whose string arguments are class names. Strings inside any other call are not read. */
 const HELPERS = new Set(['cn', 'clsx', 'classNames', 'classnames', 'cx', 'twMerge', 'twJoin'])
@@ -65,28 +68,60 @@ function isDecoration(base: string): boolean {
     || DECORATION_STEMS.some((stem) => base === stem || base.startsWith(`${stem}-`))
 }
 
-/**
- * Shaped like a Tailwind class: lower case, optional variants (`md:`, `[&>p]:`), an optional `!` or `-`,
- * then a name with an optional `/opacity` and an optional bracketed or parenthesised value.
- */
-const CLASS_SHAPE = /^(?:(?:[a-z0-9-]+|\[[^\]\s]+\]):)*!?-?[a-z][a-z0-9.-]*(?:\/[a-z0-9.]+)?(?:-?\[[^\]\s]+\]|-?\([^)\s]+\))?(?:\/[a-z0-9.]+)?!?$/
+/** A class name with its variants stripped: an optional `!` or `-`, a name, an optional `/opacity` and bracketed or parenthesised value. */
+const BASE_SHAPE = /^!?-?[a-z][a-z0-9.-]*(?:\/[a-z0-9.]+)?(?:-?\[[^\]\s]+\]|-?\([^)\s]+\))?(?:\/[a-z0-9.]+)?!?$/
 
-/** A string that reads as a list of classes with some decoration in it: two or more, all class-shaped. */
-function isClassConstant(tokens: readonly string[]): boolean {
-  return tokens.length >= 2 && tokens.every((t) => CLASS_SHAPE.test(t)) && tokens.some((t) => isDecoration(baseClass(t)))
+/** One variant: `md`, `hover`, `*`, `group-hover/item`, `data-[state=open]`, `[&>p]`. */
+const VARIANT_SHAPE = /^(?:[a-z0-9@*-]+(?:-?\[[^\]\s]+\])?|\[[^\]\s]+\])(?:\/[\w-]+)?$/
+
+/** Bare classes that are also plain words. Each counts only in a string made wholly of classes. */
+const BARE_CLASSES = new Set([...LAYOUT_WORDS, 'rounded', 'border', 'shadow', 'ring', 'outline', 'italic', 'underline', 'uppercase', 'lowercase', 'capitalize'])
+
+/**
+ * How much a token looks like a real class: 'strong' when only a class looks like it (a variant, a hyphen,
+ * a bracket, a slash: `md:flex`, `text-sm`, `w-[3px]`), 'plain' for a bare class that is also an English word
+ * (`border`, `flex`), else null.
+ */
+function classLook(token: string): 'strong' | 'plain' | null {
+  const { variants, base } = splitClass(token)
+  if (!BASE_SHAPE.test(base) || !variants.every((v) => VARIANT_SHAPE.test(v))) return null
+  const name = base.replace(/^!?-?/, '').replace(/!$/, '')
+  if (variants.length > 0 || /-.|[[(/]/.test(name)) return 'strong'
+  return BARE_CLASSES.has(name) ? 'plain' : null
 }
 
-/** `md:hover:!bg-white` → `bg-white`: the part after the last colon outside brackets, without `!`. */
-function baseClass(token: string): string {
+/**
+ * A string that reads as a list of classes with some decoration in it: two or more tokens shaped like real
+ * classes, at least one of them decoration. A bare word (`border`, `ring`) counts only when every token in
+ * the string is a class, so a phrase like 'thin border around the ring' is words, not classes.
+ */
+function isClassConstant(tokens: readonly string[]): boolean {
+  const looks = tokens.map(classLook)
+  const allClasses = looks.every((look) => look !== null)
+  const counted = tokens.filter((_, i) => looks[i] === 'strong' || (looks[i] === 'plain' && allClasses))
+  return counted.length >= 2 && counted.some((t) => isDecoration(baseClass(t)))
+}
+
+/** `md:hover:!bg-white` → variants ['md', 'hover'] and base `!bg-white`: split at the colons outside brackets. */
+function splitClass(token: string): { variants: string[]; base: string } {
+  const variants: string[] = []
   let depth = 0
   let start = 0
   for (let i = 0; i < token.length; i++) {
     const c = token[i]
     if (c === '[' || c === '(') depth++
     else if (c === ']' || c === ')') depth--
-    else if (c === ':' && depth === 0) start = i + 1
+    else if (c === ':' && depth === 0) {
+      variants.push(token.slice(start, i))
+      start = i + 1
+    }
   }
-  return token.slice(start).replace(/^!/, '').replace(/!$/, '')
+  return { variants, base: token.slice(start) }
+}
+
+/** `md:hover:!bg-white` → `bg-white`: the base without variants or `!`. */
+function baseClass(token: string): string {
+  return splitClass(token).base.replace(/^!/, '').replace(/!$/, '')
 }
 
 const isIdent = (c: string | undefined) => c !== undefined && /[\w$]/.test(c)
@@ -213,6 +248,9 @@ export function findKitRuleViolations(source: string, file: string): Violation[]
 
   for (const match of source.matchAll(RAW_ELEMENTS)) {
     found.push({ offset: match.index, violation: { file, line: lineOf(match.index), found: `<${match[1]}`, why: 'element' } })
+  }
+  for (const match of source.matchAll(RAW_HTML)) {
+    found.push({ offset: match.index, violation: { file, line: lineOf(match.index), found: match[0], why: 'html' } })
   }
 
   return found.sort((a, b) => a.offset - b.offset).map((f) => f.violation)
