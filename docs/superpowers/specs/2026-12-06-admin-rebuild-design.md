@@ -4,7 +4,7 @@ Date: 2026-12-06. Decided with Dylan in a brainstorming session; lines marked **
 
 ## Intent and why
 
-`admin.squarage.com` is the office of Squarage: a furniture studio of three people. The current admin (this repo, about 30,000 lines) works but nobody wants to use it. Every card was built on its own, so nothing matches. The to-do list feels like a spreadsheet: too many colours, categories and fields, done tasks mixed with open ones, and no link to anything else. The sales tracker needs every sale typed in by hand, so it stopped being filled in (22 sales ever, 3 in 2026), and its product list is 13 hand-typed rows connected to nothing.
+`admin.squarage.com` is the office of Squarage: a furniture studio of three people. The current admin (this repo, about 30,000 lines) works but nobody wants to use it. Every card was built on its own, so nothing matches. The to-do list feels like a spreadsheet: too many colours, categories and fields, done tasks mixed with open ones, and no link to anything else. The sales tracker needs every sale typed in by hand (22 sales in two years; after a gap of most of 2026 it was patched and picked up again in the first week of December, with two orders in progress right now), and its product list is 13 hand-typed rows connected to nothing.
 
 The new admin replaces it from scratch. The point is a system whose parts know about each other: a sale arrives on its own, becomes an order with a due date, and puts a build task on someone's list; a pop-up is a project with its own to-dos, links, notes and calendar date. It looks and feels like Squarage Labs (`~/code/labs`, `labs.squarage.com`), which Dylan considers clean and unified.
 
@@ -132,6 +132,8 @@ The product manager: a grid of products with their lead photo, price and whether
 One list for every sale, whatever its source: `stripe` (a website checkout, later), `custom_link` (a labs customer link), `manual` (typed in, the pipeline Dylan wants to exist regardless) and `legacy` (the old tracker's 22 sales).
 
 - An order has a number, customer name and email, delivery (shipping, local delivery, pickup) and address, line items, subtotal, shipping, tax, total, whether it is paid and when, and a due date.
+- A line item is a product and variant from the product list, or free text with a price (the only kind until Products exists).
+- A manual order can be **marked paid by hand**, with the date and how it was paid (Shopify, cash, transfer). Until the website moves to Stripe, a Shopify website sale is entered this way. No Shopify order reader is built: Shopify is leaving, and at a few sales a year the code would be thrown away. **(Claude's call.)**
 - **Due date** = the payment date plus the lead time (a setting, 30 days). Editable on the order.
 - A paid order **gets a project of its own**, created by the system: the order page is a project page (to-dos, links, notes) with the customer, the items and the money on top. Each line item that has to be made gets one **build task**, due on the order's due date, owned by Dylan by default, linking to the design in labs when the product has one.
 - A line item can be marked **from stock**, which skips its build task. **(Claude's call: Dylan mentioned stock once; there are no stock counts.)**
@@ -167,7 +169,7 @@ Keep `POST /api/email-capture/public/subscribe` with the same request, response,
 
 - **Only additive changes.** New tables sit beside the old ones under new names (the old tracker's `products`, `sales`, `todos`, `calendar_events` and friends stay as they are). Tables whose shape does not change are used in place: `users`, `notes`, `quick_links`, `expenses` and its two lookups, `email_subscribers`.
 - **Migrations are SQL files in the repo, applied deliberately.** `drizzle-kit push` is never used and its script is removed: it deletes tables it does not know. The schema file keeps declaring every table in the database, labs' included, because this repo stays the schema's owner.
-- **Carried over by scripts** (safe to run twice, showing what they would do first): open and done to-dos become tasks (owner matched by name, subtasks folded into the notes as lines, categories and priorities dropped); calendar events become events; the 22 sales become `legacy` orders.
+- **Carried over by scripts** (safe to run twice, showing what they would do first): open and done to-dos become tasks (owner matched by name, subtasks folded into the notes as lines, categories and priorities dropped); calendar events become events; the old tracker's sales become `legacy` orders (fulfilled becomes Delivered, dead becomes cancelled, and the ones not started or in progress stay open: they get a due date of their placement date plus the lead time, a project and a build task like any paid order, and their sale subtasks become tasks in that project).
 - **Old tables are dropped only on Dylan's explicit word**, after the old admin is retired.
 - New tables, roughly: projects, project links, tasks, events, catalog products, catalog variants, catalog photos, orders, order items, recorded Stripe events, settings. Exact columns are the builder's.
 
@@ -183,9 +185,12 @@ Keep `POST /api/email-capture/public/subscribe` with the same request, response,
 Each stage ends at a checkpoint: Dylan and Claude look at the preview together, and the next stage starts after that conversation.
 
 1. **Foundation and kit.** The new skeleton, login, the shell and navigation, the kit and its `/kit` page. *Checkpoint: the look is decided here.*
-2. **Office tools.** Tasks, projects, calendar, Home, quick links, notes, expenses, settings, the email capture endpoint, and the carried-over to-dos and events. *Checkpoint; then the swap can happen, so Thomas and Mateo move over.* **(Claude's call: swap here, not at the end. The old sales tracker is unused, so nothing is lost.)**
-3. **Products.** The product manager, the labs design picker, the Shopify import. *Checkpoint.*
-4. **Orders, Schedule, Stripe.** Orders, the schedule, payment links and the webhook in test mode, labs' links read in, the legacy sales, Numbers. *Checkpoint.*
+2. **Office tools.** Tasks, projects, calendar, Home, quick links, notes, expenses, settings, the email capture endpoint, and the carried-over to-dos and events. *Checkpoint.*
+3. **Orders and Schedule.** Orders typed in by hand with free-text items and mark-paid, due dates, order projects and build tasks, the Schedule tab, Numbers, and the old tracker's sales carried over. *Checkpoint; then the swap, so the whole studio moves over at once.* **(Claude's call, see below.)**
+4. **Products.** The product manager, the labs design picker, the Shopify import; order items can now pick a product. *Checkpoint.*
+5. **Stripe.** Payment links, the webhook, the settings, all in test mode; labs' customer links read in. *Checkpoint.*
+
+**Why the swap waits for stage 3.** The old sales tracker is in use: two orders are in progress as of 2026-12-06. Swapping before the new admin has Orders would leave them nowhere to be seen. Swapping after stage 3 means the old admin is retired in one move and nothing runs in parallel. The cost is that Thomas and Mateo wait one stage longer for the new to-do list. The alternatives were to swap after stage 2 and keep the old admin at a second address for sales, or to hold the swap until everything is done.
 
 ## How the work is run
 
@@ -200,8 +205,8 @@ Dylan's instruction: once the plan is approved, the main Claude session writes n
 
 ## Needed from Dylan
 
-- A Stripe account and its test keys, before stage 4.
-- A copy of the database to build against (a Neon branch), before stage 1; and a Vercel Blob store on the admin project, before stage 3. Claude will ask for access or walk him through it.
+- A Stripe account and its test keys, before stage 5.
+- A copy of the database to build against (a Neon branch), before stage 1; and a Vercel Blob store on the admin project, before stage 4. Claude will ask for access or walk him through it.
 - His eyes at each checkpoint.
 
 ## Left to the builder
