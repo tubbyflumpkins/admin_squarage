@@ -4,8 +4,11 @@
  */
 export type ActionResult<T = undefined> = { ok: true; data: T } | { ok: false; message: string; fields?: Record<string, string> }
 
-export function ok<T = undefined>(data?: T): ActionResult<T> {
-  return { ok: true, data: data as T }
+/** A success: `ok()` carries nothing; a result that promises data must be given it. */
+export function ok(): ActionResult<undefined>
+export function ok<T>(data: T): ActionResult<T>
+export function ok<T>(data?: T): ActionResult<T | undefined> {
+  return { ok: true, data }
 }
 
 export function fail(message: string, fields?: Record<string, string>): ActionResult<never> {

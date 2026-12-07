@@ -14,3 +14,11 @@ test('a failure fits any result', () => {
   const result: ActionResult<{ id: string }> = fail('No.')
   expect(result.ok).toBe(false)
 })
+
+test('a result that promises data must be given it', () => {
+  // @ts-expect-error: ok() with no payload is ActionResult<undefined>, not a result carrying an id
+  const missing: ActionResult<{ id: string }> = ok()
+  const given: ActionResult<{ id: string }> = ok({ id: 'a' })
+  const none: ActionResult = ok()
+  expect([missing.ok, given.ok, none.ok]).toEqual([true, true, true])
+})
