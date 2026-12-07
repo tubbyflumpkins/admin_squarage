@@ -2,7 +2,9 @@ import Link from 'next/link'
 import type { ReactNode } from 'react'
 import { dangerPill, primaryPill, secondaryPill } from './pillClasses'
 
-const looks = { primary: primaryPill, secondary: secondaryPill, danger: dangerPill }
+// Labs' dangerPill has no disabled look (and pillClasses.ts stays as labs has it), so it is added here
+const dangerDisabled = 'disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:border-gray-300 disabled:hover:text-gray-400'
+const looks = { primary: primaryPill, secondary: secondaryPill, danger: `${dangerPill} ${dangerDisabled}` }
 
 /** A pill-shaped action. With href it is a link (next/link) to another page. */
 export default function Button({

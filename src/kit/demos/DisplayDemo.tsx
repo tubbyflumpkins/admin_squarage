@@ -65,6 +65,8 @@ export default function DisplayDemo() {
             <Row>
               <Button variant="primary" href="/kit">Open as a link</Button>
               <Button variant="secondary" href="/kit">Secondary link</Button>
+              <Button variant="danger" href="/kit">Danger link</Button>
+              <Button variant="primary" href="/kit" disabled>Disabled link</Button>
             </Row>
           </div>
         </Card>

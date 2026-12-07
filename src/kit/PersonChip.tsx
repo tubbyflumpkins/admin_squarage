@@ -1,6 +1,6 @@
 import { initials } from './format'
 
-/** Who owns something: a round initials badge and the first name. No one shows "Nobody". */
+/** Who owns something: a round initials badge and the first name (a screen reader hears the whole name). No one shows "Nobody". */
 export default function PersonChip({ name }: { name: string | null }) {
   const trimmed = name?.trim() ?? ''
   if (!trimmed) {
@@ -19,7 +19,8 @@ export default function PersonChip({ name }: { name: string | null }) {
       >
         {initials(trimmed)}
       </span>
-      {trimmed.split(/\s+/)[0]}
+      <span aria-hidden="true">{trimmed.split(/\s+/)[0]}</span>
+      <span className="sr-only">{trimmed}</span>
     </span>
   )
 }
