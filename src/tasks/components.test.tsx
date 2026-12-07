@@ -1,0 +1,158 @@
+import { act, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { ToastProvider } from '@/kit/Toast'
+import { addTask, completeTask, reopenTask, updateTask } from './actions'
+import type { TaskRow } from './groups'
+import QuickAdd from './QuickAdd'
+import TaskDialog from './TaskDialog'
+import TaskList from './TaskList'
+
+vi.mock('./actions', () => ({
+  addTask: vi.fn(),
+  updateTask: vi.fn(),
+  completeTask: vi.fn(),
+  reopenTask: vi.fn(),
+  deleteTask: vi.fn(),
+}))
+
+afterEach(() => vi.clearAllMocks())
+
+const people = [
+  { id: 'u1', name: 'Dylan Selden' },
+  { id: 'u2', name: 'Mateo' },
+]
+const projects = [{ id: 'p1', name: 'Pop-up' }]
+
+function task(over: Partial<TaskRow> = {}): TaskRow {
+  return {
+    id: 't1',
+    title: 'Send the invoice',
+    ownerId: 'u1',
+    ownerName: 'Dylan Selden',
+    dueDay: '2026-12-09',
+    notes: '',
+    projectId: null,
+    projectName: null,
+    repeat: null,
+    completedAt: null,
+    ...over,
+  }
+}
+
+test('the dialog saves through a real form submit', async () => {
+  vi.mocked(updateTask).mockResolvedValue({ ok: true, data: undefined })
+  const onClose = vi.fn()
+  render(<TaskDialog task={task()} people={people} projects={projects} onClose={onClose} />)
+  const title = screen.getByLabelText('Title')
+  await userEvent.clear(title)
+  await userEvent.type(title, 'Send the final invoice{Enter}')
+  await userEvent.selectOptions(screen.getByLabelText('Repeat'), 'monthly')
+  await userEvent.selectOptions(screen.getByLabelText('Project'), 'p1')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(updateTask).toHaveBeenLastCalledWith({
+    id: 't1',
+    title: 'Send the final invoice',
+    ownerId: 'u1',
+    dueDay: '2026-12-09',
+    notes: '',
+    projectId: 'p1',
+    repeat: 'monthly',
+  })
+  expect(onClose).toHaveBeenCalled()
+})
+
+test('a failed save shows a Notice and marks the field, and the dialog stays open', async () => {
+  vi.mocked(updateTask).mockResolvedValue({ ok: false, message: 'Check the marked fields.', fields: { dueDay: 'A repeat needs a due day.' } })
+  const onClose = vi.fn()
+  render(<TaskDialog task={task({ dueDay: null })} people={people} projects={projects} onClose={onClose} />)
+  await userEvent.selectOptions(screen.getByLabelText('Repeat'), 'weekly')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect((await screen.findByText('Check the marked fields.')).closest('[role=alert]')).not.toBeNull()
+  expect(screen.getByText('A repeat needs a due day.')).toBeInTheDocument()
+  expect(onClose).not.toHaveBeenCalled()
+})
+
+test('the dialog keeps a project that is not on the list, so a save does not drop it', () => {
+  render(<TaskDialog task={task({ projectId: 'old', projectName: 'Last year' })} people={people} projects={projects} onClose={() => {}} />)
+  expect(screen.getByLabelText('Project')).toHaveValue('old')
+})
+
+test('Enter in QuickAdd adds the task with its defaults and clears the line', async () => {
+  vi.mocked(addTask).mockResolvedValue({ ok: true, data: { id: 'n1' } })
+  render(<QuickAdd defaults={{ ownerId: 'u1', projectId: 'p1' }} />)
+  const line = screen.getByLabelText('New task')
+  await userEvent.type(line, 'Order the plywood{Enter}')
+  expect(addTask).toHaveBeenCalledWith({ title: 'Order the plywood', ownerId: 'u1', projectId: 'p1' })
+  expect(line).toHaveValue('')
+})
+
+test('a blank line adds nothing', async () => {
+  render(<QuickAdd defaults={{}} />)
+  await userEvent.type(screen.getByLabelText('New task'), '   {Enter}')
+  expect(addTask).not.toHaveBeenCalled()
+})
+
+test('a failed add shows a Notice and gives the words back', async () => {
+  vi.mocked(addTask).mockResolvedValue({ ok: false, message: 'You cannot do that.' })
+  render(<QuickAdd defaults={{}} />)
+  const line = screen.getByLabelText('New task')
+  await userEvent.type(line, 'Order the plywood{Enter}')
+  expect(await screen.findByRole('alert')).toHaveTextContent('You cannot do that.')
+  expect(line).toHaveValue('Order the plywood')
+})
+
+function renderList(rows: TaskRow[], over: Partial<Parameters<typeof TaskList>[0]> = {}) {
+  return render(
+    <ToastProvider>
+      <TaskList rows={rows} today="2026-12-09" people={people} projects={projects} empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }} {...over} />
+    </ToastProvider>,
+  )
+}
+
+test('the list is grouped by time', () => {
+  renderList([task(), task({ id: 't2', title: 'Old', dueDay: '2026-12-01' }), task({ id: 't3', title: 'Someday', dueDay: null })])
+  expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual(['Overdue', 'Today', 'No date'])
+})
+
+test('empty, it says so', () => {
+  renderList([])
+  expect(screen.getByText('Nothing to do.')).toBeInTheDocument()
+  expect(screen.getByText('Add a task above.')).toBeInTheDocument()
+})
+
+test('a checked row leaves at once', async () => {
+  let finish: (value: { ok: true; data: undefined }) => void = () => {}
+  vi.mocked(completeTask).mockReturnValue(new Promise((resolve) => (finish = resolve)))
+  renderList([task()])
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Send the invoice' }))
+  // gone before the action has answered
+  expect(screen.queryByText('Send the invoice')).not.toBeInTheDocument()
+  expect(completeTask).toHaveBeenCalledWith({ id: 't1' })
+  await act(async () => finish({ ok: true, data: undefined }))
+  expect(screen.queryByText('Send the invoice')).not.toBeInTheDocument()
+})
+
+test('a check that fails brings the row back with a danger toast', async () => {
+  vi.mocked(completeTask).mockResolvedValue({ ok: false, message: 'That did not save. Try again.' })
+  renderList([task()])
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Send the invoice' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('That did not save. Try again.')
+  expect(screen.getByText('Send the invoice')).toBeInTheDocument()
+})
+
+test('on a done task the circle opens it again', async () => {
+  vi.mocked(reopenTask).mockResolvedValue({ ok: true, data: undefined })
+  renderList([task({ completedAt: '2026-12-08T18:00:00.000Z' })], { grouped: false })
+  const circle = screen.getByRole('checkbox', { name: 'Send the invoice' })
+  expect(circle).toHaveAttribute('aria-checked', 'true')
+  await userEvent.click(circle)
+  expect(reopenTask).toHaveBeenCalledWith({ id: 't1' })
+  expect(completeTask).not.toHaveBeenCalled()
+})
+
+test('pressing a row opens it in the dialog', async () => {
+  renderList([task()], { showOwner: true })
+  await userEvent.click(screen.getByRole('button', { name: /Send the invoice/ }))
+  const dialog = screen.getByRole('dialog', { name: 'Task' })
+  expect(within(dialog).getByLabelText('Title')).toHaveValue('Send the invoice')
+})
