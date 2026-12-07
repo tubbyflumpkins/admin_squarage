@@ -73,6 +73,9 @@ export default function DisplayDemo() {
             <Text>
               A plain link inside a sentence: <TextLink href="/kit" tone="default">the order</TextLink>.
             </Text>
+            <Text>
+              <TextLink href="https://labs.squarage.com" tone="default" external>An address outside the app</TextLink>, in a new tab.
+            </Text>
             <Row>
               <Text as="span" numeric>$1,280.00</Text>
               <Text as="span" tone="muted">Numeric text: figures in even columns.</Text>
