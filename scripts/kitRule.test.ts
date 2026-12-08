@@ -1,4 +1,4 @@
-import { EXEMPT, findKitRuleViolations, isForbiddenCssFile, isLayoutClass } from './kitRule'
+import { EMAIL_TEMPLATE_SUFFIX, EXEMPT, findKitRuleViolations, isForbiddenCssFile, isLayoutClass } from './kitRule'
 
 const v = (src: string, file = 'src/app/(office)/orders/page.tsx') => findKitRuleViolations(src, file).map((x) => x.found)
 
@@ -138,5 +138,23 @@ describe('class constants: English is not a class list', () => {
     expect(v('<style>{`p { color: red }`}</style>')).toEqual(['<style'])
     expect(v('<div dangerouslySetInnerHTML={{ __html: html }} />')).toEqual(['dangerouslySetInnerHTML'])
     expect(v('<div style={{ width: 1 }} /><Styled />')).toEqual([])
+  })
+})
+
+describe('email templates', () => {
+  const markup = 'export const BODY = "<table><tr><td><style>p{}</style><button>Shop</button></td></tr></table>"'
+  test('a *.email.ts file is HTML for mail clients: its markup is not scanned', () => {
+    expect(EMAIL_TEMPLATE_SUFFIX).toBe('.email.ts')
+    expect(findKitRuleViolations(markup, 'src/email-capture/welcomeEmail.email.ts')).toEqual([])
+  })
+  test('only that exact suffix: .email.tsx, a file named email.ts, or welcomeEmail.ts are scanned', () => {
+    for (const file of ['src/email-capture/foo.email.tsx', 'src/email-capture/email.ts', 'src/email-capture/welcomeEmail.ts', 'src/email-capture/foo.email.ts.bak.ts']) {
+      expect(findKitRuleViolations(markup, file).length).toBeGreaterThan(0)
+    }
+  })
+  test('an email template under src/app is refused, markup or not', () => {
+    expect(findKitRuleViolations('export const A = 1', 'src/app/api/x/welcome.email.ts')).toEqual([
+      { file: 'src/app/api/x/welcome.email.ts', line: 1, found: 'an email template under src/app', why: 'email' },
+    ])
   })
 })

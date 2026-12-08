@@ -7,7 +7,7 @@ export interface Violation {
   file: string
   line: number
   found: string
-  why: 'class' | 'element' | 'html' | 'style' | 'constant' | 'css'
+  why: 'class' | 'element' | 'html' | 'style' | 'constant' | 'css' | 'email'
 }
 
 /** Files that may style things themselves: the kit, and the two shell parts that are kit-like. */
@@ -126,8 +126,19 @@ function baseClass(token: string): string {
 
 const isIdent = (c: string | undefined) => c !== undefined && /[\w$]/.test(c)
 
+/**
+ * An email template: a file named `*.email.ts` holds HTML for mail clients, never rendered in the app, so its
+ * markup is not scanned. It may not live under `src/app`, where it would sit among pages: there it is refused.
+ */
+export const EMAIL_TEMPLATE_SUFFIX = '.email.ts'
+
 export function findKitRuleViolations(source: string, file: string): Violation[] {
   if (EXEMPT.some((path) => file.startsWith(path))) return []
+  const name = file.slice(file.lastIndexOf('/') + 1)
+  if (name.endsWith(EMAIL_TEMPLATE_SUFFIX) && name.length > EMAIL_TEMPLATE_SUFFIX.length) {
+    if (file.startsWith('src/app/')) return [{ file, line: 1, found: 'an email template under src/app', why: 'email' }]
+    return []
+  }
 
   const lineStarts = [0]
   for (let i = 0; i < source.length; i++) if (source[i] === '\n') lineStarts.push(i + 1)
