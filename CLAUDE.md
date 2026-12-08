@@ -36,7 +36,7 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 ## Database
 
 - One Neon Postgres is shared with labs (`~/code/labs`). This repo owns the schema: `src/db/schema.ts` declares every table, labs' included, and labs mirrors it.
-- Never run `drizzle-kit` (`push` drops tables it does not know). Changes are hand-written SQL files in `migrations/` that only create, applied by `npm run migrate` (a dry run; `-- --apply` writes). The `architecture` skill has the rules.
+- Never run `drizzle-kit` (`push` drops tables it does not know). Changes are hand-written SQL files in `migrations/` that only create, applied by `npm run migrate` (a dry run; `-- --apply --host <label>` writes). The `architecture` skill has the rules.
 - Development runs against a copy (the Neon branch `rebuild`), never production. Production is migrated only at a checkpoint, with Dylan's go, after a Neon snapshot, never from a feature branch on its own.
 - New users are stored with lower-case emails: labs matches the stored email exactly.
 - Changes are additive only. Old tables are dropped only on Dylan's word.
@@ -44,7 +44,7 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 ## Routes
 
-`/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/settings`, `/account` and `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`.
+`/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/tasks`, `/tasks/done` (from Home); `/settings`, `/account`, `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`.
 
 - Roles: `admin` sees everything; `creator` sees Home, Projects, Calendar and their own account. Any stored role but exactly `admin` is `creator`. The session reads the user's row on every request.
 - Every page calls `requireSection(<its section>)` itself; the layout only proves someone is signed in.
@@ -62,13 +62,13 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 ## Skills
 
-- `.claude/skills/kit`: every kit part, its props, what the rule script cannot see
+- `.claude/skills/kit`: every kit part, its props, what the rule cannot see
 - `.claude/skills/architecture`: the file layout, auth, the shape of a tool
-- `.claude/skills/tasks`: the to-do list, and how completing a repeat stays atomic
+- `.claude/skills/tasks`: the to-do list, atomic repeats
 - `.claude/skills/projects`: projects, their page's cards, links, notes
-- `.claude/skills/calendar`: events, repeats, due tasks by month and week
+- `.claude/skills/calendar`: events, repeats, month and week
 - `.claude/skills/home`: Home's cards, quick links, notes
 - `.claude/skills/expenses`: expenses, their sign, the import script
 - `.claude/skills/settings`: users, roles, passwords, the lead time
 - `.claude/skills/email-capture`: the website's public endpoint
-- `.claude/skills/carry-over`: old to-dos and events, copied once at the swap
+- `.claude/skills/carry-over`: old to-dos and events, copied at the swap

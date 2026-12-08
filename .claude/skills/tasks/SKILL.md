@@ -40,6 +40,7 @@ tests/e2e/tasks.spec.ts
 - An owner must be a real user and a project a real project (`fields.ownerId`, `fields.projectId`).
 - A repeat needs a due day (`fields.dueDay`). Setting one stores the due day's day of the month as `repeat_anchor_day`; monthly, quarterly and yearly aim for it and clamp to the month (Jan 31, Feb 28, Mar 31). A save keeps the stored anchor while the repeat stays and the due day is unchanged (`anchorAfterSave`), so the Feb 28 copy saved for a typo still aims for the 31st; a repeat newly set or a day moved takes the new day; no repeat, no anchor.
 - The dialog's Delete takes two presses ("Delete for good?"); typing, Escape or pressing elsewhere puts it back.
+- The dialog: While anything differs from what it opened with, closing (Escape, the backdrop, the close button, Cancel) does not close: it says "You have unsaved changes." and offers Discard and Save (`useCloseGuard`, `src/lib/useCloseGuard.ts`). Nothing changed, it closes at once.
 - A checked row leaves at once and comes back with a danger toast if the action fails.
 
 ## Completing and reopening: one statement each
@@ -53,7 +54,7 @@ The Neon HTTP driver (`src/db/index.ts`) has no interactive transactions (`db.tr
 
 ## Traps
 
-- `TaskRow` is in `groups.ts`, `Repeat` in `repeat.ts`: both client-safe. Never import `queries.ts` or the schema from client code; `REPEATS` mirrors the schema's `TASK_REPEATS` (a test holds them equal).
+- `TaskRow` is in `groups.ts`, `Repeat` in `repeat.ts`: both client-safe. Client code imports from a `queries.ts` with `import type` only (erased at build, so no database code reaches the browser), and never imports the schema; `REPEATS` mirrors the schema's `TASK_REPEATS` (a test holds them equal).
 - **Every write to a task sets `updated_at = now()`.** Reopening deletes the successor only while `updated_at = created_at`, so a write that skips it makes an edited copy look unedited, and it is lost. Project pages, the calendar and any later writer keep to this.
 - The e2e spec's tasks are titled `E2E tasks: …` and deleted by that prefix after each test, pass or fail (`deleteTasksTitled` in `tests/e2e/database.ts`). Another spec uses its own prefix.
 - `listPeople` lists every user, the E2E users too while a run is going.

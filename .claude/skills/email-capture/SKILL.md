@@ -28,13 +28,13 @@ tests/e2e/email-capture.spec.ts    signed out only: the route's own 401, the pre
 
 ## The contract
 
-The task 10 report (`.superpowers/sdd/2026-12-07-admin-stage-2-office-tools/task-10-report.md`) has the full table; `subscribe.test.ts` asserts it row by row. In short, in this order:
+Every branch, in the order it is checked; `subscribe.test.ts` asserts each row:
 
 | Branch | Status | Body |
 |---|---|---|
 | key unset or empty, header missing or wrong | 401 | `{ success: false, message: 'Unauthorized' }` |
 | sixth request from an IP in a minute | 429 | `{ success: false, message: 'Too many requests. Please try again later.' }` |
-| bad body or invalid email | 400 | `{ success: false, message, errorCode: 'INVALID_EMAIL' }` |
+| body not JSON, over 8 KB, unreadable, `null`, not an object, or no email (`message: 'Email is required'`), or an invalid email | 400 | `{ success: false, message, errorCode: 'INVALID_EMAIL' }` |
 | disposable or test address | 400 | `{ success: false, message, errorCode: 'DISPOSABLE_EMAIL' }` |
 | `consentMarketing` not a boolean | 400 | `{ success: false, message: 'Marketing consent is required' }` |
 | no database | 500 | `{ success: false, message: 'Database connection error' }` |
@@ -45,6 +45,8 @@ The task 10 report (`.superpowers/sdd/2026-12-07-admin-stage-2-office-tools/task
 | anything else | 500 | `{ success: false, message: 'Internal server error' }` |
 
 Every POST answer carries `Content-Type: application/json` and the CORS headers (plus `Vary: Origin`, new); OPTIONS answers 200 with the CORS headers and no body.
+
+One known difference from the old route: a body that is not JSON, or is `null`, answered 500 (`Internal server error`) there and answers 400 (`Email is required`) here. The website always sends a JSON object, so it never sees either.
 
 ## Rules
 

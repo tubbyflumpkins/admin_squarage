@@ -57,7 +57,8 @@ function postgresCode(error: unknown): unknown {
 }
 
 /**
- * The website's welcome-code popup: the old route's answers, branch by branch (the task 10 report's contract).
+ * The website's welcome-code popup: the old route's answers, branch by branch (the contract table is in the
+ * email-capture skill; subscribe.test.ts asserts it).
  * Logs only short reasons: never an address, the key, a code or an error's message (a query's parameters).
  */
 export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps): Promise<SubscribeAnswer> {

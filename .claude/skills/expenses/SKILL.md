@@ -16,7 +16,7 @@ src/expenses/filter.ts         ExpenseFilter, readFilter, filterHref: the filter
 src/expenses/queries.ts        listExpenses(filter), expenseYears, listExpenseCategories, listPaidBy
 src/expenses/actions.ts        saveExpense, deleteExpense, addExpenseCategory, addPaidBy (section expenses)
 src/expenses/ExpenseList.tsx   the List; a row opens the dialog; its menu's Delete asks first in a small dialog
-src/expenses/ExpenseDialog.tsx the form (formOf): name, vendor, category, paid by, Money out or in, date, amount
+src/expenses/ExpenseDialog.tsx the form (formOf): name, vendor, category, paid by, Money out or in, date, amount; guarded by useCloseGuard
 src/expenses/ExpenseActions.tsx  the header: Add expense, and a menu for New category and New paid by
 src/expenses/ExpenseFilter.tsx year, month, category, paid by: Selects that write the address
 src/expenses/Amount.tsx        a cost as the list shows it
@@ -65,11 +65,11 @@ When Dylan or Thomas hands over a bank or card statement:
 1. Read it and write a JSON array to a scratch file, one row per line item: `{ "date": "2026-11-14", "name": "Home Depot", "vendor": "Home Depot", "category": "Materials", "paidBy": "Squarage", "cost": "37.23" }`. `cost` is positive: a string is dollars, a number is cents. Add `"direction": "in"` for money coming in (payouts, refunds, interest, transfers in); leave it out for money going out. Category and paid-by must be names already in the lookups (the script lists unknown ones; ask before adding a new one on the page).
 2. Dry run: `npx tsx scripts/add-expenses.ts <file.json>`. It prints the database's host label first (check it is the one you mean), then a table with each row's way and amount and what is wrong: a bad date, an unknown category or paid-by, a cost that is unreadable, not above zero or over $9,999,999.99, no name, a vendor that is not text, a bad direction. A row that matches a stored expense on date, name and signed cost is a duplicate (likely already entered), and so are two rows of the file alike on those three ("same as row 3"): check the statement before including them.
 3. Fix the file until no row fails. Show the person the table and ask before writing.
-4. Only with their go: `--apply --host <label>`, the label the dry run printed; any other label, or none, is refused before anything is read or written. It adds nothing while any row fails, skips duplicates unless `--include-duplicates`, and sends every insert in one transaction (the Neon HTTP driver's `sql.transaction`), so a failure adds none of them.
+4. Only with their go: `--apply --host <label>`, the label the dry run printed; any other label, or none, is refused before anything is read or written. It adds nothing while any row fails, skips duplicates unless `--include-duplicates`, and sends every insert in one transaction (the Neon HTTP driver's `sql.transaction`), so a failure most likely adds none of them. It then prints the failure's safe line (`safeErrorLine`: a fixed line and a code, never the message) and says to run the dry run, where "duplicate of a stored expense" shows what landed, in case the database committed and its answer was lost.
 
 ## Traps
 
 - The 89 expenses on the copy are real and Dylan reads them. The e2e spec names its rows `E2E expenses: …`, deletes them by that prefix (`deleteExpensesNamed`) after each test, pass or fail, adds no category or paid-by, and works out its expectations from what the page showed first.
 - Never `--apply` the script in a test or while trying it out.
 - **The old admin saves its whole lookup list** and deletes the lookup rows its open page does not know (its expenses save syncs categories and paid-by the way its quick links save does). So while both apps write the same database, a category or paid-by added here can vanish on the old admin's next save. Expenses that store that name keep it (the edit rule above lets them be saved); add the name again here if it is needed.
-- `ExpenseRow`, `directionOf` and `summarize` are in `expense.ts`, client-safe; never import `queries.ts` or the schema from client code.
+- `ExpenseRow`, `directionOf` and `summarize` are in `expense.ts`, client-safe; client code imports from a `queries.ts` with `import type` only (erased at build, so no database code reaches the browser), and never imports the schema.
