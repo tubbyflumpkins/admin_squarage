@@ -72,13 +72,16 @@ export async function listProjects(status: 'open' | 'done'): Promise<ProjectSumm
   const summaries = rows.map((row) => ({ ...row, openTasks: Number(row.openTasks), doneAt: row.doneAt ? row.doneAt.toISOString() : null }))
   if (status === 'done') return summaries
   const repeats = await nextRepeatDays(summaries.map((s) => s.id), today)
-  if (repeats.size === 0) return summaries
   const merged = summaries.map((s) => {
     const repeat = repeats.get(s.id)
     return repeat !== undefined && (s.nextDay === null || compareDays(repeat, s.nextDay) < 0) ? { ...s, nextDay: repeat } : s
   })
-  // A stable sort keeps the name order among equal days
-  return merged.sort((a, b) => (a.nextDay === b.nextDay ? 0 : a.nextDay === null ? 1 : b.nextDay === null ? -1 : compareDays(a.nextDay, b.nextDay)))
+  // A repeating event can move a project's day, so the SQL's order no longer holds: by day (none last), then
+  // projects with the same day (or none) by name
+  return merged.sort((a, b) => {
+    const byDay = a.nextDay === b.nextDay ? 0 : a.nextDay === null ? 1 : b.nextDay === null ? -1 : compareDays(a.nextDay, b.nextDay)
+    return byDay !== 0 ? byDay : a.name.localeCompare(b.name)
+  })
 }
 
 /** One project, its links in their order; null when there is none with that id. */
