@@ -167,6 +167,12 @@ test('an edit that moves a link to another site drops the old site icon', async 
   expect(written()).toMatchObject({ url: 'https://example.com/', faviconUrl: null })
 })
 
+test('a stored address without a scheme still counts as its site, so the icon stays', async () => {
+  fake.results = [[{ url: 'shopify.com/admin' }], [{ id: 'a' }]]
+  expect((await updateLink({ id: 'a', name: 'Shopify', url: 'https://shopify.com/store' })).ok).toBe(true)
+  expect(written()).not.toHaveProperty('faviconUrl')
+})
+
 test('editing a link that is gone says so', async () => {
   expect(await updateLink({ id: 'gone', name: 'Shopify', url: 'https://example.com' })).toEqual({ ok: false, message: 'That link is gone.' })
   expect(writes()).toEqual([])

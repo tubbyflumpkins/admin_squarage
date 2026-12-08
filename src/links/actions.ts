@@ -81,7 +81,8 @@ export async function updateLink(input: unknown): Promise<ActionResult> {
     const store = database()
     const [current] = await store.select({ url: quickLinks.url }).from(quickLinks).where(eq(quickLinks.id, data.id)).limit(1)
     if (!current) return fail(GONE)
-    const sameSite = siteOf(current.url) === siteOf(data.url)
+    // The stored address is read as a typed one is (an old row may have no scheme), so its site is still known
+    const sameSite = siteOf(safeHttpUrl(current.url) ?? current.url) === siteOf(data.url)
     const [saved] = await store
       .update(quickLinks)
       .set({ name: data.name, url: data.url, ...(sameSite ? {} : { faviconUrl: null }), updatedAt: new Date() })
