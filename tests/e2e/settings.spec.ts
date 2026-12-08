@@ -1,0 +1,183 @@
+import { randomUUID } from 'node:crypto'
+import { Client } from '@neondatabase/serverless'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { expect, test, type Page } from '@playwright/test'
+import { roleUpdate } from '@/settings/roleStatement'
+import { e2eDatabaseLabel } from '../../scripts/e2eDatabase'
+import { deleteE2EUserEmailed, e2eDatabase as database } from './database'
+import { sessionCookie } from './session'
+import { admin, creator } from './users'
+
+// The users on the development copy are the studio's real ones, and they sign in with these rows: this spec
+// never changes a real user's role, name, email or password. Its one person, E2E Person, has an @example.com
+// address and is deleted straight from the database after each test, pass or fail (the app has no delete).
+// The lead time is put back as it was found: the row removed if there was none, its value restored if there was.
+// Changing your own password is covered by the action tests only, so no real password changes.
+const EMAIL = 'e2e-person@example.com'
+const NAME = 'E2E Person'
+const cleanUp = () => deleteE2EUserEmailed(EMAIL)
+
+let leadTime: string | null = null
+test.beforeAll(async () => {
+  await cleanUp()
+  const [row] = await database()`select value from settings where key = 'lead_time_days'`
+  leadTime = row ? String(row.value) : null
+})
+test.afterEach(async () => {
+  await cleanUp()
+  if (leadTime === null) await database()`delete from settings where key = 'lead_time_days'`
+  else await database()`update settings set value = ${leadTime} where key = 'lead_time_days'`
+})
+
+function errorsOf(page: Page): string[] {
+  const errors: string[] = []
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+  page.on('pageerror', (error) => errors.push(error.message))
+  return errors
+}
+
+const personRow = (page: Page) => page.getByRole('row').filter({ has: page.getByRole('button', { name: `More actions for ${NAME}` }) })
+const storedRole = async () => (await database()`select role from users where email = ${EMAIL}`)[0]?.role ?? null
+/** Whether the stored hash differs from `before`, without ever handing the hash to an expectation's message. */
+const hashOf = async () => String((await database()`select password from users where email = ${EMAIL}`)[0]?.password ?? '')
+
+async function choose(page: Page, item: string) {
+  await personRow(page).getByRole('button', { name: `More actions for ${NAME}` }).click()
+  await page.getByRole('menuitem', { name: item }).click()
+}
+
+test('an admin adds E2E Person as a creator, makes them admin and creator again, and resets their password', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto('/settings')
+  await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Add user' }).click()
+  let dialog = page.getByRole('dialog', { name: 'Add user' })
+  await dialog.getByLabel('Name').fill(NAME)
+  await dialog.getByLabel('Email').fill('  E2E-Person@Example.COM ')
+  await expect(dialog.getByLabel('Role')).toHaveValue('creator')
+  await expect(dialog.getByLabel('Password')).toHaveAttribute('autocomplete', 'new-password')
+  await dialog.getByLabel('Password').fill(randomUUID())
+  await dialog.getByRole('button', { name: 'Add' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(personRow(page)).toContainText(EMAIL)
+  await expect(personRow(page)).toContainText('Creator')
+  expect(await storedRole()).toBe('creator')
+
+  // The same email again, in other capitals, is refused
+  await page.getByRole('button', { name: 'Add user' }).click()
+  dialog = page.getByRole('dialog', { name: 'Add user' })
+  await dialog.getByLabel('Name').fill(`${NAME} twice`)
+  await dialog.getByLabel('Email').fill('E2E-PERSON@example.com')
+  await dialog.getByLabel('Password').fill(randomUUID())
+  await dialog.getByRole('button', { name: 'Add' }).click()
+  await expect(dialog.getByText('Someone has that email already.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect((await database()`select count(*)::int as n from users where lower(email) = ${EMAIL}`)[0].n).toBe(1)
+
+  await choose(page, 'Make admin')
+  await expect(personRow(page)).toContainText('Admin')
+  await expect.poll(storedRole).toBe('admin')
+  await choose(page, 'Make creator')
+  await expect(personRow(page)).toContainText('Creator')
+  await expect.poll(storedRole).toBe('creator')
+
+  const before = await hashOf()
+  await choose(page, 'Reset password')
+  dialog = page.getByRole('dialog', { name: `Reset password for ${NAME}` })
+  await dialog.getByLabel('New password').fill('short')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog.getByText('Use at least 10 characters.')).toBeVisible()
+  await dialog.getByLabel('New password').fill(randomUUID())
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(async () => (await hashOf()) !== before).toBe(true)
+  expect(await hashOf()).toMatch(/^\$2[aby]\$10\$/)
+
+  expect(errors).toEqual([])
+})
+
+test("the admin's own row offers Change password, never a role change or a reset", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  await page.goto('/settings')
+  await page.getByRole('button', { name: `More actions for ${admin.name}` }).click()
+  await expect(page.getByRole('menuitem')).toHaveText(['Change password'])
+  await page.getByRole('menuitem', { name: 'Change password' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible()
+})
+
+test('an admin saves lead time 31, then 30', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto('/settings')
+  const field = page.getByLabel('Due after')
+  await expect(page.getByText('An order is due this many days after it is paid.')).toBeVisible()
+  const stored = async () => (await database()`select value from settings where key = 'lead_time_days'`)[0]?.value ?? null
+
+  for (const days of ['31', '30']) {
+    await field.fill(days)
+    await page.getByRole('button', { name: 'Save' }).click()
+    await expect.poll(stored).toBe(days)
+    await page.reload()
+    await expect(field).toHaveValue(days)
+  }
+  expect(errors).toEqual([])
+})
+
+test('a creator opening /settings lands on Home, and can open /account from the menu', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(creator, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto('/settings')
+  await expect(page).toHaveURL(`${baseURL}/`)
+  await expect(page.getByRole('heading', { level: 1, name: 'Home' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Account' }).click()
+  await expect(page.getByRole('menuitem')).toHaveText(['Change password', 'Sign out'])
+  await page.getByRole('menuitem', { name: 'Change password' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible()
+  await expect(page.getByRole('main').getByText(creator.name, { exact: true })).toBeVisible()
+  await expect(page.getByRole('main').getByText(creator.email, { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Current password')).toHaveAttribute('autocomplete', 'current-password')
+  await expect(page.getByLabel('New password')).toHaveAttribute('autocomplete', 'new-password')
+  await expect(page.getByLabel('New again')).toHaveAttribute('autocomplete', 'new-password')
+  expect(errors).toEqual([])
+})
+
+// No browser: the role statement on the copy, against a temporary `users` table of this session only, which
+// shadows the real one (pg_temp comes first in the search path), inside a transaction that is rolled back.
+test('the role statement itself refuses to demote the last admin, whatever the caller read', async () => {
+  e2eDatabaseLabel(process.env.DATABASE_URL, process.env.E2E_ALLOWED_DB_HOST)
+  const client = new Client({ connectionString: process.env.DATABASE_URL })
+  client.on('error', () => {})
+  await client.connect()
+  const run = async (args: Parameters<typeof roleUpdate>[0]) => {
+    const query = new PgDialect().sqlToQuery(roleUpdate(args))
+    return (await client.query<{ found: boolean; changed: boolean }>(query.sql, query.params)).rows[0]
+  }
+  try {
+    await client.query('begin')
+    await client.query('create temporary table users (id varchar(255) primary key, role varchar(50) not null) on commit drop')
+    // The statement must see the temporary table, never the real one
+    expect((await client.query(`select count(*)::int as n, (select relpersistence from pg_class where oid = 'users'::regclass) as kind from users`)).rows[0]).toEqual({ n: 0, kind: 't' })
+    await client.query(`insert into users (id, role) values ('t-a', 'admin'), ('t-b', 'creator'), ('t-c', 'creator')`)
+    const roles = async () => Object.fromEntries((await client.query<{ id: string; role: string }>('select id, role from users order by id')).rows.map((r) => [r.id, r.role]))
+
+    // One admin: demoting them changes nothing, whoever asks
+    expect(await run({ actorId: 't-b', targetId: 't-a', role: 'creator' })).toEqual({ found: true, changed: false })
+    // Nobody changes their own role
+    expect(await run({ actorId: 't-a', targetId: 't-a', role: 'creator' })).toEqual({ found: true, changed: false })
+    // Promoting is allowed; then one of two admins may be demoted, and then the last one may not
+    expect(await run({ actorId: 't-a', targetId: 't-b', role: 'admin' })).toEqual({ found: true, changed: true })
+    expect(await run({ actorId: 't-b', targetId: 't-a', role: 'creator' })).toEqual({ found: true, changed: true })
+    expect(await run({ actorId: 't-c', targetId: 't-b', role: 'creator' })).toEqual({ found: true, changed: false })
+    expect(await roles()).toEqual({ 't-a': 'creator', 't-b': 'admin', 't-c': 'creator' })
+    // Someone who is not there
+    expect(await run({ actorId: 't-b', targetId: 't-gone', role: 'admin' })).toEqual({ found: false, changed: false })
+  } finally {
+    await client.query('rollback').catch(() => {})
+    await client.end()
+  }
+})

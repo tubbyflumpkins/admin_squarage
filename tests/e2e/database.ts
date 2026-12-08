@@ -63,3 +63,14 @@ export async function deleteExpensesNamed(prefix: string): Promise<void> {
   if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteExpensesNamed needs a spec prefix starting "E2E "')
   await e2eDatabase()`delete from expenses where left(name, length(${prefix})) = ${prefix}`
 }
+
+/**
+ * Deletes the user with this email: a spec's own person, never a real one. The email must be an
+ * `e2e-…@example.com` address other than the run's two session users (tests/e2e/users.ts removes those).
+ */
+export async function deleteE2EUserEmailed(email: string): Promise<void> {
+  if (!/^e2e-[a-z0-9-]+@example\.com$/.test(email) || email === 'e2e-admin@example.com' || email === 'e2e-creator@example.com') {
+    throw new Error('deleteE2EUserEmailed takes a spec person\'s e2e-…@example.com address only')
+  }
+  await e2eDatabase()`delete from users where lower(email) = ${email} and left(name, 4) = 'E2E '`
+}
