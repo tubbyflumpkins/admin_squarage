@@ -119,9 +119,12 @@ test("saving another person's note returns ok: false and writes nothing", async 
   expect(writes()).toEqual([])
 })
 
-test("deleting another person's note returns ok: false and deletes nothing", async () => {
+test("deleting another person's note deletes nothing, and answers as for a note that is not there", async () => {
   fake.results = [[{ userId: 'u1' }]]
-  expect(await deleteNote({ id: 'n1' })).toEqual(GONE)
+  const theirs = await deleteNote({ id: 'n1' })
+  const missing = await deleteNote({ id: 'gone' })
+  expect(theirs).toEqual({ ok: true, data: undefined })
+  expect(theirs).toEqual(missing)
   expect(writes()).toEqual([])
 })
 

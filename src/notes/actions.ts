@@ -77,14 +77,16 @@ export async function saveNote(input: unknown): Promise<ActionResult> {
   }
 }
 
-/** Deletes a note of one's own, or one with no owner. One already gone is ok: the person wanted it gone, and it is. */
+/**
+ * Deletes a note of one's own, or one with no owner. One already gone is ok: the person wanted it gone, and it
+ * is. Another person's note is answered the same way, and nothing is deleted, so no one can tell it is there.
+ */
 export async function deleteNote(input: unknown): Promise<ActionResult> {
   try {
     const user = await requireSectionForAction('home')
     const { id: noteId } = byId.parse(input)
     const owner = await ownerOf(noteId)
-    if (owner === undefined) return ok()
-    if (owner !== null && owner !== user.id) return fail(GONE)
+    if (owner === undefined || (owner !== null && owner !== user.id)) return ok()
     await database().delete(notes).where(and(eq(notes.id, noteId), changeableBy(user.id)))
     revalidatePath('/')
     return ok()
