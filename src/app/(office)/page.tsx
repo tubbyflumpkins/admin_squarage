@@ -1,16 +1,69 @@
 import type { Metadata } from 'next'
 import { requireSection } from '@/auth/access'
-import EmptyState from '@/kit/EmptyState'
+import { listCalendarItems } from '@/calendar/queries'
+import ThisWeekCard from '@/home/ThisWeekCard'
+import Card from '@/kit/Card'
+import { endOfWeek, todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
+import LinksCard from '@/links/LinksCard'
+import { listQuickLinks } from '@/links/queries'
+import NotesCard from '@/notes/NotesCard'
+import { listNotes } from '@/notes/queries'
+import { listProjectNames } from '@/projects/queries'
+import { listOpenTasks, listPeople } from '@/tasks/queries'
+import QuickAdd from '@/tasks/QuickAdd'
+import TaskList from '@/tasks/TaskList'
+import WhoSwitch from '@/tasks/WhoSwitch'
 
 export const metadata: Metadata = { title: 'Home · Squarage Admin' }
 
-export default async function HomePage() {
-  await requireSection('home')
+/**
+ * Home: the to-do list, two thirds wide (the same list as /tasks, Mine or Everyone in the address), and beside
+ * it the rest of this week, the quick links and the person's notes. Everything is read at once, then drawn.
+ */
+export default async function HomePage({ searchParams }: { searchParams: Promise<{ who?: string | string[] }> }) {
+  const user = await requireSection('home')
+  const everyone = (await searchParams).who === 'everyone'
+  const today = todayInStudio()
+  const [rows, people, projects, week, links, notes] = await Promise.all([
+    listOpenTasks(everyone ? {} : { ownerId: user.id }),
+    listPeople(),
+    listProjectNames(),
+    listCalendarItems(today, endOfWeek(today)),
+    listQuickLinks(),
+    listNotes(user.id),
+  ])
   return (
     <>
       <PageHeader title="Home" />
-      <EmptyState title="Not built yet" hint="Coming in stage 2." />
+      <div className="grid grid-cols-3 items-start gap-6">
+        <div className="col-span-2">
+          <Card
+            title={everyone ? 'Everyone’s to-do' : 'My to-do'}
+            href={everyone ? '/tasks?who=everyone' : '/tasks'}
+            action={<WhoSwitch who={everyone ? 'everyone' : 'mine'} path="/" />}
+          >
+            <div className="mb-4">
+              <QuickAdd key={everyone ? 'everyone' : 'mine'} defaults={everyone ? {} : { ownerId: user.id }} />
+            </div>
+            <TaskList
+              rows={rows}
+              today={today}
+              people={people}
+              projects={projects}
+              showOwner={everyone}
+              showProject
+              dense
+              empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }}
+            />
+          </Card>
+        </div>
+        <div className="flex min-w-0 flex-col gap-6">
+          <ThisWeekCard items={week} today={today} />
+          <LinksCard links={links} />
+          <NotesCard notes={notes} />
+        </div>
+      </div>
     </>
   )
 }
