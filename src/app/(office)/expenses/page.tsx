@@ -1,16 +1,47 @@
 import type { Metadata } from 'next'
 import { requireSection } from '@/auth/access'
-import EmptyState from '@/kit/EmptyState'
+import ExpenseActions from '@/expenses/ExpenseActions'
+import { summarize } from '@/expenses/expense'
+import ExpenseFilter from '@/expenses/ExpenseFilter'
+import ExpenseList from '@/expenses/ExpenseList'
+import { readFilter } from '@/expenses/filter'
+import { expenseYears, listExpenseCategories, listExpenses, listPaidBy } from '@/expenses/queries'
+import Card from '@/kit/Card'
+import { todayInStudio } from '@/kit/days'
+import { formatMoney } from '@/kit/money'
 import PageHeader from '@/kit/PageHeader'
+import Stat from '@/kit/Stat'
 
 export const metadata: Metadata = { title: 'Expenses · Squarage Admin' }
 
-export default async function ExpensesPage() {
+type Params = Record<string, string | string[] | undefined>
+const money = (cents: number) => formatMoney(cents, { cents: 'always' })
+
+export default async function ExpensesPage({ searchParams }: { searchParams: Promise<Params> }) {
   await requireSection('expenses')
+  const today = todayInStudio()
+  const thisYear = Number(today.slice(0, 4))
+  const filter = readFilter(await searchParams, thisYear)
+  const [rows, stored, categories, paidBy] = await Promise.all([listExpenses(filter), expenseYears(), listExpenseCategories(), listPaidBy()])
+  // The figures come from the very rows the list shows
+  const summary = summarize(rows)
+  const years = [...new Set([thisYear, ...stored, ...(filter.year === null ? [] : [filter.year])])].sort((a, b) => b - a)
   return (
     <>
-      <PageHeader title="Expenses" />
-      <EmptyState title="Not built yet" hint="Coming in stage 2." />
+      <PageHeader title="Expenses" actions={<ExpenseActions categories={categories} paidBy={paidBy} today={today} />} />
+      <div className="mb-6">
+        <ExpenseFilter filter={filter} years={years} categories={categories} paidBy={paidBy} thisYear={thisYear} />
+      </div>
+      <div className="mb-6">
+        <Card>
+          <div className="grid grid-cols-3 gap-6">
+            <Stat label="Spent" value={money(summary.spentCents)} />
+            <Stat label="Money in" value={money(summary.inCents)} />
+            <Stat label="Top category" value={summary.top ? money(summary.top.cents) : '–'} note={summary.top?.category} />
+          </div>
+        </Card>
+      </div>
+      <ExpenseList rows={rows} categories={categories} paidBy={paidBy} today={today} />
     </>
   )
 }
