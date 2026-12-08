@@ -10,7 +10,7 @@ import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { storedDateOfDay } from './dates'
-import { signedCents } from './expense'
+import { MAX_COST_CENTS, signedCents } from './expense'
 
 // The expenses tables are the old admin's, still live on them: rows are written its way. The category and
 // paid-by columns hold the lookup's name; the date is noon UTC of the typed day (dates.ts); timestamps are set
@@ -29,7 +29,7 @@ const saveSchema = z.object({
     .number({ error: 'Enter an amount above zero.' })
     .int('Enter an amount above zero.')
     .positive('Enter an amount above zero.')
-    .max(999_999_999, 'That amount is too large.'),
+    .max(MAX_COST_CENTS, 'That amount is too large.'),
   direction: z.enum(['out', 'in'], { error: 'Pick money out or money in.' }),
 })
 const byId = z.object({ id })
@@ -37,6 +37,8 @@ const lookupSchema = z.object({ name: z.string({ error: 'Write a name.' }).trim(
 
 /** A new lookup row's colour: the column is required, and this app shows no colours. */
 const LOOKUP_COLOR = '#6b7280'
+
+const GONE = 'That expense is gone.'
 
 function database() {
   if (!db) throw new Error('No database: the expense cannot be saved.')
@@ -48,11 +50,18 @@ export async function saveExpense(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('expenses')
     const data = saveSchema.parse(input)
+    // An edit may keep the row's own category and paid-by even when they are gone from the lookups (the old
+    // admin can delete lookup rows), so an old row's amount can be fixed without recategorizing it
+    let stored: { category: string; paidBy: string } | undefined
+    if (data.id !== undefined) {
+      ;[stored] = await database().select({ category: expenses.category, paidBy: expenses.paidBy }).from(expenses).where(eq(expenses.id, data.id)).limit(1)
+      if (!stored) return fail(GONE)
+    }
     const [category] = await database().select({ name: expenseCategories.name }).from(expenseCategories).where(eq(expenseCategories.name, data.category)).limit(1)
     const [paidBy] = await database().select({ name: expensePaidBy.name }).from(expensePaidBy).where(eq(expensePaidBy.name, data.paidBy)).limit(1)
     const fields: Record<string, string> = {}
-    if (!category) fields.category = 'Pick a category from the list.'
-    if (!paidBy) fields.paidBy = 'Pick who paid from the list.'
+    if (!category && data.category !== stored?.category) fields.category = 'Pick a category from the list.'
+    if (!paidBy && data.paidBy !== stored?.paidBy) fields.paidBy = 'Pick who paid from the list.'
     if (Object.keys(fields).length > 0) return fail('Check the marked fields.', fields)
 
     const values = {
@@ -68,7 +77,7 @@ export async function saveExpense(input: unknown): Promise<ActionResult> {
       await database().insert(expenses).values({ id: crypto.randomUUID(), ...values, createdAt: now, updatedAt: now })
     } else {
       const [saved] = await database().update(expenses).set({ ...values, updatedAt: now }).where(eq(expenses.id, data.id)).returning({ id: expenses.id })
-      if (!saved) return fail('That expense is gone.')
+      if (!saved) return fail(GONE)
     }
     revalidatePath('/expenses')
     return ok()

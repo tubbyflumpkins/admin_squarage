@@ -8,6 +8,9 @@ export type ExpenseRow = { id: string; day: Day | null; name: string; vendor: st
 
 export type Direction = 'out' | 'in'
 
+/** The largest amount an expense may have, in cents ($9,999,999.99): well inside the integer column, either sign. */
+export const MAX_COST_CENTS = 999_999_999
+
 /** Money in or money out, from the stored sign. The one place that reads it. */
 export function directionOf(costCents: number): Direction {
   return costCents > 0 ? 'in' : 'out'

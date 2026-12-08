@@ -107,8 +107,11 @@ test('money in is stored positive', async () => {
   expect(written().costCents).toBe(1250)
 })
 
+/** The stored row an edit reads first. */
+const storedRow = (category = 'Workshop', paidBy = 'Squarage') => [{ category, paidBy }]
+
 test('an edit writes the row by its id, with a new updated_at and no new created_at', async () => {
-  fake.results = [...found(), [{ id: 'e1' }]]
+  fake.results = [storedRow(), ...found(), [{ id: 'e1' }]]
   expect(await saveExpense({ ...good, id: 'e1', direction: 'in', costCents: 5000 })).toEqual({ ok: true, data: undefined })
   expect(writes()[0].chain[0]).toBe('update')
   const row = written()
@@ -118,8 +121,14 @@ test('an edit writes the row by its id, with a new updated_at and no new created
   expect(row.updatedAt).toBeInstanceOf(Date)
 })
 
-test('editing an expense that is gone says so', async () => {
-  fake.results = [...found(), []]
+test('editing an expense that is gone says so, and writes nothing', async () => {
+  fake.results = [[]]
+  expect(await saveExpense({ ...good, id: 'gone' })).toEqual({ ok: false, message: 'That expense is gone.' })
+  expect(writes()).toEqual([])
+})
+
+test('an expense deleted between the read and the write says so', async () => {
+  fake.results = [storedRow(), ...found(), []]
   expect(await saveExpense({ ...good, id: 'gone' })).toEqual({ ok: false, message: 'That expense is gone.' })
 })
 
@@ -190,4 +199,27 @@ test('with no database an action fails without throwing', async () => {
   fake.connected = false
   vi.spyOn(console, 'error').mockImplementation(() => {})
   expect(await deleteExpense({ id: 'e1' })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+})
+
+test('an edit keeps a category and paid-by no longer in their lookups when they are the row\'s own', async () => {
+  // The old admin can delete lookup rows: an old row's amount can still be fixed without recategorizing it
+  fake.results = [storedRow('Travel', 'Former partner'), [], [], [{ id: 'e1' }]]
+  expect(await saveExpense({ ...good, id: 'e1', category: 'Travel', paidBy: 'Former partner', costCents: 999 })).toEqual({ ok: true, data: undefined })
+  expect(written()).toMatchObject({ category: 'Travel', paidBy: 'Former partner', costCents: -999 })
+})
+
+test('an edit to a category that is neither in the lookup nor the row\'s own is refused', async () => {
+  fake.results = [storedRow('Travel', 'Squarage'), [], [{ name: 'Squarage' }]]
+  expect(await saveExpense({ ...good, id: 'e1', category: 'Snacks' })).toEqual({ ok: false, message: 'Check the marked fields.', fields: { category: 'Pick a category from the list.' } })
+  expect(writes()).toEqual([])
+})
+
+test('a new expense needs lookup values, even one another row still stores', async () => {
+  fake.results = [[], []]
+  expect(await saveExpense({ ...good, category: 'Travel', paidBy: 'Former partner' })).toEqual({
+    ok: false,
+    message: 'Check the marked fields.',
+    fields: { category: 'Pick a category from the list.', paidBy: 'Pick who paid from the list.' },
+  })
+  expect(writes()).toEqual([])
 })
