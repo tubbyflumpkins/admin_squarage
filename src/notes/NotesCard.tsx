@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState, type FormEvent, type SyntheticEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type MutableRefObject, type SyntheticEvent } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
@@ -14,16 +14,37 @@ type Failure = { message: string; fields?: Record<string, string> }
 type Result = { ok: true } | ({ ok: false } & Failure)
 const UNREACHABLE: Failure = { message: 'That did not save. Try again.' }
 
+/** Asked when the dialog would close: true means the form kept it open (it has unsaved changes and now says so). */
+type CloseGuard = MutableRefObject<(() => boolean) | null>
+
 /**
  * One note's title and body, or a new note's (no `note`). A new note is added with its title, then its body is
  * saved; should the second step fail, the form carries on as that note, so Save tries the body again.
+ * While the title or body differs from the stored note, closing (Escape, the backdrop, the close button,
+ * Cancel) does not close: the form says "You have unsaved changes." and offers Discard and Save.
  */
-function NoteForm({ note, onClose }: { note: Note | null; onClose: () => void }) {
+function NoteForm({ note, onClose, guard }: { note: Note | null; onClose: () => void; guard: CloseGuard }) {
   const [noteId, setNoteId] = useState(note?.id ?? null)
   const [title, setTitle] = useState(note?.title ?? '')
   const [content, setContent] = useState(note?.content ?? '')
   const [busy, setBusy] = useState<'save' | 'delete' | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
+  const [asking, setAsking] = useState(false)
+  const changed = title !== (note?.title ?? '') || content !== (note?.content ?? '')
+  useEffect(() => {
+    guard.current = () => {
+      if (!changed) return false
+      setArmed(false)
+      setAsking(true)
+      return true
+    }
+    return () => {
+      guard.current = null
+    }
+  }, [changed, guard])
+  const requestClose = () => {
+    if (!guard.current?.()) onClose()
+  }
   // Delete takes two presses: the first arms it ("Delete for good?"), anything else in the dialog disarms it
   const [armed, setArmed] = useState(false)
   const deleteBox = useRef<HTMLDivElement>(null)
@@ -60,7 +81,10 @@ function NoteForm({ note, onClose }: { note: Note | null; onClose: () => void })
   return (
     <form
       onSubmit={save}
-      onChange={() => setArmed(false)}
+      onChange={() => {
+        setArmed(false)
+        setAsking(false)
+      }}
       onPointerDown={disarmUnlessDelete}
       onFocus={disarmUnlessDelete}
       onKeyDown={(e) => {
@@ -75,25 +99,37 @@ function NoteForm({ note, onClose }: { note: Note | null; onClose: () => void })
         <TextField label="Title" name="title" value={title} onChange={setTitle} required autoFocus={noteId === null} error={failure?.fields?.title} />
         <TextField label="Note" name="content" value={content} onChange={setContent} multiline rows={14} error={failure?.fields?.content} />
         {failure && <Notice tone="danger">{failure.message}</Notice>}
+        {asking && !failure && <Notice tone="neutral">You have unsaved changes.</Notice>}
       </DialogBody>
-      <DialogActions>
-        {noteId && (
-          <div ref={deleteBox} className="mr-auto">
-            <Button
-              variant="danger"
-              busy={busy === 'delete'}
-              disabled={busy === 'save'}
-              onClick={() => (armed ? void run('delete', () => deleteNote({ id: noteId })) : setArmed(true))}
-            >
-              {armed ? 'Delete for good?' : 'Delete'}
-            </Button>
-          </div>
-        )}
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" busy={busy === 'save'} disabled={busy === 'delete'}>
-          Save
-        </Button>
-      </DialogActions>
+      {asking ? (
+        <DialogActions>
+          <Button onClick={onClose} disabled={busy === 'save'}>
+            Discard
+          </Button>
+          <Button variant="primary" type="submit" busy={busy === 'save'}>
+            Save
+          </Button>
+        </DialogActions>
+      ) : (
+        <DialogActions>
+          {noteId && (
+            <div ref={deleteBox} className="mr-auto">
+              <Button
+                variant="danger"
+                busy={busy === 'delete'}
+                disabled={busy === 'save'}
+                onClick={() => (armed ? void run('delete', () => deleteNote({ id: noteId })) : setArmed(true))}
+              >
+                {armed ? 'Delete for good?' : 'Delete'}
+              </Button>
+            </div>
+          )}
+          <Button onClick={requestClose}>Cancel</Button>
+          <Button variant="primary" type="submit" busy={busy === 'save'} disabled={busy === 'delete'}>
+            Save
+          </Button>
+        </DialogActions>
+      )}
     </form>
   )
 }
@@ -105,7 +141,12 @@ function NoteForm({ note, onClose }: { note: Note | null; onClose: () => void })
 export default function NotesCard({ notes }: { notes: Note[] }) {
   // null: closed; 'new': writing a new one; a note: open
   const [open, setOpen] = useState<Note | 'new' | null>(null)
+  const guard: CloseGuard = useRef(null)
   const close = () => setOpen(null)
+  // The dialog's own closes (Escape, the backdrop, its close button) ask the form first
+  const requestClose = () => {
+    if (!guard.current?.()) close()
+  }
   return (
     <Card
       title="Notes"
@@ -123,8 +164,8 @@ export default function NotesCard({ notes }: { notes: Note[] }) {
         dense
         empty={{ title: 'No notes yet.' }}
       />
-      <Dialog open={open !== null} onClose={close} title={open === 'new' ? 'New note' : 'Note'} width="w-[min(92vw,640px)]">
-        {open !== null && <NoteForm key={open === 'new' ? 'new' : open.id} note={open === 'new' ? null : open} onClose={close} />}
+      <Dialog open={open !== null} onClose={requestClose} title={open === null ? undefined : open === 'new' ? 'New note' : open.title.trim() || 'Note'} width="w-[min(92vw,640px)]">
+        {open !== null && <NoteForm key={open === 'new' ? 'new' : open.id} note={open === 'new' ? null : open} onClose={close} guard={guard} />}
       </Dialog>
     </Card>
   )
