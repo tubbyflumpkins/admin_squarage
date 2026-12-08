@@ -4,7 +4,13 @@ const url = (host: string) => `postgresql://someone:secret@${host}/db?sslmode=re
 
 test('an allowed host gives its first label, -pooler dropped', () => {
   expect(e2eDatabaseLabel(url('ep-copy-123-pooler.example.aws.neon.tech'), 'ep-copy-123')).toBe('ep-copy-123')
-  expect(e2eDatabaseLabel(url('ep-copy-123.example.aws.neon.tech'), 'ep-copy')).toBe('ep-copy-123')
+  expect(e2eDatabaseLabel(url('ep-copy-123.example.aws.neon.tech'), 'ep-copy-123')).toBe('ep-copy-123')
+})
+
+test('only the whole label: one that merely starts with the allowed value is refused', () => {
+  for (const allowed of ['ep-copy', 'ep-copy-12', 'ep', 'EP-COPY-123', 'ep-copy-123-pooler']) {
+    expect(() => e2eDatabaseLabel(url('ep-copy-123.example.aws.neon.tech'), allowed), allowed).toThrow(/not the one E2E_ALLOWED_DB_HOST allows/)
+  }
 })
 
 test('another host is refused, naming its label and never the address', () => {
