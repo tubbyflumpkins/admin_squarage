@@ -16,7 +16,7 @@ npm run dev     # http://127.0.0.1:3100 (never localhost: its cookies clash with
 npm run check   # typecheck, unit tests, the kit rule, the guards check
 npm run build   # the kit rule and the guards check, then next build
 npm run build:check  # the same build into .next-check, safe while the dev server runs; verify with this
-npm run e2e     # Playwright (starts a dev server if needed)
+npm run e2e     # Playwright on a production build (3101)
 ```
 
 Unit tests sit beside their file as `*.test.ts(x)`; Playwright specs live in `tests/e2e/`. Run `npm run check` before every commit.

@@ -31,10 +31,11 @@ function card(page: Page, title: string | RegExp) {
  */
 function errorsOf(page: Page): string[] {
   const errors: string[] = []
+  const own = `${new URL(test.info().project.use.baseURL!).origin}/`
   page.on('console', (message) => {
     if (message.type() !== 'error') return
     const from = message.location().url
-    if (message.text().startsWith('Failed to load resource') && from && !from.startsWith('http://127.0.0.1:3100/')) return
+    if (message.text().startsWith('Failed to load resource') && from && !from.startsWith(own)) return
     errors.push(message.text())
   })
   page.on('pageerror', (error) => errors.push(error.message))
@@ -132,6 +133,7 @@ test('a link is added, moved up, and removed; the real links keep their order', 
   expect((await names()).at(-1)).toContain(name)
 
   await links.getByRole('button', { name: `Link actions: ${name}` }).click()
+  await expect(page.getByRole('menuitem', { name: 'Move up' })).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Move down' })).toHaveCount(0)
   await page.getByRole('menuitem', { name: 'Move up' }).click()
   await expect.poll(async () => (await names()).at(-2)).toContain(name)
@@ -160,7 +162,7 @@ test('a note is written, read back after a reload, and deleted', async ({ page, 
 
   await page.reload()
   await card(page, 'Notes').getByRole('button', { name: title, exact: true }).click()
-  const open = page.getByRole('dialog', { name: 'Note' })
+  const open = page.getByRole('dialog', { name: title, exact: true })
   await expect(open.getByLabel('Title')).toHaveValue(title)
   await expect(open.getByLabel('Note')).toHaveValue('Booth 12.\nLoad-in at 8.')
   const rows = await database()`select user_id from notes where title = ${title}`
@@ -188,7 +190,7 @@ test("a person sees their own notes and the ownerless ones, never another person
   await expect(notes.getByRole('button', { name: theirs, exact: true })).toHaveCount(0)
 
   await notes.getByRole('button', { name: shared, exact: true }).click()
-  const open = page.getByRole('dialog', { name: 'Note' })
+  const open = page.getByRole('dialog', { name: shared, exact: true })
   await open.getByLabel('Note').fill('For anyone. Edited.')
   await open.getByRole('button', { name: 'Save' }).click()
   await expect(open).toBeHidden()

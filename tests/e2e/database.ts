@@ -32,12 +32,21 @@ export async function deleteEventsTitled(prefix: string): Promise<void> {
 }
 
 /**
- * Deletes the quick links whose name starts with `prefix`: one spec's own. It closes no gap in the order, so a
- * link left mid-list by a failed run leaves the others in the same order. The prefix must start "E2E ".
+ * Deletes the quick links whose name starts with `prefix`, one spec's own, and closes the gap they leave the
+ * way removeLink does (only rows whose number changes are written). A spec's link moved up and then deleted
+ * here, after a failed run, so leaves the other links numbered as they were. The prefix must start "E2E ".
  */
 export async function deleteQuickLinksNamed(prefix: string): Promise<void> {
   if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteQuickLinksNamed needs a spec prefix starting "E2E "')
-  await e2eDatabase()`delete from quick_links where left(name, length(${prefix})) = ${prefix}`
+  await e2eDatabase()`
+    with gone as (delete from quick_links where left(name, length(${prefix})) = ${prefix} returning id)
+    update quick_links q set order_index = kept.position
+    from (
+      select id, (row_number() over (order by order_index, created_at, id) - 1)::int as position
+      from quick_links where left(name, length(${prefix})) <> ${prefix}
+    ) kept
+    where q.id = kept.id and q.order_index <> kept.position and exists (select 1 from gone)
+  `
 }
 
 /** Deletes the notes whose title starts with `prefix`: one spec's own, whoever owns them. The prefix must start "E2E ". */
