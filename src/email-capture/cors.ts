@@ -27,19 +27,22 @@ function matches(origin: string, entry: string): boolean {
   if (!parts) return false
   const rest = entry.replace('*.', '')
   const [scheme, domain] = rest.includes('://') ? rest.split('://', 2) : [null, rest]
-  if (scheme !== null && scheme !== parts.scheme) return false
+  // An entry without a scheme allows web origins only: never javascript:, file: or the like
+  if (scheme === null ? parts.scheme !== 'http' && parts.scheme !== 'https' : scheme !== parts.scheme) return false
   return parts.host === domain || parts.host.endsWith(`.${domain}`)
 }
 
 /**
  * The old route's CORS headers: the caller's origin when it is allowed, else the first allowed origin.
- * The preflight (OPTIONS) answer carries no Content-Type.
+ * The preflight (OPTIONS) answer carries no Content-Type. Every answer says `Vary: Origin` (added here; the
+ * old route had none): the allowed origin depends on the caller's, so no cache may hand one answer to another.
  */
 export function corsHeaders(origin: string | null, allowed: readonly string[], { preflight = false } = {}): Record<string, string> {
-  const selected = origin && allowed.some((entry) => matches(origin, entry)) ? origin : allowed[0]
+  const echoed = origin && allowed.some((entry) => matches(origin, entry)) ? origin : null
   return {
     ...(preflight ? {} : { 'Content-Type': 'application/json' }),
-    'Access-Control-Allow-Origin': selected,
+    'Access-Control-Allow-Origin': echoed ?? allowed[0],
+    Vary: 'Origin',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
     'Access-Control-Max-Age': '86400',

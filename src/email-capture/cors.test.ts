@@ -4,6 +4,7 @@ const common = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
   'Access-Control-Max-Age': '86400',
+  Vary: 'Origin',
 }
 
 test("the old route's defaults, and ALLOWED_ORIGINS split as it was", () => {
@@ -37,4 +38,17 @@ test('a *. entry allows the domain and its subdomains by whole labels only', () 
   // With a scheme, only that scheme
   expect(corsHeaders('https://www.squarage.com', ['https://*.squarage.com'])['Access-Control-Allow-Origin']).toBe('https://www.squarage.com')
   expect(corsHeaders('http://www.squarage.com', ['https://first.example', 'https://*.squarage.com'])['Access-Control-Allow-Origin']).toBe('https://first.example')
+})
+
+test('every answer says Vary: Origin, echoed or not', () => {
+  expect(corsHeaders('https://squarage.com', DEFAULT_ALLOWED_ORIGINS).Vary).toBe('Origin')
+  expect(corsHeaders('https://evil.example', DEFAULT_ALLOWED_ORIGINS).Vary).toBe('Origin')
+  expect(corsHeaders(null, DEFAULT_ALLOWED_ORIGINS, { preflight: true }).Vary).toBe('Origin')
+})
+
+test('a *. entry without a scheme allows web origins only', () => {
+  const allowed = ['https://first.example', '*.squarage.com']
+  for (const origin of ['javascript://x.squarage.com', 'file://x.squarage.com', 'ftp://x.squarage.com', 'data://x.squarage.com']) {
+    expect(corsHeaders(origin, allowed)['Access-Control-Allow-Origin']).toBe('https://first.example')
+  }
 })
