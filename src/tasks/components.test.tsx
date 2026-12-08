@@ -104,6 +104,40 @@ test.each([
   expect(onClose).not.toHaveBeenCalled()
 })
 
+test('Escape with a changed field keeps the dialog open with the text, and says so; Discard closes without saving', async () => {
+  const onClose = vi.fn()
+  render(<TaskDialog task={task()} people={people} projects={projects} onClose={onClose} />)
+  await userEvent.type(screen.getByLabelText('Notes'), 'Net 30.')
+  await userEvent.keyboard('{Escape}')
+  expect(onClose).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Notes')).toHaveValue('Net 30.')
+  expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(updateTask).not.toHaveBeenCalled()
+})
+
+test('Cancel with a change asks too; Save then saves', async () => {
+  vi.mocked(updateTask).mockResolvedValue({ ok: true, data: undefined })
+  const onClose = vi.fn()
+  render(<TaskDialog task={task()} people={people} projects={projects} onClose={onClose} />)
+  await userEvent.selectOptions(screen.getByLabelText('Owner'), 'u2')
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(onClose).not.toHaveBeenCalled()
+  expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(updateTask).toHaveBeenCalledWith(expect.objectContaining({ id: 't1', ownerId: 'u2' }))
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+
+test('Escape with nothing changed closes at once', async () => {
+  const onClose = vi.fn()
+  render(<TaskDialog task={task()} people={people} projects={projects} onClose={onClose} />)
+  await userEvent.keyboard('{Escape}')
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText('You have unsaved changes.')).toBeNull()
+})
+
 test('Enter in QuickAdd adds the task with its defaults and clears the line', async () => {
   vi.mocked(addTask).mockResolvedValue({ ok: true, data: { id: 'n1' } })
   render(<QuickAdd defaults={{ ownerId: 'u1', projectId: 'p1' }} />)

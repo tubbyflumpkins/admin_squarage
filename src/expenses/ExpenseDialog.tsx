@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, type FormEvent, type MutableRefObject, type SyntheticEvent } from 'react'
+import { useRef, useState, type FormEvent, type SyntheticEvent } from 'react'
 import Button from '@/kit/Button'
 import DateField from '@/kit/DateField'
 import type { Day } from '@/kit/days'
@@ -10,6 +10,7 @@ import Notice from '@/kit/Notice'
 import Segmented from '@/kit/Segmented'
 import Select from '@/kit/Select'
 import TextField from '@/kit/TextField'
+import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { deleteExpense, saveExpense } from './actions'
 import { directionOf, type Direction, type ExpenseRow } from './expense'
 
@@ -40,9 +41,6 @@ export function formOf(expense: ExpenseRow | null, today: Day): Form {
 
 const sameForm = (a: Form, b: Form) => (Object.keys(a) as (keyof Form)[]).every((key) => a[key] === b[key])
 
-/** Asked when the dialog would close: true means the form kept it open (it has unsaved changes and now says so). */
-type CloseGuard = MutableRefObject<(() => boolean) | null>
-
 /**
  * One expense, or a new one. A real form (the MoneyField needs it). While anything differs from what is stored,
  * closing does not close: the form says "You have unsaved changes." and offers Discard and Save. Delete takes
@@ -67,26 +65,12 @@ function ExpenseForm({
   const [form, setForm] = useState(start)
   const [busy, setBusy] = useState<'save' | 'delete' | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
-  const [asking, setAsking] = useState(false)
   const [armed, setArmed] = useState(false)
   const changed = !sameForm(form, start)
-  useEffect(() => {
-    guard.current = () => {
-      if (!changed) return false
-      setArmed(false)
-      setAsking(true)
-      return true
-    }
-    return () => {
-      guard.current = null
-    }
-  }, [changed, guard])
-  const requestClose = () => {
-    if (!guard.current?.()) onClose()
-  }
+  const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed, onClose, onAsk: () => setArmed(false) })
   const set = <K extends keyof Form>(key: K) => (value: Form[K]) => {
     setArmed(false)
-    setAsking(false)
+    stopAsking()
     setForm((f) => ({ ...f, [key]: value }))
   }
   const deleteBox = useRef<HTMLDivElement>(null)
@@ -203,10 +187,7 @@ export default function ExpenseDialog({
   today: Day
   onClose: () => void
 }) {
-  const guard: CloseGuard = useRef(null)
-  const requestClose = () => {
-    if (!guard.current?.()) onClose()
-  }
+  const { guard, requestClose } = useGuardedClose(onClose)
   const title = open === null ? undefined : open === 'new' ? 'New expense' : open.name.trim() || 'Expense'
   return (
     <Dialog open={open !== null} onClose={requestClose} title={title} width="w-[min(92vw,600px)]">

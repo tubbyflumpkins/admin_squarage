@@ -10,6 +10,7 @@ import Notice from '@/kit/Notice'
 import Select from '@/kit/Select'
 import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
+import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import TextLink from '@/kit/TextLink'
 import TimeField from '@/kit/TimeField'
 import Toggle from '@/kit/Toggle'
@@ -32,7 +33,23 @@ type Failure = { message: string; fields?: Record<string, string> }
 const UNREACHABLE: Failure = { message: 'That did not save. Try again.' }
 
 /** The form inside the dialog, made afresh for each event (or new day) it opens. */
-function EventForm({ event, day, today, tasks, projects, onClose }: { event: EventRow | null; day: Day; today: Day; tasks: TaskRow[]; projects: Option[]; onClose: () => void }) {
+function EventForm({
+  event,
+  day,
+  today,
+  tasks,
+  projects,
+  onClose,
+  guard,
+}: {
+  event: EventRow | null
+  day: Day
+  today: Day
+  tasks: TaskRow[]
+  projects: Option[]
+  onClose: () => void
+  guard: CloseGuard
+}) {
   const [title, setTitle] = useState(event?.title ?? '')
   const [allDay, setAllDay] = useState(event ? event.startTime === null : true)
   const [startDay, setStartDay] = useState<Day | null>(event?.startDay ?? day)
@@ -52,6 +69,22 @@ function EventForm({ event, day, today, tasks, projects, onClose }: { event: Eve
   const disarmUnlessDelete = (e: SyntheticEvent) => {
     if (armed && !(e.target instanceof Node && deleteBox.current?.contains(e.target))) setArmed(false)
   }
+  // What a save would store differs from what the dialog opened with: times only count when not all day, and
+  // Until only with a repeat, so All day flipped and flipped back is no change
+  const [start] = useState(() => ({ title, allDay, startDay, endDay, startTime, endTime, location, notes, repeat, repeatUntil, projectId }))
+  const timesOf = (on: boolean, from: string | null, to: string | null) => (on ? '' : `${from} ${to}`)
+  const changed =
+    title !== start.title ||
+    allDay !== start.allDay ||
+    startDay !== start.startDay ||
+    endDay !== start.endDay ||
+    timesOf(allDay, startTime, endTime) !== timesOf(start.allDay, start.startTime, start.endTime) ||
+    location !== start.location ||
+    notes !== start.notes ||
+    repeat !== start.repeat ||
+    (repeat === null ? null : repeatUntil) !== (start.repeat === null ? null : start.repeatUntil) ||
+    projectId !== start.projectId
+  const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed, onClose, onAsk: () => setArmed(false) })
 
   /** A new start moves the end with it, so the event keeps its length. */
   function changeStart(next: Day | null) {
@@ -60,6 +93,9 @@ function EventForm({ event, day, today, tasks, projects, onClose }: { event: Eve
   }
 
   function changeAllDay(on: boolean) {
+    // A switch is a button: the form's change event never sees it
+    setArmed(false)
+    stopAsking()
     setAllDay(on)
     if (!on && startTime === null && endTime === null) {
       setStartTime('09:00')
@@ -108,7 +144,10 @@ function EventForm({ event, day, today, tasks, projects, onClose }: { event: Eve
   return (
     <form
       onSubmit={save}
-      onChange={() => setArmed(false)}
+      onChange={() => {
+        setArmed(false)
+        stopAsking()
+      }}
       onPointerDown={disarmUnlessDelete}
       onFocus={disarmUnlessDelete}
       onKeyDown={(e) => {
@@ -165,25 +204,37 @@ function EventForm({ event, day, today, tasks, projects, onClose }: { event: Eve
           </div>
         )}
         {failure && <Notice tone="danger">{failure.message}</Notice>}
+        {asking && !failure && <Notice tone="neutral">You have unsaved changes.</Notice>}
       </DialogBody>
-      <DialogActions>
-        {event && (
-          <div ref={deleteBox} className="mr-auto">
-            <Button
-              variant="danger"
-              busy={busy === 'delete'}
-              disabled={busy === 'save'}
-              onClick={() => (armed ? void run('delete', () => deleteEvent({ id: event.id })) : setArmed(true))}
-            >
-              {armed ? 'Delete for good?' : 'Delete'}
-            </Button>
-          </div>
-        )}
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" busy={busy === 'save'} disabled={busy === 'delete'}>
-          Save
-        </Button>
-      </DialogActions>
+      {asking ? (
+        <DialogActions>
+          <Button onClick={onClose} disabled={busy === 'save'}>
+            Discard
+          </Button>
+          <Button variant="primary" type="submit" busy={busy === 'save'}>
+            Save
+          </Button>
+        </DialogActions>
+      ) : (
+        <DialogActions>
+          {event && (
+            <div ref={deleteBox} className="mr-auto">
+              <Button
+                variant="danger"
+                busy={busy === 'delete'}
+                disabled={busy === 'save'}
+                onClick={() => (armed ? void run('delete', () => deleteEvent({ id: event.id })) : setArmed(true))}
+              >
+                {armed ? 'Delete for good?' : 'Delete'}
+              </Button>
+            </div>
+          )}
+          <Button onClick={requestClose}>Cancel</Button>
+          <Button variant="primary" type="submit" busy={busy === 'save'} disabled={busy === 'delete'}>
+            Save
+          </Button>
+        </DialogActions>
+      )}
     </form>
   )
 }
@@ -209,9 +260,11 @@ export default function EventDialog({
   projects: Option[]
   onClose: () => void
 }) {
+  // The dialog's own closes (Escape, the backdrop, its close button) ask the form first
+  const { guard, requestClose } = useGuardedClose(onClose)
   return (
-    <Dialog open={open} onClose={onClose} title={event ? 'Event' : 'New event'} width="w-[min(92vw,560px)]">
-      {open && <EventForm key={event?.id ?? `new ${day}`} event={event} day={day} today={today} tasks={tasks} projects={projects} onClose={onClose} />}
+    <Dialog open={open} onClose={requestClose} title={event ? 'Event' : 'New event'} width="w-[min(92vw,560px)]">
+      {open && <EventForm key={event?.id ?? `new ${day}`} event={event} day={day} today={today} tasks={tasks} projects={projects} onClose={onClose} guard={guard} />}
     </Dialog>
   )
 }

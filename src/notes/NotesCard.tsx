@@ -1,21 +1,19 @@
 'use client'
 
-import { useEffect, useRef, useState, type FormEvent, type MutableRefObject, type SyntheticEvent } from 'react'
+import { useRef, useState, type FormEvent, type SyntheticEvent } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import List from '@/kit/List'
 import Notice from '@/kit/Notice'
 import TextField from '@/kit/TextField'
+import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { addNote, deleteNote, saveNote } from './actions'
 import type { Note } from './queries'
 
 type Failure = { message: string; fields?: Record<string, string> }
 type Result = { ok: true } | ({ ok: false } & Failure)
 const UNREACHABLE: Failure = { message: 'That did not save. Try again.' }
-
-/** Asked when the dialog would close: true means the form kept it open (it has unsaved changes and now says so). */
-type CloseGuard = MutableRefObject<(() => boolean) | null>
 
 /**
  * One note's title and body, or a new note's (no `note`). A new note is added with its title, then its body is
@@ -29,22 +27,8 @@ function NoteForm({ note, onClose, guard }: { note: Note | null; onClose: () => 
   const [content, setContent] = useState(note?.content ?? '')
   const [busy, setBusy] = useState<'save' | 'delete' | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
-  const [asking, setAsking] = useState(false)
   const changed = title !== (note?.title ?? '') || content !== (note?.content ?? '')
-  useEffect(() => {
-    guard.current = () => {
-      if (!changed) return false
-      setArmed(false)
-      setAsking(true)
-      return true
-    }
-    return () => {
-      guard.current = null
-    }
-  }, [changed, guard])
-  const requestClose = () => {
-    if (!guard.current?.()) onClose()
-  }
+  const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed, onClose, onAsk: () => setArmed(false) })
   // Delete takes two presses: the first arms it ("Delete for good?"), anything else in the dialog disarms it
   const [armed, setArmed] = useState(false)
   const deleteBox = useRef<HTMLDivElement>(null)
@@ -83,7 +67,7 @@ function NoteForm({ note, onClose, guard }: { note: Note | null; onClose: () => 
       onSubmit={save}
       onChange={() => {
         setArmed(false)
-        setAsking(false)
+        stopAsking()
       }}
       onPointerDown={disarmUnlessDelete}
       onFocus={disarmUnlessDelete}
@@ -141,12 +125,9 @@ function NoteForm({ note, onClose, guard }: { note: Note | null; onClose: () => 
 export default function NotesCard({ notes }: { notes: Note[] }) {
   // null: closed; 'new': writing a new one; a note: open
   const [open, setOpen] = useState<Note | 'new' | null>(null)
-  const guard: CloseGuard = useRef(null)
   const close = () => setOpen(null)
   // The dialog's own closes (Escape, the backdrop, its close button) ask the form first
-  const requestClose = () => {
-    if (!guard.current?.()) close()
-  }
+  const { guard, requestClose } = useGuardedClose(close)
   return (
     <Card
       title="Notes"

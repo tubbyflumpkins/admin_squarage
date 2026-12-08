@@ -8,6 +8,7 @@ import type { Day } from '@/kit/days'
 import Notice from '@/kit/Notice'
 import Select from '@/kit/Select'
 import TextField from '@/kit/TextField'
+import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { deleteTask, updateTask } from './actions'
 import type { TaskRow } from './groups'
 import { REPEATS, REPEAT_LABELS, type Repeat } from './repeat'
@@ -26,7 +27,7 @@ type Failure = { message: string; fields?: Record<string, string> }
 const UNREACHABLE: Failure = { message: 'That did not save. Try again.' }
 
 /** The form inside the dialog, made afresh for each task it opens. */
-function TaskForm({ task, people, projects, onClose }: { task: TaskRow; people: Option[]; projects: Option[]; onClose: () => void }) {
+function TaskForm({ task, people, projects, onClose, guard }: { task: TaskRow; people: Option[]; projects: Option[]; onClose: () => void; guard: CloseGuard }) {
   const [title, setTitle] = useState(task.title)
   const [ownerId, setOwnerId] = useState(task.ownerId)
   const [dueDay, setDueDay] = useState<Day | null>(task.dueDay)
@@ -41,6 +42,9 @@ function TaskForm({ task, people, projects, onClose }: { task: TaskRow; people: 
   const disarmUnlessDelete = (e: SyntheticEvent) => {
     if (armed && !(e.target instanceof Node && deleteBox.current?.contains(e.target))) setArmed(false)
   }
+  const changed =
+    title !== task.title || ownerId !== task.ownerId || dueDay !== task.dueDay || repeat !== task.repeat || projectId !== task.projectId || notes !== task.notes
+  const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed, onClose, onAsk: () => setArmed(false) })
 
   async function run(which: 'save' | 'delete', action: () => Promise<{ ok: true } | ({ ok: false } & Failure)>) {
     setBusy(which)
@@ -66,7 +70,10 @@ function TaskForm({ task, people, projects, onClose }: { task: TaskRow; people: 
   return (
     <form
       onSubmit={save}
-      onChange={() => setArmed(false)}
+      onChange={() => {
+        setArmed(false)
+        stopAsking()
+      }}
       onPointerDown={disarmUnlessDelete}
       onFocus={disarmUnlessDelete}
       onKeyDown={(e) => {
@@ -87,23 +94,35 @@ function TaskForm({ task, people, projects, onClose }: { task: TaskRow; people: 
         </div>
         <TextField label="Notes" name="notes" value={notes} onChange={setNotes} multiline error={error('notes')} />
         {failure && <Notice tone="danger">{failure.message}</Notice>}
+        {asking && !failure && <Notice tone="neutral">You have unsaved changes.</Notice>}
       </DialogBody>
-      <DialogActions>
-        <div ref={deleteBox} className="mr-auto">
-          <Button
-            variant="danger"
-            busy={busy === 'delete'}
-            disabled={busy === 'save'}
-            onClick={() => (armed ? void run('delete', () => deleteTask({ id: task.id })) : setArmed(true))}
-          >
-            {armed ? 'Delete for good?' : 'Delete'}
+      {asking ? (
+        <DialogActions>
+          <Button onClick={onClose} disabled={busy === 'save'}>
+            Discard
           </Button>
-        </div>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" busy={busy === 'save'} disabled={busy === 'delete'}>
-          Save
-        </Button>
-      </DialogActions>
+          <Button variant="primary" type="submit" busy={busy === 'save'}>
+            Save
+          </Button>
+        </DialogActions>
+      ) : (
+        <DialogActions>
+          <div ref={deleteBox} className="mr-auto">
+            <Button
+              variant="danger"
+              busy={busy === 'delete'}
+              disabled={busy === 'save'}
+              onClick={() => (armed ? void run('delete', () => deleteTask({ id: task.id })) : setArmed(true))}
+            >
+              {armed ? 'Delete for good?' : 'Delete'}
+            </Button>
+          </div>
+          <Button onClick={requestClose}>Cancel</Button>
+          <Button variant="primary" type="submit" busy={busy === 'save'} disabled={busy === 'delete'}>
+            Save
+          </Button>
+        </DialogActions>
+      )}
     </form>
   )
 }
@@ -120,9 +139,11 @@ export default function TaskDialog({
   projects: Option[]
   onClose: () => void
 }) {
+  // The dialog's own closes (Escape, the backdrop, its close button) ask the form first
+  const { guard, requestClose } = useGuardedClose(onClose)
   return (
-    <Dialog open={task !== null} onClose={onClose} title="Task" width="w-[min(92vw,520px)]">
-      {task && <TaskForm key={task.id} task={task} people={people} projects={projects} onClose={onClose} />}
+    <Dialog open={task !== null} onClose={requestClose} title="Task" width="w-[min(92vw,520px)]">
+      {task && <TaskForm key={task.id} task={task} people={people} projects={projects} onClose={onClose} guard={guard} />}
     </Dialog>
   )
 }
