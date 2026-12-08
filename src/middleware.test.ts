@@ -13,17 +13,12 @@ const passes = (res: Response) => expect(res.headers.get('x-middleware-next')).t
 
 afterEach(() => vi.mocked(getToken).mockReset())
 
-test('a signed-in visit to /login with a dot-segment callback stays on the site', async () => {
+test('a signed-in visit to /login is let through: the page reads the row and decides', async () => {
+  // The token alone cannot say the user still exists; bouncing here looped with the office layout for a removed user
   signedIn()
-  const res = await middleware(request('/login?callbackUrl=/.//evil.example'))
-  expect(res.status).toBe(307)
-  expect(res.headers.get('location')).toBe(`${SITE}/`)
-})
-
-test('a signed-in visit to /login goes on to the page asked for, or home', async () => {
-  signedIn()
-  expect((await middleware(request('/login?callbackUrl=%2Forders%3Ftab%3Dx'))).headers.get('location')).toBe(`${SITE}/orders?tab=x`)
-  expect((await middleware(request('/login'))).headers.get('location')).toBe(`${SITE}/`)
+  passes(await middleware(request('/login')))
+  passes(await middleware(request('/login?callbackUrl=%2Forders')))
+  passes(await middleware(request('/login?callbackUrl=/.//evil.example')))
 })
 
 test('a signed-out visit to /login is let through', async () => {

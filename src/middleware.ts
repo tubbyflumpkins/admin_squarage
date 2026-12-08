@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { getToken } from 'next-auth/jwt'
-import { isPublicPath, loginUrlFor, safeCallbackUrl } from '@/auth/paths'
+import { isPublicPath, loginUrlFor } from '@/auth/paths'
 
 async function isSignedIn(request: NextRequest): Promise<boolean> {
   try {
@@ -15,15 +15,8 @@ async function isSignedIn(request: NextRequest): Promise<boolean> {
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
 
-  if (pathname === '/login') {
-    // Signed in already: on to the page asked for
-    if (await isSignedIn(request)) {
-      const target = safeCallbackUrl(request.nextUrl.searchParams.get('callbackUrl'))
-      return NextResponse.redirect(new URL(target, request.url))
-    }
-    return NextResponse.next()
-  }
-
+  // /login is public and always let through: a signed token may name a user whose row is gone, and only the
+  // page can read the row. It sends a real user on to the page asked for (src/app/login/page.tsx)
   if (isPublicPath(pathname)) return NextResponse.next()
   if (await isSignedIn(request)) return NextResponse.next()
 

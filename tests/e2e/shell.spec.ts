@@ -6,6 +6,28 @@ test('signed out, a page sends you to login and remembers where you were going',
 test('signed out, the API answers 401', async ({ request }) => { expect((await request.get('/api/anything')).status()).toBe(401) })
 test('admin sees six items and the kit', async ({ page, context, baseURL }) => { await context.addCookies([await sessionCookie(admin, baseURL)]); await page.goto('/'); await expect(page.getByRole('navigation').getByRole('link')).toHaveText(['Home', 'Projects', 'Calendar', 'Orders', 'Products', 'Expenses']); await page.goto('/kit'); await expect(page.getByRole('heading', { level: 1, name: 'Kit' })).toBeVisible() })
 test('creator sees three items and is turned back from Orders and the kit', async ({ page, context, baseURL }) => { await context.addCookies([await sessionCookie(creator, baseURL)]); await page.goto('/orders'); await expect(page).toHaveURL(`${baseURL}/`); await expect(page.getByRole('navigation').getByRole('link')).toHaveText(['Home', 'Projects', 'Calendar']); await page.goto('/kit'); await expect(page).toHaveURL(`${baseURL}/`) })
+test('a session for a user whose row is gone ends on the login form, with no redirect loop', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie({ id: 'e2e-no-such-user', email: 'e2e-gone@example.com', name: 'E2E Gone', role: 'admin' }, baseURL)])
+  const redirects: string[] = []
+  page.on('response', (response) => { if (response.status() >= 300 && response.status() < 400) redirects.push(response.url()) })
+  await page.goto('/projects')
+  await expect(page).toHaveURL(/\/login/)
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
+  // One hop from the office to /login, then it stays
+  expect(redirects.length).toBeLessThanOrEqual(2)
+  await page.goto('/login')
+  await expect(page).toHaveURL(`${baseURL}/login`)
+  await expect(page.getByLabel('Email')).toBeVisible()
+})
+test('signed in, /login goes on to the page asked for, and never to another site', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  await page.goto('/login?callbackUrl=/projects')
+  await expect(page).toHaveURL(`${baseURL}/projects`)
+  for (const outside of ['https://evil.example/x', '//evil.example', '/.//evil.example']) {
+    await page.goto(`/login?callbackUrl=${encodeURIComponent(outside)}`)
+    await expect(page).toHaveURL(`${baseURL}/`)
+  }
+})
 test('a wrong password says so and keeps the email', async ({ page }) => { await page.goto('/login'); await page.getByLabel('Email').fill('nobody@example.com'); await page.getByLabel('Password').fill('wrong'); await page.getByRole('button', { name: 'Sign in' }).click(); await expect(page.getByText('Wrong email or password.')).toBeVisible(); await expect(page.getByLabel('Email')).toHaveValue('nobody@example.com') })
 test('the account menu opens under its button, lined up on the right, at least 200px wide', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
