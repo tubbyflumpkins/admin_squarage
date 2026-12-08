@@ -69,6 +69,8 @@ test.each([
   ['a network error', [new Error(`connect failed to shop.fake.test with ${TOKEN}`)]],
   ['a different code made', [made('WELCOME10-ZZZZZZ')]],
   ['an empty answer', [{}]],
+  ['a JSON null answer', [null]],
+  ['userErrors that is not a list', [{ data: { discountCodeBasicCreate: { userErrors: 'TAKEN' } } }]],
 ])('%s is null, never a throw', async (_, answers) => {
   expect(await setup(answers).create(EMAIL)).toBeNull()
 })
@@ -93,4 +95,46 @@ test('shopHost', () => {
 
 test('a new code is WELCOME10- and six letters or digits', () => {
   for (let i = 0; i < 50; i++) expect(newWelcomeCode()).toMatch(/^WELCOME10-[A-Z0-9]{6}$/)
+})
+
+describe('the deadline: 15 seconds for all tries together', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  /** A Shopify that never answers; it stops only when the request is aborted. */
+  const hanging = (honourSignal: boolean) =>
+    vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+      if (honourSignal) init.signal?.addEventListener('abort', () => reject(init.signal!.reason))
+    }))
+
+  test.each([true, false])('no answer is null at 15 s, the request aborted (a fetch that ignores its signal too: %s)', async (honour) => {
+    const fetch = hanging(honour)
+    const create = makeCreateDiscountCode({ fetch: fetch as unknown as typeof globalThis.fetch, env, now: () => NOW })
+    let settled: string | null | undefined
+    void create(EMAIL).then((v) => (settled = v))
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(settled).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toBeNull()
+    expect((fetch.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true)
+    expect(logs).toContain('no answer in time')
+  })
+
+  test('taken codes that each answer slowly still end at 15 s in all', async () => {
+    let calls = 0
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      calls++
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(resolve, 6_000)
+        init.signal?.addEventListener('abort', () => (clearTimeout(t), reject(init.signal!.reason)))
+      })
+      return Response.json(refused('TAKEN'))
+    })
+    const create = makeCreateDiscountCode({ fetch: fetch as unknown as typeof globalThis.fetch, env, now: () => NOW })
+    let settled: string | null | undefined
+    void create(EMAIL).then((v) => (settled = v))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(settled).toBeNull()
+    expect(calls).toBe(3)
+  })
 })

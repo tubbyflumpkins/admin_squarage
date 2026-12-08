@@ -1,5 +1,6 @@
 import 'server-only'
 import { randomInt } from 'node:crypto'
+import { DeadlineError, withDeadline } from './deadline'
 
 /** The Admin API version the old admin calls. Shopify answers a retired version with its oldest supported one. */
 const SHOPIFY_API_VERSION = '2024-10'
@@ -8,7 +9,8 @@ const VALID_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
 /** A code already taken is retried with a new one, at most this many tries in all (the old admin retried without end). */
 const MAX_TRIES = 3
-const TIMEOUT_MS = 10_000
+/** All tries together end within this; then no code is made (PENDING is stored). */
+const TOTAL_TIMEOUT_MS = 15_000
 
 const MUTATION = `
   mutation discountCodeBasicCreate($basicCodeDiscount: DiscountCodeBasicInput!) {
@@ -62,7 +64,8 @@ export type DiscountOptions = {
 /**
  * The old admin's welcome discount: 10% off the whole order, once per customer, for any customer, for 30 days,
  * made in Shopify with the Admin GraphQL API. Resolves to the code, or null when none was made (no credentials,
- * a refusal, a network error). Never throws. Logs short reasons only: never the address, the code or the token.
+ * a refusal, a network error, no answer within 15 seconds for all tries together). Never throws. Logs short
+ * reasons only: never the address, the code or the token.
  */
 export function makeCreateDiscountCode({ fetch, env, now, newCode = newWelcomeCode }: DiscountOptions) {
   return async function createDiscountCode(email: string): Promise<string | null> {
@@ -73,52 +76,45 @@ export function makeCreateDiscountCode({ fetch, env, now, newCode = newWelcomeCo
       return null
     }
 
-    for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
+    /** One try: the code, null for a refusal, or 'taken' to try again with a new code. Throws on a failed request. */
+    async function attempt(signal: AbortSignal): Promise<string | null | 'taken'> {
       const code = newCode()
       const startsAt = now()
       const endsAt = new Date(startsAt.getTime() + VALID_DAYS * DAY_MS)
-      let answer: ShopifyAnswer
-      try {
-        const response = await fetch(`https://${host}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Shopify-Access-Token': token },
-          body: JSON.stringify({
-            query: MUTATION,
-            variables: {
-              basicCodeDiscount: {
-                title: `Welcome discount for ${email}`,
-                code,
-                startsAt: startsAt.toISOString(),
-                endsAt: endsAt.toISOString(),
-                appliesOncePerCustomer: true,
-                customerGets: { value: { percentage: 0.1 }, items: { all: true } },
-                customerSelection: { all: true },
-              },
+      const response = await fetch(`https://${host}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Shopify-Access-Token': token! },
+        body: JSON.stringify({
+          query: MUTATION,
+          variables: {
+            basicCodeDiscount: {
+              title: `Welcome discount for ${email}`,
+              code,
+              startsAt: startsAt.toISOString(),
+              endsAt: endsAt.toISOString(),
+              appliesOncePerCustomer: true,
+              customerGets: { value: { percentage: 0.1 }, items: { all: true } },
+              customerSelection: { all: true },
             },
-          }),
-          signal: AbortSignal.timeout(TIMEOUT_MS),
-        })
-        if (!response.ok) {
-          console.error(`Shopify discount: the request failed (HTTP ${response.status})`)
-          return null
-        }
-        answer = (await response.json()) as ShopifyAnswer
-      } catch {
-        console.error('Shopify discount: the request failed')
+          },
+        }),
+        signal,
+      })
+      if (!response.ok) {
+        console.error(`Shopify discount: the request failed (HTTP ${response.status})`)
         return null
       }
-
-      if (answer.errors) {
-        console.error('Shopify discount: the API answered with errors')
+      const answer = (await response.json()) as ShopifyAnswer | null
+      if (!answer || typeof answer !== 'object' || answer.errors) {
+        console.error('Shopify discount: the API answered with errors or nothing')
         return null
       }
       const result = answer.data?.discountCodeBasicCreate
-      const userErrors = result?.userErrors ?? []
+      const userErrors = Array.isArray(result?.userErrors) ? result.userErrors : []
       if (userErrors.length > 0) {
-        const codes = userErrors.map((e) => (typeof e.code === 'string' ? e.code.slice(0, 40) : '?')).join(', ')
+        const codes = userErrors.map((e) => (typeof e?.code === 'string' ? e.code.slice(0, 40) : '?')).join(', ')
         console.error(`Shopify discount: refused (${codes})`)
-        if (userErrors.some((e) => e.code === 'TAKEN')) continue
-        return null
+        return userErrors.some((e) => e?.code === 'TAKEN') ? 'taken' : null
       }
       if (result?.codeDiscountNode?.codeDiscount?.codes?.nodes?.[0]?.code !== code) {
         console.error('Shopify discount: the code made does not match the code asked for')
@@ -126,7 +122,19 @@ export function makeCreateDiscountCode({ fetch, env, now, newCode = newWelcomeCo
       }
       return code
     }
-    return null
+
+    try {
+      return await withDeadline(TOTAL_TIMEOUT_MS, async (signal) => {
+        for (let tries = 1; tries <= MAX_TRIES; tries++) {
+          const made = await attempt(signal)
+          if (made !== 'taken') return made
+        }
+        return null
+      })
+    } catch (error) {
+      console.error(error instanceof DeadlineError ? 'Shopify discount: no answer in time' : 'Shopify discount: the request failed')
+      return null
+    }
   }
 }
 

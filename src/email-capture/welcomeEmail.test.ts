@@ -60,7 +60,7 @@ describe('sendWelcomeEmail', () => {
       tags: [{ name: 'category', value: 'marketing' }],
     })
     expect(WELCOME_SUBJECT).toBe('Welcome to Squarage! Your 10% discount is inside')
-    expect(options).toEqual({ idempotencyKey: `welcome-email/${CODE}` })
+    expect(options).toEqual({ idempotencyKey: `welcome-email/${CODE}`, signal: expect.any(AbortSignal) })
   })
 
   test('RESEND_FROM_EMAIL and RESEND_REPLY_TO are used when set', async () => {
@@ -75,6 +75,28 @@ describe('sendWelcomeEmail', () => {
     expect(mailer).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
     expect(logs).toContain('not configured')
+  })
+
+  test('no answer from Resend in 10 s: the send is aborted, logged, never thrown', async () => {
+    vi.useFakeTimers()
+    try {
+      let signal: AbortSignal | undefined
+      const send = vi.fn((_: unknown, options: { signal?: AbortSignal }) => {
+        signal = options.signal
+        return new Promise(() => {}) // never answers, ignores its signal
+      })
+      const mailer = vi.fn(() => ({ emails: { send } }) as never)
+      let settled = false
+      void makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY }, mailer })(TO, CODE).then(() => (settled = true))
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      expect(signal?.aborted).toBe(true)
+      expect(logs).toContain('no answer from Resend in time')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('a refusal or a network error is logged as a reason, never thrown', async () => {
