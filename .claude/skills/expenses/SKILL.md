@@ -21,10 +21,12 @@ src/expenses/ExpenseActions.tsx  the header: Add expense, and a menu for New cat
 src/expenses/ExpenseFilter.tsx year, month, category, paid by: Selects that write the address
 src/expenses/Amount.tsx        a cost as the list shows it
 src/app/(office)/expenses/page.tsx
-scripts/add-expenses.ts        the entry: the Neon client, the file, one transaction for the inserts
-scripts/addExpenses.ts         runAddExpenses(args, deps): the run, with its database handed in (tested)
+scripts/add-expenses.ts        the entry: .env.local, the file, the console
+scripts/addExpenses.ts         runAddExpenses(args, deps): the run, with its database handed in (unit-tested)
+scripts/addExpensesDatabase.ts loadLookups, insertExpenses (one transaction), databaseDeps(url)
 scripts/expenseRows.ts         checkRows, rowsToAdd, formatTable (pure)
 tests/e2e/expenses.spec.ts
+tests/e2e/add-expenses.spec.ts no browser: the script's own --apply on the copy, and a refused batch adding nothing
 ```
 
 ## The sign is the truth

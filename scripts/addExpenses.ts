@@ -54,6 +54,10 @@ export async function runAddExpenses(args: readonly string[], deps: AddExpensesD
     deps.log(`Dry run: would add ${toAdd.length}${skipping}. Add --apply --host ${deps.hostLabel} to write.`)
     return 0
   }
+  if (toAdd.length === 0) {
+    deps.log(`Nothing to add${skipping}.`)
+    return 0
+  }
   try {
     await deps.insertAll(toAdd)
   } catch {

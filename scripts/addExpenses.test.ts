@@ -63,3 +63,12 @@ test('a file that is not an array is refused', async () => {
   const { d } = deps({ rows: [] })
   await expect(runAddExpenses(['rows.json'], d)).rejects.toThrow(/array/)
 })
+
+test('--apply with only duplicates adds nothing and calls no batch', async () => {
+  const { d, out } = deps([good], {
+    loadLookups: vi.fn(async () => ({ categories: ['Workshop'], paidBy: ['Squarage'], existing: [{ day: '2026-12-01', name: 'Router bits', costCents: -4218 }] })),
+  })
+  expect(await runAddExpenses(['rows.json', '--apply', '--host', 'ep-copy-123'], d)).toBe(0)
+  expect(d.insertAll).not.toHaveBeenCalled()
+  expect(out()).toMatch(/Nothing to add, skipping 1 duplicate\./)
+})
