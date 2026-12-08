@@ -16,8 +16,10 @@ const CORS = {
   'access-control-allow-methods': 'POST, OPTIONS',
   'access-control-allow-headers': 'Content-Type, X-API-Key',
   'access-control-max-age': '86400',
-  vary: 'Origin',
 }
+
+/** Next adds its own Vary values; Origin must be among them. */
+const variesByOrigin = (headers: Record<string, string>) => (headers.vary ?? '').split(',').map((v) => v.trim()).includes('Origin')
 
 test('a POST without the key gets the route its own 401, with the CORS headers, not the sign-in refusal', async ({ request }) => {
   test.skip(!ORIGIN, NO_ORIGIN)
@@ -25,6 +27,7 @@ test('a POST without the key gets the route its own 401, with the CORS headers, 
   expect(response.status()).toBe(401)
   expect(await response.json()).toEqual({ success: false, message: 'Unauthorized' })
   expect(response.headers()).toMatchObject({ 'content-type': 'application/json', 'access-control-allow-origin': ORIGIN!, ...CORS })
+  expect(variesByOrigin(response.headers())).toBe(true)
 })
 
 test('a wrong key, or a body that is not JSON or too large, is the same 401', async ({ request }) => {
@@ -43,6 +46,7 @@ test('the preflight from an allowed origin answers 200 with the CORS headers and
   })
   expect(response.status()).toBe(200)
   expect(response.headers()).toMatchObject({ 'access-control-allow-origin': ORIGIN!, ...CORS })
+  expect(variesByOrigin(response.headers())).toBe(true)
   expect(await response.text()).toBe('')
 })
 
