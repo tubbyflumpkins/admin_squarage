@@ -21,6 +21,8 @@ npm run e2e     # Playwright on a production build (3101)
 
 Unit tests sit beside their file as `*.test.ts(x)`; Playwright specs live in `tests/e2e/`. Run `npm run check` before every commit.
 
+Builds are webpack builds, never Turbopack: `next.config.ts` sends Next's own React through a loader that carries one React fix (a refreshed page that waited for the next click). The `architecture` skill says why and when to remove it.
+
 ## The kit rule
 
 Every visual part lives in `src/kit`. Code outside it only assembles kit parts and lays them out. It never defines a card, table, field, button or colour of its own.
