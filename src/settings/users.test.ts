@@ -27,7 +27,7 @@ test('a 9-character password is refused, 10 is enough', () => {
   expect(passwordProblem('1234567890')).toBeNull()
 })
 
-test('characters are counted as a person sees them, not as UTF-16 units', () => {
+test('characters are counted as Unicode code points, not UTF-16 units', () => {
   // Nine emoji are 18 UTF-16 units but nine characters
   expect(passwordProblem('🙂'.repeat(9))).toBe('Use at least 10 characters.')
 })

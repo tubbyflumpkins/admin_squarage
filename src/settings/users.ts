@@ -19,6 +19,7 @@ export function roleChangeProblem(args: { actorId: string; targetId: string; new
 
 /** Why this password will not do, or null. It never repeats the password. */
 export function passwordProblem(password: string): string | null {
+  // Counted in Unicode code points: an emoji is one, an accent typed as its own mark is another
   if (Array.from(password).length < MIN_PASSWORD_LENGTH) return `Use at least ${MIN_PASSWORD_LENGTH} characters.`
   if (new TextEncoder().encode(password).length > MAX_PASSWORD_BYTES) return 'That is too long. Use at most 72 plain letters and numbers, fewer with accents or emoji.'
   return null

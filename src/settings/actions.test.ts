@@ -144,6 +144,12 @@ describe('addUser', () => {
     expect(await addUser(good)).toEqual({ ok: false, message: 'Check the marked fields.', fields: { email: 'Someone has that email already.' } })
   })
 
+  test('any other unique violation is the general failure, not a taken email', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    fake.results = [Object.assign(new Error('duplicate key'), { cause: { code: '23505', constraint: 'users_pkey' } })]
+    expect(await addUser(good)).toEqual({ ok: false, message: 'That did not save. Try again.' })
+  })
+
   test('a role other than admin or creator, a bad email, no name or a short password: nothing is written', async () => {
     for (const input of [
       { ...good, role: 'user' },
@@ -194,6 +200,8 @@ describe('setUserRole', () => {
     expect(query.sql).toMatch(/update users set role = \$\d+/)
     expect(query.sql).toMatch(/id <> \$\d+/)
     expect(query.sql).toMatch(/exists \(select 1 from admins where admins\.id <> \$\d+\)/)
+    // and the actor must still be an admin when the write lands
+    expect(query.sql).toMatch(/exists \(select 1 from admins where admins\.id = \$\d+\)/)
   })
 
   test('an id that does not exist: "That person is gone.", nothing written', async () => {

@@ -57,10 +57,11 @@ function database() {
   return db
 }
 
-/** Postgres' code for a unique index refusing a row, on the error or the driver's error it wraps. */
-function isUniqueViolation(error: unknown): boolean {
+/** The unique index on users' email refusing a row (Postgres 23505 on users_email_unique), on the error or the driver's error it wraps. */
+function isEmailTaken(error: unknown): boolean {
   for (let at: unknown = error, depth = 0; at && typeof at === 'object' && depth < 4; at = (at as { cause?: unknown }).cause, depth++) {
-    if ((at as { code?: unknown }).code === '23505') return true
+    const { code, constraint } = at as { code?: unknown; constraint?: unknown }
+    if (code === '23505') return constraint === 'users_email_unique'
   }
   return false
 }
@@ -97,7 +98,7 @@ export async function addUser(input: unknown): Promise<ActionResult> {
         where not exists (select 1 from users where lower(email) = ${data.email})
         returning id`)
     } catch (error) {
-      if (isUniqueViolation(error)) return fail(CHECK, { email: EMAIL_TAKEN })
+      if (isEmailTaken(error)) return fail(CHECK, { email: EMAIL_TAKEN })
       throw error
     }
     if (added.rows.length === 0) return fail(CHECK, { email: EMAIL_TAKEN })
