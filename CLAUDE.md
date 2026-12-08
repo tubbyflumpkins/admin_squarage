@@ -14,7 +14,7 @@ Next.js 15 App Router, React 19, TypeScript strict, Tailwind v4 (theme in `src/a
 ```bash
 npm run dev     # http://127.0.0.1:3100 (never localhost: its cookies clash with the website's)
 npm run check   # typecheck, unit tests, the kit rule, the guards check; before every commit
-npm run build   # the kit rule and the guards check, then next build
+npm run build   # kit rule, guards check, next build
 npm run build:check  # the same build into .next-check, safe beside the dev server; verify with this
 npm run e2e     # Playwright on a production build (3101)
 ```
@@ -56,8 +56,8 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 - Days are `'YYYY-MM-DD'` strings in the studio's time zone (`src/kit/days.ts`). Money is integer cents (`src/kit/money.ts`).
 - Every page has exactly one h1, from `PageHeader`.
-- Writing anything a person reads in the app: short sentences, plain words, no em dashes.
-- Git: small commits, one change each, made as the work goes. Never push unasked.
+- Copy a person reads: short sentences, plain words, no em dashes.
+- Git: small commits as the work goes. Never push unasked.
 - No secrets, connection strings, database ids or email addresses in docs or code comments.
 
 ## Skills
@@ -71,3 +71,4 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 - `.claude/skills/expenses`: expenses, their sign, the import script
 - `.claude/skills/settings`: users, roles, passwords, the lead time
 - `.claude/skills/email-capture`: the website's public endpoint
+- `.claude/skills/carry-over`: the old to-dos and events, copied once at the swap
