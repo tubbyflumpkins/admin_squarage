@@ -1,0 +1,64 @@
+/**
+ * The body of `scripts/add-expenses.ts`, with its database and file handed in so a test can stand them in.
+ * Prints the host label first; a dry run unless `--apply`, which must name the database (`--host <label>`, the
+ * label the dry run prints) and adds every row in one all-or-nothing batch.
+ */
+import { checkRows, formatTable, rowsToAdd, type CheckedRow, type Lookups } from './expenseRows'
+import { RunnerError } from './migrations'
+
+export type AddExpensesDeps = {
+  /** The first label of the connection's host. */
+  hostLabel: string
+  readFile: (path: string) => string
+  loadLookups: () => Promise<Lookups>
+  /** Every row in one transaction: all are added, or none. */
+  insertAll: (rows: CheckedRow[]) => Promise<void>
+  log: (line: string) => void
+}
+
+const USAGE = 'Usage: npx tsx scripts/add-expenses.ts <file.json> [--include-duplicates] [--apply --host <label>]'
+
+export async function runAddExpenses(args: readonly string[], deps: AddExpensesDeps): Promise<number> {
+  deps.log(`Database: ${deps.hostLabel}`)
+  const apply = args.includes('--apply')
+  const includeDuplicates = args.includes('--include-duplicates')
+  const hostAt = args.indexOf('--host')
+  const host = hostAt >= 0 ? args[hostAt + 1] : undefined
+  const file = args.find((a, i) => !a.startsWith('--') && !(hostAt >= 0 && i === hostAt + 1))
+  if (!file) throw new RunnerError(USAGE)
+  // Before anything is read: a write must name the database it means
+  if (apply && host === undefined) throw new RunnerError(`--apply needs --host <label>: the database label above (${deps.hostLabel}).`)
+  if (apply && host !== deps.hostLabel) throw new RunnerError(`--host ${host} is not this database (${deps.hostLabel}). Nothing added.`)
+
+  let input: unknown
+  try {
+    input = JSON.parse(deps.readFile(file))
+  } catch {
+    throw new RunnerError(`Could not read ${file} as JSON.`)
+  }
+  if (!Array.isArray(input)) throw new RunnerError('The file must hold an array of rows.')
+
+  const rows = checkRows(input, await deps.loadLookups())
+  deps.log(formatTable(rows))
+  const failed = rows.filter((r) => r.problems.length > 0).length
+  const duplicates = rows.filter((r) => r.duplicate).length
+  const toAdd = rowsToAdd(rows, includeDuplicates)
+  deps.log(`\n${rows.length} rows: ${failed} failed, ${duplicates} duplicates.`)
+  if (toAdd === null) {
+    deps.log('Nothing added: fix the failed rows first.')
+    return 1
+  }
+  const skipping = duplicates > 0 && !includeDuplicates ? `, skipping ${duplicates} duplicates` : ''
+  if (!apply) {
+    deps.log(`Dry run: would add ${toAdd.length}${skipping}. Add --apply --host ${deps.hostLabel} to write.`)
+    return 0
+  }
+  try {
+    await deps.insertAll(toAdd)
+  } catch {
+    deps.log('Nothing added: the batch failed, so no row of it was written.')
+    return 1
+  }
+  deps.log(`Added ${toAdd.length}${skipping}.`)
+  return 0
+}
