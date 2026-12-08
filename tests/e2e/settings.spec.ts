@@ -29,10 +29,17 @@ test.afterEach(async () => {
   else await database()`update settings set value = ${leadTime} where key = 'lead_time_days'`
 })
 
+/**
+ * The page's errors. A resource from another site that fails to load is not the page's: Home, where a creator
+ * lands, draws the real quick links' site icons, and one of those can answer 404.
+ */
 function errorsOf(page: Page): string[] {
   const errors: string[] = []
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    if (message.type() !== 'error') return
+    const from = message.location().url
+    if (from && new URL(from).origin !== new URL(page.url()).origin) return
+    errors.push(message.text())
   })
   page.on('pageerror', (error) => errors.push(error.message))
   return errors
