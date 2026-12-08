@@ -79,7 +79,7 @@ Each is a default export of its own file, imported as `@/kit/<Name>`. There is n
 
 The six fields take the same `name?`, `required?` and `disabled?`, handed to the control. Disabled, every input wears one look, the secondary Button's (`disabledLook`).
 
-- `TextField`: `label`, `value`, `onChange(text)`, `type?: 'text' | 'email' | 'password' | 'url'`, `name?`, `placeholder?`, `required?`, `disabled?`, `multiline?`, `hideLabel?`, `autoFocus?`, `autoComplete?`, `error?`.
+- `TextField`: `label`, `value`, `onChange(text)`, `type?: 'text' | 'email' | 'password' | 'url'`, `name?`, `placeholder?`, `required?`, `disabled?`, `multiline?`, `rows?` (a multiline box's height in lines, 4 by default), `hideLabel?`, `autoFocus?`, `autoComplete?`, `error?`.
 - `MoneyField`: an amount in cents, shown as "$1,850" when not being edited. `label`, `cents: number | null`, `onChange(cents | null)`, `name?`, `required?`, `disabled?`, `error?`. See the warning below.
 - `DateField`: a day, with the browser's date input. `label`, `value: Day | null`, `onChange(day | null)`, `name?`, `required?`, `disabled?`, `error?`.
 - `TimeField`: a time of day, with the browser's time input. `label`, `value: string | null` (`'HH:MM'`, 24-hour), `onChange(time | null)`, `name?`, `required?`, `disabled?`, `error?`.

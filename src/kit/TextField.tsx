@@ -5,7 +5,7 @@ import { Field, controlProps, inputClass, look } from './Field'
 
 const textareaClass = `min-h-[96px] py-2 ${look}`
 
-/** A line (or with `multiline`, a box) of text. Controlled: every key is handed on at once. */
+/** A line (or with `multiline`, a box of `rows` lines, 4 unless asked) of text. Controlled: every key is handed on at once. */
 export default function TextField({
   label,
   value,
@@ -16,6 +16,7 @@ export default function TextField({
   required,
   disabled,
   multiline = false,
+  rows = 4,
   hideLabel,
   autoFocus,
   autoComplete,
@@ -30,6 +31,8 @@ export default function TextField({
   required?: boolean
   disabled?: boolean
   multiline?: boolean
+  /** How tall a multiline box is, in lines. */
+  rows?: number
   hideLabel?: boolean
   autoFocus?: boolean
   /** The browser's autofill hint, such as 'username' or 'current-password'. */
@@ -50,7 +53,7 @@ export default function TextField({
   return (
     <Field id={id} label={label} hideLabel={hideLabel} error={error}>
       {multiline ? (
-        <textarea {...shared} rows={4} onChange={(e) => onChange(e.target.value)} className={textareaClass} />
+        <textarea {...shared} rows={rows} onChange={(e) => onChange(e.target.value)} className={textareaClass} />
       ) : (
         <input {...shared} type={type} onChange={(e) => onChange(e.target.value)} className={inputClass} />
       )}

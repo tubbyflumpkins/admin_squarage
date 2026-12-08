@@ -28,7 +28,7 @@ function Grid({ children }: { children: ReactNode }) {
   return <div className="grid grid-cols-3 items-start gap-6">{children}</div>
 }
 
-function LiveText(props: { label: string; initial?: string; error?: string; type?: 'text' | 'email' | 'password'; placeholder?: string; multiline?: boolean; hideLabel?: boolean }) {
+function LiveText(props: { label: string; initial?: string; error?: string; type?: 'text' | 'email' | 'password'; placeholder?: string; multiline?: boolean; rows?: number; hideLabel?: boolean }) {
   const { initial = '', ...rest } = props
   const [value, setValue] = useState(initial)
   return <TextField {...rest} value={value} onChange={setValue} />
@@ -112,6 +112,7 @@ export default function InputsDemo() {
               <LiveText label="Search" hideLabel placeholder="Search, label hidden" />
               <LiveText label="Notes" multiline placeholder="Anything to remember" />
             </Grid>
+            <LiveText label="A long note" multiline rows={10} placeholder="Ten lines tall, for a note's body" />
           </div>
         </Card>
       </Part>
