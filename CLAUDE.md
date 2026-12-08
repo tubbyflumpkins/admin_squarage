@@ -5,7 +5,7 @@ Squarage's admin (`admin.squarage.com`): the office of a three-person furniture 
 ## Where this is
 
 - This folder, `~/code/admin_rebuild`, is the branch `rebuild`. The live admin is `main`, in `~/code/admin_squarage`. That folder, `~/code/labs` and `~/code/squarage` are read-only.
-- Stages: 1 foundation and kit, 2 office tools, 3 orders and schedule, 4 products, 5 Stripe. The spec says what each holds.
+- Stages: 1 foundation and kit, 2 office tools, 3 orders and schedule, 4 products, 5 Stripe, each in the spec.
 
 ## Stack and commands
 
@@ -21,7 +21,7 @@ npm run e2e     # Playwright on a production build (3101)
 
 Unit tests sit beside their file (`*.test.ts(x)`); Playwright specs in `tests/e2e/`.
 
-Builds are webpack, never Turbopack: `next.config.ts` carries one React fix through a loader (the `architecture` skill says why and when to remove it).
+Builds are webpack, never Turbopack (the `architecture` skill says why).
 
 ## The kit rule
 
@@ -44,7 +44,7 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 ## Routes
 
-`/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/settings` and `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`.
+`/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/settings`, `/account` and `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`.
 
 - Roles: `admin` sees everything; `creator` sees Home, Projects, Calendar and their own account. Any stored role but exactly `admin` is `creator`. The session reads the user's row on every request.
 - Every page calls `requireSection(<its section>)` itself; the layout only proves someone is signed in.
@@ -69,3 +69,4 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 - `.claude/skills/calendar`: events, repeats, due tasks by month and week
 - `.claude/skills/home`: Home's cards, quick links, notes
 - `.claude/skills/expenses`: expenses, their sign, the import script
+- `.claude/skills/settings`: users, roles, passwords, the lead time

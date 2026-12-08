@@ -19,17 +19,17 @@ src/app/(office)/layout.tsx                signed-in shell: the bar, ToastProvid
 src/app/(office)/page.tsx                  Home
 src/app/(office)/error.tsx                 what a failed office page shows (never the error's message)
 src/app/(office)/loading.tsx               what shows under the bar while an office page loads (the kit's Loading)
-src/app/(office)/{projects,calendar,orders,products,expenses,settings}/page.tsx
+src/app/(office)/{projects,calendar,orders,products,expenses,settings,account}/page.tsx
 src/app/(office)/kit/page.tsx              every kit part on one page (admin only)
 src/middleware.ts                          the sign-in guard
 src/auth/roles.ts                          Role, SessionUser, roleOf (pure)
-src/auth/credentials.ts                    normalizeEmail, verifyCredentials (bcrypt); re-exports roles.ts
+src/auth/credentials.ts                    normalizeEmail, verifyCredentials, passwordMatches (bcrypt); re-exports roles.ts
 src/auth/sections.ts                       SECTIONS, canSee
 src/auth/paths.ts                          public paths, safe callback URLs
 src/auth/options.ts                        next-auth options (reads users)
 src/auth/access.ts                         getSessionUser (reads the user's row), requireSection, requireSectionForAction, refusal (server only)
 src/db/index.ts, schema.ts                 the drizzle client; every table in the shared database
-src/settings/queries.ts                    getLeadTimeDays (the lead_time_days setting, 30 when unset or unreadable)
+src/settings/                              users, roles, passwords and the lead time (the settings skill)
 src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)
 src/lib/action.ts                          failureOf: an action's catch, turned into what the person is told (server only)
 src/lib/url.ts                             safeHttpUrl: a typed address, only if it is http or https (pure)
@@ -44,7 +44,7 @@ scripts/reactPingMinimal.cjs               the stuck update at its smallest, on 
 scripts/build-check.ts                     npm run build:check: the build into .next-check, then that folder removed
 tests/e2e/session.ts, *.spec.ts            Playwright: a minted session, the specs
 tests/e2e/users.ts                         Playwright's global setup: the E2E users the minted sessions name, deleted after the run
-tests/e2e/database.ts                      e2eDatabase (the copy only, the same host check), deleteTasksTitled, deleteProjectsNamed, deleteEventsTitled, deleteQuickLinksNamed, deleteNotesTitled (by prefix): a spec's own rows out
+tests/e2e/database.ts                      e2eDatabase (the copy only, the same host check), deleteTasksTitled, deleteProjectsNamed, deleteEventsTitled, deleteQuickLinksNamed, deleteNotesTitled (by prefix), deleteE2EUserEmailed: a spec's own rows out
 scripts/e2eDatabase.ts                     e2eDatabaseLabel: the e2e run writes only to the database E2E_ALLOWED_DB_HOST names
 scripts/e2e-server.ts                      npm run e2e's server: a production build into .next-e2e, next start on 127.0.0.1:3101, the folder removed after
 migrations/NNNN_words.sql                  the database changes, hand-written, applied once each in name order
