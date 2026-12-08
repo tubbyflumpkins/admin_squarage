@@ -4,24 +4,24 @@ Squarage's admin (`admin.squarage.com`): the office of a three-person furniture 
 
 ## Where this is
 
-- This folder, `~/code/admin_rebuild`, is the branch `rebuild`. The live admin is `main`, in `~/code/admin_squarage`. Never touch that folder, `~/code/labs` or `~/code/squarage` except to read files in them.
+- This folder, `~/code/admin_rebuild`, is the branch `rebuild`. The live admin is `main`, in `~/code/admin_squarage`. That folder, `~/code/labs` and `~/code/squarage` are read-only.
 - Stages: 1 foundation and kit, 2 office tools, 3 orders and schedule, 4 products, 5 Stripe. The spec says what each holds.
 
 ## Stack and commands
 
-Next.js 15 App Router, React 19, TypeScript strict, Tailwind v4 (theme in `src/app/globals.css`), drizzle-orm on Neon, next-auth v4 (credentials, JWT), zod, vitest, Playwright. Path alias `@/*` is `src/*`.
+Next.js 15 App Router, React 19, TypeScript strict, Tailwind v4 (theme in `src/app/globals.css`), drizzle-orm on Neon, next-auth v4 (credentials, JWT), zod, vitest, Playwright. Alias `@/*` is `src/*`.
 
 ```bash
 npm run dev     # http://127.0.0.1:3100 (never localhost: its cookies clash with the website's)
-npm run check   # typecheck, unit tests, the kit rule, the guards check
+npm run check   # typecheck, unit tests, the kit rule, the guards check; before every commit
 npm run build   # the kit rule and the guards check, then next build
-npm run build:check  # the same build into .next-check, safe while the dev server runs; verify with this
+npm run build:check  # the same build into .next-check, safe beside the dev server; verify with this
 npm run e2e     # Playwright on a production build (3101)
 ```
 
-Unit tests sit beside their file as `*.test.ts(x)`; Playwright specs live in `tests/e2e/`. Run `npm run check` before every commit.
+Unit tests sit beside their file (`*.test.ts(x)`); Playwright specs in `tests/e2e/`.
 
-Builds are webpack builds, never Turbopack: `next.config.ts` sends Next's own React through a loader that carries one React fix (a refreshed page that waited for the next click). The `architecture` skill says why and when to remove it.
+Builds are webpack, never Turbopack: `next.config.ts` carries one React fix through a loader (the `architecture` skill says why and when to remove it).
 
 ## The kit rule
 
@@ -46,10 +46,10 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 `/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/settings` and `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`.
 
-- Roles: `admin` sees everything; `creator` sees Home, Projects, Calendar and their own account. Any stored role but exactly `admin` is `creator`. The session reads the user's row on every request, so a role change or a removed user takes effect at once.
+- Roles: `admin` sees everything; `creator` sees Home, Projects, Calendar and their own account. Any stored role but exactly `admin` is `creator`. The session reads the user's row on every request.
 - Every page calls `requireSection(<its section>)` itself; the layout only proves someone is signed in.
 - Every server action and route handler starts with `await requireSectionForAction('<section>')`, at top level or first inside a `try` that keeps the refusal (the `architecture` skill says how). It throws, never redirects; `refusal` turns that into a 401 or 403 answer. An action takes `unknown`, validates with zod and returns `ActionResult` (`src/lib/result.ts`); its catch returns `failureOf(error)` (`src/lib/action.ts`). A typed address rendered as a link goes through `safeHttpUrl` (`src/lib/url.ts`).
-- `scripts/verify-guards.ts` parses every file under `src/` and checks each exported action of a `'use server'` file, each inline action and each HTTP handler of any `route.*` under `src/app` (but `api/auth/`). It cannot see what an action does after the guard, or whether the section is the right one: review must. Only `// public: <reason>` on line 1 opts out. The middleware answers a signed-out `/api/*` with 401 and checks no roles.
+- `scripts/verify-guards.ts` checks every server action and every HTTP handler of a `route.*` under `src/app` (but `api/auth/`). It cannot see what an action does after the guard, or whether the section is the right one: review must. Only `// public: <reason>` on line 1 opts out. The middleware answers a signed-out `/api/*` with 401 and checks no roles.
 - `POST /api/email-capture/public/subscribe` is called by the public website. Its address, request and response must not change. The live admin on `main` still serves it.
 
 ## Conventions
@@ -57,7 +57,7 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 - Days are `'YYYY-MM-DD'` strings in the studio's time zone (`src/kit/days.ts`). Money is integer cents (`src/kit/money.ts`).
 - Every page has exactly one h1, from `PageHeader`.
 - Writing anything a person reads in the app: short sentences, plain words, no em dashes.
-- Git: small commits, one coherent change each, made as the work goes. Never push without being asked.
+- Git: small commits, one change each, made as the work goes. Never push unasked.
 - No secrets, connection strings, database ids or email addresses in docs or code comments.
 
 ## Skills
@@ -68,3 +68,4 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 - `.claude/skills/projects`: projects, their page's cards, links, notes
 - `.claude/skills/calendar`: events, repeats, due tasks by month and week
 - `.claude/skills/home`: Home's cards, quick links, notes
+- `.claude/skills/expenses`: expenses, their sign, the import script

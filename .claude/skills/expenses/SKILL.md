@@ -1,0 +1,70 @@
+---
+name: expenses
+description: Use when changing the expenses page, its figures or filter, how an expense is stored (its sign, its day), the categories and paid-by names, or when adding expenses from a bank statement with scripts/add-expenses.ts
+---
+
+# Expenses
+
+Thomas's and Dylan's record of money out and money in. Admins only: the page calls `requireSection('expenses')` (a creator lands on Home), every action `requireSectionForAction('expenses')`. It replaces the old admin's expenses page **on the same tables**, `expenses`, `expense_categories` and `expense_paid_by`, whose shape never changes: the old admin is still live on them until the swap.
+
+## Files
+
+```
+src/expenses/dates.ts          dayOfStoredDate, storedDateOfDay (pure)
+src/expenses/expense.ts        ExpenseRow, directionOf, signedCents, summarize (pure, client-safe)
+src/expenses/filter.ts         ExpenseFilter, readFilter, filterHref: the filter in the address (pure)
+src/expenses/queries.ts        listExpenses(filter), expenseYears, listExpenseCategories, listPaidBy
+src/expenses/actions.ts        saveExpense, deleteExpense, addExpenseCategory, addPaidBy (section expenses)
+src/expenses/ExpenseList.tsx   the List; a row opens the dialog; its menu's Delete asks first in a small dialog
+src/expenses/ExpenseDialog.tsx the form (formOf): name, vendor, category, paid by, Money out or in, date, amount
+src/expenses/ExpenseActions.tsx  the header: Add expense, and a menu for New category and New paid by
+src/expenses/ExpenseFilter.tsx year, month, category, paid by: Selects that write the address
+src/expenses/Amount.tsx        a cost as the list shows it
+src/app/(office)/expenses/page.tsx
+scripts/add-expenses.ts, scripts/expenseRows.ts (pure)
+tests/e2e/expenses.spec.ts
+```
+
+## The sign is the truth
+
+`cost_cents` is signed integer cents: **negative is money out, positive is money in.** About a quarter of the real rows are money in (Shopify and Venmo payouts, interest, refunds, the owners' transfers into the business).
+
+- `ExpenseRow.costCents` is the stored value, signed. `directionOf(costCents)` (`> 0` is in) is the only place the sign is read; `signedCents(cents, direction)` the only place it is made.
+- `saveExpense` takes the typed amount as positive cents (zero, negative, fractional or missing is `fields.costCents`) and `direction: 'out' | 'in'`, required, and stores `-cents` or `+cents`.
+- The dialog has a `Segmented` "Money out" / "Money in" above the amount. A new expense starts on Money out; an existing one opens on its stored direction with the amount shown without its sign, so a save that leaves the switch alone keeps the sign.
+- The list shows the amount without a sign, to the cent, right aligned. Money in is green with a leading "+" and is read as "Money in:" by a screen reader (`Amount.tsx`), never colour alone.
+- **The old admin's automatic rule is gone on purpose.** It guessed the sign (`applyCostSign` in its `lib/expenseUtils.ts`: income if paid by anyone but Squarage, the Revenue category, or a name like "refund" or "interest deposit"), and the stored rows do not all follow it. Here the person chooses. Never bring the guess back, and never recompute a stored sign.
+- Trap while both apps write the database: an edit made in the old admin (name, cost, category or paid by) re-applies its own rule to that row, and can flip a sign set here.
+
+## The figures
+
+`summarize(rows)` works on the very rows the list shows (the page calls it on `listExpenses`' result; never a second query): **Spent** is money out as a positive amount (the old admin's "Total Spend"), **Money in** its sum, **Top category** the category with the most money out and that sum (money in never counts; a tie goes to the first by name; none shows a dash). For All years on the copy, Spent is $6,290.44, the sum of the 67 negative rows.
+
+## Days
+
+`expenses.date` is a timestamp without a zone. The old admin wrote local noon from a browser in Los Angeles (stored 19:00 or 20:00) and its import wrote midnight (00:00); in every case the timestamp's own date is the day that was typed. So `dayOfStoredDate` reads the UTC date (drizzle reads a zoneless timestamp as UTC), and `storedDateOfDay` writes noon UTC of the typed day, which the old admin also shows as that day. `listExpenses` filters with `extract(year|month from date)`, the same date. Careful when reading the column with the raw Neon driver: it parses a zoneless timestamp in the machine's zone; read it with `to_char` (as the script does) or through drizzle.
+
+## The filter
+
+`/expenses?year=2025&month=3&category=Materials&paidBy=Dylan`. No year is the current studio year; `year=all` is every year; a month is 1 to 12; anything unreadable falls back to the default (`readFilter`). `filterHref` writes only what differs from the defaults. The page reads it on the server, so reload, back and a shared link work.
+
+## Categories and paid-by
+
+The `category` and `paid_by` columns hold the lookup's **name**, not its id. So names are add-only here: no rename, no delete (a rename would orphan every expense that stores the old name). `addExpenseCategory` and `addPaidBy` are one statement each that inserts only when no name matches without case, with colour `#6b7280` (the column is required; this app shows no colours) and a UUID id. `saveExpense` refuses a category or paid-by not in its lookup (`fields.category`, `fields.paidBy`). The dialog keeps a row's own category in its picker even if the lookup lacks it.
+
+Old ids are 7-character random strings or UUIDs; new ones are `crypto.randomUUID()`. `created_at` and `updated_at` are set from here; an edit sets only `updated_at`.
+
+## Adding expenses from a statement
+
+When Dylan or Thomas hands over a bank or card statement:
+
+1. Read it and write a JSON array to a scratch file, one row per line item: `{ "date": "2026-11-14", "name": "Home Depot", "vendor": "Home Depot", "category": "Materials", "paidBy": "Squarage", "cost": "37.23" }`. `cost` is positive: a string is dollars, a number is cents. Add `"direction": "in"` for money coming in (payouts, refunds, interest, transfers in); leave it out for money going out. Category and paid-by must be names already in the lookups (the script lists unknown ones; ask before adding a new one on the page).
+2. Dry run: `npx tsx scripts/add-expenses.ts <file.json>`. It prints the database's host label first (check it is the one you mean), then a table with each row's way and amount and what is wrong: a bad date, an unknown category or paid-by, an unreadable or non-positive cost, no name, a bad direction. A row that matches a stored expense on date, name and signed cost is marked a duplicate (likely already entered).
+3. Fix the file until no row fails. Show the person the table and ask before writing.
+4. Only with their go: `--apply`. It adds nothing while any row fails, and skips duplicates unless `--include-duplicates`.
+
+## Traps
+
+- The 89 expenses on the copy are real and Dylan reads them. The e2e spec names its rows `E2E expenses: …`, deletes them by that prefix (`deleteExpensesNamed`) after each test, pass or fail, adds no category or paid-by, and works out its expectations from what the page showed first.
+- Never `--apply` the script in a test or while trying it out.
+- `ExpenseRow`, `directionOf` and `summarize` are in `expense.ts`, client-safe; never import `queries.ts` or the schema from client code.
