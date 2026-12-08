@@ -57,3 +57,18 @@ test('the login page shows the logo and "Admin", finished', async ({ page }) => 
   await expect(page.getByText('Admin', { exact: true })).toHaveCSS('opacity', '1', { timeout: 2_000 })
   await expect(page.locator('main svg').first()).toHaveCSS('opacity', '1', { timeout: 2_000 })
 })
+// The React that Next 15.5 carries drops a ping that lands mid-render; a refreshed page then shows its old data
+// until the next click (it hit Home's quick links and Mine or Everyone). scripts/reactPingBackport.cjs carries
+// React's fix into the bundle at build time. This reads the bundle the browser is served, minified: with the fix,
+// a ping in the render phase is recorded (`…|=…`); as shipped, the restart was merely skipped (`…&&restart(…)`).
+test('the served React records a ping that lands mid-render (the backport is in the bundle)', async ({ request }) => {
+  const html = await (await request.get('/login')).text()
+  const sources = [...html.matchAll(/src="(\/_next\/static\/chunks\/[^"]+\.js)"/g)].map((match) => match[1])
+  const chunks = await Promise.all(sources.map(async (src) => (await request.get(src)).text()))
+  const reconcilers = chunks.filter((chunk) => chunk.includes('pingCache'))
+  expect(reconcilers.length).toBeGreaterThan(0)
+  for (const reconciler of reconcilers) {
+    expect(reconciler).not.toMatch(/\?0==\(2&\w+\)&&\w+\(\w+,0\):\w+\|=\w+/)
+    expect(reconciler).toMatch(/&&0==\(2&\w+\)\?\w+\(\w+,0\):\w+\|=\w+|\?0==\(2&\w+\)\?\w+\(\w+,0\):\w+\|=\w+:\w+\|=\w+/)
+  }
+})
