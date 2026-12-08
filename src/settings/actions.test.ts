@@ -1,0 +1,332 @@
+import bcrypt from 'bcryptjs'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from 'drizzle-orm'
+import { requireSectionForAction, AccessError } from '@/auth/access'
+import { addUser, changeOwnPassword, resetUserPassword, saveLeadTime, setUserRole } from './actions'
+
+vi.mock('@/auth/access', () => {
+  class AccessError extends Error {
+    constructor(readonly status: 401 | 403) {
+      super('refused')
+    }
+  }
+  return { AccessError, requireSectionForAction: vi.fn() }
+})
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+
+// A stand-in database: every query is recorded as the chain of calls that built it, and each one awaited takes
+// the next queued result (an empty list when none is queued). A queued Error is thrown instead.
+const fake = vi.hoisted(() => ({
+  connected: true,
+  results: [] as unknown[],
+  calls: [] as { chain: string[]; args: unknown[][] }[],
+}))
+vi.mock('@/db', () => {
+  type Call = { chain: string[]; args: unknown[][] }
+  function chain(call: Call): unknown {
+    return new Proxy(
+      {},
+      {
+        get(_, prop) {
+          if (prop === 'then') {
+            const result = fake.results.length > 0 ? fake.results.shift() : []
+            const settled = result instanceof Error ? Promise.reject(result) : Promise.resolve(result)
+            return (resolve: (v: unknown) => void, reject: (e: unknown) => void) => settled.then(resolve, reject)
+          }
+          return (...args: unknown[]) => {
+            call.chain.push(String(prop))
+            call.args.push(args)
+            return chain(call)
+          }
+        },
+      },
+    )
+  }
+  const db = new Proxy(
+    {},
+    {
+      get(_, prop) {
+        return (...args: unknown[]) => {
+          const call: Call = { chain: [String(prop)], args: [args] }
+          fake.calls.push(call)
+          return chain(call)
+        }
+      },
+    },
+  )
+  return {
+    get db() {
+      return fake.connected ? db : null
+    },
+  }
+})
+
+const WRITES = ['insert', 'update', 'delete', 'execute']
+const writes = () => fake.calls.filter((c) => WRITES.includes(c.chain[0]))
+const executed = () => fake.calls.filter((c) => c.chain[0] === 'execute').map((c) => new PgDialect().sqlToQuery(c.args[0][0] as SQL))
+/** What a builder write handed to `values` or `set`. */
+function written(call = writes()[0]): Record<string, unknown> {
+  const at = call.chain.findIndex((step) => step === 'values' || step === 'set')
+  return call.args[at][0] as Record<string, unknown>
+}
+/** Every value a write carried: the params of executed SQL, or what was handed to values or set. */
+function writtenValues(): unknown[] {
+  return writes().flatMap((call) => (call.chain[0] === 'execute' ? new PgDialect().sqlToQuery(call.args[0][0] as SQL).params : Object.values(written(call))))
+}
+
+const admin = { id: 'u-admin', name: 'Thomas', email: 't@example.com', role: 'admin' as const }
+const PASSWORD = 'correct horse battery'
+const NEW_PASSWORD = 'another long secret'
+
+beforeEach(() => {
+  fake.connected = true
+  fake.results = []
+  fake.calls = []
+  vi.mocked(requireSectionForAction).mockReset().mockResolvedValue(admin)
+})
+afterEach(() => vi.restoreAllMocks())
+
+describe('who may', () => {
+  test("a creator's session is refused by every settings action, under section settings, and nothing is read or written", async () => {
+    vi.mocked(requireSectionForAction).mockRejectedValue(new AccessError(403))
+    const results = await Promise.all([
+      addUser({ name: 'A', email: 'a@example.com', role: 'admin', password: PASSWORD }),
+      setUserRole({ id: 'u2', role: 'admin' }),
+      resetUserPassword({ id: 'u2', password: PASSWORD }),
+      saveLeadTime({ days: 31 }),
+    ])
+    for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
+    expect(fake.calls).toEqual([])
+    for (const call of vi.mocked(requireSectionForAction).mock.calls) expect(call).toEqual(['settings'])
+  })
+
+  test('changing your own password is guarded by section account', async () => {
+    vi.mocked(requireSectionForAction).mockRejectedValue(new AccessError(401))
+    expect(await changeOwnPassword({ current: PASSWORD, next: NEW_PASSWORD })).toEqual({ ok: false, message: 'You are signed out. Sign in again.' })
+    expect(vi.mocked(requireSectionForAction).mock.calls).toEqual([['account']])
+    expect(fake.calls).toEqual([])
+  })
+})
+
+describe('addUser', () => {
+  const good = { name: ' New Person ', email: '  New@Example.COM ', role: 'creator', password: PASSWORD }
+
+  test('stores the email trimmed and lower-cased, the role exactly, and a bcrypt hash at cost 10', async () => {
+    fake.results = [{ rows: [{ id: 'x' }] }]
+    const result = await addUser(good)
+    expect(result).toEqual({ ok: true, data: undefined })
+    const [query] = executed()
+    expect(query.sql).toMatch(/insert into users/)
+    const [id, name, email, hash, role] = query.params as string[]
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(name).toBe('New Person')
+    expect(email).toBe('new@example.com')
+    expect(role).toBe('creator')
+    expect(hash).toMatch(/^\$2[aby]\$10\$/)
+    expect(await bcrypt.compare(PASSWORD, hash)).toBe(true)
+    // The hash is the only form the password takes in the write
+    expect(writtenValues()).not.toContain(PASSWORD)
+  })
+
+  test('a duplicate differing only by case is refused on the email, by the one guarded statement', async () => {
+    // The insert's where not exists found the email, compared lower-cased, and added nothing
+    fake.results = [{ rows: [] }]
+    const result = await addUser({ ...good, email: 'NEW@example.com' })
+    expect(result).toEqual({ ok: false, message: 'Check the marked fields.', fields: { email: 'Someone has that email already.' } })
+    const [query] = executed()
+    expect(query.sql).toMatch(/where not exists \(select 1 from users where lower\(email\) = \$\d+\)/)
+    expect(writes()).toHaveLength(1)
+  })
+
+  test('two adds at once: the unique index refusing the second is the same answer', async () => {
+    const violation = Object.assign(new Error('Failed query: insert into users ... params: secret'), { cause: { code: '23505', constraint: 'users_email_unique' } })
+    fake.results = [violation]
+    expect(await addUser(good)).toEqual({ ok: false, message: 'Check the marked fields.', fields: { email: 'Someone has that email already.' } })
+  })
+
+  test('a role other than admin or creator, a bad email, no name or a short password: nothing is written', async () => {
+    for (const input of [
+      { ...good, role: 'user' },
+      { ...good, role: 'ADMIN' },
+      { ...good, email: 'not an email' },
+      { ...good, name: '  ' },
+      { ...good, password: '123456789' },
+      { ...good, password: 'a'.repeat(73) },
+    ]) {
+      const result = await addUser(input)
+      expect(result.ok).toBe(false)
+    }
+    expect(fake.calls).toEqual([])
+    const short = await addUser({ ...good, password: '123456789' })
+    expect(short).toEqual({ ok: false, message: 'Check the marked fields.', fields: { password: 'Use at least 10 characters.' } })
+  })
+})
+
+describe('setUserRole', () => {
+  const people = (...rows: [string, string][]) => rows.map(([id, role]) => ({ id, role }))
+
+  test('promotes with the one guarded statement and answers ok', async () => {
+    fake.results = [people(['u-admin', 'admin'], ['u2', 'creator']), { rows: [{ found: true, changed: true }] }]
+    expect(await setUserRole({ id: 'u2', role: 'admin' })).toEqual({ ok: true, data: undefined })
+    const [query] = executed()
+    expect(query.params).toEqual(expect.arrayContaining(['admin', 'u2', 'u-admin']))
+  })
+
+  test('your own role is refused, and nothing is written', async () => {
+    fake.results = [people(['u-admin', 'admin'], ['u2', 'admin'])]
+    expect(await setUserRole({ id: 'u-admin', role: 'creator' })).toEqual({ ok: false, message: 'You cannot change your own role.' })
+    expect(writes()).toEqual([])
+  })
+
+  test('demoting the only admin is refused before the write', async () => {
+    fake.results = [people(['u-admin', 'creator'], ['u2', 'admin'])]
+    expect(await setUserRole({ id: 'u2', role: 'creator' })).toEqual({ ok: false, message: 'There has to be one admin.' })
+    expect(writes()).toEqual([])
+  })
+
+  test('with one admin, a demotion called with a stale list of two admins is refused by the statement itself', async () => {
+    // The read saw two admins; by the time of the write the other was made a creator, so the guarded update changed nothing
+    fake.results = [people(['u-admin', 'admin'], ['u2', 'admin']), { rows: [{ found: true, changed: false }] }]
+    expect(await setUserRole({ id: 'u2', role: 'creator' })).toEqual({ ok: false, message: 'There has to be one admin.' })
+    const [query] = executed()
+    // The guard: the admins locked in the same statement, another admin required for a demotion, never the actor's own row
+    expect(query.sql).toMatch(/select id from users where role = 'admin' for update/)
+    expect(query.sql).toMatch(/update users set role = \$\d+/)
+    expect(query.sql).toMatch(/id <> \$\d+/)
+    expect(query.sql).toMatch(/exists \(select 1 from admins where admins\.id <> \$\d+\)/)
+  })
+
+  test('an id that does not exist: "That person is gone.", nothing written', async () => {
+    fake.results = [people(['u-admin', 'admin'])]
+    expect(await setUserRole({ id: 'nobody', role: 'admin' })).toEqual({ ok: false, message: 'That person is gone.' })
+    expect(writes()).toEqual([])
+    // Gone between the read and the write
+    fake.calls = []
+    fake.results = [people(['u-admin', 'admin'], ['u2', 'creator']), { rows: [{ found: false, changed: false }] }]
+    expect(await setUserRole({ id: 'u2', role: 'admin' })).toEqual({ ok: false, message: 'That person is gone.' })
+  })
+
+  test('a role other than admin or creator is refused', async () => {
+    expect((await setUserRole({ id: 'u2', role: 'user' })).ok).toBe(false)
+    expect(fake.calls).toEqual([])
+  })
+})
+
+describe('resetUserPassword', () => {
+  test("sets the person's password to a bcrypt hash at cost 10", async () => {
+    fake.results = [[{ id: 'u2' }]]
+    expect(await resetUserPassword({ id: 'u2', password: NEW_PASSWORD })).toEqual({ ok: true, data: undefined })
+    const [call] = writes()
+    expect(call.chain[0]).toBe('update')
+    const { password } = written(call) as { password: string }
+    expect(password).toMatch(/^\$2[aby]\$10\$/)
+    expect(await bcrypt.compare(NEW_PASSWORD, password)).toBe(true)
+  })
+
+  test('your own id is refused: your own is changed on /account, with the current one', async () => {
+    expect(await resetUserPassword({ id: 'u-admin', password: NEW_PASSWORD })).toEqual({ ok: false, message: 'Change your own password on your account page.' })
+    expect(fake.calls).toEqual([])
+  })
+
+  test('an id that does not exist: "That person is gone."', async () => {
+    fake.results = [[]]
+    expect(await resetUserPassword({ id: 'nobody', password: NEW_PASSWORD })).toEqual({ ok: false, message: 'That person is gone.' })
+  })
+
+  test('a short password writes nothing', async () => {
+    expect(await resetUserPassword({ id: 'u2', password: 'short' })).toEqual({ ok: false, message: 'Check the marked fields.', fields: { password: 'Use at least 10 characters.' } })
+    expect(fake.calls).toEqual([])
+  })
+})
+
+describe('changeOwnPassword', () => {
+  let stored: string
+  beforeAll(async () => {
+    stored = await bcrypt.hash(PASSWORD, 10)
+  })
+
+  test("checks the current password against the session user's own row, never an id from the form", async () => {
+    fake.results = [[{ password: stored }], [{ id: 'u-admin' }]]
+    expect(await changeOwnPassword({ id: 'someone-else', current: PASSWORD, next: NEW_PASSWORD })).toEqual({ ok: true, data: undefined })
+    const reads = fake.calls.filter((c) => c.chain[0] === 'select')
+    expect(reads).toHaveLength(1)
+    const [update] = writes()
+    const { password } = written(update) as { password: string }
+    expect(await bcrypt.compare(NEW_PASSWORD, password)).toBe(true)
+    // Both the read and the write name the session's id; the form's id appears nowhere
+    const whereOf = (call: (typeof fake.calls)[number]) => new PgDialect().sqlToQuery(call.args[call.chain.indexOf('where')][0] as SQL).params
+    expect(whereOf(reads[0])).toEqual(['u-admin'])
+    expect(whereOf(update)).toEqual(['u-admin', stored])
+  })
+
+  test('a wrong current password writes nothing', async () => {
+    fake.results = [[{ password: stored }]]
+    expect(await changeOwnPassword({ current: 'not my password', next: NEW_PASSWORD })).toEqual({
+      ok: false,
+      message: 'Check the marked fields.',
+      fields: { current: 'That is not your current password.' },
+    })
+    expect(writes()).toEqual([])
+  })
+
+  test('the new password must differ from the current one, and be a good one', async () => {
+    expect(await changeOwnPassword({ current: PASSWORD, next: PASSWORD })).toEqual({
+      ok: false,
+      message: 'Check the marked fields.',
+      fields: { next: 'Use a new password, not your current one.' },
+    })
+    expect(await changeOwnPassword({ current: PASSWORD, next: 'short' })).toEqual({ ok: false, message: 'Check the marked fields.', fields: { next: 'Use at least 10 characters.' } })
+    expect(writes()).toEqual([])
+  })
+
+  test('a password changed meanwhile (the guarded update matched nothing) is not written over', async () => {
+    fake.results = [[{ password: stored }], []]
+    expect(await changeOwnPassword({ current: PASSWORD, next: NEW_PASSWORD })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+  })
+})
+
+describe('saveLeadTime', () => {
+  test('0, 366, 2.5 and text are refused, and nothing is written', async () => {
+    for (const days of [0, 366, 2.5, -1, '31', null]) {
+      expect(await saveLeadTime({ days })).toEqual({ ok: false, message: 'Check the marked fields.', fields: { days: 'Enter a whole number from 1 to 365.' } })
+    }
+    expect(fake.calls).toEqual([])
+  })
+
+  test('1 and 365 are kept; the value is written with one upsert on lead_time_days', async () => {
+    for (const days of [1, 365, 31]) {
+      fake.calls = []
+      expect(await saveLeadTime({ days })).toEqual({ ok: true, data: undefined })
+      const [call] = writes()
+      expect(call.chain).toEqual(['insert', 'values', 'onConflictDoUpdate'])
+      expect(written(call)).toMatchObject({ key: 'lead_time_days', value: String(days) })
+    }
+  })
+})
+
+describe('no password or hash leaves an action', () => {
+  test('a database failure carrying the hash in its message is logged as a fixed line, and the answer is plain', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const leaky = (params: string) => new Error(`Failed query: update users set password = $1 params: ${params}`)
+    fake.results = [leaky('$2b$10$abcdefghijklmnopqrstuv')]
+    const reset = await resetUserPassword({ id: 'u2', password: NEW_PASSWORD })
+    fake.results = [leaky(PASSWORD)]
+    const added = await addUser({ name: 'N', email: 'n@example.com', role: 'admin', password: PASSWORD })
+    for (const result of [reset, added]) expect(result).toEqual({ ok: false, message: 'That did not save. Try again.' })
+    const logged = JSON.stringify(errors.mock.calls.map((args) => args.map(String)))
+    expect(logged).not.toContain('$2b$')
+    expect(logged).not.toContain(PASSWORD)
+    expect(logged).not.toContain('params')
+    expect(errors).toHaveBeenCalled()
+  })
+
+  test('a refused password is never echoed back in the answer', async () => {
+    const results = [
+      await addUser({ name: 'N', email: 'n@example.com', role: 'admin', password: 'tooshort' }),
+      await resetUserPassword({ id: 'u2', password: 'x'.repeat(80) }),
+      await changeOwnPassword({ current: 'my-current-one', next: 'tooshort' }),
+    ]
+    const answers = JSON.stringify(results)
+    for (const secret of ['tooshort', 'x'.repeat(80), 'my-current-one']) expect(answers).not.toContain(secret)
+  })
+})

@@ -28,7 +28,8 @@ export function normalizeEmail(typed: string): string {
   return typed.trim().toLowerCase()
 }
 
-async function passwordMatches(password: string, hash: string): Promise<boolean> {
+/** The compare sign-in uses: this password against a stored bcrypt hash. Changing your own password uses it too. */
+export async function passwordMatches(password: string, hash: string): Promise<boolean> {
   try {
     return await bcrypt.compare(password, hash)
   } catch {
