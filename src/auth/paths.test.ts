@@ -76,6 +76,28 @@ test('a public prefix counts only as a whole path segment', () => {
   )
 })
 
+test('the email capture endpoint is public by whole segments; its neighbours are not', () => {
+  ;['/api/email-capture/public/subscribe'].forEach((p) => expect(isPublicPath(p)).toBe(true))
+  ;[
+    '/api/email-capture/admin/list',
+    '/api/email-capture/public',
+    '/api/email-capture/public/subscribers',
+    '/api/email-capture/public/subscribe-all',
+    '/api/email-capture',
+  ].forEach((p) => expect(isPublicPath(p)).toBe(false))
+})
+
+test("no public prefix reaches a neighbour through a '.' or '..' segment, plain or encoded", () => {
+  ;[
+    '/api/email-capture/public/subscribe/../../admin/list',
+    '/api/email-capture/public/subscribe/%2e%2e/%2E%2E/admin/list',
+    '/api/auth/../tasks',
+    '/images/./../orders',
+    '/login/..',
+  ].forEach((p) => expect(isPublicPath(p)).toBe(false))
+  ;['/images/logo.main.png', '/_next/static/chunks/a..b.js', '/fonts/.hidden'].forEach((p) => expect(isPublicPath(p)).toBe(true))
+})
+
 test('the login URL carries the page asked for, path and query, but not the root', () => {
   expect(loginUrlFor(new URL('https://admin.example/')).toString()).toBe('https://admin.example/login')
   const login = loginUrlFor(new URL('https://admin.example/orders?tab=schedule'))

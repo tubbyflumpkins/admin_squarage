@@ -1,10 +1,24 @@
 /** Paths a signed-out visitor may reach. */
-export const PUBLIC_PREFIXES: readonly string[] = ['/login', '/api/auth', '/_next', '/fonts', '/images', '/favicon']
+export const PUBLIC_PREFIXES: readonly string[] = [
+  '/login',
+  '/api/auth',
+  // The website's welcome-code popup; the route checks its own key
+  '/api/email-capture/public/subscribe',
+  '/_next',
+  '/fonts',
+  '/images',
+  '/favicon',
+]
 
 // Matched as whole path segments: the path is the prefix, or carries on with '/'
 const SEGMENT_PREFIXES = PUBLIC_PREFIXES.filter((p) => p !== '/favicon')
 
+// A '.' or '..' segment, plain or percent-encoded. The URL parser resolves these before the middleware sees a
+// path; refusing them here too means no public prefix can ever stand for a neighbour reached through '..'
+const DOT_SEGMENT = /(^|\/)(\.|%2e){1,2}(\/|$)/i
+
 export function isPublicPath(pathname: string): boolean {
+  if (DOT_SEGMENT.test(pathname)) return false
   // /favicon starts a file name in the site's root: /favicon.ico, /favicon-32.png
   if (/^\/favicon[.-][^/]*$/.test(pathname)) return true
   return SEGMENT_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))

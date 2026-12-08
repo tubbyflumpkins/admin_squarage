@@ -1,0 +1,47 @@
+/** The old route's origins when ALLOWED_ORIGINS is unset: the website, and its two local dev servers. */
+export const DEFAULT_ALLOWED_ORIGINS: readonly string[] = ['http://localhost:3000', 'http://localhost:3001', 'https://squarage.com']
+
+/** ALLOWED_ORIGINS split on commas (not trimmed, as before), or the defaults when it is unset. */
+export function allowedOrigins(value: string | undefined): readonly string[] {
+  return value === undefined ? DEFAULT_ALLOWED_ORIGINS : value.split(',')
+}
+
+/** An origin's scheme and host, or null if it does not parse. */
+function partsOf(origin: string): { scheme: string; host: string } | null {
+  try {
+    const url = new URL(origin)
+    return { scheme: url.protocol.slice(0, -1), host: url.host }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * An entry matches its own origin exactly; `*` matches any; `*.domain` (or `scheme://*.domain`) matches the
+ * domain and its subdomains, by whole labels: `evilsquarage.com` is not under `squarage.com`.
+ */
+function matches(origin: string, entry: string): boolean {
+  if (entry === '*' || entry === origin) return true
+  if (!entry.includes('*.')) return false
+  const parts = partsOf(origin)
+  if (!parts) return false
+  const rest = entry.replace('*.', '')
+  const [scheme, domain] = rest.includes('://') ? rest.split('://', 2) : [null, rest]
+  if (scheme !== null && scheme !== parts.scheme) return false
+  return parts.host === domain || parts.host.endsWith(`.${domain}`)
+}
+
+/**
+ * The old route's CORS headers: the caller's origin when it is allowed, else the first allowed origin.
+ * The preflight (OPTIONS) answer carries no Content-Type.
+ */
+export function corsHeaders(origin: string | null, allowed: readonly string[], { preflight = false } = {}): Record<string, string> {
+  const selected = origin && allowed.some((entry) => matches(origin, entry)) ? origin : allowed[0]
+  return {
+    ...(preflight ? {} : { 'Content-Type': 'application/json' }),
+    'Access-Control-Allow-Origin': selected,
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
+    'Access-Control-Max-Age': '86400',
+  }
+}
