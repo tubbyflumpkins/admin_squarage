@@ -181,10 +181,52 @@ test('the role statement itself refuses to demote the last admin, whatever the c
     expect(await run({ actorId: 't-b', targetId: 't-a', role: 'creator' })).toEqual({ found: true, changed: true })
     expect(await run({ actorId: 't-c', targetId: 't-b', role: 'creator' })).toEqual({ found: true, changed: false })
     expect(await roles()).toEqual({ 't-a': 'creator', 't-b': 'admin', 't-c': 'creator' })
+    // A demoted admin's change already in flight does not land: t-a is a creator now, and cannot promote t-c
+    expect(await run({ actorId: 't-a', targetId: 't-c', role: 'admin' })).toEqual({ found: true, changed: false })
+    // Nor can a creator promote anyone
+    expect(await run({ actorId: 't-c', targetId: 't-a', role: 'admin' })).toEqual({ found: true, changed: false })
+    expect(await roles()).toEqual({ 't-a': 'creator', 't-b': 'admin', 't-c': 'creator' })
     // Someone who is not there
     expect(await run({ actorId: 't-b', targetId: 't-gone', role: 'admin' })).toEqual({ found: false, changed: false })
   } finally {
     await client.query('rollback').catch(() => {})
     await client.end()
   }
+})
+
+// Before the page hydrates (here: never, JavaScript off) a submit is the browser's own. Every form with a password
+// field posts, so the address never carries one. The values are obviously fake, never a real password.
+test.describe('with JavaScript off', () => {
+  test.use({ javaScriptEnabled: false })
+  const FAKE = 'FAKE-not-a-password-123'
+
+  /** Submits the page's form natively; the answer must be a page that echoes nothing typed, at an address with no query. */
+  async function submitNatively(page: Page, button: string) {
+    const [response] = await Promise.all([page.waitForResponse((r) => r.request().method() === 'POST'), page.getByRole('button', { name: button }).click()])
+    await page.waitForLoadState()
+    expect(response.request().url()).not.toContain('?')
+    expect(new URL(page.url()).search).toBe('')
+    expect(response.status()).toBe(200)
+    expect(await response.text()).not.toContain(FAKE)
+  }
+
+  test('the sign-in form posts: no password in the address', async ({ page }) => {
+    await page.goto('/login')
+    await page.getByLabel('Email').fill('fake-person@example.com')
+    await page.getByLabel('Password').fill(FAKE)
+    await submitNatively(page, 'Sign in')
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
+  })
+
+  test('the change-password form posts: no password in the address, and nothing changes', async ({ page, context, baseURL }) => {
+    await context.addCookies([await sessionCookie(creator, baseURL)])
+    const before = String((await database()`select password from users where id = ${creator.id}`)[0].password)
+    await page.goto('/account')
+    await page.getByLabel('Current password').fill(FAKE)
+    await page.getByLabel('New password').fill(`${FAKE}-new`)
+    await page.getByLabel('New again').fill(`${FAKE}-new`)
+    await submitNatively(page, 'Change password')
+    await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible()
+    expect(String((await database()`select password from users where id = ${creator.id}`)[0].password) === before).toBe(true)
+  })
 })
