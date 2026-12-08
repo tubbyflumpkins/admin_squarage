@@ -74,6 +74,8 @@ for (const [who, user, title] of [
     await expect(done).toHaveAttribute('aria-checked', 'true')
     await done.click()
     await expect(page.getByRole('checkbox', { name: title })).toHaveCount(0)
+    // the row leaves at once: wait for the reopen itself to land before opening the list, or the list is read before it
+    await expect.poll(async () => (await database()`select completed_at from tasks where title = ${title} and repeat_of_id is null`)[0]?.completed_at).toBeNull()
 
     await page.getByRole('link', { name: 'Open' }).click()
     await expect(group(page, 'Today').getByText(title, { exact: true })).toBeVisible()
