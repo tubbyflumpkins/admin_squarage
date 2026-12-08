@@ -42,13 +42,14 @@ export async function runAddExpenses(args: readonly string[], deps: AddExpensesD
   deps.log(formatTable(rows))
   const failed = rows.filter((r) => r.problems.length > 0).length
   const duplicates = rows.filter((r) => r.duplicate).length
+  const plural = duplicates === 1 ? 'duplicate' : 'duplicates'
   const toAdd = rowsToAdd(rows, includeDuplicates)
-  deps.log(`\n${rows.length} rows: ${failed} failed, ${duplicates} duplicates.`)
+  deps.log(`\n${rows.length} rows: ${failed} failed, ${duplicates} ${plural}.`)
   if (toAdd === null) {
     deps.log('Nothing added: fix the failed rows first.')
     return 1
   }
-  const skipping = duplicates > 0 && !includeDuplicates ? `, skipping ${duplicates} duplicates` : ''
+  const skipping = duplicates > 0 && !includeDuplicates ? `, skipping ${duplicates} ${plural}` : ''
   if (!apply) {
     deps.log(`Dry run: would add ${toAdd.length}${skipping}. Add --apply --host ${deps.hostLabel} to write.`)
     return 0
