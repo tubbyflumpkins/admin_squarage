@@ -1,8 +1,13 @@
+import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import type { NextConfig } from 'next'
 
 // Every build of React's reconciler that Next carries for the App Router's browser bundle
 const CARRIED_RECONCILERS = /[\\/]next[\\/]dist[\\/]compiled[\\/]react-dom(-experimental)?[\\/]cjs[\\/]react-dom-(client|profiling|unstable_testing)\.[a-z]+\.js$/
+
+// Turbopack ignores the webpack rule below, so a Turbopack build or dev server stops here, loudly
+const { refuseTurbopack } = createRequire(import.meta.url)('./scripts/reactPingBackport.cjs') as { refuseTurbopack: (env: NodeJS.ProcessEnv) => void }
+refuseTurbopack(process.env)
 
 // Every answer: never framed by another site, no type sniffing, the referrer kept to the origin elsewhere
 const SECURITY_HEADERS = [

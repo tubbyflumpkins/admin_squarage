@@ -13,8 +13,10 @@
  * suspended and React renders again. React 19.3.1 has it; no Next 15 release does.
  *
  * A file that already has the fix passes through untouched. A file this cannot read fails the build: after a
- * Next upgrade, check its React's pingSuspendedRoot, then update this file or delete it (with its rule in
- * next.config.ts, its test and scripts/reactPingMinimal.cjs).
+ * Next upgrade, check its React's pingSuspendedRoot, then update this file or delete it. When the React Next
+ * ships has the fix, scripts/reactPingBackport.test.ts goes red and lists what to delete: this file, its rule
+ * and the refuseTurbopack call in next.config.ts, its test, scripts/reactPingMinimal.cjs, the e2e check in
+ * tests/e2e/shell.spec.ts and the architecture skill's paragraph.
  *
  * CommonJS and plain JavaScript because webpack loads it as it is. webpack keeps what it returns in its cache
  * (per Next version and next.config.ts): after changing this file, remove the build folder's cache.
@@ -48,7 +50,22 @@ function backportPing(source) {
   )
 }
 
+/**
+ * Turbopack ignores next.config.ts's `webpack`, so a Turbopack build would ship the defect without a word.
+ * Next 15.5 sets TURBOPACK in the environment for `next build --turbopack` and `next dev --turbopack` (and
+ * `next({ turbopack: true })`) before it loads next.config.ts, which calls this first: the build stops here.
+ */
+function refuseTurbopack(env) {
+  if (env.TURBOPACK) {
+    throw new Error(
+      'This app builds with webpack, never Turbopack: Turbopack ignores the webpack rule that carries React\'s ping fix ' +
+        '(scripts/reactPingBackport.cjs), so it would ship pages that keep their old data. Drop --turbopack.',
+    )
+  }
+}
+
 module.exports = function reactPingBackportLoader(source) {
   return backportPing(source).source
 }
 module.exports.backportPing = backportPing
+module.exports.refuseTurbopack = refuseTurbopack

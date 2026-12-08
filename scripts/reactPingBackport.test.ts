@@ -5,7 +5,19 @@ import { join, resolve } from 'node:path'
 import nextConfig from '../next.config'
 
 const require = createRequire(import.meta.url)
-const { backportPing } = require('./reactPingBackport.cjs') as { backportPing: (source: string) => { source: string; backported: boolean } }
+const { backportPing, refuseTurbopack } = require('./reactPingBackport.cjs') as {
+  backportPing: (source: string) => { source: string; backported: boolean }
+  refuseTurbopack: (env: Record<string, string | undefined>) => void
+}
+
+// What to delete once the React Next ships has the fix (this test then goes red, saying so)
+const REMOVE_THE_BACKPORT = [
+  'The React that Next ships now records a ping that lands mid-render: the backport is no longer needed. Delete:',
+  'scripts/reactPingBackport.cjs (the loader and refuseTurbopack), its webpack rule and the refuseTurbopack call in next.config.ts,',
+  'scripts/reactPingBackport.test.ts, scripts/reactPingMinimal.cjs,',
+  "the e2e check 'the served React records a ping that lands mid-render' in tests/e2e/shell.spec.ts,",
+  "and the backport paragraph in .claude/skills/architecture/SKILL.md.",
+].join(' ')
 
 /** Every copy of React's reconciler that Next carries for the App Router's browser bundle. */
 const compiled = resolve('node_modules/next/dist/compiled')
@@ -57,6 +69,13 @@ test('next.config sends every carried copy through the loader, and nothing else'
   expect(join(compiled, 'react-dom/cjs/react-dom.production.js')).not.toMatch(rule!.test)
 })
 
+test('a Turbopack build or dev server is refused: it ignores the webpack rule and would ship the defect', () => {
+  expect(() => refuseTurbopack({ TURBOPACK: '1' })).toThrow(/Turbopack.*reactPingBackport/s)
+  expect(() => refuseTurbopack({ TURBOPACK: 'auto' })).toThrow(/Turbopack/)
+  expect(() => refuseTurbopack({})).not.toThrow()
+  expect(() => refuseTurbopack({ TURBOPACK: '' })).not.toThrow()
+})
+
 /**
  * The stuck update itself, with no Next and no network (scripts/reactPingMinimal.cjs): a transition puts a lazy
  * node inside an already-shown Suspense boundary, and the node's data arrives while React has yielded.
@@ -67,16 +86,15 @@ describe('the minimal pattern, on the React the App Router ships', () => {
     if (result.status !== 0) throw new Error(`reactPingMinimal.cjs ${variant} failed: ${result.stderr}`)
     return JSON.parse(result.stdout) as { react: string; committed: boolean; shownAfterAnotherUpdate: string }
   }
-  const needsIt = backportPing(readFileSync(shipped, 'utf8')).backported
-
-  test('as shipped, the transition never commits until some other update comes along', () => {
+  test('as shipped, the transition never commits until some other update comes along (the backport is still needed)', () => {
+    expect(backportPing(readFileSync(shipped, 'utf8')).backported, REMOVE_THE_BACKPORT).toBe(true)
     const result = run('shipped')
-    // When a Next upgrade brings a React with the fix, this turns true: remove the backport then
-    expect(result.committed).toBe(!needsIt)
+    expect(result.committed, REMOVE_THE_BACKPORT).toBe(false)
     expect(result.shownAfterAnotherUpdate).toBe('new')
-  })
+  }, 30_000)
 
+  // Each starts a Node of its own: under a loaded machine that can pass vitest's 5s default
   test('through the loader, it commits on its own', () => {
     expect(run('backported')).toMatchObject({ committed: true, shownAfterAnotherUpdate: 'new' })
-  })
+  }, 30_000)
 })
