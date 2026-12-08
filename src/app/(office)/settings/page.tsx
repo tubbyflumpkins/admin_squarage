@@ -1,16 +1,24 @@
 import type { Metadata } from 'next'
 import { requireSection } from '@/auth/access'
-import EmptyState from '@/kit/EmptyState'
 import PageHeader from '@/kit/PageHeader'
+import LeadTimeCard from '@/settings/LeadTimeCard'
+import { getLeadTimeDays, listUsers } from '@/settings/queries'
+import UsersCard from '@/settings/UsersCard'
 
 export const metadata: Metadata = { title: 'Settings · Squarage Admin' }
 
 export default async function SettingsPage() {
-  await requireSection('settings')
+  const me = await requireSection('settings')
+  const [users, leadTimeDays] = await Promise.all([listUsers(), getLeadTimeDays()])
   return (
     <>
       <PageHeader title="Settings" />
-      <EmptyState title="Not built yet" hint="Coming in stage 2." />
+      <div className="grid grid-cols-3 items-start gap-6">
+        <div className="col-span-2">
+          <UsersCard users={users} me={me.id} />
+        </div>
+        <LeadTimeCard days={leadTimeDays} />
+      </div>
     </>
   )
 }

@@ -6,11 +6,12 @@ import PersonChip from '@/kit/PersonChip'
 import type { SessionUser } from '@/auth/roles'
 import { canSee } from '@/auth/sections'
 
-/** The signed-in person, top right: Settings, the kit for an admin, and Sign out. */
+/** The signed-in person, top right: Settings, the kit for an admin, Change password for everyone, and Sign out. */
 export default function AccountMenu({ user }: { user: SessionUser }) {
   const items = [
     ...(canSee(user.role, 'settings') ? [{ label: 'Settings', href: '/settings' }] : []),
     ...(canSee(user.role, 'kit') ? [{ label: 'Kit', href: '/kit' }] : []),
+    ...(canSee(user.role, 'account') ? [{ label: 'Change password', href: '/account' }] : []),
     { label: 'Sign out', onSelect: () => void signOut({ callbackUrl: '/login' }) },
   ]
   return (
