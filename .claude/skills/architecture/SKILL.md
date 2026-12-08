@@ -30,6 +30,8 @@ src/auth/options.ts                        next-auth options (reads users)
 src/auth/access.ts                         getSessionUser (reads the user's row), requireSection, requireSectionForAction, refusal (server only)
 src/db/index.ts, schema.ts                 the drizzle client; every table in the shared database
 src/settings/                              users, roles, passwords and the lead time (the settings skill)
+src/email-capture/                         the website's public subscribe endpoint (the email-capture skill)
+src/app/api/email-capture/public/subscribe/route.ts   its route: public, the old admin's contract
 src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)
 src/lib/action.ts                          failureOf: an action's catch, turned into what the person is told (server only)
 src/lib/url.ts                             safeHttpUrl: a typed address, only if it is http or https (pure)
@@ -130,4 +132,4 @@ Route handlers exist only for what the outside world calls: the Stripe webhook, 
 
 ## The public endpoint
 
-`POST /api/email-capture/public/subscribe` is called by the website's welcome-code popup. Its address, request, response, API key and allowed origins must not change. It is not rebuilt yet; the live admin on `main` still serves it. Stage 2 rebuilds it, and must add it to the public paths.
+`POST /api/email-capture/public/subscribe` is called by the website's welcome-code popup, from the browser, with the website's public key in `X-API-Key`. It is served here, rebuilt with the old admin's contract: address, request, answers, key and allowed origins unchanged (the `email-capture` skill has the table). It is the only route that opts out of the guard (`// public:` on line 1) and the only path besides sign-in in `PUBLIC_PREFIXES`. `isPublicPath` refuses any path with a `.` or `..` segment, plain or encoded, so no public prefix stands for a neighbour.

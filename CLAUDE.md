@@ -50,7 +50,7 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 - Every page calls `requireSection(<its section>)` itself; the layout only proves someone is signed in.
 - Every server action and route handler starts with `await requireSectionForAction('<section>')`, at top level or first inside a `try` that keeps the refusal (the `architecture` skill says how). It throws, never redirects; `refusal` turns that into a 401 or 403 answer. An action takes `unknown`, validates with zod and returns `ActionResult` (`src/lib/result.ts`); its catch returns `failureOf(error)` (`src/lib/action.ts`). A typed address rendered as a link goes through `safeHttpUrl` (`src/lib/url.ts`).
 - `scripts/verify-guards.ts` checks every server action and every HTTP handler of a `route.*` under `src/app` (but `api/auth/`). It cannot see what an action does after the guard, or whether the section is the right one: review must. Only `// public: <reason>` on line 1 opts out. The middleware answers a signed-out `/api/*` with 401 and checks no roles.
-- `POST /api/email-capture/public/subscribe` is called by the public website. Its address, request and response must not change. The live admin on `main` still serves it.
+- `POST /api/email-capture/public/subscribe`, the website's popup: public, its contract unchanged.
 
 ## Conventions
 
@@ -70,3 +70,4 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 - `.claude/skills/home`: Home's cards, quick links, notes
 - `.claude/skills/expenses`: expenses, their sign, the import script
 - `.claude/skills/settings`: users, roles, passwords, the lead time
+- `.claude/skills/email-capture`: the website's public endpoint
