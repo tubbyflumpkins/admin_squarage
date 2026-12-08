@@ -1,4 +1,4 @@
-import { addDays, compareDays, dayOfInstant, endOfWeek, formatDay, isDay, startOfWeek, todayInStudio } from './days'
+import { addDays, addMonths, compareDays, countDays, dayOfInstant, daysBetween, endOfMonth, endOfWeek, formatDay, formatLongDay, formatMonth, formatTime, formatWeek, isDay, startOfMonth, startOfWeek, todayInStudio, weekdayOf } from './days'
 
 test('today is the studio day, not the server day', () => { expect(todayInStudio(new Date('2026-12-07T05:30:00Z'))).toBe('2026-12-06'); expect(todayInStudio(new Date('2026-12-07T08:30:00Z'))).toBe('2026-12-07'); expect(todayInStudio(new Date('2026-07-01T06:59:00Z'))).toBe('2026-06-30') })
 test('formatDay', () => { const t = '2026-12-06'; expect(formatDay('2026-12-06', t)).toBe('Today'); expect(formatDay('2026-12-07', t)).toBe('Tomorrow'); expect(formatDay('2026-12-13', t)).toBe('Dec 13'); expect(formatDay('2026-10-31', t)).toBe('Oct 31'); expect(formatDay('2027-01-15', t)).toBe('Jan 15, 2027') })
@@ -46,4 +46,53 @@ test('dayOfInstant is the studio day a moment falls on', () => {
 test('isDay accepts only real calendar dates written YYYY-MM-DD', () => {
   for (const ok of ['2026-12-06', '2028-02-29', '2026-01-31', '2026-12-31']) expect(isDay(ok)).toBe(true)
   for (const bad of ['2027-02-29', '2026-02-30', '2026-04-31', '2026-13-01', '2026-00-10', '2026-12-00', '2026-12-6', '26-12-06', '2026/12/06', '2026-12-06T00:00', ' 2026-12-06', '', 'today']) expect(isDay(bad)).toBe(false)
+})
+
+test('addMonths moves the month and clamps the day to its length', () => {
+  expect(addMonths('2026-01-31', 1)).toBe('2026-02-28')
+  expect(addMonths('2028-01-31', 1)).toBe('2028-02-29')
+  expect(addMonths('2026-03-31', -1)).toBe('2026-02-28')
+  expect(addMonths('2026-12-09', 1)).toBe('2027-01-09')
+  expect(addMonths('2026-01-15', -1)).toBe('2025-12-15')
+  expect(addMonths('2026-05-31', 13)).toBe('2027-06-30')
+  expect(addMonths('2026-12-09', 0)).toBe('2026-12-09')
+})
+test('startOfMonth and endOfMonth', () => {
+  expect(startOfMonth('2026-12-09')).toBe('2026-12-01')
+  expect(endOfMonth('2026-12-09')).toBe('2026-12-31')
+  expect(endOfMonth('2027-02-10')).toBe('2027-02-28')
+  expect(endOfMonth('2028-02-10')).toBe('2028-02-29')
+  expect(endOfMonth('2026-04-01')).toBe('2026-04-30')
+})
+test('daysBetween lists every day, both ends included; none when the end comes first', () => {
+  expect(daysBetween('2026-12-30', '2027-01-02')).toEqual(['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02'])
+  expect(daysBetween('2026-12-09', '2026-12-09')).toEqual(['2026-12-09'])
+  expect(daysBetween('2026-12-10', '2026-12-09')).toEqual([])
+})
+test('countDays is the whole days from one day to another', () => {
+  expect(countDays('2026-12-09', '2026-12-09')).toBe(0)
+  expect(countDays('2026-12-09', '2027-01-03')).toBe(25)
+  expect(countDays('2026-12-09', '2026-12-01')).toBe(-8)
+  expect(countDays('2026-03-07', '2026-03-09')).toBe(2)
+})
+test('weekdayOf counts from Monday', () => {
+  expect(weekdayOf('2026-12-07')).toBe(0)
+  expect(weekdayOf('2026-12-09')).toBe(2)
+  expect(weekdayOf('2026-12-13')).toBe(6)
+})
+test('formatTime', () => {
+  expect(formatTime('14:30')).toBe('2:30pm')
+  expect(formatTime('09:00')).toBe('9am')
+  expect(formatTime('00:00')).toBe('12am')
+  expect(formatTime('12:00')).toBe('12pm')
+  expect(formatTime('12:05')).toBe('12:05pm')
+  expect(formatTime('23:59')).toBe('11:59pm')
+})
+test('formatMonth, formatLongDay and formatWeek', () => {
+  expect(formatMonth('2026-12-09')).toBe('December 2026')
+  expect(formatMonth('2027-01-01')).toBe('January 2027')
+  expect(formatLongDay('2026-12-09')).toBe('Wednesday, December 9')
+  expect(formatWeek('2026-12-07')).toBe('Dec 7 to 13, 2026')
+  expect(formatWeek('2026-11-30')).toBe('Nov 30 to Dec 6, 2026')
+  expect(formatWeek('2026-12-28')).toBe('Dec 28, 2026 to Jan 3, 2027')
 })

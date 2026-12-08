@@ -17,6 +17,8 @@ export function todayInStudio(now: Date = new Date()): Day {
   return `${parts.year}-${parts.month}-${parts.day}`
 }
 
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 function split(day: Day): [number, number, number] {
@@ -24,8 +26,8 @@ function split(day: Day): [number, number, number] {
   return [y, m, d]
 }
 
-/** Whole days from `from` to `to` (calendar arithmetic, no time zones involved). */
-function daysBetween(from: Day, to: Day): number {
+/** Whole days from `from` to `to`, negative when `to` comes first (calendar arithmetic, no time zones involved). */
+export function countDays(from: Day, to: Day): number {
   const [fy, fm, fd] = split(from)
   const [ty, tm, td] = split(to)
   return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86_400_000)
@@ -33,7 +35,7 @@ function daysBetween(from: Day, to: Day): number {
 
 /** "Today", "Tomorrow", "Dec 13" in this year, "Jan 15, 2027" in another. */
 export function formatDay(day: Day, today: Day): string {
-  const ahead = daysBetween(today, day)
+  const ahead = countDays(today, day)
   if (ahead === 0) return 'Today'
   if (ahead === 1) return 'Tomorrow'
   const [y, m, d] = split(day)
@@ -91,4 +93,74 @@ export function isDay(value: string): value is Day {
   if (m < 1 || m > 12 || d < 1) return false
   // A day past the month's end rolls over into the next month, so it does not come back as itself
   return fromUtc(Date.UTC(y, m - 1, d)) === value
+}
+
+function daysInMonth(year: number, month: number): number {
+  // Day 0 of the next month is the last day of this one
+  return new Date(Date.UTC(year, month, 0)).getUTCDate()
+}
+
+function dayOf(year: number, month: number, d: number): Day {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+}
+
+/** The same day of the month `n` months on (back, when negative), clamped to that month: Jan 31 and one is Feb 28. */
+export function addMonths(day: Day, n: number): Day {
+  const [y, m, d] = split(day)
+  const index = y * 12 + (m - 1) + n
+  const year = Math.floor(index / 12)
+  const month = index - year * 12 + 1
+  return dayOf(year, month, Math.min(d, daysInMonth(year, month)))
+}
+
+/** The first day of the month `day` is in. */
+export function startOfMonth(day: Day): Day {
+  return `${day.slice(0, 8)}01`
+}
+
+/** The last day of the month `day` is in. */
+export function endOfMonth(day: Day): Day {
+  const [y, m] = split(day)
+  return dayOf(y, m, daysInMonth(y, m))
+}
+
+/** Every day from `from` to `to`, both included; none when `to` comes first. */
+export function daysBetween(from: Day, to: Day): Day[] {
+  const days: Day[] = []
+  for (let i = 0, n = countDays(from, to); i <= n; i++) days.push(addDays(from, i))
+  return days
+}
+
+/** The day of the week, counted from Monday: Monday 0 … Sunday 6. */
+export function weekdayOf(day: Day): 0 | 1 | 2 | 3 | 4 | 5 | 6 {
+  return ((new Date(toUtc(day)).getUTCDay() + 6) % 7) as 0 | 1 | 2 | 3 | 4 | 5 | 6
+}
+
+/** A time of day 'HH:MM' as people say it: "9am", "2:30pm", "12am" (midnight), "12pm" (noon). */
+export function formatTime(time: string): string {
+  const [h, m] = time.split(':').map(Number)
+  const hour = h % 12 === 0 ? 12 : h % 12
+  return `${hour}${m === 0 ? '' : `:${String(m).padStart(2, '0')}`}${h < 12 ? 'am' : 'pm'}`
+}
+
+/** "December 2026": the month `day` is in. */
+export function formatMonth(day: Day): string {
+  const [y, m] = split(day)
+  return `${MONTH_NAMES[m - 1]} ${y}`
+}
+
+/** "Wednesday, December 9": a day named in full, for a screen reader. */
+export function formatLongDay(day: Day): string {
+  const [, m, d] = split(day)
+  return `${WEEKDAY_NAMES[weekdayOf(day)]}, ${MONTH_NAMES[m - 1]} ${d}`
+}
+
+/** The week that starts on `weekStart`: "Dec 7 to 13, 2026", "Nov 30 to Dec 6, 2026", "Dec 28, 2026 to Jan 3, 2027". */
+export function formatWeek(weekStart: Day): string {
+  const end = addDays(weekStart, 6)
+  const [sy, sm, sd] = split(weekStart)
+  const [ey, em, ed] = split(end)
+  if (sy !== ey) return `${MONTHS[sm - 1]} ${sd}, ${sy} to ${MONTHS[em - 1]} ${ed}, ${ey}`
+  if (sm !== em) return `${MONTHS[sm - 1]} ${sd} to ${MONTHS[em - 1]} ${ed}, ${ey}`
+  return `${MONTHS[sm - 1]} ${sd} to ${ed}, ${ey}`
 }
