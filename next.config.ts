@@ -1,4 +1,8 @@
+import { resolve } from 'node:path'
 import type { NextConfig } from 'next'
+
+// Every build of React's reconciler that Next carries for the App Router's browser bundle
+const CARRIED_RECONCILERS = /[\\/]next[\\/]dist[\\/]compiled[\\/]react-dom(-experimental)?[\\/]cjs[\\/]react-dom-(client|profiling|unstable_testing)\.[a-z]+\.js$/
 
 // Every answer: never framed by another site, no type sniffing, the referrer kept to the origin elsewhere
 const SECURITY_HEADERS = [
@@ -14,6 +18,13 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   async headers() {
     return [{ source: '/:path*', headers: SECURITY_HEADERS }]
+  },
+  // The React that Next 15.5 carries drops a wake-up that lands mid-render, and a refreshed page then shows its
+  // old data until the next click. The loader carries React 19.3's fix into it (scripts/reactPingBackport.cjs
+  // says how, and when to remove it). It runs first, on the file as shipped.
+  webpack(config) {
+    config.module.rules.push({ test: CARRIED_RECONCILERS, enforce: 'pre', loader: resolve('scripts/reactPingBackport.cjs') })
+    return config
   },
 }
 
