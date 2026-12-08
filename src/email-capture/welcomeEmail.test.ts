@@ -1,0 +1,87 @@
+import { createHash } from 'node:crypto'
+import { escapeHtml, makeSendWelcomeEmail, WELCOME_SUBJECT, welcomeEmailHtml } from './welcomeEmail'
+
+const TO = 'someone@squarage.test'
+const CODE = 'WELCOME10-ABC123'
+const KEY = 'fake-resend-key'
+
+test("the HTML is the old admin's rendering, byte for byte", () => {
+  // sha256 of the old WelcomeEmail template rendered by @react-email/render with this code
+  const digest = createHash('sha256').update(welcomeEmailHtml('WELCOME10-QQQQQQ')).digest('hex')
+  expect(digest).toBe('726efacb2b9c9b37604489ad4c7d9677633ff3f6debbb0aa8ba56ed8501a30f2')
+})
+
+test('the code shows in the box and in the Shop Now link', () => {
+  const html = welcomeEmailHtml(CODE)
+  expect(html).toContain(`font-family:monospace">${CODE}</h1>`)
+  expect(html).toContain(`href="https://squarage.com/collections?discount=${CODE}"`)
+  expect(html.split(CODE)).toHaveLength(3)
+})
+
+test('whatever is put in is escaped: no markup, no way out of the link', () => {
+  const hostile = `"><script>alert('x')</script>&`
+  const html = welcomeEmailHtml(hostile)
+  expect(html).not.toContain('<script>')
+  expect(html).toContain('&quot;&gt;&lt;script&gt;alert(&#x27;x&#x27;)&lt;/script&gt;&amp;</h1>')
+  expect(html).toContain('?discount=%22%3E%3Cscript%3Ealert(&#x27;x&#x27;)%3C%2Fscript%3E%26"')
+  expect(escapeHtml(`<a href="x">'&'</a>`)).toBe('&lt;a href=&quot;x&quot;&gt;&#x27;&amp;&#x27;&lt;/a&gt;')
+})
+
+describe('sendWelcomeEmail', () => {
+  let logs = ''
+  beforeEach(() => {
+    logs = ''
+    for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation((...a: unknown[]) => void (logs += JSON.stringify(a)))
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    for (const secret of [TO, CODE, KEY]) expect(logs).not.toContain(secret)
+  })
+
+  function fakeMailer(result: Promise<unknown>) {
+    const send = vi.fn(() => result)
+    const mailer = vi.fn(() => ({ emails: { send } }) as never)
+    return { send, mailer }
+  }
+
+  test("one send, with the old admin's sender, reply-to, subject, HTML and tag", async () => {
+    const { send, mailer } = fakeMailer(Promise.resolve({ data: { id: 'r1' }, error: null }))
+    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY }, mailer })(TO, CODE)
+    expect(mailer).toHaveBeenCalledExactlyOnceWith(KEY)
+    expect(send).toHaveBeenCalledTimes(1)
+    const [payload, options] = send.mock.calls[0] as unknown as [Record<string, unknown>, Record<string, unknown>]
+    expect(payload).toEqual({
+      from: 'Squarage <hello@squarage.com>',
+      to: TO,
+      replyTo: 'hello@squarage.com',
+      subject: WELCOME_SUBJECT,
+      html: welcomeEmailHtml(CODE),
+      headers: { 'X-Entity-Ref-ID': expect.stringMatching(/^[0-9a-f-]{36}$/) },
+      tags: [{ name: 'category', value: 'marketing' }],
+    })
+    expect(WELCOME_SUBJECT).toBe('Welcome to Squarage! Your 10% discount is inside')
+    expect(options).toEqual({ idempotencyKey: `welcome-email/${CODE}` })
+  })
+
+  test('RESEND_FROM_EMAIL and RESEND_REPLY_TO are used when set', async () => {
+    const { send, mailer } = fakeMailer(Promise.resolve({ data: { id: 'r1' }, error: null }))
+    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, RESEND_FROM_EMAIL: 'shop@squarage.test', RESEND_REPLY_TO: 'reply@squarage.test' }, mailer })(TO, CODE)
+    expect(send.mock.calls[0]).toEqual([expect.objectContaining({ from: 'Squarage <shop@squarage.test>', replyTo: 'reply@squarage.test' }), expect.anything()])
+  })
+
+  test('without RESEND_API_KEY nothing is sent and nothing throws', async () => {
+    const { send, mailer } = fakeMailer(Promise.resolve({}))
+    await expect(makeSendWelcomeEmail({ env: {}, mailer })(TO, CODE)).resolves.toBeUndefined()
+    expect(mailer).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(logs).toContain('not configured')
+  })
+
+  test('a refusal or a network error is logged as a reason, never thrown', async () => {
+    const refused = fakeMailer(Promise.resolve({ data: null, error: { name: 'validation_error', message: `bad ${TO}`, statusCode: 422 } }))
+    await expect(makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY }, mailer: refused.mailer })(TO, CODE)).resolves.toBeUndefined()
+    expect(logs).toContain('validation_error')
+    const broken = fakeMailer(Promise.reject(new Error(`ECONNRESET ${TO} ${KEY}`)))
+    await expect(makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY }, mailer: broken.mailer })(TO, CODE)).resolves.toBeUndefined()
+  })
+})
