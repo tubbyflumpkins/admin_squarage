@@ -4,6 +4,7 @@ import Card from '../Card'
 import Divider from '../Divider'
 import EmptyState from '../EmptyState'
 import IconButton from '../IconButton'
+import LinkIcon from '../LinkIcon'
 import Loading from '../Loading'
 import Logo from '../Logo'
 import Notice from '../Notice'
@@ -79,6 +80,25 @@ export default function DisplayDemo() {
             <Row>
               <Text as="span" numeric>$1,280.00</Text>
               <Text as="span" tone="muted">Numeric text: figures in even columns.</Text>
+            </Row>
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Link icon">
+        <Card>
+          <div className="flex flex-col gap-2">
+            <Row>
+              <LinkIcon src="https://www.google.com/s2/favicons?domain=squarage.com&sz=64" name="Squarage.com" />
+              <Text as="span">A stored site icon</Text>
+            </Row>
+            <Row>
+              <LinkIcon src={null} name="Drive" />
+              <Text as="span">No icon: the first letter</Text>
+            </Row>
+            <Row>
+              <LinkIcon src="javascript:alert(1)" name="Refused" />
+              <Text as="span">An address that is not http or https: the letter, never loaded</Text>
             </Row>
           </div>
         </Card>
