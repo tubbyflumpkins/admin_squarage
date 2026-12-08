@@ -15,33 +15,59 @@ src/carryover/events.ts        mapEvent(event): { skip } | { event } (pure)
 src/tasks/limits.ts, src/calendar/limits.ts   the forms' limits, shared with the actions; a carried row past them is noted
 scripts/carryOver.ts           planTodos, planEvents (each old row's line), runCarryOver(noun, script, args, deps) (unit-tested)
 scripts/carryOverDatabase.ts   the reads (old rows, users' id and name, what is already carried) and the one-transaction inserts
-scripts/carry-over-todos.ts    the entry: .env.local, the console
+scripts/carry-over-todos.ts    the entry: where DATABASE_URL came from (the command or .env.local), the console
 scripts/carry-over-events.ts   the same for events
 ```
 
 ## Running it
 
-**`.env.local` is the copy.** Any command run without production's connection supplied reads `.env.local`, so it checks the copy, not production, whatever you meant. On the copy, the dry run is just `npx tsx scripts/carry-over-todos.ts` (and `-events`). The copy was carried on 2026-12-08: 80 to-dos, 68 carried (60 done, 8 open), 12 skipped as dead; 9 events carried.
+**`.env.local` is the copy.** A command that is not given production's connection reads `.env.local`, so it reads the copy, whatever you meant. On the copy, a dry run is `npx tsx scripts/carry-over-todos.ts` (and `scripts/carry-over-events.ts`). The copy was carried on 2026-12-08: 80 to-dos, 68 carried (60 done, 8 open), 12 skipped as dead; 9 events carried.
 
-The first line of every run says which database it is looking at and whether it writes: `Database: <label>. Dry run, nothing will be written.` or `Database: <label>. APPLY: this run writes to it.` Then one line per old row: the old id, the outcome (`carry open`, `carry done`, `carry` for an event, `skip` with its reason, `already carried`) and, for a carried row, the owner's first name or "nobody", the day or days, and a note if the app's form would refuse to save it unchanged (a title, place or notes over the form's limit; the row still carries). Never a title, notes, a description or an email. Then the totals.
+The first line of every run says three things: the database's label, where its connection came from, and whether this run writes. For example `Database: <label>, from .env.local (the copy). Dry run, nothing will be written.` or `Database: <label>, from this command's environment. APPLY: this run writes to it.` Then one line per old row: its old id; the outcome (`carry open`, `carry done`, `carry` for an event, `skip` with its reason, or `already carried`); and for a carried row, the owner's first name or "nobody" and the day or days. A carried row also gets a note when the app's form would refuse to save it unchanged (a title, place or notes over the form's limit); it still carries. No run prints a title, notes, a description or an email. The totals come last.
+
+`--production` goes on **every** production command. With it, a run whose connection came from `.env.local` is refused before anything is read. A run from the command's environment without `--production` prints a caution line.
 
 ### Against production, at the swap
 
-Every production command below, **the dry runs included**, gets production's `DATABASE_URL` in that one command's environment, taken from a source outside this repo (the owner's password manager, the Neon console) and never echoed or printed. Never type it out on the command line, where shell history keeps it; read it into the variable without echo (for example `read -s`) and pass it to the command. Never write it, its host or its label into a file in this repo. Never run `vercel env pull` or `vercel link` here: they overwrite `.env.local`.
+Written for an operator in a shell with no terminal to type into. Run each command exactly as shown, filling in only the named placeholders.
 
-1. **Snapshot.** Make a Neon branch or restore point of production and name it (for example `before-carry-over-<date>`).
-2. **Production dry run** of both scripts, each with production's connection.
-3. **Read it out.** The operator reads the printed label and both scripts' totals to the owner, and checks the label against **production's** label, not the copy's. A label that begins like the copy's means the command read `.env.local`: stop.
-4. **The owner's go.** Nothing is applied without it.
-5. **Apply**, each with production's connection: `npx tsx scripts/carry-over-todos.ts --apply --host <that label>`, then the same for events. A wrong or missing label is refused before anything is read. Each run's inserts are one transaction: all land or none.
-6. **Compare** each apply's totals and "Added N" with the dry run the owner approved. A difference means something changed in between; say so before going on.
-7. **Production dry run again**, with production's connection: it must say "nothing left to add", with the same already-carried counts as the apply added.
+**Placeholders.** `<project id>` is the Neon project holding production. `<production branch>` is its production branch's name. Take them from the operator's own notes, or find them with `npx neonctl projects list` and `npx neonctl branches list --project-id <project id>`. They are not in this repo, and the commands always pass `--project-id`, so no `.neon` context file is ever relied on. The Neon CLI must be signed in to the owner's account: `npx neonctl me` shows which.
 
-If an apply prints "The batch failed", it adds that no row was written unless the answer was lost after the commit. Run the production dry run to see what landed. Running the apply again is safe: a row already carried is never added twice.
+**The connection.** Every production command, the dry runs included, gets production's `DATABASE_URL` from `npx neonctl connection-string` in a command substitution inside that same command. Nothing is typed, and nothing is echoed. Never echo, log or print that substitution, never assign it to an exported variable, and never write it, its host or its label into a file in this repo. If the CLI fails, the substitution is empty and the script refuses with "DATABASE_URL is missing or cannot be read." Never run `vercel env pull` or `vercel link` here: they overwrite `.env.local`.
+
+1. **Record the three labels**, before anything else:
+   - **The copy's**: the label in the first line of a plain run with nothing in the environment, `npx tsx scripts/carry-over-todos.ts | head -1`. That line must say `from .env.local (the copy)`.
+   - **Production's expected label**: `npx neonctl branches list --project-id <project id>` gives the production branch's id. `npx neonctl api /projects/<project id>/endpoints | grep -E '"(host|branch_id)"'` lists each compute's host and branch. Take the host whose `branch_id` is that id. Its first label, before the first dot, is production's label.
+   - **If production's expected label equals the copy's, stop.** Something is wrong with the notes.
+2. **Snapshot.** Create a Neon branch of production just before the run, with no compute and no credentials printed. Without `--no-secrets` this command prints a connection string:
+
+   `npx neonctl branches create --project-id <project id> --parent <production branch> --name before-carry-over-<YYYY-MM-DD> --no-compute --no-secrets`
+
+   Undo with the statements under "Undoing a carry-over" below, not with this branch. Restoring production from it (`npx neonctl branches restore <production branch> before-carry-over-<YYYY-MM-DD> --project-id <project id> --preserve-under-name <name>`) rolls back **every** table to that moment, including labs' and orders written since. That is only for a disaster, and only on the owner's word.
+3. **Production dry run**, both scripts:
+
+   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-todos.ts --production`
+
+   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-events.ts --production`
+
+   Each first line must say `from this command's environment` and `Dry run`.
+4. **Compare the labels.** Stop unless the label both runs printed **equals production's expected label** and **differs from the copy's**.
+5. **Read it to the owner.** Give the printed label, both scripts' totals, and any skipped rows or form-limit notes. Wait for the owner's go. Nothing is applied without it.
+6. **Apply**, each with the label from step 4 as `<label>`:
+
+   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-todos.ts --apply --production --host <label>`
+
+   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-events.ts --apply --production --host <label>`
+
+   Each first line must say `APPLY`. A wrong or missing `--host` is refused before anything is read. Each run's inserts are one transaction: all land, or none do.
+7. **Compare** each apply's "Added N" with the "to add" number of the dry run the owner approved. If they differ, something changed in between: tell the owner before going on.
+8. **Production dry run again**, both scripts, with the commands of step 3. Each must say "Dry run: nothing left to add", and its already-carried count must be the approved dry run's already-carried count plus the apply's "Added N".
+
+**If an apply fails.** It prints `The batch failed`, sometimes with a code, then two lines. They mean the batch is one transaction, so most likely nothing was added; but if the database committed and its answer was lost, all of it was. What to do: run the step 3 dry run. Its `already carried` count shows what landed. If rows are still to add, run the step 6 apply again; it adds only what is missing.
 
 ### The old admin until the swap
 
-From the production dry run until the swap, nobody uses the old admin's to-do list or calendar. The reason: after the apply, an edit, a completion or a deletion made there is never mirrored into the new tables. A later run picks up only brand-new rows, and the old admin's browsers save their whole state, so an open old tab can also write old values back over the old rows.
+From the production dry run until the swap, nobody uses the old admin's to-do list or calendar. The owner tells Thomas and Mateo before step 3, and the operator does not start step 3 until the owner says they know. The reason: after the apply, an edit, a completion or a deletion made there is never mirrored into the new tables. A later run picks up only brand-new rows, and the old admin's browsers save their whole state, so an open old tab can also write old values back over the old rows.
 
 If something did change in the old admin after the apply:
 - **Before anyone has used the new app's to-dos or calendar:** undo (below), then run the carry-over again.
@@ -62,7 +88,7 @@ The inserts are `on conflict (legacy_todo_id) do nothing` and `(legacy_event_id)
 
 ## Undoing a carry-over
 
-Only the carried rows, by their legacy ids, never by title:
+Only the carried rows, by their legacy ids, never by title. Only on the owner's word. Run the two statements together, on the branch you mean (the copy's or production's): in the Neon console's SQL editor, or with `npx neonctl psql <branch> --project-id <project id> -- -c "<the two statements>"` where `psql` is installed. Before and after, the scripts' dry run (with `--production` and the step 3 connection for production) shows the already-carried counts.
 
 ```sql
 delete from tasks where legacy_todo_id is not null;
