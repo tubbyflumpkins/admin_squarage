@@ -1,7 +1,7 @@
 /**
  * npm run migrate: the SQL files in migrations/ not yet recorded in admin_migrations, against the database
  * DATABASE_URL (from .env.local) names. It prints that database's host label first, then what is pending,
- * and writes nothing. With --apply it applies each pending file in name order, each in one transaction
+ * and writes nothing. With --apply (which must name that label, --host <label>, or it refuses before connecting) it applies each pending file in name order, each in one transaction
  * together with its admin_migrations row, and stops at the first file that fails (that file leaves nothing).
  * It prints a failing migration's own SQL error; any other error (the connection's above all, which can name
  * the full host or the role) only as a fixed line and its code.
@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@neondatabase/serverless'
 import { config } from 'dotenv'
-import { databaseLabel, pendingMigrations, safeErrorLine } from './migrations'
+import { databaseLabel, pendingMigrations, requireHostForApply, safeErrorLine } from './migrations'
 
 const CREATE_LEDGER = `create table if not exists admin_migrations (
   name varchar(255) primary key,
@@ -25,11 +25,14 @@ const CREATE_LEDGER = `create table if not exists admin_migrations (
 async function main(): Promise<number> {
   const root = fileURLToPath(new URL('..', import.meta.url))
   config({ path: join(root, '.env.local'), quiet: true })
-  const apply = process.argv.slice(2).includes('--apply')
+  const args = process.argv.slice(2)
+  const apply = args.includes('--apply')
   const dir = join(root, 'migrations')
 
   const label = databaseLabel(process.env.DATABASE_URL)
-  console.log(`Database: ${label}`)
+  console.log(`Database: ${label}. ${apply ? 'APPLY: this run writes to it.' : 'Dry run, nothing will be written.'}`)
+  // Before connecting or reading: a write must name the database it means
+  requireHostForApply(args, label)
 
   const client = new Client({ connectionString: process.env.DATABASE_URL })
   client.on('error', () => {}) // a dropped socket shows up as the failed query below
@@ -49,7 +52,7 @@ async function main(): Promise<number> {
 
     if (!apply) {
       console.log(pending.length ? `Pending:\n${pending.map((name) => `  ${name}`).join('\n')}` : 'Pending: none')
-      console.log('Dry run: nothing was written. Add --apply to apply.')
+      console.log(`Dry run: nothing was written. Add --apply --host ${label} to apply.`)
       return 0
     }
     if (!pending.length) {

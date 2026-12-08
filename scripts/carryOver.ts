@@ -8,7 +8,7 @@
  */
 import { mapEvent, pastEventFormLimits, type NewEvent, type OldEvent } from '@/carryover/events'
 import { mapTodo, pastTaskFormLimits, type NewTask, type OldSubtask, type OldTodo, type Person } from '@/carryover/todos'
-import { RunnerError, safeErrorLine } from './migrations'
+import { RunnerError, requireHostForApply, safeErrorLine } from './migrations'
 
 /** One old row's line in the plan. `row` is set only for a row still to add. */
 export type PlanLine<Row> = {
@@ -108,11 +108,8 @@ export async function runCarryOver<Row>(noun: Noun, script: string, args: readon
   if (!production && deps.source === 'environment') {
     deps.log("Caution: this run is not reading .env.local. If this database is production, add --production.")
   }
-  const hostAt = args.indexOf('--host')
-  const host = hostAt >= 0 ? args[hostAt + 1] : undefined
   // Before anything is read: a write must name the database it means
-  if (apply && host === undefined) throw new RunnerError(`--apply needs --host <label>: the database label above (${deps.hostLabel}).`)
-  if (apply && host !== deps.hostLabel) throw new RunnerError(`--host ${host} is not this database (${deps.hostLabel}). Nothing added.`)
+  requireHostForApply(args, deps.hostLabel)
 
   const lines = await deps.plan()
   const width = Math.max(0, ...lines.map((l) => l.oldId.length))

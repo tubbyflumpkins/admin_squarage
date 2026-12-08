@@ -4,7 +4,7 @@
  * label the dry run prints) and adds every row in one all-or-nothing batch.
  */
 import { checkRows, formatTable, rowsToAdd, type CheckedRow, type Lookups } from './expenseRows'
-import { RunnerError } from './migrations'
+import { RunnerError, requireHostForApply, safeErrorLine } from './migrations'
 
 export type AddExpensesDeps = {
   /** The first label of the connection's host. */
@@ -27,8 +27,7 @@ export async function runAddExpenses(args: readonly string[], deps: AddExpensesD
   const file = args.find((a, i) => !a.startsWith('--') && !(hostAt >= 0 && i === hostAt + 1))
   if (!file) throw new RunnerError(USAGE)
   // Before anything is read: a write must name the database it means
-  if (apply && host === undefined) throw new RunnerError(`--apply needs --host <label>: the database label above (${deps.hostLabel}).`)
-  if (apply && host !== deps.hostLabel) throw new RunnerError(`--host ${host} is not this database (${deps.hostLabel}). Nothing added.`)
+  requireHostForApply(args, deps.hostLabel)
 
   let input: unknown
   try {
@@ -60,8 +59,10 @@ export async function runAddExpenses(args: readonly string[], deps: AddExpensesD
   }
   try {
     await deps.insertAll(toAdd)
-  } catch {
-    deps.log('Nothing added: the batch failed, so no row of it was written.')
+  } catch (error) {
+    deps.log(safeErrorLine(error, 'The batch failed'))
+    deps.log('The batch is one transaction, so most likely nothing was added. But if the database committed and its answer was lost, all of it was.')
+    deps.log('Next: run the same command without --apply. "duplicate of a stored expense" shows what landed. Then --apply again adds only what is missing.')
     return 1
   }
   deps.log(`Added ${toAdd.length}${skipping}.`)

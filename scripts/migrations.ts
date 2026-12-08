@@ -36,6 +36,19 @@ export function databaseLabel(databaseUrl: string | undefined): string {
   return host.split('.')[0].replace(/-pooler$/, '')
 }
 
+/**
+ * A write must name the database it means: with `--apply`, `--host <label>` must equal the database's first
+ * host label exactly (not a prefix, not another case). Throws a RunnerError otherwise; a dry run needs nothing.
+ * Every writing script calls it before it connects or reads anything.
+ */
+export function requireHostForApply(args: readonly string[], label: string): void {
+  if (!args.includes('--apply')) return
+  const at = args.indexOf('--host')
+  const host = at >= 0 ? args[at + 1] : undefined
+  if (host === undefined || host.startsWith('--')) throw new RunnerError(`--apply needs --host <label>: the database label above (${label}).`)
+  if (host !== label) throw new RunnerError(`--host ${host} is not this database (${label}). Nothing written.`)
+}
+
 /** A plain error code (ENOTFOUND, 28P01), on the error or on its cause; anything else is not one. */
 function codeOf(error: unknown): string | null {
   for (let at = error, depth = 0; at && typeof at === 'object' && depth < 3; at = (at as { cause?: unknown }).cause, depth++) {

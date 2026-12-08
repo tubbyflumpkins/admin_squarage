@@ -45,10 +45,14 @@ test('--apply naming this database adds every row in one batch', async () => {
   expect(out()).toMatch(/Added 2\./)
 })
 
-test('a failing batch reports nothing added', async () => {
-  const { d, out } = deps([good, { ...good, name: 'Clamps' }], { insertAll: vi.fn(async () => Promise.reject(new Error('out of range'))) })
+test('a failing batch prints its safe error line and how to see what landed, never the error message', async () => {
+  const failure = Object.assign(new Error('connect to ep-secret-host.example refused for role owner'), { code: 'ECONNRESET' })
+  const { d, out } = deps([good, { ...good, name: 'Clamps' }], { insertAll: vi.fn(async () => Promise.reject(failure)) })
   expect(await runAddExpenses(['rows.json', '--apply', '--host', 'ep-copy-123'], d)).toBe(1)
-  expect(out()).toMatch(/Nothing added/)
+  expect(out()).toMatch(/The batch failed \(ECONNRESET\)/)
+  expect(out()).toMatch(/most likely nothing was added/)
+  expect(out()).toMatch(/Next: run the same command without --apply/)
+  expect(out()).not.toMatch(/ep-secret-host|role owner/)
   expect(out()).not.toMatch(/Added/)
 })
 

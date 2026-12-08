@@ -1,4 +1,4 @@
-import { RunnerError, databaseLabel, pendingMigrations, safeErrorLine } from './migrations'
+import { RunnerError, databaseLabel, pendingMigrations, requireHostForApply, safeErrorLine } from './migrations'
 
 test('pending files come in name order', () => {
   expect(pendingMigrations(['0003_c.sql', '0001_a.sql', '0002_b_more.sql'], [])).toEqual(['0001_a.sql', '0002_b_more.sql', '0003_c.sql'])
@@ -53,4 +53,25 @@ test('any other error prints as the fixed line and its code, never its message',
   expect(safeErrorLine('a string ep-secret', 'Failed.')).toBe('Failed.')
   // a code that is not a plain code is not printed either
   expect(safeErrorLine(Object.assign(new Error('x'), { code: 'user "secret_role"' }), 'Failed.')).toBe('Failed.')
+})
+
+describe('requireHostForApply: a write names its database', () => {
+  test('a dry run needs no --host', () => {
+    expect(() => requireHostForApply([], 'ep-copy')).not.toThrow()
+    expect(() => requireHostForApply(['--host', 'anything'], 'ep-copy')).not.toThrow()
+  })
+  test('--apply without --host is refused, naming the label to give', () => {
+    expect(() => requireHostForApply(['--apply'], 'ep-copy')).toThrow(RunnerError)
+    expect(() => requireHostForApply(['--apply'], 'ep-copy')).toThrow('--apply needs --host <label>: the database label above (ep-copy).')
+    expect(() => requireHostForApply(['--apply', '--host'], 'ep-copy')).toThrow('--apply needs --host')
+  })
+  test('--apply naming another database, or only the start of this one, is refused', () => {
+    for (const other of ['ep-prod', 'ep', 'ep-cop', 'EP-COPY', 'ep-copy-pooler']) {
+      expect(() => requireHostForApply(['--apply', '--host', other], 'ep-copy')).toThrow(`--host ${other} is not this database (ep-copy).`)
+    }
+  })
+  test('--apply naming this database passes, in any order', () => {
+    expect(() => requireHostForApply(['--apply', '--host', 'ep-copy'], 'ep-copy')).not.toThrow()
+    expect(() => requireHostForApply(['--host', 'ep-copy', '--apply'], 'ep-copy')).not.toThrow()
+  })
 })
