@@ -54,3 +54,12 @@ export async function deleteNotesTitled(prefix: string): Promise<void> {
   if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteNotesTitled needs a spec prefix starting "E2E "')
   await e2eDatabase()`delete from notes where left(title, length(${prefix})) = ${prefix}`
 }
+
+/**
+ * Deletes the expenses whose name starts with `prefix`: one spec's own. The other expenses are the studio's real
+ * ones and are never touched. The prefix must start "E2E ".
+ */
+export async function deleteExpensesNamed(prefix: string): Promise<void> {
+  if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteExpensesNamed needs a spec prefix starting "E2E "')
+  await e2eDatabase()`delete from expenses where left(name, length(${prefix})) = ${prefix}`
+}
