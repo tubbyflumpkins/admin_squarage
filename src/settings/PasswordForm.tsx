@@ -45,7 +45,8 @@ export default function PasswordForm() {
   }
 
   return (
-    <form onSubmit={save} className="flex flex-col gap-4">
+    // method="post": a submit before hydration must never put a password in the address
+    <form method="post" onSubmit={save} className="flex flex-col gap-4">
       <TextField label="Current password" type="password" name="current" value={current} onChange={setCurrent} required autoComplete="current-password" error={failure?.fields?.current} />
       <TextField label="New password" type="password" name="next" value={next} onChange={setNext} required autoComplete="new-password" error={failure?.fields?.next} />
       <TextField label="New again" type="password" name="again" value={again} onChange={setAgain} required autoComplete="new-password" error={failure?.fields?.again} />

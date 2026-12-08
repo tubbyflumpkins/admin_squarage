@@ -54,7 +54,7 @@ function AddUserForm({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <form onSubmit={add}>
+    <form method="post" onSubmit={add}>
       <DialogBody>
         <TextField label="Name" name="name" value={name} onChange={setName} required autoFocus autoComplete="off" error={failure?.fields?.name} />
         <TextField label="Email" type="email" name="email" value={email} onChange={setEmail} required autoComplete="off" error={failure?.fields?.email} />
@@ -92,7 +92,7 @@ function ResetForm({ user, onClose }: { user: UserSummary; onClose: (done: boole
   }
 
   return (
-    <form onSubmit={save}>
+    <form method="post" onSubmit={save}>
       <DialogBody>
         <TextField label="New password" type="password" name="password" value={password} onChange={setPassword} required autoFocus autoComplete="new-password" error={failure?.fields?.password} />
         <Text size="sm" tone="muted">

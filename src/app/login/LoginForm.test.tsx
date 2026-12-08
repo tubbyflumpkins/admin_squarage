@@ -52,3 +52,8 @@ test.each(['//evil.example', '/.//evil.example', 'https://evil.example/'])('a ho
   await submit(hostile)
   expect(navigate).toHaveBeenCalledWith('/')
 })
+
+test('the form posts: a submit before hydration never puts the password in the address', () => {
+  const { container } = render(<LoginForm callbackUrl="/" />)
+  expect(container.querySelector('form')?.getAttribute('method')).toBe('post')
+})

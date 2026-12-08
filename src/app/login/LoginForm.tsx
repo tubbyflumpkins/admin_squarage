@@ -39,7 +39,8 @@ export default function LoginForm({ callbackUrl }: { callbackUrl: string }) {
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-4">
+    // method="post": a submit before hydration must never put the password in the address
+    <form method="post" onSubmit={submit} className="flex flex-col gap-4">
       <TextField label="Email" type="email" name="email" autoComplete="username" value={email} onChange={setEmail} required autoFocus />
       <TextField
         label="Password"
