@@ -131,6 +131,21 @@ describe('1. the key', () => {
   })
 })
 
+describe('the body is read only after the key and the rate limit', () => {
+  test('a reader handed in is never called for a refused key or a rate-limited IP, and is called once otherwise', async () => {
+    const reader = vi.fn(async () => ({ email: 'nope', consentMarketing: true }))
+    expect(await call(reader, deps(), { apiKey: null })).toEqual(UNAUTHORIZED)
+    expect(await call(reader, deps(), { apiKey: 'wrong' })).toEqual(UNAUTHORIZED)
+    expect(reader).not.toHaveBeenCalled()
+    const ip = freshIp()
+    for (let i = 0; i < 5; i++) await call({}, deps(), { ip })
+    expect((await call(reader, deps(), { ip })).status).toBe(429)
+    expect(reader).not.toHaveBeenCalled()
+    expect((await call(reader)).status).toBe(400)
+    expect(reader).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('2. the rate limit', () => {
   test('five requests a minute per IP, the sixth refused, counted only once the key passes', async () => {
     const ip = freshIp()
@@ -267,6 +282,9 @@ describe('7, 8, 9. an existing subscriber', () => {
     const answer = await call({ email: EMAIL, consentMarketing: false })
     expect(answer).toEqual({ status: 200, body: { success: true, message: "You're already subscribed! Thanks for your continued interest.", isExisting: true } })
     expect('discountCode' in answer.body).toBe(false)
+    // An empty stored code is dropped too (the old route's `|| undefined`)
+    fake.results = [[{ consentMarketing: false, discountCode: '' }]]
+    expect('discountCode' in (await call({ email: EMAIL, consentMarketing: false })).body).toBe(false)
   })
 })
 
@@ -323,10 +341,17 @@ describe('10, 11, 12. a new subscriber', () => {
     expect(d.sendWelcomeEmail).not.toHaveBeenCalled()
   })
 
-  test('not consenting and no code: no discountCode key, null stored', async () => {
+  test('not consenting and no code: discountCode null, answered as the old route answers it', async () => {
     const answer = await call({ email: EMAIL, consentMarketing: false })
-    expect(answer).toEqual({ status: 200, body: { success: true, message: 'Successfully subscribed to newsletter' } })
+    expect(answer).toEqual({ status: 200, body: { success: true, message: 'Successfully subscribed to newsletter', discountCode: null } })
+    expect(JSON.stringify(answer.body)).toBe('{"success":true,"message":"Successfully subscribed to newsletter","discountCode":null}')
     expect(written()).toMatchObject({ discountCode: null })
+  })
+
+  test("not consenting, the body's code blank: discountCode '' stored and answered", async () => {
+    const answer = await call({ email: EMAIL, consentMarketing: false, discountCode: '   ', source: '' })
+    expect(answer).toEqual({ status: 200, body: { success: true, message: 'Successfully subscribed to newsletter', discountCode: '' } })
+    expect(written()).toMatchObject({ discountCode: '', source: '' })
   })
 
   test('a NUL in source or discountCode is dropped, so Postgres never refuses the row', async () => {

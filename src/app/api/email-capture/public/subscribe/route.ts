@@ -18,7 +18,8 @@ export async function POST(request: NextRequest) {
   try {
     const answer = await handleSubscribe(
       {
-        body: await readJsonBody(request),
+        // Read only once the key and the rate limit have passed
+        body: () => readJsonBody(request),
         apiKey: request.headers.get('x-api-key'),
         ip: clientIp(request.headers),
         userAgent: request.headers.get('user-agent') || undefined,

@@ -12,6 +12,10 @@ export type SubscribeDeps = {
   now(): Date
 }
 
+/**
+ * `body` is the parsed body, or a function that reads it: the route hands a reader, so a caller refused for the
+ * key or the rate limit never has its body read at all.
+ */
 export type SubscribeInput = { body: unknown; apiKey: string | null; ip: string; userAgent: string | undefined }
 
 export type SubscribeAnswer = { status: number; body: Record<string, unknown> }
@@ -62,8 +66,9 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
     const now = deps.now()
     if (!limit.allow(input.ip, now.getTime())) return refused(429, 'Too many requests. Please try again later.')
 
+    const raw: unknown = typeof input.body === 'function' ? await (input.body as () => Promise<unknown>)() : input.body
     // Not JSON, too large, null or not an object: read as an empty object, so the answer is "Email is required"
-    const body = (typeof input.body === 'object' && input.body !== null ? input.body : {}) as Record<string, unknown>
+    const body = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
 
     const checked = checkEmail(body.email)
     if (!checked.valid) {
@@ -149,10 +154,11 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
       }
     }
 
+    // As the old route: the key is dropped only for PENDING; a null or empty code is answered as it is
     return answer(200, {
       success: true,
       message: 'Successfully subscribed to newsletter',
-      ...(discountCode && discountCode !== PENDING ? { discountCode } : {}),
+      ...(discountCode === PENDING ? {} : { discountCode }),
     })
   } catch (error) {
     const code = postgresCode(error)
