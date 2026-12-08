@@ -63,9 +63,14 @@ export function planEvents(source: EventSource): PlanLine<NewEvent>[] {
   })
 }
 
+/** Where the connection came from: this command's environment, or `.env.local` (always the copy). */
+export type ConnectionSource = 'environment' | '.env.local'
+
 export type CarryOverDeps<Row> = {
   /** The first label of the connection's host. */
   hostLabel: string
+  /** Whether DATABASE_URL was already in the process environment before `.env.local` was loaded. */
+  source: ConnectionSource
   /** Reads the old rows and what is already carried, and plans every line. Reads only. */
   plan: () => Promise<PlanLine<Row>[]>
   /** Every row in one transaction, `on conflict do nothing`: all land, or none. Returns how many were added. */
@@ -89,10 +94,20 @@ type Noun = 'to-dos' | 'events'
 
 export async function runCarryOver<Row>(noun: Noun, script: string, args: readonly string[], deps: CarryOverDeps<Row>): Promise<number> {
   const apply = args.includes('--apply')
-  // The first line says which database this is and whether this run writes to it
-  deps.log(`Database: ${deps.hostLabel}. ${apply ? 'APPLY: this run writes to it.' : 'Dry run, nothing will be written.'}`)
-  const unknown = args.filter((a, i) => a !== '--apply' && a !== '--host' && args[i - 1] !== '--host')
-  if (unknown.length > 0) throw new RunnerError(`Usage: npx tsx scripts/${script} [--apply --host <label>]`)
+  const production = args.includes('--production')
+  // The first line says which database this is, where its connection came from, and whether this run writes to it
+  const from = deps.source === 'environment' ? "this command's environment" : '.env.local (the copy)'
+  deps.log(`Database: ${deps.hostLabel}, from ${from}. ${apply ? 'APPLY: this run writes to it.' : 'Dry run, nothing will be written.'}`)
+  const known = ['--apply', '--host', '--production']
+  const unknown = args.filter((a, i) => !known.includes(a) && args[i - 1] !== '--host')
+  if (unknown.length > 0) throw new RunnerError(`Usage: npx tsx scripts/${script} [--production] [--apply --host <label>]`)
+  // Before anything is read: a production run must not have fallen back to the copy
+  if (production && deps.source === '.env.local') {
+    throw new RunnerError("--production, but DATABASE_URL came from .env.local, which is the copy. Nothing read. Give production's DATABASE_URL in this command's environment.")
+  }
+  if (!production && deps.source === 'environment') {
+    deps.log("Caution: this run is not reading .env.local. If this database is production, add --production.")
+  }
   const hostAt = args.indexOf('--host')
   const host = hostAt >= 0 ? args[hostAt + 1] : undefined
   // Before anything is read: a write must name the database it means
@@ -118,8 +133,8 @@ export async function runCarryOver<Row>(noun: Noun, script: string, args: readon
     added = await deps.insertAll(rows)
   } catch (error) {
     deps.log(safeErrorLine(error, 'The batch failed'))
-    deps.log('Nothing added: the batch is one transaction, so no row of it was written, unless the answer was lost after it committed.')
-    deps.log('Run the dry run to see what landed. Running again is safe: a row already carried is never added twice.')
+    deps.log('The batch is one transaction, so most likely nothing was added. But if the database committed and its answer was lost, all of it was.')
+    deps.log('Next: run the same command without --apply. "already carried" shows what landed. Then --apply again adds only what is missing.')
     return 1
   }
   const raced = rows.length - added
