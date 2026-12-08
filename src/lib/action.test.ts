@@ -23,13 +23,46 @@ test('a ZodError marks each field by its first path segment, first message wins'
   expect(failureOf(twice.error)).toEqual({ ok: false, message: 'Check the marked fields.', fields: { code: 'Too short.' } })
 })
 
-test('anything else is logged and never shown', () => {
+test('anything else is logged as its name only, and never shown', () => {
   const log = vi.spyOn(console, 'error').mockImplementation(() => {})
   const error = new Error('connection to db.internal refused')
   const result = failureOf(error)
   expect(result).toEqual({ ok: false, message: 'That did not save. Try again.' })
-  expect(log).toHaveBeenCalledWith(error)
+  expect(log).toHaveBeenCalledTimes(1)
+  const line = String(log.mock.calls[0]![0])
+  expect(line).toContain('Error')
+  expect(line).not.toContain('db.internal')
+  expect(log.mock.calls[0]).toHaveLength(1)
   expect(failureOf('a string')).toEqual({ ok: false, message: 'That did not save. Try again.' })
+})
+
+test('a query error logs its name, Postgres code and SQL, never its parameters or its cause\'s message', () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const cause = Object.assign(new Error('duplicate key value: Key (title)=(Pick up the private walnut) already exists'), { code: '23505', detail: 'Key (title)=(Pick up the private walnut)' })
+  // The shape of drizzle's DrizzleQueryError: message carries the params, as do `params` and the cause
+  const params = ['Pick up the private walnut', 'a private note about the client']
+  const error = Object.assign(new Error(`Failed query: insert into tasks (title, notes) values ($1, $2)\nparams: ${params.join(',')}`), {
+    query: 'insert into tasks (title, notes) values ($1, $2)',
+    params,
+    cause,
+  })
+  expect(failureOf(error)).toEqual({ ok: false, message: 'That did not save. Try again.' })
+  const logged = JSON.stringify(log.mock.calls)
+  expect(logged).toContain('Error')
+  expect(logged).toContain('23505')
+  expect(logged).toContain('insert into tasks (title, notes) values ($1, $2)')
+  for (const value of [...params, 'walnut', 'duplicate key', 'params']) expect(logged).not.toContain(value)
+})
+
+test('a ZodError with a root issue and a field issue gives both message and fields', () => {
+  const schema = z
+    .object({ title: z.string().min(1, 'Add a title.'), from: z.string(), to: z.string() })
+    .refine((v) => v.from <= v.to, 'The end must come after the start.')
+  // A refine runs only when the shape passes, so build the error from both issues directly
+  const shapeError = schema.safeParse({ title: '', from: 'a', to: 'b' }).error!
+  const rootError = schema.safeParse({ title: 'x', from: 'b', to: 'a' }).error!
+  const both = new z.ZodError([...shapeError.issues, ...rootError.issues])
+  expect(failureOf(both)).toEqual({ ok: false, message: 'The end must come after the start.', fields: { title: 'Add a title.' } })
 })
 
 test('a root-level issue (an object refine) becomes the message, so something is always said', () => {

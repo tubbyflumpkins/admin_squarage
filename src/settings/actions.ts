@@ -3,8 +3,8 @@
 import bcrypt from 'bcryptjs'
 import { and, eq, sql } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
-import { z, ZodError } from 'zod'
-import { AccessError, requireSectionForAction } from '@/auth/access'
+import { z } from 'zod'
+import { requireSectionForAction } from '@/auth/access'
 import { normalizeEmail, passwordMatches } from '@/auth/credentials'
 import { db } from '@/db'
 import { settings, users } from '@/db/schema'
@@ -16,8 +16,8 @@ import { passwordProblem, roleChangeProblem } from './users'
 
 // Who can sign in, and the lead time. Admins only (section settings), but changeOwnPassword, which is
 // everyone's (section account). No action returns, logs or echoes a password or a hash: a failure that is not
-// a refusal or a form error is logged as one fixed line (a database error can carry the query's parameters),
-// and a form error says what is wrong, never what was typed.
+// a refusal or a form error goes to failureOf, which logs its name, code and SQL text, never its message or
+// parameters (a database error can carry a hash among them), and a form error says what is wrong, never what was typed.
 
 /** bcrypt's cost, as the stored rows have it. */
 const BCRYPT_COST = 10
@@ -66,22 +66,6 @@ function isEmailTaken(error: unknown): boolean {
   return false
 }
 
-/**
- * An action's catch for these actions: a refusal, a form error or Next's own control flow goes to failureOf as
- * it is; anything else (a database error, whose message can hold the query's parameters, a hash among them) is
- * logged as a fixed line with its Postgres code, never its message.
- */
-function failureWithoutSecrets(error: unknown): ActionResult<never> {
-  if (error instanceof AccessError || error instanceof ZodError) return failureOf(error)
-  if (error && typeof error === 'object' && 'digest' in error) return failureOf(error)
-  let code: unknown
-  for (let at: unknown = error, depth = 0; at && typeof at === 'object' && depth < 4 && code === undefined; at = (at as { cause?: unknown }).cause, depth++) {
-    code = (at as { code?: unknown }).code
-  }
-  console.error(`Settings: a database call failed${typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ''}`)
-  return fail('That did not save. Try again.')
-}
-
 /** A new person who can sign in. Their email is stored trimmed and lower case; one already there, in any case, is refused. */
 export async function addUser(input: unknown): Promise<ActionResult> {
   try {
@@ -105,7 +89,7 @@ export async function addUser(input: unknown): Promise<ActionResult> {
     revalidatePath('/settings')
     return ok()
   } catch (error) {
-    return failureWithoutSecrets(error)
+    return failureOf(error)
   }
 }
 
@@ -128,7 +112,7 @@ export async function setUserRole(input: unknown): Promise<ActionResult> {
     revalidatePath('/settings')
     return ok()
   } catch (error) {
-    return failureWithoutSecrets(error)
+    return failureOf(error)
   }
 }
 
@@ -143,7 +127,7 @@ export async function resetUserPassword(input: unknown): Promise<ActionResult> {
     if (!changed) return fail(GONE)
     return ok()
   } catch (error) {
-    return failureWithoutSecrets(error)
+    return failureOf(error)
   }
 }
 
@@ -160,7 +144,7 @@ export async function saveLeadTime(input: unknown): Promise<ActionResult> {
     revalidatePath('/settings')
     return ok()
   } catch (error) {
-    return failureWithoutSecrets(error)
+    return failureOf(error)
   }
 }
 
@@ -186,6 +170,6 @@ export async function changeOwnPassword(input: unknown): Promise<ActionResult> {
     if (!changed) return fail('That did not save. Try again.')
     return ok()
   } catch (error) {
-    return failureWithoutSecrets(error)
+    return failureOf(error)
   }
 }
