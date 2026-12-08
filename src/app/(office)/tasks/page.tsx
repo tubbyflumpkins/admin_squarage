@@ -7,7 +7,7 @@ import { listProjectNames } from '@/projects/queries'
 import { listOpenTasks, listPeople } from '@/tasks/queries'
 import QuickAdd from '@/tasks/QuickAdd'
 import TaskList from '@/tasks/TaskList'
-import WhoSwitch from './WhoSwitch'
+import WhoSwitch from '@/tasks/WhoSwitch'
 
 export const metadata: Metadata = { title: 'To-do · Squarage Admin' }
 
@@ -29,7 +29,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
       <PageHeader title="To-do" />
       <div className="mb-6 flex items-center justify-between gap-4">
         <Tabs label="Open or done" tabs={TASK_TABS} current="/tasks" />
-        <WhoSwitch who={everyone ? 'everyone' : 'mine'} />
+        <WhoSwitch who={everyone ? 'everyone' : 'mine'} path="/tasks" />
       </div>
       <div className="mb-6">
         <QuickAdd key={everyone ? 'everyone' : 'mine'} defaults={everyone ? {} : { ownerId: user.id }} />

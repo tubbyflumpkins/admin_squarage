@@ -18,8 +18,9 @@ src/tasks/actions.ts     addTask, updateTask, completeTask, reopenTask, deleteTa
 src/tasks/TaskList.tsx   the List, grouped by default, CheckCircle in leading; a row opens TaskDialog
 src/tasks/TaskDialog.tsx the whole task in a Dialog: title, owner, due, repeat, project, notes; Save, Delete
 src/tasks/QuickAdd.tsx   one line and Enter, with the place's owner and project
+src/tasks/WhoSwitch.tsx  Mine or Everyone in the address (?who=everyone), for /tasks and Home (`path`)
 src/projects/queries.ts  listProjectNames(): open projects by name, for the project picker
-src/app/(office)/tasks/page.tsx, WhoSwitch.tsx, done/page.tsx
+src/app/(office)/tasks/page.tsx, done/page.tsx
 tests/e2e/tasks.spec.ts
 ```
 

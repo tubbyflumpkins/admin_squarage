@@ -9,8 +9,11 @@ const options = [
   { value: 'everyone' as const, label: 'Everyone' },
 ]
 
-/** Mine or Everyone, kept in the address (`?who=everyone`; Mine is the plain /tasks). */
-export default function WhoSwitch({ who }: { who: Who }) {
+/**
+ * Mine or Everyone, kept in the address of the page it is on (`?who=everyone`; Mine is the plain `path`). Home
+ * and /tasks both use it.
+ */
+export default function WhoSwitch({ who, path }: { who: Who; path: '/' | '/tasks' }) {
   const router = useRouter()
   return (
     <Segmented
@@ -18,7 +21,7 @@ export default function WhoSwitch({ who }: { who: Who }) {
       compact
       options={options}
       value={who}
-      onChange={(next) => router.push(next === 'everyone' ? '/tasks?who=everyone' : '/tasks')}
+      onChange={(next) => router.push(next === 'everyone' ? `${path}?who=everyone` : path)}
     />
   )
 }
