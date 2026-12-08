@@ -1,3 +1,4 @@
+import 'server-only'
 import { asc, eq } from 'drizzle-orm'
 import { roleOf, type Role } from '@/auth/roles'
 import { db } from '@/db'

@@ -1,3 +1,4 @@
+import 'server-only'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
