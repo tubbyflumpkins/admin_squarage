@@ -57,28 +57,51 @@ function LinkForm({ link, onClose }: { link: QuickLink | null; onClose: () => vo
   )
 }
 
+/** The row menu's Remove asks first, in a small dialog of its own, as an expense row's Delete does. */
+function ConfirmRemove({ link, onClose }: { link: QuickLink; onClose: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  async function remove() {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const result = await removeLink({ id: link.id })
+      if (result.ok) return onClose()
+      setMessage(result.message)
+    } catch {
+      setMessage(UNREACHABLE)
+    }
+    setBusy(false)
+  }
+  return (
+    <>
+      <DialogBody>
+        <Text>{link.name}. It goes from everyone&apos;s list.</Text>
+        {message && <Notice tone="danger">{message}</Notice>}
+      </DialogBody>
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="danger" busy={busy} onClick={() => void remove()}>
+          Remove
+        </Button>
+      </DialogActions>
+    </>
+  )
+}
+
 /**
  * The studio's quick links, as a card: each its icon and name, opening in a new tab. Add one from the card's
- * button; edit, move or remove one from its row's menu. A removed link leaves at once and comes back with a
- * toast if that failed. The list is everyone's, in one order.
+ * button; edit, move or remove one from its row's menu. Remove asks first, since the list is everyone's, in one
+ * order; a failed move shows as a toast.
  */
 export default function LinksCard({ links }: { links: QuickLink[] }) {
   const toast = useToast()
   // null: closed; 'new': adding; a link: editing it
   const [editing, setEditing] = useState<QuickLink | 'new' | null>(null)
-  const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set())
+  const [removing, setRemoving] = useState<QuickLink | null>(null)
 
-  function setRemovingOne(id: string, on: boolean) {
-    setRemoving((now) => {
-      const next = new Set(now)
-      if (on) next.add(id)
-      else next.delete(id)
-      return next
-    })
-  }
-
-  /** Runs an action; a failure shows as a toast, and `undo` puts the row back. */
-  async function run(action: () => Promise<{ ok: true } | { ok: false; message: string }>, undo?: () => void) {
+  /** Runs an action; a failure shows as a toast. */
+  async function run(action: () => Promise<{ ok: true } | { ok: false; message: string }>) {
     let message: string | null
     try {
       const result = await action()
@@ -86,18 +109,9 @@ export default function LinksCard({ links }: { links: QuickLink[] }) {
     } catch {
       message = UNREACHABLE
     }
-    if (message) {
-      undo?.()
-      toast.show(message, 'danger')
-    }
+    if (message) toast.show(message, 'danger')
   }
 
-  function remove(link: QuickLink) {
-    setRemovingOne(link.id, true)
-    void run(() => removeLink({ id: link.id }), () => setRemovingOne(link.id, false))
-  }
-
-  const shown = links.filter((link) => !removing.has(link.id))
   const close = () => setEditing(null)
 
   return (
@@ -122,19 +136,19 @@ export default function LinksCard({ links }: { links: QuickLink[] }) {
             ),
           },
         ]}
-        rows={shown}
+        rows={links}
         rowKey={(link) => link.id}
         leading={(link) => <LinkIcon src={link.faviconUrl} name={link.name} />}
         trailing={(link) => {
-          const at = shown.indexOf(link)
+          const at = links.indexOf(link)
           return (
             <Menu
               label={`Link actions: ${link.name}`}
               items={[
                 { label: 'Edit', onSelect: () => setEditing(link) },
                 ...(at > 0 ? [{ label: 'Move up', onSelect: () => void run(() => moveLink({ id: link.id, direction: 'up' })) }] : []),
-                ...(at < shown.length - 1 ? [{ label: 'Move down', onSelect: () => void run(() => moveLink({ id: link.id, direction: 'down' })) }] : []),
-                { label: 'Remove', onSelect: () => remove(link), tone: 'danger' as const },
+                ...(at < links.length - 1 ? [{ label: 'Move down', onSelect: () => void run(() => moveLink({ id: link.id, direction: 'down' })) }] : []),
+                { label: 'Remove', onSelect: () => setRemoving(link), tone: 'danger' as const },
               ]}
             />
           )
@@ -144,6 +158,9 @@ export default function LinksCard({ links }: { links: QuickLink[] }) {
       />
       <Dialog open={editing !== null} onClose={close} title={editing === 'new' ? 'New link' : 'Link'}>
         {editing !== null && <LinkForm key={editing === 'new' ? 'new' : editing.id} link={editing === 'new' ? null : editing} onClose={close} />}
+      </Dialog>
+      <Dialog open={removing !== null} onClose={() => setRemoving(null)} title="Remove this link?">
+        {removing && <ConfirmRemove key={removing.id} link={removing} onClose={() => setRemoving(null)} />}
       </Dialog>
     </Card>
   )

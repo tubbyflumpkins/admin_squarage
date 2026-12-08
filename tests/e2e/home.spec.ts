@@ -140,6 +140,11 @@ test('a link is added, moved up, and removed; the real links keep their order', 
 
   await links.getByRole('button', { name: `Link actions: ${name}` }).click()
   await page.getByRole('menuitem', { name: 'Remove' }).click()
+  // Remove asks first: the list is everyone's
+  const confirm = page.getByRole('dialog', { name: 'Remove this link?' })
+  await expect(confirm).toContainText(name)
+  await confirm.getByRole('button', { name: 'Remove' }).click()
+  await expect(confirm).toBeHidden()
   await expect(links.getByRole('link', { name: new RegExp(`^${name}`) })).toHaveCount(0)
   await expect.poll(async () => (await database()`select count(*)::int as n from quick_links where left(name, length(${PREFIX})) = ${PREFIX}`)[0].n).toBe(0)
   expect(await realLinkOrder()).toEqual(before)
