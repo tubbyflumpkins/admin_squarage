@@ -30,3 +30,18 @@ export async function deleteEventsTitled(prefix: string): Promise<void> {
   if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteEventsTitled needs a spec prefix starting "E2E "')
   await e2eDatabase()`delete from events where left(title, length(${prefix})) = ${prefix}`
 }
+
+/**
+ * Deletes the quick links whose name starts with `prefix`: one spec's own. It closes no gap in the order, so a
+ * link left mid-list by a failed run leaves the others in the same order. The prefix must start "E2E ".
+ */
+export async function deleteQuickLinksNamed(prefix: string): Promise<void> {
+  if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteQuickLinksNamed needs a spec prefix starting "E2E "')
+  await e2eDatabase()`delete from quick_links where left(name, length(${prefix})) = ${prefix}`
+}
+
+/** Deletes the notes whose title starts with `prefix`: one spec's own, whoever owns them. The prefix must start "E2E ". */
+export async function deleteNotesTitled(prefix: string): Promise<void> {
+  if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteNotesTitled needs a spec prefix starting "E2E "')
+  await e2eDatabase()`delete from notes where left(title, length(${prefix})) = ${prefix}`
+}
