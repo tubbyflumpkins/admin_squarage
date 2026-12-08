@@ -339,12 +339,12 @@ Decisions: `findUser` in `options.ts` matches `lower(users.email)` against the n
 
 ```ts
 // credentials.test.ts — hash 'secret' with bcryptjs in a beforeAll
-const user = (role: string): UserRecord => ({ id: 'u1', email: 'thomas@squarage.com', name: 'Thomas', password: hash, role })
+const user = (role: string): UserRecord => ({ id: 'u1', email: 'person@example.com', name: 'Thomas', password: hash, role })
 const find = (u: UserRecord | null) => vi.fn(async () => u)
-test('the right password signs in', async () => expect(await verifyCredentials('thomas@squarage.com', 'secret', find(user('admin')))).toEqual({ id: 'u1', email: 'thomas@squarage.com', name: 'Thomas', role: 'admin' }))
-test('capitals and stray spaces in the email still sign in', async () => { const f = find(user('admin')); expect(await verifyCredentials('  Thomas@Squarage.com ', 'secret', f)).not.toBeNull(); expect(f).toHaveBeenCalledWith('thomas@squarage.com') })
-test('a wrong password, an unknown email and empty fields are refused', async () => { expect(await verifyCredentials('thomas@squarage.com', 'nope', find(user('admin')))).toBeNull(); expect(await verifyCredentials('x@y.com', 'secret', find(null))).toBeNull(); expect(await verifyCredentials('', 'secret', find(user('admin')))).toBeNull(); expect(await verifyCredentials('thomas@squarage.com', '', find(user('admin')))).toBeNull() })
-test('an old role value gets the least access', async () => { expect((await verifyCredentials('thomas@squarage.com', 'secret', find(user('user'))))!.role).toBe('creator'); expect(roleOf('')).toBe('creator'); expect(roleOf('ADMIN')).toBe('creator') })
+test('the right password signs in', async () => expect(await verifyCredentials('person@example.com', 'secret', find(user('admin')))).toEqual({ id: 'u1', email: 'person@example.com', name: 'Thomas', role: 'admin' }))
+test('capitals and stray spaces in the email still sign in', async () => { const f = find(user('admin')); expect(await verifyCredentials('  Person@Example.com ', 'secret', f)).not.toBeNull(); expect(f).toHaveBeenCalledWith('person@example.com') })
+test('a wrong password, an unknown email and empty fields are refused', async () => { expect(await verifyCredentials('person@example.com', 'nope', find(user('admin')))).toBeNull(); expect(await verifyCredentials('x@example.com', 'secret', find(null))).toBeNull(); expect(await verifyCredentials('', 'secret', find(user('admin')))).toBeNull(); expect(await verifyCredentials('person@example.com', '', find(user('admin')))).toBeNull() })
+test('an old role value gets the least access', async () => { expect((await verifyCredentials('person@example.com', 'secret', find(user('user'))))!.role).toBe('creator'); expect(roleOf('')).toBe('creator'); expect(roleOf('ADMIN')).toBe('creator') })
 ```
 
 ```ts
