@@ -21,7 +21,9 @@ src/expenses/ExpenseActions.tsx  the header: Add expense, and a menu for New cat
 src/expenses/ExpenseFilter.tsx year, month, category, paid by: Selects that write the address
 src/expenses/Amount.tsx        a cost as the list shows it
 src/app/(office)/expenses/page.tsx
-scripts/add-expenses.ts, scripts/expenseRows.ts (pure)
+scripts/add-expenses.ts        the entry: the Neon client, the file, one transaction for the inserts
+scripts/addExpenses.ts         runAddExpenses(args, deps): the run, with its database handed in (tested)
+scripts/expenseRows.ts         checkRows, rowsToAdd, formatTable (pure)
 tests/e2e/expenses.spec.ts
 ```
 
@@ -30,7 +32,7 @@ tests/e2e/expenses.spec.ts
 `cost_cents` is signed integer cents: **negative is money out, positive is money in.** About a quarter of the real rows are money in (Shopify and Venmo payouts, interest, refunds, the owners' transfers into the business).
 
 - `ExpenseRow.costCents` is the stored value, signed. `directionOf(costCents)` (`> 0` is in) is the only place the sign is read; `signedCents(cents, direction)` the only place it is made.
-- `saveExpense` takes the typed amount as positive cents (zero, negative, fractional or missing is `fields.costCents`) and `direction: 'out' | 'in'`, required, and stores `-cents` or `+cents`.
+- `saveExpense` takes the typed amount as positive cents (zero, negative, fractional, missing or over `MAX_COST_CENTS`, $9,999,999.99, is `fields.costCents`) and `direction: 'out' | 'in'`, required, and stores `-cents` or `+cents`. The script uses the same cap.
 - The dialog has a `Segmented` "Money out" / "Money in" above the amount. A new expense starts on Money out; an existing one opens on its stored direction with the amount shown without its sign, so a save that leaves the switch alone keeps the sign.
 - The list shows the amount without a sign, to the cent, right aligned. Money in is green with a leading "+" and is read as "Money in:" by a screen reader (`Amount.tsx`), never colour alone.
 - **The old admin's automatic rule is gone on purpose.** It guessed the sign (`applyCostSign` in its `lib/expenseUtils.ts`: income if paid by anyone but Squarage, the Revenue category, or a name like "refund" or "interest deposit"), and the stored rows do not all follow it. Here the person chooses. Never bring the guess back, and never recompute a stored sign.
@@ -38,7 +40,7 @@ tests/e2e/expenses.spec.ts
 
 ## The figures
 
-`summarize(rows)` works on the very rows the list shows (the page calls it on `listExpenses`' result; never a second query): **Spent** is money out as a positive amount (the old admin's "Total Spend"), **Money in** its sum, **Top category** the category with the most money out and that sum (money in never counts; a tie goes to the first by name; none shows a dash). For All years on the copy, Spent is $6,290.44, the sum of the 67 negative rows.
+`summarize(rows)` works on the very rows the list shows (the page calls it on `listExpenses`' result; never a second query): **Spent** is money out as a positive amount (the old admin's "Total Spend"), **Money in** its sum, **Top category** the category with the most money out and that sum (money in never counts; a tie goes to the first by name; with no money out it reads "None", "No money out": the app writes an empty value in words, as "No date" and "Nobody"). For All years on the copy, Spent is $6,290.44, the sum of the 67 negative rows.
 
 ## Days
 
@@ -50,7 +52,7 @@ tests/e2e/expenses.spec.ts
 
 ## Categories and paid-by
 
-The `category` and `paid_by` columns hold the lookup's **name**, not its id. So names are add-only here: no rename, no delete (a rename would orphan every expense that stores the old name). `addExpenseCategory` and `addPaidBy` are one statement each that inserts only when no name matches without case, with colour `#6b7280` (the column is required; this app shows no colours) and a UUID id. `saveExpense` refuses a category or paid-by not in its lookup (`fields.category`, `fields.paidBy`). The dialog keeps a row's own category in its picker even if the lookup lacks it.
+The `category` and `paid_by` columns hold the lookup's **name**, not its id. So names are add-only here: no rename, no delete (a rename would orphan every expense that stores the old name). `addExpenseCategory` and `addPaidBy` are one statement each that inserts only when no name matches without case, with colour `#6b7280` (the column is required; this app shows no colours) and a UUID id. `saveExpense` refuses a category or paid-by not in its lookup (`fields.category`, `fields.paidBy`), except that an edit may keep the row's own stored value even when it has gone from the lookup (the old admin can delete lookup rows), so an old row's amount can be fixed without recategorizing it. A new expense always needs lookup values. The dialog keeps a row's own category and paid-by in its pickers for the same reason.
 
 Old ids are 7-character random strings or UUIDs; new ones are `crypto.randomUUID()`. `created_at` and `updated_at` are set from here; an edit sets only `updated_at`.
 
@@ -59,12 +61,13 @@ Old ids are 7-character random strings or UUIDs; new ones are `crypto.randomUUID
 When Dylan or Thomas hands over a bank or card statement:
 
 1. Read it and write a JSON array to a scratch file, one row per line item: `{ "date": "2026-11-14", "name": "Home Depot", "vendor": "Home Depot", "category": "Materials", "paidBy": "Squarage", "cost": "37.23" }`. `cost` is positive: a string is dollars, a number is cents. Add `"direction": "in"` for money coming in (payouts, refunds, interest, transfers in); leave it out for money going out. Category and paid-by must be names already in the lookups (the script lists unknown ones; ask before adding a new one on the page).
-2. Dry run: `npx tsx scripts/add-expenses.ts <file.json>`. It prints the database's host label first (check it is the one you mean), then a table with each row's way and amount and what is wrong: a bad date, an unknown category or paid-by, an unreadable or non-positive cost, no name, a bad direction. A row that matches a stored expense on date, name and signed cost is marked a duplicate (likely already entered).
+2. Dry run: `npx tsx scripts/add-expenses.ts <file.json>`. It prints the database's host label first (check it is the one you mean), then a table with each row's way and amount and what is wrong: a bad date, an unknown category or paid-by, a cost that is unreadable, not above zero or over $9,999,999.99, no name, a vendor that is not text, a bad direction. A row that matches a stored expense on date, name and signed cost is a duplicate (likely already entered), and so are two rows of the file alike on those three ("same as row 3"): check the statement before including them.
 3. Fix the file until no row fails. Show the person the table and ask before writing.
-4. Only with their go: `--apply`. It adds nothing while any row fails, and skips duplicates unless `--include-duplicates`.
+4. Only with their go: `--apply --host <label>`, the label the dry run printed; any other label, or none, is refused before anything is read or written. It adds nothing while any row fails, skips duplicates unless `--include-duplicates`, and sends every insert in one transaction (the Neon HTTP driver's `sql.transaction`), so a failure adds none of them.
 
 ## Traps
 
 - The 89 expenses on the copy are real and Dylan reads them. The e2e spec names its rows `E2E expenses: …`, deletes them by that prefix (`deleteExpensesNamed`) after each test, pass or fail, adds no category or paid-by, and works out its expectations from what the page showed first.
 - Never `--apply` the script in a test or while trying it out.
+- **The old admin saves its whole lookup list** and deletes the lookup rows its open page does not know (its expenses save syncs categories and paid-by the way its quick links save does). So while both apps write the same database, a category or paid-by added here can vanish on the old admin's next save. Expenses that store that name keep it (the edit rule above lets them be saved); add the name again here if it is needed.
 - `ExpenseRow`, `directionOf` and `summarize` are in `expense.ts`, client-safe; never import `queries.ts` or the schema from client code.

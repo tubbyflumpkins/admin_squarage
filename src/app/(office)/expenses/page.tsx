@@ -37,7 +37,7 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
           <div className="grid grid-cols-3 gap-6">
             <Stat label="Spent" value={money(summary.spentCents)} />
             <Stat label="Money in" value={money(summary.inCents)} />
-            <Stat label="Top category" value={summary.top ? money(summary.top.cents) : '–'} note={summary.top?.category} />
+            <Stat label="Top category" value={summary.top ? money(summary.top.cents) : 'None'} note={summary.top ? summary.top.category : 'No money out'} />
           </div>
         </Card>
       </div>
