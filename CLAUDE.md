@@ -16,7 +16,7 @@ npm run dev     # http://127.0.0.1:3100 (never localhost: its cookies clash with
 npm run check   # typecheck, unit tests, the kit rule, the guards check
 npm run build   # the kit rule and the guards check, then next build
 npm run build:check  # the same build into .next-check, safe while the dev server runs; verify with this
-npm run e2e     # Playwright; starts the dev server if none is running
+npm run e2e     # Playwright (starts a dev server if needed)
 ```
 
 Unit tests sit beside their file as `*.test.ts(x)`; Playwright specs live in `tests/e2e/`. Run `npm run check` before every commit.
@@ -60,8 +60,9 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 
 ## Skills
 
-- `.claude/skills/kit`: every kit part, its props, what the rule script can and cannot see
-- `.claude/skills/architecture`: the file layout, auth, and the shape every tool follows
-- `.claude/skills/tasks`: the to-do list, its rules, and how completing a repeat stays atomic
-- `.claude/skills/projects`: projects, their page's cards, links, notes, done, delete
+- `.claude/skills/kit`: every kit part, its props, what the rule script cannot see
+- `.claude/skills/architecture`: the file layout, auth, the shape of a tool
+- `.claude/skills/tasks`: the to-do list, and how completing a repeat stays atomic
+- `.claude/skills/projects`: projects, their page's cards, links, notes
 - `.claude/skills/calendar`: events, repeats, due tasks by month and week
+- `.claude/skills/home`: Home's cards, quick links, notes

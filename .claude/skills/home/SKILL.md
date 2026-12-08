@@ -1,0 +1,51 @@
+---
+name: home
+description: Use when changing Home (its cards or layout), the quick links, or the notes, or when adding a card to Home (stage 3's orders)
+---
+
+# Home
+
+The first page everyone sees. The old admin's home was a wall of unrelated cards that each styled themselves; this one is four calm cards assembled from tools that already exist, so a change on a tool's page shows here too. Admin and creator see the same four.
+
+## Files
+
+```
+src/app/(office)/page.tsx  requireSection('home'), every read at once (Promise.all), then PageHeader and the cards
+src/home/ThisWeekCard.tsx  today to Sunday: events and tasks due, by day (no hooks; the page renders it)
+src/links/queries.ts       listQuickLinks(): every link, in order (order_index, then created_at, id)
+src/links/actions.ts       addLink, updateLink, removeLink, moveLink (section home)
+src/links/LinksCard.tsx    each link's LinkIcon and name (new tab); row menu Edit, Move up, Move down, Remove; Add link
+src/notes/queries.ts       listNotes(userId): the person's own notes and the ownerless ones, newest edit first
+src/notes/actions.ts       addNote, saveNote, deleteNote (section home)
+src/notes/NotesCard.tsx    titles; a row opens a Dialog (title, body, Save, Delete); New note
+src/kit/LinkIcon.tsx       the 16px site icon, or the first letter (the kit skill)
+src/tasks/WhoSwitch.tsx    Mine or Everyone in the address, shared with /tasks
+tests/e2e/home.spec.ts
+```
+
+## Layout
+
+- One `PageHeader` ("Home"), then a three-column grid: My to-do spans two, and the third stacks This week, Quick links, Notes. Stage 3's order cards are not drawn yet; they go in this grid.
+- My to-do is the same `TaskList` as `/tasks` with `dense`, `showProject`, `showOwner` on Everyone, grouped; `QuickAdd` above it owns a new task to you on Mine, to nobody on Everyone. Its title links to `/tasks` (`?who=everyone` kept) and reads "Everyone's to-do" on Everyone. `WhoSwitch` sits in the card's action and writes `/?who=everyone`.
+- This week is `listCalendarItems(today, endOfWeek(today))`: today to Sunday, never the week's past days. A day with nothing is not drawn (the List drops empty groups). A task due is quiet. An event's row opens it on the calendar's week; a task's opens its day's week. Empty: "Nothing on the calendar this week."
+
+## Quick links
+
+- The table is the old admin's, still live on the same database until the swap. Rows are written its way: `order_index` counts 0, 1, 2 in the list's order; timestamps are set from here (`timestamp` without a zone). New ids are `crypto.randomUUID()` (the old admin's were `ql_<time>_<random>`; both are opaque strings to either app).
+- `addLink` puts the link last (`max(order_index) + 1` in the insert) and stores no icon. `updateLink` keeps the stored icon while the address stays on the same site, and drops it for another site. Addresses go through `safeHttpUrl`; anything else is `fields.url`.
+- `moveLink` trades places with the neighbour in one statement that writes only the rows whose number changes; only the moved link gets a new `updated_at`. At either end it does nothing (the menu leaves out Move up on the first and Move down on the last).
+- `removeLink` deletes and closes the gap in one statement (the links after it move up one, as the old admin does). One already gone is ok. So add, move up and remove leave every other link exactly as it was.
+- The icon is `LinkIcon`: a stored `favicon_url` is drawn only if it is http or https, with no referrer, and a failed image falls back to the letter. Real stored icons on other sites can answer 404 (labs' does); that is the site's, not the page's.
+
+## Notes
+
+- A note is its writer's. A person sees their own and old notes with no owner; never another person's. `listNotes` takes the session user's id from the page; never an id from the client.
+- `addNote({ title })` owns the note to the session user, empty. The New note dialog adds it, then saves the body if there is one; should the second step fail, the form carries on as that note.
+- `saveNote` and `deleteNote` read the row's owner first: another person's note is "That note is gone." and nothing is written. The write is held to `user_id = me or user_id is null` too, so a note that changed hands since the read is not written over. Saving an ownerless note does not take it over (`user_id` is never set on save). Deleting one already gone is ok.
+- Delete takes two presses ("Delete for good?"), as a task's.
+
+## Traps
+
+- **The old admin still writes these tables until the swap.** Its quick links save is a whole-list sync that deletes every row its open page does not know: a link added here while an old-admin page is open is deleted when that page next saves. And it fills a missing `favicon_url` with a Google favicon address on its next save. Neither breaks this app.
+- The quick links and notes on the development copy are the studio's real ones. The e2e spec names its rows `E2E home: …`, deletes them by that prefix (`deleteQuickLinksNamed`, `deleteNotesTitled`, plus tasks and events) after each test, and checks the real links keep their order. Never edit, move or delete a row a spec did not make.
+- Moving `WhoSwitch` once broke the running dev server ("Failed to read source code" for the old path) until a signed-in request rebuilt `/tasks`: a moved client component can need that.
