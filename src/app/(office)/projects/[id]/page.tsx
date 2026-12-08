@@ -1,10 +1,12 @@
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { requireSection } from '@/auth/access'
-import { formatDay, todayInStudio } from '@/kit/days'
+import { listUpcomingEvents } from '@/calendar/queries'
+import { compareDays, formatDay, todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
 import Pill from '@/kit/Pill'
 import ProjectActions from '@/projects/ProjectActions'
+import ProjectEvents from '@/projects/ProjectEvents'
 import ProjectLinks from '@/projects/ProjectLinks'
 import ProjectNotes from '@/projects/ProjectNotes'
 import ProjectTasks from '@/projects/ProjectTasks'
@@ -18,15 +20,18 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
   const { id } = await params
   const project = await getProject(id)
   if (!project) notFound()
-  const [rows, doneCount, people, projects] = await Promise.all([
+  const today = todayInStudio()
+  const [rows, doneCount, people, projects, upcoming] = await Promise.all([
     listOpenTasks({ projectId: id }),
     countDoneTasks(id),
     listPeople(),
     listProjectNames(),
+    listUpcomingEvents({ projectId: id, from: today, limit: 5 }),
   ])
-  const today = todayInStudio()
-  // The open tasks come by due day, none last, so the first one's is the next date. Task 6 adds events.
-  const nextDay = rows[0]?.dueDay ?? null
+  // The open tasks come by due day, none last, and the events by day: the earlier of the two firsts is the next date
+  const taskDay = rows[0]?.dueDay ?? null
+  const eventDay = upcoming[0]?.day ?? null
+  const nextDay = taskDay === null ? eventDay : eventDay === null || compareDays(taskDay, eventDay) <= 0 ? taskDay : eventDay
   const done = project.doneAt !== null
   return (
     <>
@@ -43,7 +48,10 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
       </PageHeader>
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">
         <ProjectTasks projectId={id} rows={rows} doneCount={doneCount} today={today} people={people} projects={projects} />
-        <ProjectLinks projectId={id} links={project.links} />
+        <div className="flex flex-col gap-6">
+          <ProjectEvents rows={upcoming} today={today} />
+          <ProjectLinks projectId={id} links={project.links} />
+        </div>
         <ProjectNotes projectId={id} notes={project.notes} />
       </div>
     </>

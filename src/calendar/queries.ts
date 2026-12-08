@@ -62,21 +62,20 @@ export async function listCalendarItems(from: Day, to: Day): Promise<CalendarIte
 }
 
 /**
- * Every occurrence from `from` (one under way counts, on `from`) to `to` (a year on, unless asked), by day,
- * all-day first, then by time. Narrowed to one project, and cut to `limit`, when asked.
+ * The events coming up from `from` (one under way counts, on `from`) to `to` (a year on, unless asked): each
+ * once, on its next occurrence, so a weekly meeting is one line, not fifty. By day, all-day first, then by time.
+ * Narrowed to one project, and cut to `limit`, when asked.
  */
 export async function listUpcomingEvents(opts: { projectId?: string; from: Day; to?: Day; limit?: number }): Promise<{ id: string; title: string; day: Day; time: string | null }[]> {
   const to = opts.to ?? addDays(opts.from, 366)
   const rows = await listEvents(opts.from, to, opts.projectId)
-  const upcoming = rows.flatMap((event) =>
-    occurrencesBetween(event, opts.from, to).map((o) => ({
-      id: event.id,
-      title: event.title,
-      day: compareDays(o.startDay, opts.from) < 0 ? opts.from : o.startDay,
-      // an occurrence already under way has no start time left to show
-      time: compareDays(o.startDay, opts.from) < 0 ? null : event.startTime,
-    })),
-  )
+  const upcoming = rows.flatMap((event) => {
+    const [next] = occurrencesBetween(event, opts.from, to)
+    if (!next) return []
+    const underWay = compareDays(next.startDay, opts.from) < 0
+    // one already under way has no start time left to show
+    return [{ id: event.id, title: event.title, day: underWay ? opts.from : next.startDay, time: underWay ? null : event.startTime }]
+  })
   upcoming.sort((a, b) => compareDays(a.day, b.day) || (a.time ?? '').localeCompare(b.time ?? '') || a.title.localeCompare(b.title))
   return opts.limit !== undefined ? upcoming.slice(0, opts.limit) : upcoming
 }
