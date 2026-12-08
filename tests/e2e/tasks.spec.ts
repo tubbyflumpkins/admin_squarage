@@ -135,7 +135,8 @@ test('a task reopened while its edited copy stays, then completed again, leaves 
   const title = `${PREFIX}again`
   await database()`insert into tasks (id, title, owner_id, due_day, repeat, repeat_anchor_day)
     values (${id}, ${title}, ${admin.id}, ${today}, 'monthly', ${anchorDayOf(today)})`
-  const openCopies = async () => (await database()`select id from tasks where repeat_of_id = ${id} and completed_at is null`).length
+  const openCopyIds = async () => (await database()`select id from tasks where repeat_of_id = ${id} and completed_at is null`).map((row) => row.id as string)
+  const completedAt = async () => (await database()`select completed_at from tasks where id = ${id}`)[0].completed_at
 
   await page.goto('/tasks')
   await group(page, 'Today').getByRole('checkbox', { name: title }).click()
@@ -148,17 +149,21 @@ test('a task reopened while its edited copy stays, then completed again, leaves 
   await dialog.getByLabel('Notes').fill('Edited')
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(dialog).toBeHidden()
+  const editedCopy = await openCopyIds()
+  expect(editedCopy).toHaveLength(1)
 
   await page.goto('/tasks/done')
   await page.getByRole('checkbox', { name: title }).click()
   await expect(page.getByRole('checkbox', { name: title })).toHaveCount(0)
-  expect(await openCopies()).toBe(1)
+  // the row leaves at once: wait for the reopen itself to land, then the open copy is the edited one, kept
+  await expect.poll(completedAt).toBeNull()
+  expect(await openCopyIds()).toEqual(editedCopy)
 
   // completed again: no second copy
   await page.goto('/tasks')
   await group(page, 'Today').getByRole('checkbox', { name: title }).click()
   // the row leaves at once: wait for the completion itself to land before counting
-  await expect.poll(async () => (await database()`select completed_at from tasks where id = ${id}`)[0].completed_at).not.toBeNull()
-  expect(await openCopies()).toBe(1)
+  await expect.poll(completedAt).not.toBeNull()
+  expect(await openCopyIds()).toEqual(editedCopy)
   await expect(group(page, 'Later').getByRole('row').filter({ hasText: title })).toHaveCount(1)
 })
