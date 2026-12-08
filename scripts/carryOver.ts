@@ -6,9 +6,9 @@
  * What it prints is the old id, the outcome, the owner's first name and the days: never a title, notes, a
  * description or an email address (they are the studio's own business).
  */
-import { mapEvent, type NewEvent, type OldEvent } from '@/carryover/events'
-import { mapTodo, type NewTask, type OldSubtask, type OldTodo, type Person } from '@/carryover/todos'
-import { RunnerError } from './migrations'
+import { mapEvent, pastEventFormLimits, type NewEvent, type OldEvent } from '@/carryover/events'
+import { mapTodo, pastTaskFormLimits, type NewTask, type OldSubtask, type OldTodo, type Person } from '@/carryover/todos'
+import { RunnerError, safeErrorLine } from './migrations'
 
 /** One old row's line in the plan. `row` is set only for a row still to add. */
 export type PlanLine<Row> = {
@@ -42,7 +42,7 @@ export function planTodos(source: TodoSource): PlanLine<NewTask>[] {
     if ('skip' in result) return { oldId: todo.id, outcome: 'skip', detail: result.skip }
     const { task } = result
     const who = task.ownerId ? firstName.get(task.ownerId)! : 'nobody'
-    const detail = [who, task.dueDay ?? 'no date', result.ownerNote].filter(Boolean).join('  ')
+    const detail = [who, task.dueDay ?? 'no date', result.ownerNote, ...pastTaskFormLimits(task)].filter(Boolean).join('  ')
     if (source.carried.has(todo.id)) return { oldId: todo.id, outcome: 'already carried', detail }
     return { oldId: todo.id, outcome: task.completedAt ? 'carry done' : 'carry open', detail, row: task }
   })
@@ -57,7 +57,7 @@ export function planEvents(source: EventSource): PlanLine<NewEvent>[] {
     const from = e.startTime ? `${e.startDay} ${e.startTime}` : e.startDay
     const to = e.endTime ? `${e.endDay} ${e.endTime}` : e.endDay
     const repeat = e.repeat ? `  ${e.repeat}${e.repeatUntil ? ` until ${e.repeatUntil}` : ''}` : ''
-    const detail = `${e.startTime ? '' : 'all day  '}${from} to ${to}${repeat}`
+    const detail = [`${e.startTime ? '' : 'all day  '}${from} to ${to}${repeat}`, ...pastEventFormLimits(e)].join('  ')
     if (source.carried.has(old.id)) return { oldId: old.id, outcome: 'already carried', detail }
     return { oldId: old.id, outcome: 'carry', detail, row: e }
   })
@@ -78,17 +78,21 @@ function count(lines: PlanLine<unknown>[], outcome: PlanLine<unknown>['outcome']
 }
 
 /** The totals line. To-dos split what is to carry into done and open; events have one kind. */
-function totals(noun: string, lines: PlanLine<unknown>[]): string {
+function totals(noun: Noun, lines: PlanLine<unknown>[]): string {
   const toAdd = lines.filter((l) => l.row).length
   const split = noun === 'to-dos' ? ` (${count(lines, 'carry done')} done, ${count(lines, 'carry open')} open)` : ''
-  return `${lines.length} ${noun}: ${toAdd} to add${split}, ${count(lines, 'already carried')} already carried, ${count(lines, 'skip')} skipped.`
+  const name = lines.length === 1 ? noun.slice(0, -1) : noun
+  return `${lines.length} ${name}: ${toAdd} to add${split}, ${count(lines, 'already carried')} already carried, ${count(lines, 'skip')} skipped.`
 }
 
-export async function runCarryOver<Row>(noun: 'to-dos' | 'events', script: string, args: readonly string[], deps: CarryOverDeps<Row>): Promise<number> {
-  deps.log(`Database: ${deps.hostLabel}`)
+type Noun = 'to-dos' | 'events'
+
+export async function runCarryOver<Row>(noun: Noun, script: string, args: readonly string[], deps: CarryOverDeps<Row>): Promise<number> {
+  const apply = args.includes('--apply')
+  // The first line says which database this is and whether this run writes to it
+  deps.log(`Database: ${deps.hostLabel}. ${apply ? 'APPLY: this run writes to it.' : 'Dry run, nothing will be written.'}`)
   const unknown = args.filter((a, i) => a !== '--apply' && a !== '--host' && args[i - 1] !== '--host')
   if (unknown.length > 0) throw new RunnerError(`Usage: npx tsx scripts/${script} [--apply --host <label>]`)
-  const apply = args.includes('--apply')
   const hostAt = args.indexOf('--host')
   const host = hostAt >= 0 ? args[hostAt + 1] : undefined
   // Before anything is read: a write must name the database it means
@@ -112,8 +116,10 @@ export async function runCarryOver<Row>(noun: 'to-dos' | 'events', script: strin
   let added: number
   try {
     added = await deps.insertAll(rows)
-  } catch {
-    deps.log('Nothing added: the batch failed, so no row of it was written.')
+  } catch (error) {
+    deps.log(safeErrorLine(error, 'The batch failed'))
+    deps.log('Nothing added: the batch is one transaction, so no row of it was written, unless the answer was lost after it committed.')
+    deps.log('Run the dry run to see what landed. Running again is safe: a row already carried is never added twice.')
     return 1
   }
   const raced = rows.length - added

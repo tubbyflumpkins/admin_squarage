@@ -3,6 +3,7 @@
  * Pure: the users are handed in, and the new row's id is made where it is written. Times come in as ISO strings
  * read from the old zoneless timestamps, which hold UTC wall clock (the old admin wrote Dates through drizzle).
  */
+import { TASK_NOTES_MAX, TASK_TITLE_MAX } from '@/tasks/limits'
 
 /** An old `todos` row, as the carry-over reads it. Times: ISO, UTC. */
 export type OldTodo = {
@@ -58,8 +59,13 @@ function ownerOf(owner: string, users: readonly Person[]): { ownerId: string | n
 /** The notes, then a blank line and one line per subtask: `[x] text` or `[ ] text`. */
 function notesOf(notes: string | null, subtasks: readonly OldSubtask[]): string {
   const own = (notes ?? '').trimEnd()
-  if (subtasks.length === 0) return own
-  const lines = subtasks.map((s) => `${s.completed ? '[x]' : '[ ]'} ${s.text.replace(/\s+/g, ' ').trim()}`).join('\n')
+  // A subtask with no text says nothing: it is left out, never folded as a bare box
+  const lines = subtasks
+    .map((s) => ({ text: s.text.replace(/\s+/g, ' ').trim(), completed: s.completed }))
+    .filter((s) => s.text !== '')
+    .map((s) => `${s.completed ? '[x]' : '[ ]'} ${s.text}`)
+    .join('\n')
+  if (lines === '') return own
   return own === '' ? lines : `${own}\n\n${lines}`
 }
 
@@ -89,4 +95,15 @@ export function mapTodo(todo: OldTodo, subtasks: readonly OldSubtask[], users: r
     updatedAt,
   }
   return ownerNote ? { task, ownerNote } : { task }
+}
+
+/**
+ * What the task form would refuse in a carried task, so it could not be saved unchanged in the app: a title or
+ * notes past the form's limits (`src/tasks/limits.ts`). The row still carries; the dry run notes it.
+ */
+export function pastTaskFormLimits(task: Pick<NewTask, 'title' | 'notes'>): string[] {
+  const notes: string[] = []
+  if (task.title.length > TASK_TITLE_MAX) notes.push(`title over the form's ${TASK_TITLE_MAX} characters`)
+  if (task.notes.length > TASK_NOTES_MAX) notes.push(`notes over the form's ${TASK_NOTES_MAX} characters`)
+  return notes
 }

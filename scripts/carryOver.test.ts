@@ -73,7 +73,7 @@ test('a dry run prints the label first, every line and the totals, never a title
   const todoLines = planTodos({ todos, subtasks: new Map([['t1', [{ text: 'Private subtask', completed: true }]]]), users, carried: new Set() })
   const { d, out, text } = deps(todoLines)
   expect(await runCarryOver('to-dos', 'carry-over-todos.ts', [], d)).toBe(0)
-  expect(out[0]).toBe('Database: ep-copy-123')
+  expect(out[0]).toBe('Database: ep-copy-123. Dry run, nothing will be written.')
   expect(text()).toMatch(/4 to-dos: 3 to add \(2 done, 1 open\), 0 already carried, 1 skipped\./)
   expect(text()).toMatch(/would add 3\. Add --apply --host ep-copy-123/)
   expect(text()).not.toMatch(/Private/)
@@ -81,7 +81,7 @@ test('a dry run prints the label first, every line and the totals, never a title
 
   const events = deps(planEvents({ events: [event], carried: new Set() }))
   await runCarryOver('events', 'carry-over-events.ts', [], events.d)
-  expect(events.text()).toMatch(/1 events: 1 to add, 0 already carried, 0 skipped\./)
+  expect(events.text()).toMatch(/^1 event: 1 to add, 0 already carried, 0 skipped\.$/m)
   expect(events.text()).not.toMatch(/Private/)
 })
 
@@ -121,11 +121,41 @@ test('a second run finds nothing left to add and says how many were carried', as
   expect(d.insertAll).not.toHaveBeenCalled()
 })
 
-test('a failing batch reports nothing added', async () => {
-  const { d, text } = deps(planTodos({ todos, subtasks: new Map(), users, carried: new Set() }), { insertAll: vi.fn(async () => Promise.reject(new Error('check'))) })
+test('a failing batch prints its reason without a connection detail, and points to the dry run', async () => {
+  const error = Object.assign(new Error('connect to ep-secret-host.us-east-2.aws.neon.tech as neondb_owner failed'), { code: '57P01' })
+  const { d, text } = deps(planTodos({ todos, subtasks: new Map(), users, carried: new Set() }), { insertAll: vi.fn(async () => Promise.reject(error)) })
   expect(await runCarryOver('to-dos', 'carry-over-todos.ts', ['--apply', '--host', 'ep-copy-123'], d)).toBe(1)
+  expect(text()).toMatch(/The batch failed \(57P01\)/)
   expect(text()).toMatch(/Nothing added/)
-  expect(text()).not.toMatch(/Added/)
+  expect(text()).toMatch(/Run the dry run to see what landed/)
+  expect(text()).not.toMatch(/ep-secret|neon\.tech|neondb_owner/)
+  expect(text()).not.toMatch(/^Added/m)
+})
+
+test('an apply says so on its first line, before it is refused or runs', async () => {
+  const refused = deps([])
+  await expect(runCarryOver('to-dos', 'carry-over-todos.ts', ['--apply', '--host', 'ep-production-9'], refused.d)).rejects.toThrow(RunnerError)
+  expect(refused.out[0]).toBe('Database: ep-copy-123. APPLY: this run writes to it.')
+  const { d, out } = deps(planEvents({ events: [event], carried: new Set() }))
+  await runCarryOver('events', 'carry-over-events.ts', ['--apply', '--host', 'ep-copy-123'], d)
+  expect(out[0]).toBe('Database: ep-copy-123. APPLY: this run writes to it.')
+})
+
+test('the totals say to-do and event in the singular for one, the plural otherwise', async () => {
+  const one = deps(planTodos({ todos: [base], subtasks: new Map(), users, carried: new Set() }))
+  await runCarryOver('to-dos', 'carry-over-todos.ts', [], one.d)
+  expect(one.text()).toMatch(/^1 to-do: 1 to add/m)
+  const two = deps(planEvents({ events: [event, { ...event, id: 'e2' }], carried: new Set() }))
+  await runCarryOver('events', 'carry-over-events.ts', [], two.d)
+  expect(two.text()).toMatch(/^2 events: 2 to add/m)
+})
+
+test('a row the app would refuse to save unchanged still carries, with a note', () => {
+  const [task] = planTodos({ todos: [{ ...base, title: 'x'.repeat(501) }], subtasks: new Map(), users, carried: new Set() })
+  expect(task).toMatchObject({ outcome: 'carry open', detail: "Dylan  2025-08-16  title over the form's 500 characters" })
+  expect(task.row).toBeDefined()
+  const [e] = planEvents({ events: [{ ...event, location: 'y'.repeat(501) }], carried: new Set() })
+  expect(e).toMatchObject({ outcome: 'carry', detail: "all day  2025-08-24 to 2025-08-24  location over the form's 500 characters" })
 })
 
 test('rows carried by someone else meanwhile are counted, not added again', async () => {

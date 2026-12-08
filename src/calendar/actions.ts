@@ -9,6 +9,7 @@ import { events, projects } from '@/db/schema'
 import { compareDays, isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { EVENT_LOCATION_MAX, EVENT_NOTES_MAX, EVENT_TITLE_MAX } from './limits'
 import { EVENT_REPEATS } from './occurrences'
 
 const id = z.string().min(1).max(255)
@@ -19,15 +20,15 @@ const END_BEFORE_START = 'The end is before the start.'
 const eventSchema = z
   .object({
     id: id.optional(),
-    title: z.string().trim().min(1, 'Write a title.').max(200, 'Keep the title under 200 characters.'),
+    title: z.string().trim().min(1, 'Write a title.').max(EVENT_TITLE_MAX, `Keep the title under ${EVENT_TITLE_MAX} characters.`),
     startDay: day,
     endDay: day,
     allDay: z.boolean(),
     // read only when the event is timed, so an all-day event's leftover times never refuse it
     startTime: z.string().max(20).nullable(),
     endTime: z.string().max(20).nullable(),
-    location: z.string().trim().max(500, 'Keep the place under 500 characters.'),
-    notes: z.string().max(20_000, 'Keep the notes under 20,000 characters.'),
+    location: z.string().trim().max(EVENT_LOCATION_MAX, `Keep the place under ${EVENT_LOCATION_MAX} characters.`),
+    notes: z.string().max(EVENT_NOTES_MAX, `Keep the notes under ${EVENT_NOTES_MAX.toLocaleString('en-US')} characters.`),
     repeat: z.enum(EVENT_REPEATS).nullable(),
     repeatUntil: day.nullable(),
     projectId: id.nullable(),

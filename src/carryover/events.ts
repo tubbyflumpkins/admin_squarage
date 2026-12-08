@@ -6,6 +6,7 @@
  * days and times, so each instant is read back in the studio's zone.
  */
 import { compareDays, STUDIO_TIME_ZONE } from '@/kit/days'
+import { EVENT_LOCATION_MAX, EVENT_NOTES_MAX, EVENT_TITLE_MAX } from '@/calendar/limits'
 import { EVENT_REPEATS, type EventRepeat } from '@/calendar/occurrences'
 
 /** An old `calendar_events` row, as the carry-over reads it. Times: ISO, UTC. */
@@ -123,4 +124,16 @@ export function mapEvent(event: OldEvent): EventOutcome {
       updatedAt: updated.toISOString(),
     },
   }
+}
+
+/**
+ * What the event form would refuse in a carried event, so it could not be saved unchanged in the app: a title,
+ * place or notes past the form's limits (`src/calendar/limits.ts`). The row still carries; the dry run notes it.
+ */
+export function pastEventFormLimits(event: Pick<NewEvent, 'title' | 'location' | 'notes'>): string[] {
+  const notes: string[] = []
+  if (event.title.length > EVENT_TITLE_MAX) notes.push(`title over the form's ${EVENT_TITLE_MAX} characters`)
+  if (event.location.length > EVENT_LOCATION_MAX) notes.push(`location over the form's ${EVENT_LOCATION_MAX} characters`)
+  if (event.notes.length > EVENT_NOTES_MAX) notes.push(`notes over the form's ${EVENT_NOTES_MAX} characters`)
+  return notes
 }

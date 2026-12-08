@@ -9,10 +9,11 @@ import { projects, tasks, users } from '@/db/schema'
 import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { TASK_NOTES_MAX, TASK_TITLE_MAX } from './limits'
 import { REPEATS, anchorAfterSave, anchorDayOf, nextDueDay } from './repeat'
 
 const id = z.string().min(1).max(255)
-const title = z.string().trim().min(1, 'Write a title.').max(500, 'Keep the title under 500 characters.')
+const title = z.string().trim().min(1, 'Write a title.').max(TASK_TITLE_MAX, `Keep the title under ${TASK_TITLE_MAX} characters.`)
 const referenceId = z.string().min(1).max(255).nullable()
 const dueDay = z.string().refine(isDay, 'Pick a real day.').nullable()
 
@@ -29,7 +30,7 @@ const updateSchema = z
     title,
     ownerId: referenceId,
     dueDay,
-    notes: z.string().max(10_000, 'Keep the notes under 10,000 characters.'),
+    notes: z.string().max(TASK_NOTES_MAX, `Keep the notes under ${TASK_NOTES_MAX.toLocaleString('en-US')} characters.`),
     projectId: referenceId,
     repeat: z.enum(REPEATS).nullable(),
   })

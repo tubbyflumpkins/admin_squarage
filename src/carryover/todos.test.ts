@@ -1,4 +1,4 @@
-import { mapTodo, type OldTodo } from './todos'
+import { mapTodo, pastTaskFormLimits, type OldTodo } from './todos'
 
 const users = [
   { id: 'u-dylan', name: 'Dylan Selden' },
@@ -109,4 +109,18 @@ test('a to-do with no title is skipped', () => {
 test('unreadable created or updated times are skipped', () => {
   expect(mapTodo({ ...todo, createdAt: 'x' }, [], users)).toEqual({ skip: 'unreadable created or updated time' })
   expect(mapTodo({ ...todo, updatedAt: '' }, [], users)).toEqual({ skip: 'unreadable created or updated time' })
+})
+
+test('a subtask with no text is left out, never a bare box', () => {
+  const subtasks = [{ text: '  ', completed: true }, { text: 'Glue', completed: false }, { text: '', completed: false }]
+  expect(task(mapTodo({ ...todo, notes: 'Walnut' }, subtasks, users)).notes).toBe('Walnut\n\n[ ] Glue')
+  expect(task(mapTodo({ ...todo, notes: 'Walnut' }, [{ text: '', completed: true }], users)).notes).toBe('Walnut')
+})
+
+test('a title or notes past the task form limits is noted', () => {
+  expect(pastTaskFormLimits({ title: 'x'.repeat(500), notes: 'y'.repeat(10_000) })).toEqual([])
+  expect(pastTaskFormLimits({ title: 'x'.repeat(501), notes: 'y'.repeat(10_001) })).toEqual([
+    "title over the form's 500 characters",
+    "notes over the form's 10000 characters",
+  ])
 })

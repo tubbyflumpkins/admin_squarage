@@ -1,4 +1,4 @@
-import { mapEvent, type OldEvent } from './events'
+import { mapEvent, pastEventFormLimits, type OldEvent } from './events'
 
 const event: OldEvent = {
   id: 'event-1',
@@ -100,4 +100,13 @@ test('unreadable times are skipped', () => {
 test('a timed event whose wall clock runs backwards across the fall-back hour is skipped', () => {
   // 01:50 PDT, then 01:10 PST forty minutes later
   expect(mapEvent({ ...event, allDay: false, startTime: '2026-11-01T08:50:00Z', endTime: '2026-11-01T09:10:00Z' })).toEqual({ skip: 'ends before it starts' })
+})
+
+test('a title, place or notes past the event form limits is noted', () => {
+  expect(pastEventFormLimits({ title: 'x'.repeat(200), location: 'y'.repeat(500), notes: 'z'.repeat(20_000) })).toEqual([])
+  expect(pastEventFormLimits({ title: 'x'.repeat(201), location: 'y'.repeat(501), notes: 'z'.repeat(20_001) })).toEqual([
+    "title over the form's 200 characters",
+    "location over the form's 500 characters",
+    "notes over the form's 20000 characters",
+  ])
 })
