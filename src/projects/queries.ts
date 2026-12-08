@@ -1,8 +1,9 @@
 import 'server-only'
-import { asc, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { occurrencesBetween } from '@/calendar/occurrences'
 import { db } from '@/db'
-import { projectLinks, projects } from '@/db/schema'
-import type { Day } from '@/kit/days'
+import { events, projectLinks, projects } from '@/db/schema'
+import { addDays, compareDays, todayInStudio, type Day } from '@/kit/days'
 
 function database() {
   if (!db) throw new Error('No database: the projects cannot be read.')
@@ -19,23 +20,65 @@ export type Project = {
   links: { id: string; label: string; url: string }[]
 }
 
-// The earliest due day of the project's open tasks, and how many are open. Task 6 adds upcoming event days.
+// The next date: the earliest due day of the project's open tasks (overdue ones included), or of its events
+// that do not repeat and have not ended (one under way counts as today). Repeating events are added in
+// TypeScript (`nextRepeatDays`): their next day is `occurrencesBetween`'s, never worked out in SQL.
 // `projects.id` is written out: drizzle renders a column of a one-table select unqualified ("id"), which
 // inside these subqueries would be the task's own id.
-const nextDay = sql<string | null>`(select min(t.due_day)::text from tasks t where t.project_id = projects.id and t.completed_at is null)`
+function nextDayOf(today: Day) {
+  return sql<string | null>`least(
+    (select min(t.due_day) from tasks t where t.project_id = projects.id and t.completed_at is null),
+    (select min(greatest(e.start_day, ${today}::date)) from events e where e.project_id = projects.id and e.repeat is null and e.end_day >= ${today}::date)
+  )::text`
+}
 const openTasks = sql<number>`(select count(*)::int from tasks t where t.project_id = projects.id and t.completed_at is null)`
+
+/** How far ahead a repeating event's next day is looked for. */
+const LOOK_AHEAD_DAYS = 366
+
+/** The next day of each project's repeating events, from today (one under way counts as today). */
+async function nextRepeatDays(projectIds: string[], today: Day): Promise<Map<string, Day>> {
+  const next = new Map<string, Day>()
+  if (projectIds.length === 0) return next
+  const rows = await database()
+    .select({
+      id: events.id, title: events.title, startDay: events.startDay, endDay: events.endDay, startTime: events.startTime, endTime: events.endTime,
+      location: events.location, notes: events.notes, repeat: events.repeat, repeatUntil: events.repeatUntil, projectId: events.projectId,
+    })
+    .from(events)
+    .where(and(inArray(events.projectId, projectIds), isNotNull(events.repeat)))
+  for (const row of rows) {
+    const [first] = occurrencesBetween({ ...row, projectName: null }, today, addDays(today, LOOK_AHEAD_DAYS))
+    if (!first || row.projectId === null) continue
+    const day = compareDays(first.startDay, today) < 0 ? today : first.startDay
+    const known = next.get(row.projectId)
+    if (known === undefined || compareDays(day, known) < 0) next.set(row.projectId, day)
+  }
+  return next
+}
 
 /**
  * Open projects by their next date (none last), then name; done ones newest first. Each with its next date
  * and how many of its tasks are left.
  */
 export async function listProjects(status: 'open' | 'done'): Promise<ProjectSummary[]> {
+  const today = todayInStudio()
+  const nextDay = nextDayOf(today)
   const rows = await database()
     .select({ id: projects.id, name: projects.name, nextDay, openTasks, doneAt: projects.doneAt })
     .from(projects)
     .where(status === 'open' ? isNull(projects.doneAt) : isNotNull(projects.doneAt))
     .orderBy(...(status === 'open' ? [sql`${nextDay} asc nulls last`, asc(projects.name)] : [desc(projects.doneAt), asc(projects.name)]))
-  return rows.map((row) => ({ ...row, openTasks: Number(row.openTasks), doneAt: row.doneAt ? row.doneAt.toISOString() : null }))
+  const summaries = rows.map((row) => ({ ...row, openTasks: Number(row.openTasks), doneAt: row.doneAt ? row.doneAt.toISOString() : null }))
+  if (status === 'done') return summaries
+  const repeats = await nextRepeatDays(summaries.map((s) => s.id), today)
+  if (repeats.size === 0) return summaries
+  const merged = summaries.map((s) => {
+    const repeat = repeats.get(s.id)
+    return repeat !== undefined && (s.nextDay === null || compareDays(repeat, s.nextDay) < 0) ? { ...s, nextDay: repeat } : s
+  })
+  // A stable sort keeps the name order among equal days
+  return merged.sort((a, b) => (a.nextDay === b.nextDay ? 0 : a.nextDay === null ? 1 : b.nextDay === null ? -1 : compareDays(a.nextDay, b.nextDay)))
 }
 
 /** One project, its links in their order; null when there is none with that id. */
