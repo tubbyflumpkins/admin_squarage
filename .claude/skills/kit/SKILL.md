@@ -107,9 +107,17 @@ The six fields take the same `name?`, `required?` and `disabled?`, handed to the
 - With `onRowSelect` the whole row is pressable instead (to open a dialog, say): the first column is wrapped in the kit's own button, stretched over the row, so a click anywhere on it, or Enter or Space on it, hands the row on. The same rules hold: plain content in the first column, controls in `leading` and `trailing`, which sit above it and never select the row. The list keeps no hooks: the page's client component holds what is selected.
 - It has no hooks, so a server page can pass it render functions.
 
+**Calendar** (`@/kit/MonthGrid`, `@/kit/WeekColumns`; the only place a calendar is styled)
+
+Both take `today: Day` (from the server's `todayInStudio()`, never the browser's clock), `items: Record<Day, { key, label, time?, quiet?, onSelect?() }[]>` (each day's lines in the order to show; `time` already written for people, "2pm"; `quiet` draws a line gray, for a task due) and `onSelectDay?(day, why: 'day' | 'more')`. Each day is a `group` named "Wednesday, December 9", `aria-current="date"` on today; a press on its empty part is a cover button named "Select Wednesday, December 9" (`why` is `'day'`). A line's own press calls its `onSelect` only, never the day's. Lines are plain: the time, quiet, then the title. No coloured blocks.
+
+- `MonthGrid`: `month` (any day in it). Whole weeks, Monday first, four to six rows; thin light lines, quiet day numbers, the 1st written "Jan 1", today in a green round, the days outside the month quieter. Four lines a day at most, then "2 more", which calls `onSelectDay(day, 'more')`.
+- `WeekColumns`: `weekStart` (a Monday). Seven columns, each day's name and number, then every line it has; long titles run on.
+- Their shared pieces (`DayNumber`, `DayCover`, `EntryLine`, the `CalendarEntry` type) are in `calendarParts.tsx`, for these two only.
+
 ## Values
 
-- Days are `Day` strings, `'YYYY-MM-DD'`, never `Date` (`src/kit/days.ts`). `todayInStudio()` is today in the studio's time zone (`America/Los_Angeles`), not the server's. `dayOfInstant(at)` is the studio day a timestamp falls on. `formatDay(day, today)` gives "Today", "Tomorrow", "Dec 13". `addDays(day, n)`, `compareDays(a, b)` (-1, 0, 1), `startOfWeek(day)` (Monday) and `endOfWeek(day)` (Sunday) work on the strings through `Date.UTC`, so no clock change shifts them. `isDay(text)` is true only for a real date in that form; use it on anything typed or read in.
+- Days are `Day` strings, `'YYYY-MM-DD'`, never `Date` (`src/kit/days.ts`). `todayInStudio()` is today in the studio's time zone (`America/Los_Angeles`), not the server's. `dayOfInstant(at)` is the studio day a timestamp falls on. `formatDay(day, today)` gives "Today", "Tomorrow", "Dec 13". `addDays(day, n)`, `compareDays(a, b)` (-1, 0, 1), `startOfWeek(day)` (Monday) and `endOfWeek(day)` (Sunday) work on the strings through `Date.UTC`, so no clock change shifts them. `isDay(text)` is true only for a real date in that form; use it on anything typed or read in. For calendars: `addMonths(day, n)` (clamped: Jan 31 and one is Feb 28), `startOfMonth`, `endOfMonth`, `daysBetween(a, b)` (every day, both ends), `countDays(a, b)` (a number), `weekdayOf(day)` (Monday 0), `formatTime('14:30')` ("2:30pm", "9am"), `formatMonth(day)` ("December 2026"), `formatWeek(monday)` ("Dec 7 to 13, 2026"), `formatLongDay(day)` ("Wednesday, December 9").
 - Money is integer cents (`src/kit/money.ts`). `parseMoney(text)` reads "$1,850.50" exactly, or returns null. `formatMoney(cents, { cents?: 'auto' | 'always' })`.
 - `initials(name)` is in `src/kit/format.ts`.
 

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { requireSection } from '@/auth/access'
 import Button from '@/kit/Button'
+import CalendarDemo from '@/kit/demos/CalendarDemo'
 import DisplayDemo from '@/kit/demos/DisplayDemo'
 import InputsDemo from '@/kit/demos/InputsDemo'
 import ListDemo from '@/kit/demos/ListDemo'
@@ -15,6 +16,7 @@ const GROUPS = [
   { id: 'inputs', label: 'Inputs', Demo: InputsDemo },
   { id: 'overlays', label: 'Overlays', Demo: OverlaysDemo },
   { id: 'list', label: 'List', Demo: ListDemo },
+  { id: 'calendar', label: 'Calendar', Demo: CalendarDemo },
 ]
 
 /** Every part of the kit on one page, to look at side by side. */
