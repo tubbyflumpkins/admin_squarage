@@ -12,6 +12,7 @@ The old admin keeps to-dos in `todos` (with `subtasks`, and owner names as text)
 ```
 src/carryover/todos.ts         mapTodo(todo, subtasks, users): { skip } | { task, ownerNote? } (pure)
 src/carryover/events.ts        mapEvent(event): { skip } | { event } (pure)
+src/tasks/limits.ts, src/calendar/limits.ts   the forms' limits, shared with the actions; a carried row past them is noted
 scripts/carryOver.ts           planTodos, planEvents (each old row's line), runCarryOver(noun, script, args, deps) (unit-tested)
 scripts/carryOverDatabase.ts   the reads (old rows, users' id and name, what is already carried) and the one-transaction inserts
 scripts/carry-over-todos.ts    the entry: .env.local, the console
@@ -20,12 +21,31 @@ scripts/carry-over-events.ts   the same for events
 
 ## Running it
 
-1. Dry run: `npx tsx scripts/carry-over-todos.ts`, then `npx tsx scripts/carry-over-events.ts`. Each prints the database's host label first (check it is the one you mean), then one line per old row: its old id, the outcome (`carry open`, `carry done`, `carry` for an event, `skip` with its reason, `already carried`) and, for a carried row, the owner's first name or "nobody" and the day or days. Never a title, notes, a description or an email. Then the totals.
-2. Show the totals to Dylan and wait for his go. At the swap, against production: point `DATABASE_URL` at production in the shell for that one command (never by editing `.env.local`), after a Neon snapshot.
-3. `--apply --host <label>`, the label the dry run printed. Any other label, or none, is refused before anything is read. Every insert of a run goes in one transaction (the Neon HTTP driver's `sql.transaction`): a failure adds nothing.
-4. Dry run again: it must say "nothing left to add" and count every carried row as already carried.
+**`.env.local` is the copy.** Any command run without production's connection supplied reads `.env.local`, so it checks the copy, not production, whatever you meant. On the copy, the dry run is just `npx tsx scripts/carry-over-todos.ts` (and `-events`). The copy was carried on 2026-12-08: 80 to-dos, 68 carried (60 done, 8 open), 12 skipped as dead; 9 events carried.
 
-On the copy (2026-12-08): 80 to-dos, 68 carried (60 done, 8 open), 12 skipped as dead; 9 events carried. Production will have moved on by the swap; read its own totals.
+The first line of every run says which database it is looking at and whether it writes: `Database: <label>. Dry run, nothing will be written.` or `Database: <label>. APPLY: this run writes to it.` Then one line per old row: the old id, the outcome (`carry open`, `carry done`, `carry` for an event, `skip` with its reason, `already carried`) and, for a carried row, the owner's first name or "nobody", the day or days, and a note if the app's form would refuse to save it unchanged (a title, place or notes over the form's limit; the row still carries). Never a title, notes, a description or an email. Then the totals.
+
+### Against production, at the swap
+
+Every production command below, **the dry runs included**, gets production's `DATABASE_URL` in that one command's environment, taken from a source outside this repo (the owner's password manager, the Neon console) and never echoed or printed. Never type it out on the command line, where shell history keeps it; read it into the variable without echo (for example `read -s`) and pass it to the command. Never write it, its host or its label into a file in this repo. Never run `vercel env pull` or `vercel link` here: they overwrite `.env.local`.
+
+1. **Snapshot.** Make a Neon branch or restore point of production and name it (for example `before-carry-over-<date>`).
+2. **Production dry run** of both scripts, each with production's connection.
+3. **Read it out.** The operator reads the printed label and both scripts' totals to the owner, and checks the label against **production's** label, not the copy's. A label that begins like the copy's means the command read `.env.local`: stop.
+4. **The owner's go.** Nothing is applied without it.
+5. **Apply**, each with production's connection: `npx tsx scripts/carry-over-todos.ts --apply --host <that label>`, then the same for events. A wrong or missing label is refused before anything is read. Each run's inserts are one transaction: all land or none.
+6. **Compare** each apply's totals and "Added N" with the dry run the owner approved. A difference means something changed in between; say so before going on.
+7. **Production dry run again**, with production's connection: it must say "nothing left to add", with the same already-carried counts as the apply added.
+
+If an apply prints "The batch failed", it adds that no row was written unless the answer was lost after the commit. Run the production dry run to see what landed. Running the apply again is safe: a row already carried is never added twice.
+
+### The old admin until the swap
+
+From the production dry run until the swap, nobody uses the old admin's to-do list or calendar. The reason: after the apply, an edit, a completion or a deletion made there is never mirrored into the new tables. A later run picks up only brand-new rows, and the old admin's browsers save their whole state, so an open old tab can also write old values back over the old rows.
+
+If something did change in the old admin after the apply:
+- **Before anyone has used the new app's to-dos or calendar:** undo (below), then run the carry-over again.
+- **After that:** fix the few rows by hand in the new app. An undo would now throw away work done in the new app.
 
 ## The rules
 
@@ -49,7 +69,11 @@ delete from tasks where legacy_todo_id is not null;
 delete from events where legacy_event_id is not null;
 ```
 
-What that loses: every change made in the new app to a carried task or event since (edits, completions, reopenings, a project given), and any carried task's repeat set in the new app with its successors still pointing at it (`repeat_of_id`; they stay, as plain tasks). Rows made fresh in the new app are untouched. Running the scripts again then copies the old tables as they are now.
+What it loses: every edit and completion made to a carried task or event in the new app since the carry-over (a title, owner, day, notes, a project given, a completion or a reopening). It never touches rows created fresh in the new app.
+
+One exception to watch: a carried task that was given a repeat in the new app and then completed made successors. They are fresh rows, so they stay, still repeating, and their `repeat_of_id` now points at a deleted row. Delete or fix them by hand if the undo is meant to start clean.
+
+Run the scripts again after an undo, and they copy the old tables as they are then.
 
 ## Traps
 

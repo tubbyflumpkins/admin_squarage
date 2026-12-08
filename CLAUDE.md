@@ -19,19 +19,19 @@ npm run build:check  # the same build into .next-check, safe beside the dev serv
 npm run e2e     # Playwright on a production build (3101)
 ```
 
-Unit tests sit beside their file (`*.test.ts(x)`); Playwright specs in `tests/e2e/`.
+Unit tests (`*.test.ts(x)`) sit beside their file; Playwright specs in `tests/e2e/`.
 
-Builds are webpack, never Turbopack (the `architecture` skill says why).
+Builds are webpack, never Turbopack (see the `architecture` skill).
 
 ## The kit rule
 
 Every visual part lives in `src/kit`. Code outside it only assembles kit parts and lays them out. It never defines a card, table, field, button or colour of its own.
 
 - Outside `src/kit`, `src/shell/Navigation.tsx` and `src/shell/AccountMenu.tsx`, a `className` holds layout classes only (flex, grid, gap, margin, padding, width, height, position, overflow, z), and the raw `<button>`, `<input>`, `<select>`, `<textarea>`, `<table>`, `<style>` and `dangerouslySetInnerHTML` are not used.
-- `scripts/verify-kit-rule.ts` enforces it in `npm run check` and `npm run build`. It is a light scanner, not a parser: the `kit` skill says what it cannot see, which review must. Fix a violation with a kit part. Never widen the rule or the exempt list.
+- `scripts/verify-kit-rule.ts` enforces it in `npm run check` and `npm run build`. A light scanner, not a parser: the `kit` skill says what it cannot see, which review must. Fix a violation with a kit part. Never widen the rule or the exempt list.
 - A part the kit lacks is added to the kit, with a demo on `/kit` and a test, never built on a page.
 - Import each part from its own file (`@/kit/List`); there is no barrel.
-- Read the `kit` skill before building any page.
+- Read the `kit` skill before building a page.
 
 ## Database
 
@@ -57,7 +57,7 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 - Days are `'YYYY-MM-DD'` strings in the studio's time zone (`src/kit/days.ts`). Money is integer cents (`src/kit/money.ts`).
 - Every page has exactly one h1, from `PageHeader`.
 - Copy a person reads: short sentences, plain words, no em dashes.
-- Git: small commits as the work goes. Never push unasked.
+- Git: small commits, one change each, as the work goes. Never push unasked.
 - No secrets, connection strings, database ids or email addresses in docs or code comments.
 
 ## Skills
@@ -71,4 +71,4 @@ Every visual part lives in `src/kit`. Code outside it only assembles kit parts a
 - `.claude/skills/expenses`: expenses, their sign, the import script
 - `.claude/skills/settings`: users, roles, passwords, the lead time
 - `.claude/skills/email-capture`: the website's public endpoint
-- `.claude/skills/carry-over`: the old to-dos and events, copied once at the swap
+- `.claude/skills/carry-over`: old to-dos and events, copied once at the swap
