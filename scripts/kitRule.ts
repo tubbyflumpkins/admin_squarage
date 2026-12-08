@@ -129,15 +129,39 @@ const isIdent = (c: string | undefined) => c !== undefined && /[\w$]/.test(c)
 /**
  * An email template: a file named `*.email.ts` holds HTML for mail clients, never rendered in the app, so its
  * markup is not scanned. It may not live under `src/app`, where it would sit among pages: there it is refused.
+ * It holds template strings only, so any import (a statement or a dynamic `import(…)`), `createElement`,
+ * `className` and `dangerouslySetInnerHTML` are refused: those would make it a component, which the scan
+ * would then not read. HTML's own `class=` and `style=` are fine.
  */
 export const EMAIL_TEMPLATE_SUFFIX = '.email.ts'
+
+const NOT_IN_A_TEMPLATE: { token: string; pattern: RegExp }[] = [
+  // A statement: at a line's start or after ; { }, not import.meta or import(…)
+  { token: 'import', pattern: /(?:^|[;{}])[ \t]*import\b(?![ \t]*[.(])/gm },
+  { token: 'import', pattern: /\bimport\s*\(/g },
+  { token: 'createElement', pattern: /\bcreateElement\b/g },
+  { token: 'className', pattern: /\bclassName\b/g },
+  { token: 'dangerouslySetInnerHTML', pattern: /\bdangerouslySetInnerHTML\b/g },
+]
+
+function emailTemplateViolations(source: string, file: string): Violation[] {
+  const found: { offset: number; violation: Violation }[] = []
+  for (const { token, pattern } of NOT_IN_A_TEMPLATE) {
+    for (const match of source.matchAll(pattern)) {
+      const offset = match.index + match[0].indexOf(token === 'import' ? 'import' : token)
+      const line = source.slice(0, offset).split('\n').length
+      found.push({ offset, violation: { file, line, found: `${token} in an email template`, why: 'email' } })
+    }
+  }
+  return found.sort((a, b) => a.offset - b.offset).map((f) => f.violation)
+}
 
 export function findKitRuleViolations(source: string, file: string): Violation[] {
   if (EXEMPT.some((path) => file.startsWith(path))) return []
   const name = file.slice(file.lastIndexOf('/') + 1)
   if (name.endsWith(EMAIL_TEMPLATE_SUFFIX) && name.length > EMAIL_TEMPLATE_SUFFIX.length) {
     if (file.startsWith('src/app/')) return [{ file, line: 1, found: 'an email template under src/app', why: 'email' }]
-    return []
+    return emailTemplateViolations(source, file)
   }
 
   const lineStarts = [0]

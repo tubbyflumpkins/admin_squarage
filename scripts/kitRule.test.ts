@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { EMAIL_TEMPLATE_SUFFIX, EXEMPT, findKitRuleViolations, isForbiddenCssFile, isLayoutClass } from './kitRule'
 
 const v = (src: string, file = 'src/app/(office)/orders/page.tsx') => findKitRuleViolations(src, file).map((x) => x.found)
@@ -151,6 +153,42 @@ describe('email templates', () => {
     for (const file of ['src/email-capture/foo.email.tsx', 'src/email-capture/email.ts', 'src/email-capture/welcomeEmail.ts', 'src/email-capture/foo.email.ts.bak.ts']) {
       expect(findKitRuleViolations(markup, file).length).toBeGreaterThan(0)
     }
+  })
+  test('a template holds strings only: an import, createElement, className or dangerouslySetInnerHTML is refused', () => {
+    const file = 'src/email-capture/x.email.ts'
+    const cases: [string, string][] = [
+      ["import { render } from '@react-email/render'\nexport const A = 'x'", 'import'],
+      ["import Thing from './thing'", 'import'],
+      ["import './side-effect'", 'import'],
+      ["import type { Day } from '@/kit/days'", 'import'],
+      ["export const A = 1; import * as all from './all'", 'import'],
+      ["export const load = () => import('./other')", 'import'],
+      ["export const load = () => import ( './other' )", 'import'],
+      ["export const A = createElement('div')", 'createElement'],
+      ["export const A = React.createElement('div')", 'createElement'],
+      ['export const A = { className: "x" }', 'className'],
+      ['export const A = "<div className=\\"x\\">"', 'className'],
+      ['export const A = { dangerouslySetInnerHTML: { __html: "x" } }', 'dangerouslySetInnerHTML'],
+    ]
+    for (const [source, token] of cases) {
+      const found = findKitRuleViolations(source, file)
+      expect(found, source).toHaveLength(1)
+      expect(found[0]).toMatchObject({ file, found: `${token} in an email template`, why: 'email' })
+    }
+    expect(findKitRuleViolations("export const A = 'a'\nexport const B = createElement('p')", file)[0].line).toBe(2)
+  })
+  test('HTML for mail clients passes: class=, style=, <style>, a button, and the words import or important in prose', () => {
+    const template = [
+      '// An email template: strings only',
+      'export const BODY = "<table class=\\"wrap\\"><tr><td style=\\"color:#333\\"><style>p{}</style><button>Shop</button></td></tr></table>"',
+      "export const NOTE = 'An important note: we import walnut from Oregon.'",
+      'export const META = "x".length',
+    ].join('\n')
+    expect(findKitRuleViolations(template, 'src/email-capture/x.email.ts')).toEqual([])
+  })
+  test('the welcome template as shipped passes', () => {
+    const source = readFileSync(resolve('src/email-capture/welcomeEmail.email.ts'), 'utf8')
+    expect(findKitRuleViolations(source, 'src/email-capture/welcomeEmail.email.ts')).toEqual([])
   })
   test('an email template under src/app is refused, markup or not', () => {
     expect(findKitRuleViolations('export const A = 1', 'src/app/api/x/welcome.email.ts')).toEqual([
