@@ -1,23 +1,23 @@
 ---
 name: settings
-description: Use when changing Settings (who can sign in, roles, a reset password, the order lead time), the /account page or its change-password form, or anything that writes the users table or a password hash
+description: Use when changing Settings (who can sign in, roles, a reset password, the order lead time, who build tasks go to), the /account page or its change-password form, or anything that writes the users table or a password hash
 ---
 
 # Settings and the account page
 
-`/settings` is where an admin manages who can sign in and sets the order lead time. `/account` is where anyone changes their own password. This is the security-sensitive corner of the app: it creates accounts, changes roles and writes password hashes, on the `users` table labs shares. That table's shape never changes here.
+`/settings` is where an admin manages who can sign in and sets the order lead time and who build tasks go to. `/account` is where anyone changes their own password. This is the security-sensitive corner of the app: it creates accounts, changes roles and writes password hashes, on the `users` table labs shares. That table's shape never changes here.
 
 ## Files
 
 ```
 src/settings/users.ts          roleChangeProblem, passwordProblem, MIN_PASSWORD_LENGTH, MAX_PASSWORD_BYTES (pure)
-src/settings/queries.ts        listUsers (named columns, never the hash), getLeadTimeDays, LEAD_TIME_KEY
+src/settings/queries.ts        listUsers (named columns, never the hash), getLeadTimeDays, LEAD_TIME_KEY, getBuildOwnerId, BUILD_OWNER_KEY
 src/settings/roleStatement.ts  roleUpdate: the one SQL statement that changes a role (see below)
 src/settings/passwordStatement.ts  passwordUpdate: the one statement that sets a hash and the cutoff row
 src/auth/cutoff.ts             passwordProof, sessionStillValid: a session's proof of its password, and the rule
-src/settings/actions.ts        addUser, setUserRole, resetUserPassword, saveLeadTime (section settings); changeOwnPassword (section account)
+src/settings/actions.ts        addUser, setUserRole, resetUserPassword, saveLeadTime, saveBuildOwner (section settings); changeOwnPassword (section account)
 src/settings/UsersCard.tsx     the List (PersonChip, email, role Pill, row Menu), Add user and Reset password dialogs
-src/settings/LeadTimeCard.tsx  NumberField "Due after … days", Save, one quiet line
+src/settings/LeadTimeCard.tsx  the Orders card: NumberField "Due after … days" with Save; Select "Build tasks go to", saved on change
 src/settings/PasswordForm.tsx  current, new, new again (again checked here, never sent)
 src/app/(office)/settings/page.tsx   requireSection('settings'): admins only; a creator lands on Home
 src/app/(office)/account/page.tsx    requireSection('account'): everyone; their name, email and the form
@@ -40,10 +40,11 @@ tests/e2e/settings.spec.ts
 - **After a change.** The refused person reaches a page, gets no user and is sent to `/login?callbackUrl=…` (by `requireSection`, or the office layout's `redirectToLogin`); the login page reads the session the same way, so it shows the form and never loops. Your own change ends your own session too, so `PasswordForm` then calls `signOut` to `/login?password=changed`, where the page shows the fixed line "Password changed. Sign in with the new one." (only that exact flag, nothing from the address).
 - **Labs** issues its own tokens (same secret, its own cookie on its own host) with no proof, does not compare proofs and does not read `session_cutoffs`: a labs session survives a password change made here (`docs/swap-checklist.md`). Labs is not changed. `tests/e2e/session.ts` mints tokens with the proof of the user's hash, read from the tests' database.
 - **Every form with a password field is `method="post"`** (sign-in, change password, Add user, Reset password). The pages are server-rendered, so a submit before hydration is the browser's own; a form without a method would send a GET and put the passwords in the address, history and logs. A native post to a page just renders it again (200, nothing echoed): `settings.spec.ts` checks both forms with JavaScript off.
-- **Lead time.** `saveLeadTime` takes a whole number 1 to 365 and upserts the `lead_time_days` row (`LEAD_TIME_KEY`) in one statement; `getLeadTimeDays` reads 30 when it is unset or unreadable. Stage 3's orders read it. The Stripe switches are stage 5 and are not drawn.
+- **Lead time.** `saveLeadTime` takes a whole number 1 to 365 and upserts the `lead_time_days` row (`LEAD_TIME_KEY`) in one statement; `getLeadTimeDays` reads 30 when it is unset or unreadable. Marking an order paid reads it. The Stripe switches are stage 5 and are not drawn.
+- **Who build tasks go to.** One person or nobody, the `build_owner_id` row (`BUILD_OWNER_KEY`). `saveBuildOwner({ userId })`: null deletes the row; a person upserts it in one statement that selects from `users`, so an id that is no user writes nothing and answers `fields.userId`. `getBuildOwnerId` joins the row to `users`, so a stored id with no user reads as nobody. Marking an order paid, and every build task made later, reads it then; changing it moves no task already made. The picker lists every user (`listPeople`), saves on change and says so in a toast.
 
 ## Traps
 
-- **The users on the development copy are the studio's real ones**, and they sign in with these rows. A spec never changes a real user's role, name, email or password: `settings.spec.ts` makes only `E2E Person`, on an address at the reserved example domain, deleted straight from the database after each test with `deleteE2EUserEmailed` (it refuses any address but an e2e one at that domain), and puts the lead time back as it found it (row removed if there was none, value restored if there was). Anything needing "the only admin" is an action test with a stand-in database, or the temporary-table test, never the real table.
+- **The users on the development copy are the studio's real ones**, and they sign in with these rows. A spec never changes a real user's role, name, email or password: `settings.spec.ts` makes only `E2E Person`, on an address at the reserved example domain, deleted straight from the database after each test with `deleteE2EUserEmailed` (it refuses any address but an e2e one at that domain), and puts the lead time back as it found it (row removed if there was none, value restored if there was); `orders.spec.ts` does the same for the lead time and `build_owner_id`. Anything needing "the only admin" is an action test with a stand-in database, or the temporary-table test, never the real table.
 - No e2e run changes a real password. The browser test of a password change ending sessions changes only the run's own E2E Creator's: it sets a known random password first, keeps the stored hash, and puts it back and deletes the cutoff row after, pass or fail, so later specs' minted sessions for that user are let in. The statement itself is also tested on temporary tables (rolled back), like `roleUpdate`.
 - `PersonChip` shows the first name only, so two people can read alike in the list ("E2E"); the row menu's accessible name carries the full name (`More actions for …`).

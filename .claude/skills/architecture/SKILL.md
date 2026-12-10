@@ -40,7 +40,7 @@ src/home/                                  Home's This week card (the home skill
 src/expenses/                              expenses, their sign, the list, the dialog, the filter (the expenses skill)
 src/carryover/                             the pure mappers from old to-dos and events (the carry-over skill)
 src/types/next-auth.d.ts                   the session and token types
-src/settings/                              users, roles, passwords and the lead time (the settings skill)
+src/settings/                              users, roles, passwords, the lead time and who build tasks go to (the settings skill)
 src/email-capture/                         the website's public subscribe endpoint (the email-capture skill)
 src/app/api/email-capture/public/subscribe/route.ts   its route: public, the old admin's contract
 src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)

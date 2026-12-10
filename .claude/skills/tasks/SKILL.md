@@ -10,7 +10,7 @@ The studio's to-do list, and the reason for the rebuild: the old one felt like a
 ## Files
 
 ```
-src/tasks/groups.ts      TaskRow (what every list reads); groupTasks: Overdue, Today, This week, Later, No date (pure)
+src/tasks/groups.ts      TaskRow (what every list reads; orderId and buildItemId say whose it is); groupTasks: Overdue, Today, This week, Later, No date (pure)
 src/tasks/repeat.ts      Repeat, REPEATS, REPEAT_LABELS, anchorDayOf, anchorAfterSave, nextDueDay (pure)
 src/tasks/queries.ts     listOpenTasks({ viewer, ownerId?, projectId? }), listDoneTasks({ viewer, projectId?, limit? }) newest first (200),
                          countDoneTasks(projectId?), listPeople() (every user, by name). Throw with no database
@@ -36,6 +36,7 @@ tests/e2e/tasks.spec.ts
 ## Rules
 
 - **A task in an order's project** (the orders skill): `listOpenTasks` and `listDoneTasks` take the `viewer`'s role and, for one that cannot see orders, blank such a task's notes in the read itself. That role may tick it and reopen it, nothing else: `addTask` into the project, and `updateTask` or `deleteTask` on a task in it (or moved into it), say "Not allowed.".
+- **A build task** is the task an order's line points at (`order_items.task_id`); `TaskRow.buildItemId` names the line, null for every other task. The order makes it, retitles it, moves its due day and removes it (the orders skill). From here: `deleteTask` refuses it ("This is an order's build task. Mark the item From stock on the order.", and the delete's own `WHERE` checks no line points at it); `updateTask` saves its title, owner, due day and notes but keeps its project and repeat as stored, whatever is sent; ticking and reopening work as for any task. `TaskDialog` says "Build task for <order label>" and shows no Repeat, Project or Delete.
 
 - `/tasks` and `/tasks/done` use section `home`, as do all five actions; they are not in the bar (Home links them). Mine is the default, Everyone is `?who=everyone`; on Mine the one-line add owns the task to you, on Everyone to nobody. `/tasks/done?project=<id>` narrows Done to one project.
 - Every action that writes calls `revalidateOffice()` (`src/lib/revalidate.ts`: every office page, the one it was called from refreshed). That refresh is what brings a successor onto the page.
