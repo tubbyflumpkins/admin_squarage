@@ -23,11 +23,11 @@ src/app/(office)/{projects,calendar,orders,products,expenses,settings,account}/p
 src/app/(office)/tasks/page.tsx, tasks/done/page.tsx    the full to-do list, Open and Done (from the Home card; not in the bar)
 src/app/(office)/projects/[id]/page.tsx, projects/done/page.tsx   one project; the done ones
 src/app/(office)/kit/page.tsx              every kit part on one page (admin only)
-src/middleware.ts                          the sign-in guard
+src/middleware.ts                          the sign-in guard; writes the path asked for into REQUEST_PATH_HEADER
 src/auth/roles.ts                          Role, SessionUser, roleOf (pure)
 src/auth/credentials.ts                    normalizeEmail, verifyCredentials, passwordMatches (bcrypt); re-exports roles.ts
 src/auth/sections.ts                       SECTIONS, canSee
-src/auth/paths.ts                          public paths, safe callback URLs
+src/auth/paths.ts                          public paths, safe callback URLs, REQUEST_PATH_HEADER and loginPathFor
 src/auth/options.ts                        next-auth options (reads users)
 src/auth/access.ts                         getSessionUser (reads the user's row), requireSection, requireSectionForAction, refusal (server only)
 src/db/index.ts, schema.ts                 the drizzle client; every table in the shared database
@@ -44,9 +44,11 @@ src/settings/                              users, roles, passwords and the lead 
 src/email-capture/                         the website's public subscribe endpoint (the email-capture skill)
 src/app/api/email-capture/public/subscribe/route.ts   its route: public, the old admin's contract
 src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)
-src/lib/action.ts                          failureOf: an action's catch, turned into what the person is told (server only)
+src/lib/action.ts                          failureOf (an action's catch, turned into what the person is told) and failureLine (the log line) (server only)
 src/lib/url.ts                             safeHttpUrl: a typed address, only if it is http or https (pure)
-src/lib/useCloseGuard.ts                   useGuardedClose and useCloseGuard: a dialog with unsaved changes asks before it closes
+src/lib/useAction.ts                       useAction and callAction: how a client component calls a server action (below)
+src/lib/revalidate.ts                      revalidateOffice: the one revalidate call every action makes after a write (server only)
+src/lib/useCloseGuard.ts                   useGuardedClose, useCloseGuard and useHoldOpen: a dialog with unsaved changes asks before it closes; a confirm stays open while it runs
 src/kit/                                   every visual part (see the kit skill); COPIED.md; demos/
 src/shell/nav.ts                           the bar's items by role, which one is current
 src/shell/Navigation.tsx, AccountMenu.tsx  the bar and the account menu
@@ -67,6 +69,12 @@ eslint.config.mjs                          npm run lint: Next's core web vitals 
 scripts/verify-schema.ts                   run by hand after a migration: zero rows from each new table, and the lead time
 ```
 
+## Routes
+
+`/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/tasks`, `/tasks/done` (from Home); `/projects/[id]`, `/projects/done`; `/settings`, `/account`, `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`. The only public route besides sign-in is `POST /api/email-capture/public/subscribe`, the website's popup, its contract unchanged (The public endpoint, below).
+
+In short, the rules the sections below spell out: `admin` sees everything, `creator` sees Home, Projects, Calendar and their own account, and any stored role but exactly `admin` is `creator`. The session reads the user's row on every request. Every page calls `requireSection('<its section>')` itself, first; the layout only proves someone is signed in. Every server action and route handler starts with `await requireSectionForAction('<section>')`, which throws and never redirects (`refusal` turns it into a 401 or 403 answer), and `scripts/verify-guards.ts` checks it is there. An action takes `unknown`, validates with zod, returns `ActionResult` (`src/lib/result.ts`) and its catch returns `failureOf(error)` (`src/lib/action.ts`). A typed address rendered as a link goes through `safeHttpUrl` (`src/lib/url.ts`). The middleware answers a signed-out `/api/*` with 401 and checks no roles.
+
 ## Sign-in and roles
 
 - next-auth v4, credentials, JWT sessions for 30 days, the shared `users` table and the same `NEXTAUTH_SECRET` as labs. Login checks the email lower-cased and trimmed.
@@ -75,6 +83,7 @@ scripts/verify-schema.ts                   run by hand after a migration: zero r
 - `canSee(role, section)`: `admin` sees every section; `creator` sees `home`, `projects`, `calendar` and `account` (their own password). A new section is added to `SECTIONS` in `src/auth/sections.ts` (and to `NAV_ITEMS` in `src/shell/nav.ts` if it belongs in the bar).
 - The middleware sends a signed-out page request to `/login?callbackUrl=…` and answers a signed-out `/api/*` with 401. It checks no roles. It always lets `/login` through, signed in or not: a token can name a user whose row is gone, and bouncing `/login` to `/` on the token alone looped with the layout. The login page calls `getSessionUser()` and redirects to `safeCallbackUrl(callbackUrl)` only when a real user comes back (a relative redirect, so the host stays the one the browser used); a missing row, no database or a failed read shows the form.
 - The `(office)` layout only proves someone is signed in. Every page calls `await requireSection('<section>')` itself, first.
+- `requireSection` sends a signed-out visitor (a token whose user row is gone gets past the middleware) to `/login?callbackUrl=<the path asked for>`, so signing in lands back on it. A server component cannot read the request's address, so the middleware writes `pathname + search` into the request header `REQUEST_PATH_HEADER` (`src/auth/paths.ts`) on every request it lets through, over any value the browser sent under that name, and `requireSection` reads it through `loginPathFor`, which applies `safeCallbackUrl`'s rules (an unsafe value, or the root, gives plain `/login`). Next strips its own `_rsc` parameter before the middleware sees the address.
 - An API route or server action is protected one way only: its first statement is `await requireSectionForAction('<section>')` (or `const user = await …`), at top level or first inside `try`. That `try` must keep the refusal: it is the body's last statement, or its `catch` always ends in `return` or `throw` (it may do work first, such as logging or a rollback, as long as every path ends so), and a `finally` calls nothing (it runs after a refusal too). Parameter defaults may not call, await or construct anything: they run before the guard. That throws an `AccessError` (401 signed out, 403 for a role that may not), never redirects. A route handler turns it into its answer with `refusal`: `catch (e) { const refused = refusal(e); if (refused) return refused; throw e }`. Never `requireSection` there: it redirects.
 - `scripts/verify-guards.ts` fails `check` and `build` on any action or handler that does not start that way. It parses each file with TypeScript's parser (so a comment or a string never counts) under `src/`, `.js` included, and checks, each on its own (with the `try`, `finally` and parameter rules above): every export of a file whose prologue is `'use server'`, every function whose own body starts with `'use server'`, and every `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`/`HEAD` of a `route.*` anywhere under `src/app` (but `src/app/api/auth/`). The guard must be the named import from `@/auth/access`, unrenamed, and nothing in the file may declare that name again. An export it cannot follow (a re-export, `export *`, a function wrapped in a call, a destructured export) is reported, not trusted: write the function out in the file. A file under `src/pages/` is reported (this app has no Pages Router).
 - What it cannot see, so review must: whether the section is the right one, and anything after the guard (an action that guards `home` and then writes orders passes). A route the outside world calls opts out only with `// public: <reason>` as its first line, and then checks its caller itself.
@@ -105,14 +114,14 @@ scripts/verify-schema.ts                   run by hand after a migration: zero r
 Every tool (tasks and projects, calendar, expenses, orders, products) has the same four pieces:
 
 1. **Tables and queries.** Tables are declared in `src/db/schema.ts` beside the rest. Reads are plain functions in the tool's own folder under `src/` (for example `src/orders/queries.ts`), called from server components.
-2. **Actions.** Every write is a server action in the tool's folder (`actions.ts`): it takes `unknown`, guards, validates with zod, writes, revalidates the paths it changed, and returns an `ActionResult`. It never throws to the client and never returns a raw error message. No client stores, no hand-written CRUD API routes. The shape:
+2. **Actions.** Every write is a server action in the tool's folder (`actions.ts`): it takes `unknown`, guards, validates with zod, writes, calls `revalidateOffice()` (`src/lib/revalidate.ts`), and returns an `ActionResult`. It never throws to the client and never returns a raw error message. No client stores, no hand-written CRUD API routes. The shape:
 
    ```ts
    export async function saveThing(input: unknown): Promise<ActionResult<{ id: string }>> {
      try {
        await requireSectionForAction('projects')
        const data = thingSchema.parse(input)
-       // write, revalidatePath(…)
+       // write, then revalidateOffice()
        return ok({ id })
      } catch (error) {
        return failureOf(error)
@@ -120,11 +129,20 @@ Every tool (tasks and projects, calendar, expenses, orders, products) has the sa
    }
    ```
 
-   `failureOf` turns a 401 into "You are signed out. Sign in again.", a 403 into "You cannot do that.", a `ZodError` into "Check the marked fields." with `fields` keyed by each issue's first path segment (the first message for it), a root-level issue (an object `refine`) into its own message as `message`, and anything else into "That did not save. Try again.", logging one line on the server (`failureLine`): the error's name, the Postgres code when there is one (on it or a cause) and the SQL text when the error carries it (drizzle's `DrizzleQueryError.query`). Never its message, its `params` or a cause's message: a query error carries what was typed (a private note, a task title, later customer data). Every action, settings' included, uses it; no tool keeps a logger of its own. It first calls `unstable_rethrow`, so `redirect()` and `notFound()` inside the `try` are thrown on, never swallowed. A form shows `message`, and each field's `fields[name]` as its `error`. An address a person types that the app renders as a link is stored only through `safeHttpUrl` (trimmed, `https://` added to a bare `example.com/x`, null for anything but http and https, `javascript:` and `data:` included).
-3. **The page.** `src/app/(office)/<tool>/page.tsx`: `requireSection`, read, then `PageHeader` and kit parts. Client components only where something is interactive. A dialog where someone writes (a task, an event, a note, an expense) uses `useCloseGuard` (`src/lib/useCloseGuard.ts`): the owner of the `Dialog` calls `useGuardedClose(onClose)` and hands its `guard` to the form, whose `useCloseGuard({ guard, changed, onClose, onAsk })` turns a close with unsaved changes into "You have unsaved changes." with Discard and Save; nothing changed, it closes at once. Its Cancel calls the hook's `requestClose`. A short confirm (Remove this link?, Delete this expense?) or a one-field dialog (Rename) closes plainly. Client code imports from a `queries.ts` with `import type` only.
+   `failureOf` turns a 401 into "You are signed out. Sign in again.", a 403 into "You cannot do that.", a `ZodError` into "Check the marked fields." with `fields` keyed by each issue's first path segment (the first message for it), a root-level issue (an object `refine`) into its own message as `message`, and anything else into "That did not save. Try again.", logging one line on the server (`failureLine`). For a database error (a Postgres code on it or a cause): the error's name, the code, the constraint's name (only if it is a plain identifier) and the SQL text when the error carries it (drizzle's `DrizzleQueryError.query`). For any other error: its name and the first frame of its stack inside `src/` (the function and `src/…:line:col`, the path before `src/` and frames from `node_modules` left out; the message is cut off the stack before it is read). A production build's server stack points into `.next/server`, not `src/`, so there it is usually the name alone. Never its message, its `params` or a cause's message: a query error carries what was typed (a private note, a task title, later customer data). Every action, settings' included, uses it; no tool keeps a logger of its own. It first calls `unstable_rethrow`, so `redirect()` and `notFound()` inside the `try` are thrown on, never swallowed. A form shows `message`, and each field's `fields[name]` as its `error`. An address a person types that the app renders as a link is stored only through `safeHttpUrl` (trimmed, `https://` added to a bare `example.com/x`, null for anything but http and https, `javascript:` and `data:` included).
+3. **The page.** `src/app/(office)/<tool>/page.tsx`: `requireSection`, read, then `PageHeader` and kit parts. Client components only where something is interactive, calling actions as the next section says. A dialog where someone writes (a task, an event, a note, an expense) uses `useCloseGuard` (`src/lib/useCloseGuard.ts`): the owner of the `Dialog` calls `useGuardedClose(onClose)` and hands its `guard` to the form, whose `useCloseGuard({ guard, changed, onClose, onAsk })` turns a close with unsaved changes into "You have unsaved changes." with Discard and Save; nothing changed, it closes at once. `changed` compares against a snapshot the form took when it opened (`useState(() => …)`), never the live prop, and once it is false again the notice goes by itself, however the fields got back (typed, or a picker). Its Cancel calls the hook's `requestClose`. A one-field dialog (Rename) closes plainly. A short confirm dialog (Remove this link?, Delete this expense?, Delete this project?) closes plainly until its button is pressed, then stays until the action answers: its owner hands it `useGuardedClose`'s guard and the confirm calls `useHoldOpen(guard, busy)`, with Cancel disabled while busy, so a failure shows in it. Client code imports from a `queries.ts` with `import type` only.
 4. **The Home card** (where it has one): a `Card` with `href` to the page, holding the same `List` the page renders, with `dense`.
 
 Route handlers exist only for what the outside world calls: the Stripe webhook, the pay link, email capture. A public route must be added to `PUBLIC_PREFIXES` in `src/auth/paths.ts`, or the middleware answers it with 401, and it then checks its own caller.
+
+## Calling an action from a component
+
+One way, in `src/lib/useAction.ts`. No component keeps its own busy or message state for an action, or a try/catch around one.
+
+- **A form or a dialog** uses `const save = useAction(action, { onDone })`. `save.run(input)` resolves true on ok (after `onDone(data)`: close the dialog, show a toast, navigate) and false on a failure. `save.busy` goes on the submit Button; `save.message` in a danger `Notice`; `save.fields[name]` on each field's `error`; `save.clear()` drops the message and fields (a dialog with Save and Delete clears the other hook before it runs one, so one failure shows at a time). A second `run` while one is in flight calls nothing and resolves false. A throw or a rejection (the request never came back) becomes "That did not save. Try again.". After the component unmounts nothing is set and `onDone` is not called. A composite call (add a note, then save its body) is one local async function handed to the hook. A navigation after ok keeps the button busy through `useTransition`: `onDone: ({ id }) => startTransition(() => router.push(…))`, busy while `save.busy || pending`.
+- **A quick action on a row** that reports a failure as a toast (checking a task off, a link's Remove or Move up, Mark done, a role change, and QuickAdd's line) uses `callAction(action, input)`, which never rejects (a throw becomes the same fixed failure): `const result = await callAction(completeTask, { id }); if (!result.ok) toast.show(result.message, 'danger')`. It has no in-flight rule, so two rows can be acted on in quick succession, as before.
+- **Asking before acting.** Inside a dialog, a destructive press is the kit's `ConfirmButton` ("Delete", then "Delete for good?"; Escape, a press elsewhere or four seconds puts it back), its `busy` the action's, and the action's failure in the dialog's `Notice`. From a row's Menu, it is a small confirm dialog with words and one press (see The shape of a tool, item 3).
+- **After the write**, the action calls `revalidateOffice()` (`src/lib/revalidate.ts`): `revalidatePath('/', 'layout')`, every office page read afresh and the calling page refreshed with the new data. No action keeps a list of the pages it touches. The stuck-update fix in Next's React (Development, above) is what makes that refresh land; do not work around it here.
 
 ## The database
 

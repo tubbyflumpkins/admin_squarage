@@ -45,7 +45,7 @@ tests/e2e/home.spec.ts
 - `saveNote` and `deleteNote` read the row's owner first. Saving another person's note is "That note is gone." and writes nothing; deleting it answers ok and deletes nothing, the same as a note that is not there, so no one can tell it exists. The write is held to `user_id = me or user_id is null` too, so a note that changed hands since the read is not written over. Saving an ownerless note does not take it over (`user_id` is never set on save).
 - An open note's dialog bears its title ("Note" when the title is blank). While the title or body differs from what is stored, closing (Escape, the backdrop, the close button, Cancel) does not close: the dialog says "You have unsaved changes." and offers Discard and Save. `NotesCard` passes the dialog's `onClose` through the guard (`useGuardedClose` and `useCloseGuard`, `src/lib/useCloseGuard.ts`), as the task, event and expense dialogs do.
 - A title is 1 to 200 characters (the longest real one is 40); a body up to 100,000 (the longest is about 15,000).
-- Delete takes two presses ("Delete for good?"), as a task's.
+- Delete is the kit's `ConfirmButton` ("Delete for good?"), as a task's.
 
 ## Traps
 

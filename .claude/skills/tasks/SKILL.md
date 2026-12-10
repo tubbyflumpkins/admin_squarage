@@ -39,7 +39,7 @@ tests/e2e/tasks.spec.ts
 - Every action that writes calls `revalidateOffice()` (`src/lib/revalidate.ts`: every office page, the one it was called from refreshed). That refresh is what brings a successor onto the page.
 - An owner must be a real user and a project a real project (`fields.ownerId`, `fields.projectId`).
 - A repeat needs a due day (`fields.dueDay`). Setting one stores the due day's day of the month as `repeat_anchor_day`; monthly, quarterly and yearly aim for it and clamp to the month (Jan 31, Feb 28, Mar 31). A save keeps the stored anchor while the repeat stays and the due day is unchanged (`anchorAfterSave`), so the Feb 28 copy saved for a typo still aims for the 31st; a repeat newly set or a day moved takes the new day; no repeat, no anchor.
-- The dialog's Delete takes two presses ("Delete for good?"); typing, Escape or pressing elsewhere puts it back.
+- The dialog's Delete is the kit's `ConfirmButton` ("Delete for good?"); Escape, pressing elsewhere or four seconds puts it back. The unsaved-changes check compares against the task as the dialog opened, not the row the page holds now.
 - The dialog: While anything differs from what it opened with, closing (Escape, the backdrop, the close button, Cancel) does not close: it says "You have unsaved changes." and offers Discard and Save (`useCloseGuard`, `src/lib/useCloseGuard.ts`). Nothing changed, it closes at once.
 - A checked row leaves at once and comes back with a danger toast if the action fails.
 
