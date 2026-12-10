@@ -7,6 +7,7 @@ import List, { type ListColumn } from '@/kit/List'
 import PersonChip from '@/kit/PersonChip'
 import Text from '@/kit/Text'
 import { useToast } from '@/kit/Toast'
+import { callAction } from '@/lib/useAction'
 import { completeTask, reopenTask } from './actions'
 import { groupTasks, type TaskRow } from './groups'
 import TaskDialog from './TaskDialog'
@@ -62,16 +63,11 @@ export default function TaskList({
 
   async function toggle(row: TaskRow) {
     setLeavingOne(row.id, true)
-    let message: string | null
-    try {
-      const result = row.completedAt ? await reopenTask({ id: row.id }) : await completeTask({ id: row.id })
-      message = result.ok ? null : result.message
-    } catch {
-      message = 'That did not save. Try again.'
-    }
-    if (message) {
+    // callAction, not useAction: two rows can be checked off in quick succession
+    const result = await callAction(row.completedAt ? reopenTask : completeTask, { id: row.id })
+    if (!result.ok) {
       setLeavingOne(row.id, false)
-      toast.show(message, 'danger')
+      toast.show(result.message, 'danger')
     }
   }
 
