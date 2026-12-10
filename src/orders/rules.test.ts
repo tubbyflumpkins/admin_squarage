@@ -1,5 +1,5 @@
 import type { OrderItem } from './order'
-import { HAND_PAID_VIAS, PAID_VIA_LABELS, dueDayFor, groupOrders, orderStatus, paidLine, stateAfterStock, unpayProblem, type OrderStatus } from './rules'
+import { HAND_PAID_VIAS, PAID_VIA_LABELS, dueDayFor, dueDayProblem, groupOrders, orderStatus, paidLine, stateAfterStock, unpayProblem, type OrderStatus } from './rules'
 import type { OrderSummary } from './order'
 
 function item(state: OrderItem['state']): OrderItem {
@@ -115,4 +115,11 @@ test('how an order was paid, in words; by hand it is one of four ways', () => {
   expect(paidLine('2026-12-05', 'stripe', '2026-12-10')).toBe('Dec 5 by Stripe')
   expect(paidLine('2025-12-05', 'other', '2026-12-10')).toBe('Dec 5, 2025')
   expect(paidLine('2026-12-10', null, '2026-12-10')).toBe('Today')
+})
+
+test('a due day is never before the day the order was paid; that day itself, or any later, is fine', () => {
+  expect(dueDayProblem('2026-12-05', '2026-12-04')).toBe('The due day cannot be before the day it was paid.')
+  expect(dueDayProblem('2026-12-05', '2025-12-31')).toBe('The due day cannot be before the day it was paid.')
+  expect(dueDayProblem('2026-12-05', '2026-12-05')).toBeNull()
+  expect(dueDayProblem('2026-12-05', '2027-01-04')).toBeNull()
 })

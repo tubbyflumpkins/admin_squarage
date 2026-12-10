@@ -25,6 +25,13 @@ export function dueDayFor(paidDay: Day, leadDays: number): Day {
   return addDays(paidDay, leadDays)
 }
 
+export const DUE_BEFORE_PAID = 'The due day cannot be before the day it was paid.'
+
+/** Why a paid order cannot be due on this day, or null when it can: never before the day it was paid. */
+export function dueDayProblem(paidDay: Day, dueDay: Day): string | null {
+  return compareDays(dueDay, paidDay) < 0 ? DUE_BEFORE_PAID : null
+}
+
 /** The ways an order is marked paid by hand (Stripe marks its own, in stage 5). */
 export const HAND_PAID_VIAS = ['shopify', 'cash', 'transfer', 'other'] as const satisfies readonly PaidVia[]
 export const PAID_VIA_LABELS: Record<(typeof HAND_PAID_VIAS)[number], string> = { shopify: 'Shopify', cash: 'Cash', transfer: 'Transfer', other: 'Other' }
@@ -50,8 +57,8 @@ export function unpayProblem(items: readonly Pick<BuildItem, 'fromStock' | 'stat
 /**
  * A line's state after it is saved with From stock on or off. Turned on, a line still to build or being built
  * is ready (there is nothing to make). Turned off, a ready line is to build again, unless its build task is
- * finished (it was made before it was marked from stock). Not turned, the state stays. updateOrderItem writes the same rule in
- * SQL, from the stored row: change both together.
+ * finished (it was made before it was marked from stock). Not turned, the state stays. saveLine (statements.ts)
+ * writes the same rule in SQL, from the stored row: change both together.
  */
 export function stateAfterStock(line: Pick<BuildItem, 'fromStock' | 'state' | 'taskOpen'>, fromStock: boolean): ItemState {
   if (fromStock && !line.fromStock && (line.state === 'to_build' || line.state === 'building')) return 'ready'
