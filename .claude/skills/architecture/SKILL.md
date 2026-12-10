@@ -153,7 +153,7 @@ One way, in `src/lib/useAction.ts`. No component keeps its own busy or message s
 - Production is migrated only at a checkpoint, with Dylan's go, after a Neon snapshot. Never from a feature branch on its own.
 - `src/db/index.ts` exports `db`, which is null without `DATABASE_URL` (so the build runs without one); handle null as a failure.
 - The rebuild's tables (`projects`, `project_links`, `tasks`, `events`, `settings`, `admin_migrations`, and stage 3's below) use `timestamp with time zone` for instants and `date` read as strings (`mode: 'string'`) for days; the old tables use `timestamp` without a zone. Their constraint and index names in the SQL are the ones drizzle gives them, so the two declarations read the same.
-- Stage 3's tables (`migrations/0002_orders.sql`), nothing reads them yet:
+- Stage 3's tables (`migrations/0002_orders.sql`) (orders and their lines are the orders skill's):
   - `session_cutoffs`: one row per user (deleted with the user), `valid_after`; a session signed in before it is refused, and a password change sets it.
   - `orders`: one per order, its `number` an identity the database assigns; `source`, `delivery`, `paid_via` checked against `ORDER_SOURCES`, `DELIVERIES`, `PAID_VIAS`; `paid_day` and `due_day` both set or both null; each order owns one project (`project_id` unique, and that project cannot be deleted under it); `legacy_sale_id` names the old sale it came from.
   - `order_items`: an order's lines (deleted with it), quantity 1 to 999, `unit_cents` 0 to 999,999,999, `state` checked against `ITEM_STATES`; `task_id` names at most one task (unique; set null if the task goes); `legacy_sale_id` likewise.

@@ -63,6 +63,7 @@ The routes, roles, guards and the shape of an action are in the `architecture` s
 - `.claude/skills/calendar`: events, repeats, month and week
 - `.claude/skills/home`: Home's cards, quick links, notes
 - `.claude/skills/expenses`: expenses, their sign, the import script
+- `.claude/skills/orders`: orders, their lines and money, the project an order owns
 - `.claude/skills/settings`: users, roles, passwords, the lead time
 - `.claude/skills/email-capture`: the website's public endpoint
 - `.claude/skills/carry-over`: old to-dos and events, copied at the swap
