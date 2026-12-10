@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
-import { todayInStudio } from '@/kit/days'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { addDays, formatDay, todayInStudio } from '@/kit/days'
+import { lockOrder, markPaid } from '@/orders/buildStatements'
 import { orderLabel } from '@/orders/order'
+import { paidLine } from '@/orders/rules'
 import { deleteEventsTitled, deleteOrdersNamed, deleteTasksTitled, e2eDatabase as database } from './database'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
@@ -16,8 +19,27 @@ async function cleanUp() {
   await deleteEventsTitled(PREFIX)
 }
 
-test.beforeAll(cleanUp)
-test.afterEach(cleanUp)
+// The two settings the paid tests set (the lead time, and who build tasks go to) are put back after each test
+// as they were found before the spec ran: the row removed if there was none, its value restored if there was.
+const SETTINGS = ['lead_time_days', 'build_owner_id'] as const
+const settingsBefore: Record<string, string | null> = {}
+async function readSetting(key: (typeof SETTINGS)[number]): Promise<string | null> {
+  const [row] = await database()`select value from settings where key = ${key}`
+  return row ? String(row.value) : null
+}
+async function putSetting(key: (typeof SETTINGS)[number], value: string | null): Promise<void> {
+  if (value === null) await database()`delete from settings where key = ${key}`
+  else await database()`insert into settings (key, value) values (${key}, ${value}) on conflict (key) do update set value = excluded.value, updated_at = now()`
+}
+
+test.beforeAll(async () => {
+  await cleanUp()
+  for (const key of SETTINGS) settingsBefore[key] = await readSetting(key)
+})
+test.afterEach(async () => {
+  await cleanUp()
+  for (const key of SETTINGS) await putSetting(key, settingsBefore[key])
+})
 
 /**
  * The page's errors, collected while it runs, so a test can say there were none. A resource from another site
@@ -74,6 +96,24 @@ async function makeOrder(customerName: string): Promise<{ id: string; projectId:
   await sql`update projects set name = ${orderLabel(number, customerName)} where id = ${projectId}`
   return { id, projectId, number }
 }
+
+/** Two lines on an order, straight in the tests' database: one Chuck, four Mateo chairs. Their ids, in that order. */
+async function addTwoLines(orderId: string): Promise<[string, string]> {
+  const [first, second] = [crypto.randomUUID(), crypto.randomUUID()]
+  await database()`insert into order_items (id, order_id, position, title, quantity, unit_cents) values
+    (${first}, ${orderId}, 0, ${`${PREFIX}Chuck`}, 1, 45000), (${second}, ${orderId}, 1, ${`${PREFIX}Mateo chair`}, 4, 20000)`
+  return [first, second]
+}
+const CHUCK_TASK = `Build ${PREFIX}Chuck`
+const CHAIRS_TASK = `Build 4 × ${PREFIX}Mateo chair`
+
+/** Each line of the order in its order, with its build task if it has one. */
+const linesOf = (orderId: string) => database()`
+  select i.state, i.from_stock, t.id as task, t.title, t.due_day::text as due, t.owner_id as owner, t.project_id as project, t.completed_at is not null as done
+  from order_items i left join tasks t on t.id = i.task_id where i.order_id = ${orderId} order by i.position`
+/** Every task in the order's project, by title. */
+const tasksIn = (projectId: string) => database()`select title, due_day::text as due, completed_at is not null as done from tasks where project_id = ${projectId} order by title`
+const paidOf = async (orderId: string) => (await database()`select paid_day::text as paid, paid_via as via, due_day::text as due, cancelled_at is not null as cancelled from orders where id = ${orderId}`)[0]
 
 test('an order: made, two lines, shipping, the total on the page and the list, the customer renamed, then deleted with its project', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
@@ -270,4 +310,207 @@ test('a creator sees nothing of an order but a to-do and its label as plain text
   await page.goto('/?who=everyone')
   await page.getByRole('button', { name: buildTitle, exact: true }).click()
   await expect(page.getByRole('dialog', { name: 'Task' }).getByLabel('Notes')).toHaveValue(taskNotes)
+})
+
+test('paid by hand: due a lead time on, a build task for each line, the due day moved, From stock, not paid after all refused, cancelled', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const name = `${PREFIX}Paid by hand`
+  const order = await makeOrder(name)
+  const label = orderLabel(order.number, name)
+  await addTwoLines(order.id)
+  const today = todayInStudio()
+  const paidDay = addDays(today, -5)
+  const dueDay = addDays(paidDay, 30)
+  await putSetting('lead_time_days', '30')
+
+  // Settings: build tasks go to the E2E creator
+  await page.goto('/settings')
+  await page.getByLabel('Build tasks go to').selectOption({ label: creator.name })
+  await expect(page.getByText(`Build tasks go to ${creator.name}.`)).toBeVisible()
+  expect(await readSetting('build_owner_id')).toBe(creator.id)
+
+  // Mark paid, five days ago, by transfer: due 30 days after that day
+  await page.goto(`/orders/${order.id}`)
+  const money = card(page, 'Money')
+  await money.getByRole('button', { name: 'Mark paid' }).click()
+  const paying = page.getByRole('dialog', { name: 'Mark paid' })
+  await expect(paying.getByLabel('Paid on')).toHaveValue(today)
+  await paying.getByLabel('Paid on').fill(paidDay)
+  await paying.getByLabel('How').selectOption({ label: 'Transfer' })
+  await paying.getByRole('button', { name: 'Mark paid' }).click()
+  await expect(paying).toBeHidden()
+  await expect(money.getByText(paidLine(paidDay, 'transfer', today))).toBeVisible()
+  await expect(money.getByText(formatDay(dueDay, today), { exact: true })).toBeVisible()
+  await expect(money.getByRole('button', { name: 'Mark paid' })).toHaveCount(0)
+  await expect(page.getByText('To make', { exact: true })).toBeVisible()
+  expect(await paidOf(order.id)).toEqual({ paid: paidDay, via: 'transfer', due: dueDay, cancelled: false })
+
+  // A build task for each line: titled for it, due on the order's day, the build owner's, in the order's project
+  const todo = card(page, 'To-do')
+  await expect(todo.getByRole('button', { name: CHUCK_TASK, exact: true })).toBeVisible()
+  await expect(todo.getByRole('button', { name: CHAIRS_TASK, exact: true })).toBeVisible()
+  const made = await linesOf(order.id)
+  expect(made).toMatchObject([
+    { state: 'to_build', from_stock: false, title: CHUCK_TASK, due: dueDay, owner: creator.id, project: order.projectId, done: false },
+    { state: 'to_build', from_stock: false, title: CHAIRS_TASK, due: dueDay, owner: creator.id, project: order.projectId, done: false },
+  ])
+  expect(await tasksIn(order.projectId)).toHaveLength(2)
+
+  // Everyone's to-do shows both, under the order's label
+  await page.goto('/?who=everyone')
+  for (const title of [CHUCK_TASK, CHAIRS_TASK]) {
+    const row = page.getByRole('row').filter({ hasText: title })
+    await expect(row.getByRole('link', { name: label, exact: true })).toHaveAttribute('href', `/orders/${order.id}`)
+    await expect(row).toContainText(formatDay(dueDay, today))
+  }
+
+  // A build task's dialog says whose it is, and has no Delete, Project or Repeat; the action refuses too
+  await page.goto(`/orders/${order.id}`)
+  await todo.getByRole('button', { name: CHUCK_TASK, exact: true }).click()
+  const task = page.getByRole('dialog', { name: 'Task' })
+  await expect(task.getByText(`Build task for ${label}`)).toBeVisible()
+  await expect(task.getByLabel('Title')).toHaveValue(CHUCK_TASK)
+  await expect(task.getByRole('button', { name: 'Delete' })).toHaveCount(0)
+  await expect(task.getByLabel('Project')).toHaveCount(0)
+  await expect(task.getByLabel('Repeat')).toHaveCount(0)
+  await task.getByRole('button', { name: 'Cancel' }).click()
+  await expect(task).toBeHidden()
+  const at = `/orders/${order.id}`
+  const chuckTask = String(made[0].task)
+  expect(await callAction(page, baseURL, at, 'tasks/actions.ts', 'deleteTask', { id: chuckTask })).toContain("This is an order's build task. Mark the item From stock on the order.")
+  const moved = { id: chuckTask, title: CHUCK_TASK, ownerId: creator.id, dueDay, notes: '', projectId: null, repeat: 'weekly' }
+  expect(await callAction(page, baseURL, at, 'tasks/actions.ts', 'updateTask', moved)).toContain('"ok":true')
+  expect(await database()`select project_id, repeat from tasks where id = ${chuckTask}`).toEqual([{ project_id: order.projectId, repeat: null }])
+
+  // The due day changed in place: both open tasks move with it
+  const later = addDays(dueDay, 10)
+  await page.goto(`/orders/${order.id}`)
+  await money.getByRole('button', { name: 'Change due day' }).click()
+  await money.getByLabel('Due day').fill(later)
+  await money.getByRole('button', { name: 'Save' }).click()
+  await expect(money.getByText(formatDay(later, today), { exact: true })).toBeVisible()
+  expect((await linesOf(order.id)).map((line) => line.due)).toEqual([later, later])
+
+  // One finished; the due day changed again moves only the open one
+  await page.getByRole('checkbox', { name: CHUCK_TASK }).click()
+  await expect.poll(async () => (await linesOf(order.id))[0].done).toBe(true)
+  const latest = addDays(dueDay, 20)
+  await money.getByRole('button', { name: 'Change due day' }).click()
+  await money.getByLabel('Due day').fill(latest)
+  await money.getByRole('button', { name: 'Save' }).click()
+  await expect(money.getByText(formatDay(latest, today), { exact: true })).toBeVisible()
+  expect((await linesOf(order.id)).map((line) => [line.title, line.due, line.done])).toEqual([[CHUCK_TASK, later, true], [CHAIRS_TASK, latest, false]])
+
+  // Not paid after all is refused once a task is finished
+  await page.getByRole('button', { name: 'Order actions' }).click()
+  await page.getByRole('menuitem', { name: 'Not paid after all' }).click()
+  await expect(page.getByText('Work has started. Cancel the order instead.')).toBeVisible()
+  expect(await paidOf(order.id)).toEqual({ paid: paidDay, via: 'transfer', due: latest, cancelled: false })
+
+  // The chairs come from stock after all: the line is ready and its open build task is gone
+  const items = card(page, 'Items')
+  await items.getByRole('button', { name: new RegExp(`^${PREFIX}Mateo chair`) }).click()
+  const line = page.getByRole('dialog', { name: `${PREFIX}Mateo chair` })
+  await line.getByRole('switch', { name: 'From stock' }).click()
+  await line.getByRole('button', { name: 'Save' }).click()
+  await expect(line).toBeHidden()
+  await expect(todo.getByRole('button', { name: CHAIRS_TASK, exact: true })).toHaveCount(0)
+  expect((await linesOf(order.id))[1]).toMatchObject({ state: 'ready', from_stock: true, task: null })
+  expect(await tasksIn(order.projectId)).toEqual([{ title: CHUCK_TASK, due: later, done: true }])
+
+  // Not from stock after all: to build again, with a new build task due on the order's day
+  await items.getByRole('button', { name: new RegExp(`^${PREFIX}Mateo chair`) }).click()
+  await line.getByRole('switch', { name: 'From stock' }).click()
+  await line.getByRole('button', { name: 'Save' }).click()
+  await expect(line).toBeHidden()
+  await expect(todo.getByRole('button', { name: CHAIRS_TASK, exact: true })).toBeVisible()
+  expect((await linesOf(order.id))[1]).toMatchObject({ state: 'to_build', from_stock: false, title: CHAIRS_TASK, due: latest, owner: creator.id, done: false })
+
+  // Cancelled, for good: said before the second press. The open task goes, the finished one stays
+  await page.getByRole('button', { name: 'Order actions' }).click()
+  await page.getByRole('menuitem', { name: 'Cancel order' }).click()
+  const cancel = page.getByRole('dialog', { name: 'Cancel this order?' })
+  await expect(cancel.getByText('This is final.', { exact: false })).toBeVisible()
+  await cancel.getByRole('button', { name: 'Cancel order' }).click()
+  await cancel.getByRole('button', { name: 'Cancel for good?' }).click()
+  await expect(cancel).toBeHidden()
+  await expect(page.getByText('Cancelled', { exact: true })).toBeVisible()
+  expect(await paidOf(order.id)).toEqual({ paid: paidDay, via: 'transfer', due: latest, cancelled: true })
+  expect(await tasksIn(order.projectId)).toEqual([{ title: CHUCK_TASK, due: later, done: true }])
+  expect((await linesOf(order.id)).map((row) => row.task)).toEqual([chuckTask, null])
+  await expect(money.getByRole('button', { name: 'Change due day' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Order actions' })).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('marked paid twice at once, an order gets one build task for each line; lines added and removed keep theirs; not paid after all takes them away', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const order = await makeOrder(`${PREFIX}Paid twice`)
+  const [, chairs] = await addTwoLines(order.id)
+  const today = todayInStudio()
+  const dueDay = addDays(today, 30)
+  await putSetting('lead_time_days', '30')
+  await putSetting('build_owner_id', null)
+  const at = `/orders/${order.id}`
+  const act = (name: string, input: unknown) => callAction(page, baseURL, at, 'orders/actions.ts', name, input)
+
+  // A day after today is refused, and nothing is paid
+  expect(await act('markOrderPaid', { id: order.id, paidDay: addDays(today, 1), paidVia: 'cash' })).toContain('Pick today or a day before it.')
+  expect((await paidOf(order.id)).paid).toBeNull()
+
+  // Two calls at once, as a double press or two tabs would send: one pays, the other is told it is paid already
+  const pay = () => act('markOrderPaid', { id: order.id, paidDay: today, paidVia: 'cash' })
+  const answers = await Promise.all([pay(), pay()])
+  expect(answers.filter((answer) => answer.includes('"ok":true'))).toHaveLength(1)
+  expect(answers.filter((answer) => answer.includes('This order is already paid.'))).toHaveLength(1)
+  expect(await paidOf(order.id)).toEqual({ paid: today, via: 'cash', due: dueDay, cancelled: false })
+  // Two build tasks, not four: one for each line, and no other task in the order's project. Nobody is picked, so nobody owns them
+  expect((await linesOf(order.id)).map((line) => [line.title, line.due, line.owner])).toEqual([[CHUCK_TASK, dueDay, null], [CHAIRS_TASK, dueDay, null]])
+  expect(await tasksIn(order.projectId)).toHaveLength(2)
+
+  // A line added to the paid order gets its build task with it
+  const added = await act('addOrderItem', { orderId: order.id, title: `${PREFIX}Green`, unitCents: 6_050 })
+  expect(added).toContain('"ok":true')
+  expect((await linesOf(order.id)).map((line) => [line.title, line.due])).toEqual([[CHUCK_TASK, dueDay], [CHAIRS_TASK, dueDay], [`Build ${PREFIX}Green`, dueDay]])
+
+  // Its quantity changed: the open build task is retitled
+  const [green] = await database()`select id from order_items where order_id = ${order.id} and title = ${`${PREFIX}Green`}`
+  expect(await act('updateOrderItem', { id: green.id, title: `${PREFIX}Green`, collection: '', quantity: 3, unitCents: 6_050, fromStock: false })).toContain('"ok":true')
+  expect((await linesOf(order.id))[2].title).toBe(`Build 3 × ${PREFIX}Green`)
+
+  // A line removed takes its open build task with it; the last line of a paid order stays
+  expect(await act('removeOrderItem', { id: green.id })).toContain('"ok":true')
+  expect(await act('removeOrderItem', { id: chairs })).toContain('"ok":true')
+  expect(await tasksIn(order.projectId)).toEqual([{ title: CHUCK_TASK, due: dueDay, done: false }])
+  const [last] = await database()`select id from order_items where order_id = ${order.id}`
+  expect(await act('removeOrderItem', { id: last.id })).toContain('A paid order keeps at least one item.')
+  expect(await linesOf(order.id)).toHaveLength(1)
+
+  // Not paid after all, while nothing has started: the paid day, how and the due day clear, and the build task goes
+  expect(await act('markOrderUnpaid', { id: order.id })).toContain('"ok":true')
+  expect(await paidOf(order.id)).toEqual({ paid: null, via: null, due: null, cancelled: false })
+  expect(await tasksIn(order.projectId)).toEqual([])
+  expect((await linesOf(order.id)).map((line) => line.task)).toEqual([null])
+  expect(await act('setOrderDueDay', { id: order.id, dueDay })).toContain('This order is not paid yet.')
+})
+
+test('the paying statement itself, sent twice at once from the same read, pays once and makes each task once', async () => {
+  const order = await makeOrder(`${PREFIX}Paid at once`)
+  const [chuck] = await addTwoLines(order.id)
+  const today = todayInStudio()
+  const dueDay = addDays(today, 30)
+  const sql = database()
+  const dialect = new PgDialect()
+  // What two calls that both read the order unpaid would each send: the lock, then the statement, each with a task id of its own
+  const send = () => {
+    const claims = [{ itemId: chuck, taskId: crypto.randomUUID(), title: CHUCK_TASK, dueDay, lineTitle: `${PREFIX}Chuck`, quantity: 1 }]
+    const lock = dialect.sqlToQuery(lockOrder(order.id))
+    const statement = dialect.sqlToQuery(markPaid({ id: order.id, paidDay: today, paidVia: 'cash', dueDay }, claims, null))
+    return sql.transaction([sql.query(lock.sql, lock.params), sql.query(statement.sql, statement.params)])
+  }
+  const answers = await Promise.all([send(), send()])
+  expect(answers.map(([, [answer]]) => [answer.paid, answer.made]).sort()).toEqual([[0, 0], [1, 1]])
+  expect(await tasksIn(order.projectId)).toEqual([{ title: CHUCK_TASK, due: dueDay, done: false }])
+  expect((await linesOf(order.id)).map((line) => line.title)).toEqual([CHUCK_TASK, null])
 })
