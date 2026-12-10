@@ -113,3 +113,4 @@ test('DisplayDemo shows every new display part and Button state', () => {
   expect(screen.getAllByRole('button', { busy: true }).length).toBeGreaterThan(0)
   expect(screen.getAllByRole('separator').length).toBeGreaterThan(0)
 })
+test('DisplayDemo shows Facts', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Facts' })).toBeInTheDocument() })

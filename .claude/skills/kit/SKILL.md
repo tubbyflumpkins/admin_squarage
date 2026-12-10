@@ -72,6 +72,7 @@ Each is a default export of its own file, imported as `@/kit/<Name>`. There is n
 - `LinkIcon`: a link's small icon, such as a quick link's site icon. `src: string | null`, `name`. A 16px rounded image, decorative (empty alt) and sent with no referrer; `src` goes through `safeHttpUrl` in the part, so anything but http or https is never loaded. With no `src`, a refused one, or an image that fails to load (caught on mount too, for one that failed before hydration), the name's first letter in a quiet circle.
 - `Pill`: a small status tag. `tone?: 'neutral' | 'green' | 'orange' | 'red' | 'blue'`, `children`.
 - `PersonChip`: an owner's initials badge and first name. `name: string | null` (null shows "Nobody").
+- `Facts`: a quiet two-column list of labels and values, such as an order's customer or its money. `rows: { label: string; value: ReactNode }[]`. A description list; a value keeps the line breaks it was typed with (an address). No box: put it in a `Card`.
 - `Stat`: one number with its label. `label`, `value` (a formatted string), `note?`.
 - `EmptyState`: what an empty list or card shows. `title`, `hint?`, `action?`.
 - `Notice`: the message a form shows above its buttons. `tone: 'danger' | 'ok' | 'neutral'`, `children`. A soft rounded box tinted by its tone; `danger` is `role="alert"` (announced at once), `ok` is `role="status"` (announced politely), `neutral` neither. Show an action's `message` in one.

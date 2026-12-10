@@ -3,6 +3,7 @@ import Button from '../Button'
 import Card from '../Card'
 import Divider from '../Divider'
 import EmptyState from '../EmptyState'
+import Facts from '../Facts'
 import IconButton from '../IconButton'
 import LinkIcon from '../LinkIcon'
 import Loading from '../Loading'
@@ -236,6 +237,30 @@ export default function DisplayDemo() {
           </Card>
           <Card>
             <Stat label="Waiting on payment" value="$2,150" note="Oldest is 12 days" />
+          </Card>
+        </div>
+      </Part>
+
+      <Part name="Facts">
+        <div className="grid grid-cols-2 gap-4">
+          <Card title="Customer" action={<Button size="sm">Edit</Button>}>
+            <Facts
+              rows={[
+                { label: 'Name', value: 'Sarah K.' },
+                { label: 'Email', value: 'sarah@example.com' },
+                { label: 'Delivery', value: 'Local delivery' },
+                { label: 'Address', value: '12 Main St\nPortland, OR' },
+              ]}
+            />
+          </Card>
+          <Card title="Money">
+            <Facts
+              rows={[
+                { label: 'Subtotal', value: <Text as="span" numeric>$960.50</Text> },
+                { label: 'Shipping', value: <Text as="span" numeric>$80</Text> },
+                { label: 'Total', value: <Text as="span" weight="medium" numeric>$1,040.50</Text> },
+              ]}
+            />
           </Card>
         </div>
       </Part>
