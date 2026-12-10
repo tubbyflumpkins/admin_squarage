@@ -166,10 +166,16 @@ test.describe('a password change ends sessions', () => {
     storedHash = String((await database()`select password from users where id = ${creator.id}`)[0].password)
     await database()`update users set password = ${await bcrypt.hash(OLD, 10)} where id = ${creator.id}`
   })
+  // Each step runs whatever the other does; a step that failed then fails the test, loudly
   test.afterEach(async () => {
-    await database()`delete from session_cutoffs where user_id = ${creator.id}`
-    if (storedHash !== null) await database()`update users set password = ${storedHash} where id = ${creator.id}`
+    const hash = storedHash
     storedHash = null
+    const steps = await Promise.allSettled([
+      database()`delete from session_cutoffs where user_id = ${creator.id}`,
+      hash === null ? Promise.resolve() : database()`update users set password = ${hash} where id = ${creator.id}`,
+    ])
+    const failed = steps.filter((step) => step.status === 'rejected')
+    if (failed.length > 0) throw new Error(`E2E Creator's cleanup failed in ${failed.length} step(s): their session cutoff or password may be left changed`)
   })
 
   test("changing your own password signs out every other session, and only the new one signs in", async ({ browser, baseURL }) => {
