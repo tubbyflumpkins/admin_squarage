@@ -10,6 +10,13 @@ vi.mock('@/auth/access', () => {
   return { AccessError, requireSectionForAction: vi.fn() }
 })
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+// The order-project check (src/orders/projectAccess.ts) has its own answer here: no project is an order's
+// unless a test says so
+const access = vi.hoisted(() => ({ orderProjects: new Set<string>() }))
+vi.mock('@/orders/projectAccess', () => ({
+  NOT_ALLOWED: 'Not allowed.',
+  mayWriteInProject: vi.fn(async (projectId: string | null | undefined, role: string) => !projectId || !access.orderProjects.has(projectId) || role === 'admin'),
+}))
 
 // A stand-in database: every query is recorded as the chain of calls that built it, and each one awaited takes
 // the next queued result (an empty list when none is queued).
@@ -63,6 +70,7 @@ const writes = () => fake.calls.filter((c) => WRITES.includes(c.chain[0]))
 const creator = { id: 'u2', name: 'Mateo', email: 'm@example.com', role: 'creator' as const }
 
 beforeEach(() => {
+  access.orderProjects = new Set()
   fake.connected = true
   fake.results = []
   fake.calls = []
@@ -181,10 +189,38 @@ test('saving an event that is gone says so', async () => {
 })
 
 test('deleting an event, or one already gone, is ok', async () => {
-  fake.results = [[{ projectId: 'p1' }], []]
+  // found, then deleted; the second time found nowhere, so nothing to delete
+  fake.results = [[{ projectId: 'p1' }], [], []]
   expect(await deleteEvent({ id: 'e1' })).toEqual({ ok: true, data: undefined })
   expect(await deleteEvent({ id: 'e1' })).toEqual({ ok: true, data: undefined })
-  expect(writes().map((c) => c.chain[0])).toEqual(['delete', 'delete'])
+  expect(writes().map((c) => c.chain[0])).toEqual(['delete'])
+})
+
+test("a creator cannot put an event into an order's project, change one in it, or delete one in it; nothing is written", async () => {
+  access.orderProjects = new Set(['p-order'])
+  fake.results = [[{ id: 'p-order' }]]
+  expect(await saveEvent({ ...event, projectId: 'p-order' })).toEqual({ ok: false, message: 'Not allowed.' })
+  // an event already in it, its title changed and left in it, or moved out
+  fake.results = [[{ id: 'p-order' }], [{ projectId: 'p-order' }]]
+  expect(await saveEvent({ ...event, id: 'e1', title: 'Renamed', projectId: 'p-order' })).toEqual({ ok: false, message: 'Not allowed.' })
+  fake.results = [[{ projectId: 'p-order' }]]
+  expect(await saveEvent({ ...event, id: 'e1', projectId: null })).toEqual({ ok: false, message: 'Not allowed.' })
+  // an event of its own, moved into it
+  fake.results = [[{ id: 'p-order' }], [{ projectId: null }]]
+  expect(await saveEvent({ ...event, id: 'e1', projectId: 'p-order' })).toEqual({ ok: false, message: 'Not allowed.' })
+  fake.results = [[{ projectId: 'p-order' }]]
+  expect(await deleteEvent({ id: 'e1' })).toEqual({ ok: false, message: 'Not allowed.' })
+  expect(writes()).toEqual([])
+})
+
+test("an admin may put an event into an order's project and delete it", async () => {
+  access.orderProjects = new Set(['p-order'])
+  vi.mocked(requireSectionForAction).mockResolvedValue({ ...creator, role: 'admin' })
+  fake.results = [[{ id: 'p-order' }]]
+  expect((await saveEvent({ ...event, projectId: 'p-order' })).ok).toBe(true)
+  fake.results = [[{ projectId: 'p-order' }]]
+  expect((await deleteEvent({ id: 'e1' })).ok).toBe(true)
+  expect(writes().map((c) => c.chain[0])).toEqual(['insert', 'delete'])
 })
 
 test('with no database an action fails without throwing', async () => {

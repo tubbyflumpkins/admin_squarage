@@ -7,7 +7,7 @@ import { db } from '@/db'
 import { projects, tasks, users } from '@/db/schema'
 import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
-import { NOT_ALLOWED, orderProjectAccess } from '@/orders/projectAccess'
+import { NOT_ALLOWED, mayWriteInProject } from '@/orders/projectAccess'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { TASK_NOTES_MAX, TASK_TITLE_MAX } from './limits'
@@ -68,7 +68,7 @@ export async function addTask(input: unknown): Promise<ActionResult<{ id: string
     const refused = await unknownReference(data.ownerId, data.projectId)
     if (refused) return refused
     // An order's project takes tasks only from a role that can see orders
-    if (data.projectId && !(await orderProjectAccess(data.projectId, user.role)).mayWrite) return fail(NOT_ALLOWED)
+    if (!(await mayWriteInProject(data.projectId, user.role))) return fail(NOT_ALLOWED)
     const newId = crypto.randomUUID()
     await database()
       .insert(tasks)
@@ -93,10 +93,10 @@ export async function updateTask(input: unknown): Promise<ActionResult> {
       .from(tasks)
       .where(eq(tasks.id, data.id))
       .limit(1)
-    // Moving a task into an order's project takes a role that can see orders; a task already there keeps it
-    if (data.projectId && data.projectId !== before?.projectId && !(await orderProjectAccess(data.projectId, user.role)).mayWrite) {
-      return fail(NOT_ALLOWED)
-    }
+    // A task in an order's project, or one moved into it, is changed only by a role that can see orders (a
+    // creator may tick it off, nothing more)
+    if (!(await mayWriteInProject(before?.projectId, user.role))) return fail(NOT_ALLOWED)
+    if (data.projectId !== before?.projectId && !(await mayWriteInProject(data.projectId, user.role))) return fail(NOT_ALLOWED)
     const [saved] = await store
       .update(tasks)
       .set({
@@ -203,12 +203,15 @@ export async function reopenTask(input: unknown): Promise<ActionResult> {
   }
 }
 
-/** Deletes a task for good. */
+/** Deletes a task for good. One in an order's project only by a role that can see orders. */
 export async function deleteTask(input: unknown): Promise<ActionResult> {
   try {
-    await requireSectionForAction('home')
+    const user = await requireSectionForAction('home')
     const { id: taskId } = byId.parse(input)
-    await database().delete(tasks).where(eq(tasks.id, taskId))
+    const store = database()
+    const [task] = await store.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, taskId)).limit(1)
+    if (!(await mayWriteInProject(task?.projectId, user.role))) return fail(NOT_ALLOWED)
+    await store.delete(tasks).where(eq(tasks.id, taskId))
     revalidateOffice()
     return ok()
   } catch (error) {

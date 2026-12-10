@@ -7,6 +7,7 @@ import { db } from '@/db'
 import { events, projects } from '@/db/schema'
 import { compareDays, isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
+import { NOT_ALLOWED, mayWriteInProject } from '@/orders/projectAccess'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { EVENT_LOCATION_MAX, EVENT_NOTES_MAX, EVENT_TITLE_MAX } from './limits'
@@ -57,13 +58,21 @@ function database() {
 /** A new event, or an event's whole series changed (a repeat has no single-occurrence changes). */
 export async function saveEvent(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
-    await requireSectionForAction('calendar')
+    const user = await requireSectionForAction('calendar')
     const data = eventSchema.parse(input)
     const store = database()
     if (data.projectId !== null) {
       const [project] = await store.select({ id: projects.id }).from(projects).where(eq(projects.id, data.projectId)).limit(1)
       if (!project) return fail('Check the marked fields.', { projectId: 'That project is gone.' })
     }
+    // An event in an order's project, or one put into it, is written only by a role that can see orders
+    let stored: { projectId: string | null } | undefined
+    if (data.id !== undefined) {
+      ;[stored] = await store.select({ projectId: events.projectId }).from(events).where(eq(events.id, data.id)).limit(1)
+      if (!stored) return fail(GONE)
+      if (!(await mayWriteInProject(stored.projectId, user.role))) return fail(NOT_ALLOWED)
+    }
+    if (data.projectId !== stored?.projectId && !(await mayWriteInProject(data.projectId, user.role))) return fail(NOT_ALLOWED)
     const values = {
       title: data.title,
       startDay: data.startDay,
@@ -82,8 +91,6 @@ export async function saveEvent(input: unknown): Promise<ActionResult<{ id: stri
       revalidateOffice()
       return ok({ id: newId })
     }
-    const [stored] = await store.select({ projectId: events.projectId }).from(events).where(eq(events.id, data.id)).limit(1)
-    if (!stored) return fail(GONE)
     const [saved] = await store
       .update(events)
       .set({ ...values, updatedAt: sql`now()` })
@@ -97,12 +104,19 @@ export async function saveEvent(input: unknown): Promise<ActionResult<{ id: stri
   }
 }
 
-/** Deletes an event, every repeat of it. One already gone is fine: the person wanted it gone, and it is. */
+/**
+ * Deletes an event, every repeat of it. One already gone is fine: the person wanted it gone, and it is. One in an
+ * order's project only by a role that can see orders.
+ */
 export async function deleteEvent(input: unknown): Promise<ActionResult> {
   try {
-    await requireSectionForAction('calendar')
+    const user = await requireSectionForAction('calendar')
     const data = byId.parse(input)
-    await database().delete(events).where(eq(events.id, data.id))
+    const store = database()
+    const [stored] = await store.select({ projectId: events.projectId }).from(events).where(eq(events.id, data.id)).limit(1)
+    if (!stored) return ok()
+    if (!(await mayWriteInProject(stored.projectId, user.role))) return fail(NOT_ALLOWED)
+    await store.delete(events).where(eq(events.id, data.id))
     revalidateOffice()
     return ok()
   } catch (error) {

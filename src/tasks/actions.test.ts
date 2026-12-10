@@ -1,6 +1,7 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 import { requireSectionForAction, AccessError } from '@/auth/access'
+import { mayWriteInProject, orderProjectAccess } from '@/orders/projectAccess'
 import { addTask, completeTask, deleteTask, reopenTask, updateTask } from './actions'
 
 vi.mock('@/auth/access', () => {
@@ -22,6 +23,7 @@ vi.mock('@/orders/projectAccess', () => ({
     const ofOrder = access.orderProjects.has(projectId)
     return { orderId: ofOrder ? `order-of-${projectId}` : null, mayWrite: !ofOrder || role === 'admin' }
   }),
+  mayWriteInProject: vi.fn(async (projectId: string | null | undefined, role: string) => !projectId || !access.orderProjects.has(projectId) || role === 'admin'),
 }))
 
 // A stand-in database: every query is recorded as the chain of calls that built it, and each one awaited takes
@@ -238,11 +240,50 @@ test("a creator cannot add a task to an order's project, nor move one into it; n
   expect(writes()).toEqual([])
 })
 
-test("a creator may still save a task already in an order's project (a build task given to them)", async () => {
+test("a creator cannot change a task already in an order's project, whatever the change, nor move it out; nothing is written", async () => {
   access.orderProjects = new Set(['p-order'])
   vi.mocked(requireSectionForAction).mockResolvedValue(creator)
+  const stored = { projectId: 'p-order', dueDay: '2026-01-31', repeat: 'monthly', repeatAnchorDay: 31 }
+  fake.results = [[{ id: 'p-order' }], [stored]]
+  expect(await updateTask({ ...task, title: 'Renamed', projectId: 'p-order' })).toEqual({ ok: false, message: 'Not allowed.' })
+  fake.results = [[stored]]
+  expect(await updateTask({ ...task, projectId: null })).toEqual({ ok: false, message: 'Not allowed.' })
+  expect(writes()).toEqual([])
+})
+
+test("a creator cannot delete a task in an order's project; nothing is written", async () => {
+  access.orderProjects = new Set(['p-order'])
+  vi.mocked(requireSectionForAction).mockResolvedValue(creator)
+  fake.results = [[{ projectId: 'p-order' }]]
+  expect(await deleteTask({ id: 't1' })).toEqual({ ok: false, message: 'Not allowed.' })
+  expect(writes()).toEqual([])
+})
+
+test('a creator may delete a task in any other project, or in none', async () => {
+  vi.mocked(requireSectionForAction).mockResolvedValue(creator)
+  fake.results = [[{ projectId: 'p1' }]]
+  expect((await deleteTask({ id: 't1' })).ok).toBe(true)
+  expect(writes().map((c) => c.chain[0])).toEqual(['delete'])
+})
+
+test("a creator may tick off and reopen a task in an order's project: the tick asks no project", async () => {
+  vi.mocked(orderProjectAccess).mockClear()
+  vi.mocked(mayWriteInProject).mockClear()
+  access.orderProjects = new Set(['p-order'])
+  vi.mocked(requireSectionForAction).mockResolvedValue(creator)
+  fake.results = [[{ dueDay: null, repeat: null, repeatAnchorDay: null, completedAt: null, projectId: 'p-order' }], { rows: [{ project_id: 'p-order', next_id: null }] }]
+  expect((await completeTask({ id: 't1' })).ok).toBe(true)
+  expect((await reopenTask({ id: 't1' })).ok).toBe(true)
+  expect(orderProjectAccess).not.toHaveBeenCalled()
+  expect(mayWriteInProject).not.toHaveBeenCalled()
+})
+
+test("an admin may change and delete a task in an order's project", async () => {
+  access.orderProjects = new Set(['p-order'])
   fake.results = [[{ id: 'p-order' }], [{ projectId: 'p-order', dueDay: '2026-01-31', repeat: 'monthly', repeatAnchorDay: 31 }], [{ id: 't1' }]]
   expect((await updateTask({ ...task, projectId: 'p-order' })).ok).toBe(true)
+  fake.results = [[{ projectId: 'p-order' }]]
+  expect((await deleteTask({ id: 't1' })).ok).toBe(true)
 })
 
 test("an admin may add a task to an order's project", async () => {
