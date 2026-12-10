@@ -8,7 +8,7 @@ import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
 // Every task this spec makes has a title starting "E2E tasks: ", and every one is deleted after each test, pass
-// or fail, straight from the database (only the copy E2E_ALLOWED_DB_HOST names). Other specs keep their own prefix.
+// or fail, straight from the database (only the tests' own, which E2E_ALLOWED_DB_HOST names). Other specs keep their own prefix.
 const PREFIX = 'E2E tasks: '
 const cleanUp = () => deleteTasksTitled(PREFIX)
 

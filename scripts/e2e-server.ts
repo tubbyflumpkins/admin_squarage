@@ -4,12 +4,17 @@
  * server on 3100 is never touched. next-env.d.ts is put back as it was straight after the build, and .next-e2e
  * is removed when Playwright stops the server (SIGTERM) or the server ends, and before a build in case a run
  * was killed: tsconfig includes .next-e2e/types (pre-added, so the build leaves tsconfig unchanged), and stale
- * generated types there would fail the typecheck once a route is renamed.
+ * generated types there would fail the typecheck once a route is renamed. The build and the server get
+ * DATABASE_URL set to the tests' own database (e2eDatabaseUrl, which refuses the copy); Next's own reading of
+ * .env.local never replaces a variable already set, so nothing in the run reads the copy.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { config } from 'dotenv'
+import { e2eDatabaseUrl } from './e2eDatabase'
+import { safeErrorLine } from './migrations'
 
 const E2E_PORT = 3101
 const DIST = '.next-e2e'
@@ -17,7 +22,15 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const outDir = join(root, DIST)
 const nextEnv = join(root, 'next-env.d.ts')
 const next = join(root, 'node_modules', '.bin', 'next')
-const env = { ...process.env, NEXT_DIST_DIR: DIST, NEXTAUTH_URL: `http://127.0.0.1:${E2E_PORT}` }
+config({ path: join(root, '.env.local'), quiet: true })
+let databaseUrl: string
+try {
+  databaseUrl = e2eDatabaseUrl({ E2E_DATABASE_URL: process.env.E2E_DATABASE_URL, E2E_ALLOWED_DB_HOST: process.env.E2E_ALLOWED_DB_HOST, DATABASE_URL: process.env.DATABASE_URL })
+} catch (error) {
+  console.error(safeErrorLine(error, "The tests' database could not be read. Refusing."))
+  process.exit(1)
+}
+const env = { ...process.env, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: DIST, NEXTAUTH_URL: `http://127.0.0.1:${E2E_PORT}` }
 
 function removeOutput() {
   rmSync(outDir, { recursive: true, force: true })

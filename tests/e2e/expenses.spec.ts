@@ -4,7 +4,7 @@ import { deleteExpensesNamed, e2eDatabase as database } from './database'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
-// The expenses on the development copy are the studio's real ones. Every expense this spec makes is named
+// The tests' database is a branch of the copy: its expenses are the studio's real ones. Every expense this spec makes is named
 // "E2E expenses: …" and deleted after each test, pass or fail; no other row is edited or deleted, and the spec
 // adds no category or paid-by. Expectations are worked out from what the page showed before the spec's row.
 const PREFIX = 'E2E expenses: '

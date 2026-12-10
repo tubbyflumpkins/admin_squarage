@@ -5,7 +5,7 @@ import { sessionCookie } from './session'
 import { admin } from './users'
 
 // Every event, project and task this spec makes is titled "E2E calendar: …", and all are deleted after each
-// test, pass or fail, straight from the database (only the copy E2E_ALLOWED_DB_HOST names).
+// test, pass or fail, straight from the database (only the tests' own, which E2E_ALLOWED_DB_HOST names).
 const PREFIX = 'E2E calendar: '
 async function cleanUp() {
   await deleteEventsTitled(PREFIX)

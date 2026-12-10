@@ -2,9 +2,9 @@ import { expect, test } from '@playwright/test'
 import { runAddExpenses } from '../../scripts/addExpenses'
 import { databaseDeps, insertExpenses } from '../../scripts/addExpensesDatabase'
 import { checkRows } from '../../scripts/expenseRows'
-import { deleteExpensesNamed, e2eDatabase as database } from './database'
+import { deleteExpensesNamed, e2eDatabase as database, e2eDatabaseAddress } from './database'
 
-// No browser: the import script's own --apply path, run for real against the copy (e2eDatabase checks the
+// No browser: the import script's own --apply path, run for real against the tests' database (e2eDatabase checks the
 // host as the rest of the run does). Every row it makes is named "E2E add-expenses: …" and deleted after each
 // test, pass or fail. It uses a category and a paid-by already stored, and adds no lookup row.
 const PREFIX = 'E2E add-expenses: '
@@ -16,7 +16,7 @@ test.afterEach(cleanUp)
 /** The script's run with its real database calls, the file stood in by `rows` and its lines kept. */
 async function apply(rows: unknown[]) {
   const lines: string[] = []
-  const deps = { ...databaseDeps(process.env.DATABASE_URL), readFile: () => JSON.stringify(rows), log: (line: string) => lines.push(line) }
+  const deps = { ...databaseDeps(e2eDatabaseAddress()), readFile: () => JSON.stringify(rows), log: (line: string) => lines.push(line) }
   // The host label exactly as the script takes it, so --host names this database
   const code = await runAddExpenses(['rows.json', '--apply', '--host', deps.hostLabel], deps)
   return { code, out: lines.join('\n') }

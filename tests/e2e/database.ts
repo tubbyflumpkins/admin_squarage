@@ -1,10 +1,17 @@
 import { neon } from '@neondatabase/serverless'
-import { e2eDatabaseLabel } from '../../scripts/e2eDatabase'
+import { e2eDatabaseUrl } from '../../scripts/e2eDatabase'
 
-/** The database, only if it is the copy E2E_ALLOWED_DB_HOST names (both from .env.local); otherwise this throws. */
+/**
+ * The tests' own database's address (E2E_DATABASE_URL, from .env.local), only if E2E_ALLOWED_DB_HOST names it
+ * and it is not the copy; otherwise this throws. A spec never reads DATABASE_URL: that is the copy.
+ */
+export function e2eDatabaseAddress(): string {
+  return e2eDatabaseUrl({ E2E_DATABASE_URL: process.env.E2E_DATABASE_URL, E2E_ALLOWED_DB_HOST: process.env.E2E_ALLOWED_DB_HOST, DATABASE_URL: process.env.DATABASE_URL })
+}
+
+/** The tests' own database (see e2eDatabaseAddress); otherwise this throws. */
 export function e2eDatabase() {
-  e2eDatabaseLabel(process.env.DATABASE_URL, process.env.E2E_ALLOWED_DB_HOST)
-  return neon(process.env.DATABASE_URL!)
+  return neon(e2eDatabaseAddress())
 }
 
 /**

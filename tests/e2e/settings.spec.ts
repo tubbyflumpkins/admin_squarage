@@ -3,12 +3,11 @@ import { Client } from '@neondatabase/serverless'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { expect, test, type Page } from '@playwright/test'
 import { roleUpdate } from '@/settings/roleStatement'
-import { e2eDatabaseLabel } from '../../scripts/e2eDatabase'
-import { deleteE2EUserEmailed, e2eDatabase as database } from './database'
+import { deleteE2EUserEmailed, e2eDatabase as database, e2eDatabaseAddress } from './database'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
-// The users on the development copy are the studio's real ones, and they sign in with these rows: this spec
+// The tests' database is a branch of the copy: its users are the studio's real ones, and they sign in with these rows: this spec
 // never changes a real user's role, name, email or password. Its one person, E2E Person, has an @example.com
 // address and is deleted straight from the database after each test, pass or fail (the app has no delete).
 // The lead time is put back as it was found: the row removed if there was none, its value restored if there was.
@@ -153,11 +152,10 @@ test('a creator opening /settings lands on Home, and can open /account from the 
   expect(errors).toEqual([])
 })
 
-// No browser: the role statement on the copy, against a temporary `users` table of this session only, which
+// No browser: the role statement on the tests' database, against a temporary `users` table of this session only, which
 // shadows the real one (pg_temp comes first in the search path), inside a transaction that is rolled back.
 test('the role statement itself refuses to demote the last admin, whatever the caller read', async () => {
-  e2eDatabaseLabel(process.env.DATABASE_URL, process.env.E2E_ALLOWED_DB_HOST)
-  const client = new Client({ connectionString: process.env.DATABASE_URL })
+  const client = new Client({ connectionString: e2eDatabaseAddress() })
   client.on('error', () => {})
   await client.connect()
   const run = async (args: Parameters<typeof roleUpdate>[0]) => {

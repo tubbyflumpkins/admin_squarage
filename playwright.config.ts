@@ -1,9 +1,23 @@
 import { defineConfig } from '@playwright/test'
 import { config } from 'dotenv'
+import { e2eDatabaseUrl } from './scripts/e2eDatabase'
+import { databaseLabel, safeErrorLine } from './scripts/migrations'
 
 // The server and the minted session cookie must share NEXTAUTH_SECRET (from .env.local). 127.0.0.1, never
 // localhost: cookies ignore ports, and a localhost cookie from this app would clobber the website's dev session
 config({ path: '.env.local', quiet: true })
+
+// The tests have a database of their own (E2E_DATABASE_URL), never the copy Dylan looks at (DATABASE_URL). The
+// server (scripts/e2e-server.ts), the global setup and the specs all take it from e2eDatabaseUrl, which refuses
+// anything else; a refusal stops the run here, before a build
+try {
+  const label = databaseLabel(e2eDatabaseUrl({ E2E_DATABASE_URL: process.env.E2E_DATABASE_URL, E2E_ALLOWED_DB_HOST: process.env.E2E_ALLOWED_DB_HOST, DATABASE_URL: process.env.DATABASE_URL }), 'E2E_DATABASE_URL')
+  // Once, from the runner: a worker loads this file again
+  if (process.env.TEST_WORKER_INDEX === undefined) console.log(`E2E database: ${label}`)
+} catch (error) {
+  console.error(safeErrorLine(error, "The tests' database could not be read. Refusing."))
+  process.exit(1)
+}
 
 // Playwright starts its own production server on 3101 (scripts/e2e-server.ts), never the dev server on 3100:
 // a production build compiles nothing on demand and hydrates at once, so a first click lands and saves are quick

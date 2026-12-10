@@ -7,7 +7,7 @@ import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
 // Every row this spec makes (links, notes, tasks, an event) starts "E2E home: " and is deleted after each test,
-// pass or fail. The copy holds the studio's real quick links and notes: this spec never edits, moves or deletes
+// pass or fail. The tests' database, a branch of the copy, holds the studio's real quick links and notes: this spec never edits, moves or deletes
 // one it did not make, and checks that the real links keep their order.
 const PREFIX = 'E2E home: '
 async function cleanUp() {

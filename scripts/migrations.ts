@@ -21,19 +21,26 @@ export function pendingMigrations(files: string[], applied: string[]): string[] 
   return sorted.filter((file) => !done.has(file))
 }
 
-/**
- * The first label of DATABASE_URL's host, `-pooler` dropped: the one part of the address a script prints,
- * so whoever runs it sees which database it is about to touch. Throws without echoing the address.
- */
-export function databaseLabel(databaseUrl: string | undefined): string {
+/** The first label of a connection address's host, `-pooler` dropped; null if it has none or cannot be read. */
+export function hostLabelOf(databaseUrl: string | undefined): string | null {
   let host = ''
   try {
     host = new URL(databaseUrl ?? '').hostname
   } catch {
-    // reported below, without the address
+    // reported by the caller, without the address
   }
-  if (!host) throw new RunnerError('DATABASE_URL is missing or cannot be read.')
-  return host.split('.')[0].replace(/-pooler$/, '')
+  return host ? host.split('.')[0].replace(/-pooler$/, '') : null
+}
+
+/**
+ * The first label of the host of DATABASE_URL (or of the variable named), `-pooler` dropped: the one part of
+ * the address a script prints, so whoever runs it sees which database it is about to touch. Throws without
+ * echoing the address.
+ */
+export function databaseLabel(databaseUrl: string | undefined, variable = 'DATABASE_URL'): string {
+  const label = hostLabelOf(databaseUrl)
+  if (!label) throw new RunnerError(`${variable} is missing or cannot be read.`)
+  return label
 }
 
 /**

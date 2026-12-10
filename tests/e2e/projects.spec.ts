@@ -5,7 +5,7 @@ import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
 // Every project this spec makes is named "E2E projects: …", and so is every task; both are deleted after
-// each test, pass or fail, straight from the database (only the copy E2E_ALLOWED_DB_HOST names). Deleting a
+// each test, pass or fail, straight from the database (only the tests' own, which E2E_ALLOWED_DB_HOST names). Deleting a
 // project takes its tasks and links with it; the tasks are deleted by title too, in case one lost its project.
 const PREFIX = 'E2E projects: '
 async function cleanUp() {
