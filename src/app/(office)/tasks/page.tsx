@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { requireSection } from '@/auth/access'
+import { canSee, requireSection } from '@/auth/access'
 import { todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
 import Tabs from '@/kit/Tabs'
@@ -39,6 +39,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
         today={todayInStudio()}
         people={people}
         projects={projects}
+        canOpenOrders={canSee(user.role, 'orders')}
         showOwner={everyone}
         showProject
         empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }}

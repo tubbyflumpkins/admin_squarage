@@ -6,6 +6,7 @@ import { formatDay, type Day } from '@/kit/days'
 import List, { type ListColumn } from '@/kit/List'
 import PersonChip from '@/kit/PersonChip'
 import Text from '@/kit/Text'
+import TextLink from '@/kit/TextLink'
 import { useToast } from '@/kit/Toast'
 import { callAction } from '@/lib/useAction'
 import { completeTask, reopenTask } from './actions'
@@ -17,13 +18,15 @@ type Option = { id: string; name: string }
 /**
  * Tasks as the kit's List, grouped by time unless `grouped` is false. The circle checks an open task off (or,
  * for a done one, opens it again): the row leaves at once, and comes back with a toast if that did not save.
- * Pressing a row opens the task in a dialog.
+ * Pressing a row opens the task in a dialog. A task in an order's project shows the order's label, a link to the
+ * order for someone who can open orders (`canOpenOrders`) and plain text for anyone else.
  */
 export default function TaskList({
   rows,
   today,
   people,
   projects,
+  canOpenOrders,
   showOwner = false,
   showProject = false,
   dense = false,
@@ -34,6 +37,7 @@ export default function TaskList({
   today: Day
   people: Option[]
   projects: Option[]
+  canOpenOrders: boolean
   showOwner?: boolean
   showProject?: boolean
   dense?: boolean
@@ -75,7 +79,17 @@ export default function TaskList({
   const columns: ListColumn<TaskRow>[] = [
     { key: 'title', render: (row) => row.title },
     ...(showProject
-      ? [{ key: 'project', render: (row: TaskRow) => row.projectName && <Text as="span" size="sm" tone="muted">{row.projectName}</Text> }]
+      ? [
+          {
+            key: 'project',
+            render: (row: TaskRow) =>
+              row.projectName && (
+                <Text as="span" size="sm" tone="muted">
+                  {row.orderId !== null && canOpenOrders ? <TextLink href={`/orders/${row.orderId}`}>{row.projectName}</TextLink> : row.projectName}
+                </Text>
+              ),
+          },
+        ]
       : []),
     {
       key: 'due',

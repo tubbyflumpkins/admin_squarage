@@ -52,7 +52,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
         {nextDay ? formatDay(nextDay, today) : undefined}
       </PageHeader>
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">
-        <ProjectTasks projectId={id} rows={rows} doneCount={doneCount} today={today} people={people} projects={projects} />
+        <ProjectTasks projectId={id} rows={rows} doneCount={doneCount} today={today} people={people} projects={projects} canOpenOrders={canSee(user.role, 'orders')} />
         <div className="flex flex-col gap-6">
           <ProjectEvents rows={upcoming} today={today} />
           <ProjectLinks projectId={id} links={project.links} />

@@ -173,7 +173,7 @@ test('a refused owner or project says which, since the one line marks no field',
 function renderList(rows: TaskRow[], over: Partial<Parameters<typeof TaskList>[0]> = {}) {
   return render(
     <ToastProvider>
-      <TaskList rows={rows} today="2026-12-09" people={people} projects={projects} empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }} {...over} />
+      <TaskList rows={rows} today="2026-12-09" people={people} projects={projects} canOpenOrders={false} empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }} {...over} />
     </ToastProvider>,
   )
 }
@@ -181,6 +181,25 @@ function renderList(rows: TaskRow[], over: Partial<Parameters<typeof TaskList>[0
 test('the list is grouped by time', () => {
   renderList([task(), task({ id: 't2', title: 'Old', dueDay: '2026-12-01' }), task({ id: 't3', title: 'Someday', dueDay: null })])
   expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual(['Overdue', 'Today', 'No date'])
+})
+
+const orderTask = () => task({ projectId: 'p-order', projectName: 'Order 23 · Sarah K.', orderId: 'o23' })
+
+test("an order's task shows its label as a link to the order for someone who can open orders", () => {
+  renderList([orderTask()], { showProject: true, canOpenOrders: true })
+  expect(screen.getByRole('link', { name: 'Order 23 · Sarah K.' })).toHaveAttribute('href', '/orders/o23')
+})
+
+test("an order's task shows its label as plain text for someone who cannot open orders", () => {
+  renderList([orderTask()], { showProject: true, canOpenOrders: false })
+  expect(screen.getByText('Order 23 · Sarah K.')).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Order 23 · Sarah K.' })).toBeNull()
+})
+
+test('an ordinary project is plain text whoever looks', () => {
+  renderList([task({ projectId: 'p1', projectName: 'Holiday pop-up' })], { showProject: true, canOpenOrders: true })
+  expect(screen.getByText('Holiday pop-up')).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Holiday pop-up' })).toBeNull()
 })
 
 test('empty, it says so', () => {
@@ -228,7 +247,7 @@ test('pressing a row opens it in the dialog', async () => {
 
 test('a row checked off here and later reopened elsewhere shows again when it comes back', async () => {
   vi.mocked(completeTask).mockResolvedValue({ ok: true, data: undefined })
-  const props = { today: '2026-12-09', people, projects, empty: { title: 'Nothing to do.' } }
+  const props = { today: '2026-12-09', people, projects, canOpenOrders: false, empty: { title: 'Nothing to do.' } }
   const { rerender } = render(
     <ToastProvider>
       <TaskList rows={[task()]} {...props} />

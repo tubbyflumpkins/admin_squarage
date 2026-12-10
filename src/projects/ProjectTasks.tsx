@@ -19,6 +19,7 @@ export default function ProjectTasks({
   today,
   people,
   projects,
+  canOpenOrders,
 }: {
   projectId: string
   rows: TaskRow[]
@@ -26,6 +27,7 @@ export default function ProjectTasks({
   today: Day
   people: Option[]
   projects: Option[]
+  canOpenOrders: boolean
 }) {
   return (
     <Card title="To-do">
@@ -36,6 +38,7 @@ export default function ProjectTasks({
           today={today}
           people={people}
           projects={projects}
+          canOpenOrders={canOpenOrders}
           showOwner
           showProject={false}
           grouped={false}

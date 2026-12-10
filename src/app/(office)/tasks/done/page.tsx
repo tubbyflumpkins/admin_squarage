@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { requireSection } from '@/auth/access'
+import { canSee, requireSection } from '@/auth/access'
 import { todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
 import Tabs from '@/kit/Tabs'
@@ -17,7 +17,7 @@ const TASK_TABS = [
 export const metadata: Metadata = { title: 'Done · Squarage Admin' }
 
 export default async function DoneTasksPage({ searchParams }: { searchParams: Promise<{ project?: string | string[] }> }) {
-  await requireSection('home')
+  const user = await requireSection('home')
   const project = (await searchParams).project
   const projectId = typeof project === 'string' && project ? project : undefined
   const [rows, people, projects] = await Promise.all([listDoneTasks({ projectId }), listPeople(), listProjectNames()])
@@ -38,6 +38,7 @@ export default async function DoneTasksPage({ searchParams }: { searchParams: Pr
         today={todayInStudio()}
         people={people}
         projects={projects}
+        canOpenOrders={canSee(user.role, 'orders')}
         grouped={false}
         showOwner
         showProject

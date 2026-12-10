@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { requireSection } from '@/auth/access'
+import { canSee, requireSection } from '@/auth/access'
 import { listCalendarItems } from '@/calendar/queries'
 import ThisWeekCard from '@/home/ThisWeekCard'
 import Card from '@/kit/Card'
@@ -51,6 +51,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               today={today}
               people={people}
               projects={projects}
+              canOpenOrders={canSee(user.role, 'orders')}
               showOwner={everyone}
               showProject
               dense
