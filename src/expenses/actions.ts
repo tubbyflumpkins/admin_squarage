@@ -1,7 +1,6 @@
 'use server'
 
 import { eq, sql } from 'drizzle-orm'
-import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
@@ -9,6 +8,7 @@ import { expenseCategories, expensePaidBy, expenses } from '@/db/schema'
 import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { revalidateOffice } from '@/lib/revalidate'
 import { storedDateOfDay } from './dates'
 import { MAX_COST_CENTS, signedCents } from './expense'
 
@@ -79,7 +79,7 @@ export async function saveExpense(input: unknown): Promise<ActionResult> {
       const [saved] = await database().update(expenses).set({ ...values, updatedAt: now }).where(eq(expenses.id, data.id)).returning({ id: expenses.id })
       if (!saved) return fail(GONE)
     }
-    revalidatePath('/expenses')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -92,7 +92,7 @@ export async function deleteExpense(input: unknown): Promise<ActionResult> {
     await requireSectionForAction('expenses')
     const data = byId.parse(input)
     await database().delete(expenses).where(eq(expenses.id, data.id))
-    revalidatePath('/expenses')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -113,7 +113,7 @@ export async function addExpenseCategory(input: unknown): Promise<ActionResult> 
       where not exists (select 1 from expense_categories where lower(name) = lower(${name}))
       returning id`)
     if (result.rows.length === 0) return fail('Check the marked fields.', { name: TAKEN })
-    revalidatePath('/expenses')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -131,7 +131,7 @@ export async function addPaidBy(input: unknown): Promise<ActionResult> {
       where not exists (select 1 from expense_paid_by where lower(name) = lower(${name}))
       returning id`)
     if (result.rows.length === 0) return fail('Check the marked fields.', { name: TAKEN })
-    revalidatePath('/expenses')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)

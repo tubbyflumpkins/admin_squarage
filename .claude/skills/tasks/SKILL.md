@@ -36,7 +36,7 @@ tests/e2e/tasks.spec.ts
 ## Rules
 
 - `/tasks` and `/tasks/done` use section `home`, as do all five actions; they are not in the bar (Home links them). Mine is the default, Everyone is `?who=everyone`; on Mine the one-line add owns the task to you, on Everyone to nobody. `/tasks/done?project=<id>` narrows Done to one project.
-- Every action revalidates `/`, `/tasks`, `/tasks/done`, `/projects`, `/calendar` and the task's project page (both pages when the project changes). That refresh is what brings a successor onto the page.
+- Every action that writes calls `revalidateOffice()` (`src/lib/revalidate.ts`: every office page, the one it was called from refreshed). That refresh is what brings a successor onto the page.
 - An owner must be a real user and a project a real project (`fields.ownerId`, `fields.projectId`).
 - A repeat needs a due day (`fields.dueDay`). Setting one stores the due day's day of the month as `repeat_anchor_day`; monthly, quarterly and yearly aim for it and clamp to the month (Jan 31, Feb 28, Mar 31). A save keeps the stored anchor while the repeat stays and the due day is unchanged (`anchorAfterSave`), so the Feb 28 copy saved for a typo still aims for the 31st; a repeat newly set or a day moved takes the new day; no repeat, no anchor.
 - The dialog's Delete takes two presses ("Delete for good?"); typing, Escape or pressing elsewhere puts it back.

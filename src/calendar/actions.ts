@@ -1,7 +1,6 @@
 'use server'
 
 import { eq, sql } from 'drizzle-orm'
-import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
@@ -9,6 +8,7 @@ import { events, projects } from '@/db/schema'
 import { compareDays, isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { revalidateOffice } from '@/lib/revalidate'
 import { EVENT_LOCATION_MAX, EVENT_NOTES_MAX, EVENT_TITLE_MAX } from './limits'
 import { EVENT_REPEATS } from './occurrences'
 
@@ -54,12 +54,6 @@ function database() {
   return db
 }
 
-/** The calendar, Home, the project lists, and the pages of the projects the event was and is on. */
-function revalidateEventPages(...projectIds: (string | null | undefined)[]) {
-  for (const path of ['/calendar', '/', '/projects', '/projects/done']) revalidatePath(path)
-  for (const projectId of new Set(projectIds)) if (projectId) revalidatePath(`/projects/${projectId}`)
-}
-
 /** A new event, or an event's whole series changed (a repeat has no single-occurrence changes). */
 export async function saveEvent(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
@@ -85,7 +79,7 @@ export async function saveEvent(input: unknown): Promise<ActionResult<{ id: stri
     if (data.id === undefined) {
       const newId = crypto.randomUUID()
       await store.insert(events).values({ id: newId, ...values })
-      revalidateEventPages(data.projectId)
+      revalidateOffice()
       return ok({ id: newId })
     }
     const [stored] = await store.select({ projectId: events.projectId }).from(events).where(eq(events.id, data.id)).limit(1)
@@ -96,7 +90,7 @@ export async function saveEvent(input: unknown): Promise<ActionResult<{ id: stri
       .where(eq(events.id, data.id))
       .returning({ id: events.id })
     if (!saved) return fail(GONE)
-    revalidateEventPages(stored.projectId, data.projectId)
+    revalidateOffice()
     return ok({ id: data.id })
   } catch (error) {
     return failureOf(error)
@@ -108,8 +102,8 @@ export async function deleteEvent(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('calendar')
     const data = byId.parse(input)
-    const [deleted] = await database().delete(events).where(eq(events.id, data.id)).returning({ projectId: events.projectId })
-    revalidateEventPages(deleted?.projectId)
+    await database().delete(events).where(eq(events.id, data.id))
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)

@@ -1,13 +1,13 @@
 'use server'
 
 import { asc, eq, sql } from 'drizzle-orm'
-import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
 import { quickLinks } from '@/db/schema'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { revalidateOffice } from '@/lib/revalidate'
 import { safeHttpUrl } from '@/lib/url'
 
 // The quick_links table is the old admin's, still live on it: rows are written the way it writes them
@@ -66,7 +66,7 @@ export async function addLink(input: unknown): Promise<ActionResult> {
         createdAt: now,
         updatedAt: now,
       })
-    revalidatePath('/')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -89,7 +89,7 @@ export async function updateLink(input: unknown): Promise<ActionResult> {
       .where(eq(quickLinks.id, data.id))
       .returning({ id: quickLinks.id })
     if (!saved) return fail(GONE)
-    revalidatePath('/')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -113,7 +113,7 @@ export async function removeLink(input: unknown): Promise<ActionResult> {
       ) kept
       where q.id = kept.id and q.order_index <> kept.position and exists (select 1 from gone)
     `)
-    revalidatePath('/')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -154,7 +154,7 @@ export async function moveLink(input: unknown): Promise<ActionResult> {
         where q.id = v.id
       `)
     }
-    revalidatePath('/')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)

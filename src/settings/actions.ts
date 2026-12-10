@@ -2,7 +2,6 @@
 
 import bcrypt from 'bcryptjs'
 import { and, eq, sql } from 'drizzle-orm'
-import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { normalizeEmail, passwordMatches } from '@/auth/credentials'
@@ -10,6 +9,7 @@ import { db } from '@/db'
 import { settings, users } from '@/db/schema'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { revalidateOffice } from '@/lib/revalidate'
 import { LEAD_TIME_KEY } from './queries'
 import { roleUpdate } from './roleStatement'
 import { passwordProblem, roleChangeProblem } from './users'
@@ -86,7 +86,7 @@ export async function addUser(input: unknown): Promise<ActionResult> {
       throw error
     }
     if (added.rows.length === 0) return fail(CHECK, { email: EMAIL_TAKEN })
-    revalidatePath('/settings')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -109,7 +109,7 @@ export async function setUserRole(input: unknown): Promise<ActionResult> {
     const [row] = result.rows
     if (!row?.found) return fail(GONE)
     if (!row.changed) return fail(data.role === 'creator' ? 'There has to be one admin.' : 'That did not save. Try again.')
-    revalidatePath('/settings')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -141,7 +141,7 @@ export async function saveLeadTime(input: unknown): Promise<ActionResult> {
       .insert(settings)
       .values({ key: LEAD_TIME_KEY, value, updatedAt: new Date() })
       .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } })
-    revalidatePath('/settings')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)

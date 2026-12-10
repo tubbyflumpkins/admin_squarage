@@ -45,7 +45,7 @@ The cards are separate so a second page (an order's, in stage 3) lays out the sa
 - Notes are saved whole with the button (busy while saving, pressable once changed). Leaving with unsaved notes is not guarded.
 - Marking done sets `done_at` only. Its tasks stay as they are, open ones included, and a done project drops out of the task pickers (`listProjectNames`); `TaskDialog` keeps a task's own project in its picker.
 - Delete asks first, in a dialog that says what goes ("Its 4 tasks and 2 links go with it. Calendar events stay."; one is "goes", none is not mentioned). The foreign keys do the work in one statement: `tasks` and `project_links` cascade, `events.project_id` is set null. An unknown id is `notFound()` on the page and ok false from the actions.
-- Creating, renaming, marking done and deleting revalidate `/projects`, `/projects/done`, the project's page and the pages with task pickers (`/`, `/tasks`, `/tasks/done`, `/calendar`). Notes and links revalidate only the project's page. The tasks actions already revalidate `/projects` and the task's project page.
+- Every write (the project, its notes, its links) calls `revalidateOffice()`, so the lists, its page and every task picker show it at once.
 
 ## Traps
 

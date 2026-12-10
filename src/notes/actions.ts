@@ -1,13 +1,13 @@
 'use server'
 
 import { and, eq, isNull, or } from 'drizzle-orm'
-import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
 import { notes } from '@/db/schema'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { revalidateOffice } from '@/lib/revalidate'
 
 // The notes table is the old admin's, still live on it: rows are written the way it writes them (the
 // writer's user id, timestamps without a zone set from here), so it keeps reading them.
@@ -49,7 +49,7 @@ export async function addNote(input: unknown): Promise<ActionResult<{ id: string
     const newId = crypto.randomUUID()
     const now = new Date()
     await database().insert(notes).values({ id: newId, userId: user.id, title: data.title, content: '', createdAt: now, updatedAt: now })
-    revalidatePath('/')
+    revalidateOffice()
     return ok({ id: newId })
   } catch (error) {
     return failureOf(error)
@@ -70,7 +70,7 @@ export async function saveNote(input: unknown): Promise<ActionResult> {
       .where(and(eq(notes.id, data.id), changeableBy(user.id)))
       .returning({ id: notes.id })
     if (!saved) return fail(GONE)
-    revalidatePath('/')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -88,7 +88,7 @@ export async function deleteNote(input: unknown): Promise<ActionResult> {
     const owner = await ownerOf(noteId)
     if (owner === undefined || (owner !== null && owner !== user.id)) return ok()
     await database().delete(notes).where(and(eq(notes.id, noteId), changeableBy(user.id)))
-    revalidatePath('/')
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)

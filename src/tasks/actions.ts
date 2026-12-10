@@ -1,7 +1,6 @@
 'use server'
 
 import { eq, sql } from 'drizzle-orm'
-import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
@@ -9,6 +8,7 @@ import { projects, tasks, users } from '@/db/schema'
 import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { revalidateOffice } from '@/lib/revalidate'
 import { TASK_NOTES_MAX, TASK_TITLE_MAX } from './limits'
 import { REPEATS, anchorAfterSave, anchorDayOf, nextDueDay } from './repeat'
 
@@ -45,12 +45,6 @@ function database() {
   return db
 }
 
-/** Every page a task shows on. */
-function revalidateTaskPages(...projectIds: (string | null | undefined)[]) {
-  for (const path of ['/', '/tasks', '/tasks/done', '/projects', '/calendar']) revalidatePath(path)
-  for (const projectId of new Set(projectIds)) if (projectId) revalidatePath(`/projects/${projectId}`)
-}
-
 /** An owner must be a real user and a project a real project: the field to mark when one is not, or null. */
 async function unknownReference(ownerId: string | null | undefined, projectId: string | null | undefined) {
   const store = database()
@@ -76,7 +70,7 @@ export async function addTask(input: unknown): Promise<ActionResult<{ id: string
     await database()
       .insert(tasks)
       .values({ id: newId, title: data.title, ownerId: data.ownerId ?? null, dueDay: data.dueDay ?? null, projectId: data.projectId ?? null })
-    revalidateTaskPages(data.projectId)
+    revalidateOffice()
     return ok({ id: newId })
   } catch (error) {
     return failureOf(error)
@@ -111,7 +105,7 @@ export async function updateTask(input: unknown): Promise<ActionResult> {
       .where(eq(tasks.id, data.id))
       .returning({ id: tasks.id })
     if (!saved) return fail('That task is gone.')
-    revalidateTaskPages(before?.projectId, data.projectId)
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -141,7 +135,7 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
       if (!task) return fail('That task is gone.')
       // Done already (by someone else, a moment ago, perhaps): the pages are refreshed so they show it
       if (task.completedAt) {
-        revalidateTaskPages(task.projectId)
+        revalidateOffice()
         return ok()
       }
       const repeats = task.repeat !== null && task.dueDay !== null
@@ -166,7 +160,7 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
       `)
       const [completed] = result.rows
       if (completed) {
-        revalidateTaskPages(completed.project_id)
+        revalidateOffice()
         return ok()
       }
     }
@@ -184,7 +178,7 @@ export async function reopenTask(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('home')
     const { id: taskId } = byId.parse(input)
-    const result = await database().execute<{ project_id: string | null }>(sql`
+    await database().execute(sql`
       with reopened as (
         update tasks set completed_at = null, updated_at = now()
         where id = ${taskId} and completed_at is not null
@@ -195,7 +189,7 @@ export async function reopenTask(input: unknown): Promise<ActionResult> {
       )
       select project_id from reopened
     `)
-    revalidateTaskPages(result.rows[0]?.project_id)
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -207,8 +201,8 @@ export async function deleteTask(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('home')
     const { id: taskId } = byId.parse(input)
-    const [deleted] = await database().delete(tasks).where(eq(tasks.id, taskId)).returning({ projectId: tasks.projectId })
-    revalidateTaskPages(deleted?.projectId)
+    await database().delete(tasks).where(eq(tasks.id, taskId))
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)

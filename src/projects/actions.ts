@@ -1,13 +1,13 @@
 'use server'
 
 import { eq, sql } from 'drizzle-orm'
-import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
 import { projectLinks, projects } from '@/db/schema'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { revalidateOffice } from '@/lib/revalidate'
 import { safeHttpUrl } from '@/lib/url'
 
 const id = z.string().min(1).max(255)
@@ -42,15 +42,6 @@ function database() {
   return db
 }
 
-/**
- * Every page a project shows on: the lists, its own page, and the task pickers that offer open projects
- * (Home, the to-do pages, the calendar).
- */
-function revalidateProjectPages(projectId?: string) {
-  for (const path of ['/projects', '/projects/done', '/', '/tasks', '/tasks/done', '/calendar']) revalidatePath(path)
-  if (projectId) revalidatePath(`/projects/${projectId}`)
-}
-
 /** A new, open project with a name and nothing else. */
 export async function createProject(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
@@ -58,7 +49,7 @@ export async function createProject(input: unknown): Promise<ActionResult<{ id: 
     const data = createSchema.parse(input)
     const newId = crypto.randomUUID()
     await database().insert(projects).values({ id: newId, name: data.name })
-    revalidateProjectPages()
+    revalidateOffice()
     return ok({ id: newId })
   } catch (error) {
     return failureOf(error)
@@ -75,7 +66,7 @@ export async function renameProject(input: unknown): Promise<ActionResult> {
       .where(eq(projects.id, data.id))
       .returning({ id: projects.id })
     if (!saved) return fail(GONE)
-    revalidateProjectPages(data.id)
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -93,7 +84,7 @@ export async function saveProjectNotes(input: unknown): Promise<ActionResult> {
       .where(eq(projects.id, data.id))
       .returning({ id: projects.id })
     if (!saved) return fail(GONE)
-    revalidatePath(`/projects/${data.id}`)
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -111,7 +102,7 @@ export async function setProjectDone(input: unknown): Promise<ActionResult> {
       .where(eq(projects.id, data.id))
       .returning({ id: projects.id })
     if (!saved) return fail(GONE)
-    revalidateProjectPages(data.id)
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -128,7 +119,7 @@ export async function deleteProject(input: unknown): Promise<ActionResult> {
     const data = byId.parse(input)
     const [deleted] = await database().delete(projects).where(eq(projects.id, data.id)).returning({ id: projects.id })
     if (!deleted) return fail(GONE)
-    revalidateProjectPages()
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -151,7 +142,7 @@ export async function addProjectLink(input: unknown): Promise<ActionResult<{ id:
       url: data.url,
       position: sql`(select coalesce(max(${projectLinks.position}), -1) + 1 from ${projectLinks} where ${projectLinks.projectId} = ${data.projectId})`,
     })
-    revalidatePath(`/projects/${data.projectId}`)
+    revalidateOffice()
     return ok({ id: newId })
   } catch (error) {
     return failureOf(error)
@@ -168,7 +159,7 @@ export async function updateProjectLink(input: unknown): Promise<ActionResult> {
       .where(eq(projectLinks.id, data.id))
       .returning({ projectId: projectLinks.projectId })
     if (!saved) return fail(LINK_GONE)
-    revalidatePath(`/projects/${saved.projectId}`)
+    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -181,7 +172,7 @@ export async function removeProjectLink(input: unknown): Promise<ActionResult> {
     await requireSectionForAction('projects')
     const data = byId.parse(input)
     const [removed] = await database().delete(projectLinks).where(eq(projectLinks.id, data.id)).returning({ projectId: projectLinks.projectId })
-    if (removed) revalidatePath(`/projects/${removed.projectId}`)
+    if (removed) revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
