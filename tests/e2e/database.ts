@@ -72,6 +72,19 @@ export async function deleteExpensesNamed(prefix: string): Promise<void> {
 }
 
 /**
+ * Deletes the orders whose customer's name starts with `prefix`: one spec's own. In one statement, in the order
+ * the foreign keys allow: the orders first (their lines go with them), then the projects they owned (whose
+ * tasks and links go with those). The prefix must start "E2E " and should name the spec ("E2E orders: ").
+ */
+export async function deleteOrdersNamed(prefix: string): Promise<void> {
+  if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteOrdersNamed needs a spec prefix starting "E2E "')
+  await e2eDatabase()`
+    with gone as (delete from orders where left(customer_name, length(${prefix})) = ${prefix} returning project_id)
+    delete from projects where id in (select project_id from gone)
+  `
+}
+
+/**
  * Deletes the user with this email: a spec's own person, never a real one. The email must be an
  * `e2e-…@example.com` address other than the run's two session users (tests/e2e/users.ts removes those).
  */
