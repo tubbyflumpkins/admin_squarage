@@ -3,6 +3,7 @@
 import { useCallback, useState, type ReactNode } from 'react'
 import Button from '../Button'
 import Card from '../Card'
+import ConfirmButton from '../ConfirmButton'
 import DateField from '../DateField'
 import type { Day } from '../days'
 import Dialog, { DialogActions, DialogBody } from '../Dialog'
@@ -141,6 +142,7 @@ function ToastButtons() {
  */
 export default function OverlaysDemo() {
   const [picked, setPicked] = useState('Nothing yet')
+  const [confirmed, setConfirmed] = useState(0)
   return (
     <div className="flex flex-col gap-12">
       <Part name="Dialog">
@@ -180,6 +182,17 @@ export default function OverlaysDemo() {
               ]}
             />
           </div>
+        </Card>
+      </Part>
+
+      <Part name="Confirm button">
+        <Card>
+          <Row>
+            <ConfirmButton label="Delete" confirmLabel="Delete for good?" onConfirm={() => setConfirmed((n) => n + 1)} />
+            <ConfirmButton label="Remove" confirmLabel="Remove for good?" tone="plain" onConfirm={() => setConfirmed((n) => n + 1)} />
+            <ConfirmButton label="Delete" confirmLabel="Delete for good?" busy onConfirm={() => {}} />
+            <Text as="span" tone="muted">Confirmed {confirmed} times. Escape, a press elsewhere or four seconds puts it back.</Text>
+          </Row>
         </Card>
       </Part>
 
