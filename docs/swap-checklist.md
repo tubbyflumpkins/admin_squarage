@@ -1,0 +1,42 @@
+# The swap: checklist
+
+The swap is the day `admin.squarage.com` stops being the old admin and becomes this one. It happens after stage 3, on Dylan's word, and not before. This file is the list of what has to be true first, what is done on the day, and how to undo it. Keep it current: a task that learns something the swap needs adds a line here.
+
+No secrets, connection strings, database ids, hosts or email addresses go in this file. Values live in Vercel and in the operator's own notes.
+
+## Before the day
+
+- [ ] Stage 3 is built, reviewed and looked at by Dylan on `http://127.0.0.1:3100`.
+- [ ] Dylan has answered the open checkpoint questions (stage 2 and stage 3 lists).
+- [ ] **Rehearsal.** On a throwaway Neon branch of production: `migrate` (every file), then the three carry-overs (to-dos, events, sales), each as a dry run and then applied to that branch. Totals read to Dylan. The branch is deleted afterwards. The commands are the ones in `.claude/skills/carry-over/SKILL.md`, pointed at the throwaway branch.
+- [ ] `main` has no commits that `rebuild` lacks (`git log rebuild..main` is empty), or they are merged into `rebuild` and the checks pass again.
+- [ ] **Production environment variables** exist on the Vercel project for Production. They carry over from the old admin and must not be lost in the move: `DATABASE_URL`, `NEXTAUTH_SECRET`, `NEXTAUTH_URL`, `EMAIL_CAPTURE_API_KEY`, `ALLOWED_ORIGINS`, `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `RESEND_REPLY_TO`. `ALLOWED_ORIGINS` must list the website's `www` origin: the new code has no built-in default, and without it the website's welcome popup fails.
+- [ ] **Vercel firewall rules** (Dylan's call, made in the dashboard or with `vercel firewall`): a rate limit on `POST /api/email-capture/public/subscribe`, and a rate limit on sign-in attempts (`POST /api/auth/callback/credentials`). The app's own limit on the subscribe endpoint is per server instance, which is weak on Vercel.
+- [ ] The branch-scoped Preview key for the subscribe endpoint (added 2026-12-08 so the preview cannot mint real codes) is still in place, or the preview is gone.
+- [ ] Builds stay on webpack. `next.config.ts` patches the React that Next 15.5 bundles and refuses Turbopack. Do not change the build command on the day.
+
+## The freeze
+
+From the production dry run of the carry-over until the swap is done, nobody uses the old admin's to-do list, calendar or sales tracker. A row added or edited there after the dry run is not what Dylan approved. Tell Thomas and Mateo the window before it starts. Keep it short: dry run, go, apply, swap, in one sitting.
+
+## On the day
+
+1. Tag `main` (the tag `admin-v1` already marks the old admin; add a dated tag if `main` has moved since).
+2. Neon snapshot of production: a branch with no compute, named for the date. The command is in the carry-over skill.
+3. `migrate` against production: dry run, read the list to Dylan, then `--apply --host <label>` on his go.
+4. The three carry-overs against production, each `--production`: dry run, compare the three labels as the skill says, read the totals to Dylan, then apply on his go.
+5. Merge `rebuild` into `main` and push. Vercel deploys production.
+6. Check, signed in as Dylan on `admin.squarage.com`: Home shows his to-dos, the calendar shows his events, Orders shows the carried sales, Expenses shows the books. Then the website's welcome popup: one real sign-up from `www.squarage.com` returns a code.
+7. Tell Thomas and Mateo it is live. Their passwords are unchanged.
+
+## Undo
+
+- **The site:** Vercel's rollback to the previous production deployment, then revert the merge on `main`. The old admin runs on the same database because every change was additive.
+- **The carried rows:** the statements under "Undoing a carry-over" in the carry-over skill. They delete only rows that carry a legacy id.
+- **The new tables:** left in place. They are empty of anything the old admin reads. Dropping them, like dropping the old tables later, happens only on Dylan's explicit word.
+
+## After
+
+- The old tables (`todos`, `calendar_events`, `sales`, `products`, `collections` and friends) stay until Dylan says drop.
+- Labs is untouched by the swap. A labs session is not ended by a password change made in admin (labs reads no cutoff); that is fixed when labs is next worked on.
+- Shopify stays on. It leaves after the website and labs projects, not here.
