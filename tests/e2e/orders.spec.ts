@@ -2,17 +2,18 @@ import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { todayInStudio } from '@/kit/days'
 import { orderLabel } from '@/orders/order'
-import { deleteOrdersNamed, deleteTasksTitled, e2eDatabase as database } from './database'
+import { deleteEventsTitled, deleteOrdersNamed, deleteTasksTitled, e2eDatabase as database } from './database'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
-// Every order this spec makes has a customer named "E2E orders: …", and every task a title starting the same.
-// Both are deleted after each test, pass or fail: the orders with their lines, their projects and those
-// projects' tasks (deleteOrdersNamed), then any task left by title.
+// Every order this spec makes has a customer named "E2E orders: …", and every task and event a title starting
+// the same. All are deleted after each test, pass or fail: the orders with their lines, their projects and those
+// projects' tasks (deleteOrdersNamed), then any task or event left by title (an event outlives its project).
 const PREFIX = 'E2E orders: '
 async function cleanUp() {
   await deleteOrdersNamed(PREFIX)
   await deleteTasksTitled(PREFIX)
+  await deleteEventsTitled(PREFIX)
 }
 
 test.beforeAll(cleanUp)
@@ -57,7 +58,10 @@ async function callAction(page: Page, baseURL: string | undefined, at: string, f
   return response.text()
 }
 
-/** An order made straight in the tests' database, as createOrder makes one: its project, then the order, then the project's name from it. */
+/**
+ * An order made straight in the tests' database: its project, then the order, then the project named with
+ * `orderLabel` from the number the database gave it (the app does that last step in SQL, in one transaction).
+ */
 async function makeOrder(customerName: string): Promise<{ id: string; projectId: string; number: number }> {
   const sql = database()
   const id = crypto.randomUUID()
@@ -65,10 +69,10 @@ async function makeOrder(customerName: string): Promise<{ id: string; projectId:
   await sql.transaction([
     sql`insert into projects (id, name) values (${projectId}, '')`,
     sql`insert into orders (id, source, customer_name, placed_day, project_id) values (${id}, 'manual', ${customerName}, ${todayInStudio()}, ${projectId})`,
-    sql`update projects set name = (select 'Order ' || o.number || ' · ' || o.customer_name from orders o where o.id = ${id}) where id = ${projectId}`,
   ])
-  const [row] = await sql`select number from orders where id = ${id}`
-  return { id, projectId, number: Number(row.number) }
+  const number = Number((await sql`select number from orders where id = ${id}`)[0].number)
+  await sql`update projects set name = ${orderLabel(number, customerName)} where id = ${projectId}`
+  return { id, projectId, number }
 }
 
 test('an order: made, two lines, shipping, the total on the page and the list, the customer renamed, then deleted with its project', async ({ page, context, baseURL }) => {
@@ -165,9 +169,19 @@ test('a creator sees nothing of an order but a to-do and its label as plain text
   const name = `${PREFIX}Creator check`
   const order = await makeOrder(name)
   const label = orderLabel(order.number, name)
+  const today = todayInStudio()
   const buildTitle = `${PREFIX}build the chair`
   const plainTitle = `${PREFIX}a task with no project`
-  await database()`insert into tasks (id, title, project_id) values (${crypto.randomUUID()}, ${buildTitle}, ${order.projectId}), (${crypto.randomUUID()}, ${plainTitle}, null)`
+  const eventTitle = `${PREFIX}fitting`
+  // What was typed in the order's project: never sent to a creator, in any form
+  const taskNotes = 'Private task note 7f3a: ship to the back door'
+  const eventNotes = 'Private event note 7f3a: bring the swatches'
+  const eventPlace = 'Private place 7f3a'
+  const buildId = crypto.randomUUID()
+  const eventId = crypto.randomUUID()
+  await database()`insert into tasks (id, title, notes, project_id) values (${buildId}, ${buildTitle}, ${taskNotes}, ${order.projectId}), (${crypto.randomUUID()}, ${plainTitle}, '', null)`
+  await database()`insert into events (id, title, start_day, end_day, location, notes, project_id) values (${eventId}, ${eventTitle}, ${today}, ${today}, ${eventPlace}, ${eventNotes}, ${order.projectId})`
+  const secrets = [taskNotes, eventNotes, eventPlace]
   await context.addCookies([await sessionCookie(creator, baseURL)])
 
   // The order and its project are not there for them
@@ -181,13 +195,29 @@ test('a creator sees nothing of an order but a to-do and its label as plain text
   await expect(page.getByRole('heading', { level: 1, name: 'Projects' })).toBeVisible()
   await expect(page.getByText(label)).toHaveCount(0)
 
-  // Everyone's to-do: the task's title and the order's label, as plain text
+  // Everyone's to-do: the task's title and the order's label, as plain text; the row opens nothing. What was
+  // typed in the project is nowhere in what the pages send, the page's own data included
+  for (const address of ['/?who=everyone', '/tasks?who=everyone', `/calendar?view=week&day=${today}`, `/calendar?view=week&day=${today}&event=${eventId}`]) {
+    const sent = await (await page.request.get(address)).text()
+    expect(sent).toContain(buildTitle)
+    for (const secret of secrets) expect(sent).not.toContain(secret)
+  }
   await page.goto('/?who=everyone')
   const row = page.getByRole('row').filter({ hasText: buildTitle })
   await expect(row).toContainText(label)
   await expect(row.getByRole('link')).toHaveCount(0)
+  await expect(row.getByRole('button', { name: new RegExp(buildTitle) })).toHaveCount(0)
+  await row.getByText(buildTitle).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  // The calendar shows the event's title, and opens neither it nor the order's task
+  await page.goto(`/calendar?view=week&day=${today}&event=${eventId}`)
+  await expect(page.getByText(eventTitle)).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: eventTitle })).toHaveCount(0)
 
   // No project picker offers the order's project
+  await page.goto('/?who=everyone')
   await page.getByRole('button', { name: plainTitle, exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Task' })
   await expect(dialog.getByLabel('Project')).toBeVisible()
@@ -200,9 +230,28 @@ test('a creator sees nothing of an order but a to-do and its label as plain text
   expect(await callAction(page, baseURL, at, 'orders/actions.ts', 'deleteOrder', { id: order.id })).toContain('You cannot do that.')
   expect(await callAction(page, baseURL, at, 'projects/actions.ts', 'saveProjectNotes', { id: order.projectId, notes: 'Read by a creator' })).toContain('Not allowed.')
   expect(await callAction(page, baseURL, '/', 'tasks/actions.ts', 'addTask', { title: `${PREFIX}slipped in`, projectId: order.projectId })).toContain('Not allowed.')
+  const change = { id: buildId, title: `${PREFIX}renamed`, ownerId: null, dueDay: null, notes: '', projectId: order.projectId, repeat: null }
+  expect(await callAction(page, baseURL, '/', 'tasks/actions.ts', 'updateTask', change)).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/', 'tasks/actions.ts', 'updateTask', { ...change, projectId: null })).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/', 'tasks/actions.ts', 'deleteTask', { id: buildId })).toContain('Not allowed.')
+  const newEvent = {
+    title: `${PREFIX}slipped in`, startDay: today, endDay: today, allDay: true, startTime: null, endTime: null,
+    location: '', notes: '', repeat: null, repeatUntil: null, projectId: order.projectId,
+  }
+  expect(await callAction(page, baseURL, '/calendar', 'calendar/actions.ts', 'saveEvent', newEvent)).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/calendar', 'calendar/actions.ts', 'saveEvent', { ...newEvent, id: eventId, title: eventTitle, projectId: null })).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/calendar', 'calendar/actions.ts', 'deleteEvent', { id: eventId })).toContain('Not allowed.')
   const [after] = await database()`select o.customer_name, o.delivery, o.address, p.name, p.notes from orders o join projects p on p.id = o.project_id where o.id = ${order.id}`
   expect(after).toEqual({ customer_name: name, delivery: 'shipping', address: '', name: label, notes: '' })
-  expect(await database()`select title from tasks where project_id = ${order.projectId}`).toEqual([{ title: buildTitle }])
+  expect(await database()`select title, notes from tasks where project_id = ${order.projectId}`).toEqual([{ title: buildTitle, notes: taskNotes }])
+  expect(await database()`select title, notes, location from events where project_id = ${order.projectId}`).toEqual([{ title: eventTitle, notes: eventNotes, location: eventPlace }])
+  expect(await database()`select id from events where title = ${newEvent.title}`).toEqual([])
+
+  // The tick is theirs: checking the order's task off works
+  await page.goto('/?who=everyone')
+  await page.getByRole('checkbox', { name: buildTitle }).click()
+  await expect.poll(async () => (await database()`select completed_at is not null as done from tasks where id = ${buildId}`)[0].done).toBe(true)
+  await database()`update tasks set completed_at = null where id = ${buildId}`
 
   // Nor can an admin rename or delete it from the project side
   await context.clearCookies()
@@ -216,4 +265,9 @@ test('a creator sees nothing of an order but a to-do and its label as plain text
   await page.goto(projectPage)
   await expect(page).toHaveURL(`${baseURL}/orders/${order.id}`)
   await expect(page.getByRole('heading', { level: 1, name: label })).toBeVisible()
+
+  // For an admin the same row opens, with its notes
+  await page.goto('/?who=everyone')
+  await page.getByRole('button', { name: buildTitle, exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Task' }).getByLabel('Notes')).toHaveValue(taskNotes)
 })
