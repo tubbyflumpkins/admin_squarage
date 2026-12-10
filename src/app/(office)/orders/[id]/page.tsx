@@ -45,7 +45,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
         actions={
           <>
             <Pill tone={STATUS_TONES[status]}>{STATUS_LABELS[status]}</Pill>
-            <OrderActions orderId={order.id} paid={order.paidDay !== null} />
+            <OrderActions orderId={order.id} paid={order.paidDay !== null} cancelled={order.cancelled} />
           </>
         }
       >
@@ -54,7 +54,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
       <div className="mb-6 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-start gap-6">
         <CustomerCard customer={order} />
         <ItemsCard orderId={order.id} items={order.items} />
-        <MoneyCard order={order} />
+        <MoneyCard order={order} today={today} />
       </div>
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">
         <ProjectTasks

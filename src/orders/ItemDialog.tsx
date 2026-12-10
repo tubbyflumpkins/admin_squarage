@@ -8,6 +8,7 @@ import MoneyField from '@/kit/MoneyField'
 import Notice from '@/kit/Notice'
 import NumberField from '@/kit/NumberField'
 import Select from '@/kit/Select'
+import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
 import Toggle from '@/kit/Toggle'
 import { useAction } from '@/lib/useAction'
@@ -22,7 +23,8 @@ const sameForm = (a: Form, b: Form) => (Object.keys(a) as (keyof Form)[]).every(
 /**
  * One line: what it is, its collection, how many, the price each, and whether it comes from stock. A real form
  * (MoneyField and NumberField need one). While anything differs from what it opened with, closing asks first.
- * Remove takes two presses.
+ * Remove takes two presses. On a paid order From stock is also how a line's build task goes: turned on, the
+ * open task is removed; turned off, one is made (the actions do both).
  */
 function ItemForm({ item, onClose, guard }: { item: OrderItem; onClose: () => void; guard: CloseGuard }) {
   const [start] = useState<Form>(() => ({
@@ -72,7 +74,12 @@ function ItemForm({ item, onClose, guard }: { item: OrderItem; onClose: () => vo
           <NumberField label="Quantity" name="quantity" value={form.quantity} onChange={set('quantity')} min={1} max={999} required error={fields.quantity} />
           <MoneyField label="Price each" name="unitCents" cents={form.unitCents} onChange={set('unitCents')} required error={fields.unitCents} />
         </div>
-        <Toggle label="From stock" checked={form.fromStock} onChange={set('fromStock')} />
+        <div className="flex flex-col gap-1">
+          <Toggle label="From stock" checked={form.fromStock} onChange={set('fromStock')} />
+          <Text size="sm" tone="muted">
+            An item from stock needs no build task.
+          </Text>
+        </div>
         {failure && <Notice tone="danger">{failure}</Notice>}
         {asking && !failure && <Notice tone="neutral">You have unsaved changes.</Notice>}
       </DialogBody>

@@ -3,7 +3,10 @@
 import { useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
+import DateField from '@/kit/DateField'
+import { formatDay, type Day } from '@/kit/days'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
+import Divider from '@/kit/Divider'
 import Facts from '@/kit/Facts'
 import MoneyField from '@/kit/MoneyField'
 import { formatMoney } from '@/kit/money'
@@ -11,11 +14,13 @@ import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
-import { saveOrderMoney } from './actions'
+import { saveOrderMoney, setOrderDueDay } from './actions'
 import { totalsOf } from './money'
 import type { Order } from './order'
+import PaidDialog from './PaidDialog'
+import { paidLine } from './rules'
 
-type Money = Pick<Order, 'id' | 'items' | 'shippingCents' | 'taxCents'>
+type Money = Pick<Order, 'id' | 'items' | 'shippingCents' | 'taxCents' | 'paidDay' | 'paidVia' | 'dueDay' | 'cancelled'>
 
 const amount = (cents: number) => <Text as="span" numeric>{formatMoney(cents, { cents: 'always' })}</Text>
 
@@ -62,25 +67,93 @@ function MoneyForm({ order, onClose, guard }: { order: Money; onClose: () => voi
   )
 }
 
-/** The order's money: the lines added up, shipping, tax and the total. Edit opens shipping and tax. */
-export default function MoneyCard({ order }: { order: Money }) {
+/**
+ * The due day, changed in place: a date field on the card with its own Save (a browser's date input hands on
+ * every half-typed date, so nothing saves until asked). The open build tasks move with it.
+ */
+function DueDayForm({ orderId, dueDay, onClose }: { orderId: string; dueDay: Day; onClose: () => void }) {
+  const [day, setDay] = useState<Day | null>(dueDay)
+  const save = useAction(setOrderDueDay, { onDone: onClose })
+
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    if (day === dueDay) onClose()
+    else void save.run({ id: orderId, dueDay: day })
+  }
+
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-3">
+      <DateField label="Due day" name="dueDay" value={day} onChange={setDay} required error={save.fields.dueDay} />
+      {save.message && !save.fields.dueDay && <Notice tone="danger">{save.message}</Notice>}
+      <div className="flex gap-2">
+        <Button size="sm" type="submit" busy={save.busy}>
+          Save
+        </Button>
+        <Button size="sm" onClick={onClose} disabled={save.busy}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+/**
+ * The order's money: the lines added up, shipping, tax and the total; Edit opens shipping and tax. Under them,
+ * whether it is paid. Not paid, the one primary button marks it paid. Paid, it says when and how, and when it
+ * is due, with the due day changed in place. A cancelled order offers neither.
+ */
+export default function MoneyCard({ order, today }: { order: Money; today: Day }) {
   const [open, setOpen] = useState(false)
+  const [paying, setPaying] = useState(false)
+  const [changingDue, setChangingDue] = useState(false)
   const close = () => setOpen(false)
   const { guard, requestClose } = useGuardedClose(close)
   const totals = totalsOf(order)
   return (
     <Card title="Money" action={<Button size="sm" onClick={() => setOpen(true)}>Edit</Button>}>
-      <Facts
-        rows={[
-          { label: 'Subtotal', value: amount(totals.subtotalCents) },
-          { label: 'Shipping', value: amount(totals.shippingCents) },
-          { label: 'Tax', value: amount(totals.taxCents) },
-          { label: 'Total', value: <Text as="span" weight="medium" numeric>{formatMoney(totals.totalCents, { cents: 'always' })}</Text> },
-        ]}
-      />
+      <div className="flex flex-col gap-4">
+        <Facts
+          rows={[
+            { label: 'Subtotal', value: amount(totals.subtotalCents) },
+            { label: 'Shipping', value: amount(totals.shippingCents) },
+            { label: 'Tax', value: amount(totals.taxCents) },
+            { label: 'Total', value: <Text as="span" weight="medium" numeric>{formatMoney(totals.totalCents, { cents: 'always' })}</Text> },
+          ]}
+        />
+        {order.paidDay !== null && order.dueDay !== null ? (
+          <>
+            <Divider />
+            <Facts
+              rows={[
+                { label: 'Paid', value: paidLine(order.paidDay, order.paidVia, today) },
+                { label: 'Due', value: formatDay(order.dueDay, today) },
+              ]}
+            />
+            {!order.cancelled &&
+              (changingDue ? (
+                <DueDayForm orderId={order.id} dueDay={order.dueDay} onClose={() => setChangingDue(false)} />
+              ) : (
+                <div>
+                  <Button size="sm" onClick={() => setChangingDue(true)}>
+                    Change due day
+                  </Button>
+                </div>
+              ))}
+          </>
+        ) : (
+          !order.cancelled && (
+            <div>
+              <Button variant="primary" onClick={() => setPaying(true)}>
+                Mark paid
+              </Button>
+            </div>
+          )
+        )}
+      </div>
       <Dialog open={open} onClose={requestClose} title="Shipping and tax">
         {open && <MoneyForm order={order} onClose={close} guard={guard} />}
       </Dialog>
+      <PaidDialog orderId={order.id} today={today} open={paying} onClose={() => setPaying(false)} />
     </Card>
   )
 }
