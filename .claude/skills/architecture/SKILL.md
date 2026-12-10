@@ -66,7 +66,7 @@ scripts/e2e-server.ts                      npm run e2e's server: a production bu
 migrations/NNNN_words.sql                  the database changes, hand-written, applied once each in name order
 scripts/migrations.ts, migrate.ts          npm run migrate: pendingMigrations, checksumOf, changedMigrations, databaseLabel, requireHostForApply, safeErrorLine (pure), and the runner
 eslint.config.mjs                          npm run lint: Next's core web vitals and TypeScript rules (flat config through FlatCompat)
-scripts/verify-schema.ts                   run by hand after a migration: zero rows from each new table, and the lead time
+scripts/verify-schema.ts                   run by hand after a migration: zero rows from each new table, and the lead time (--e2e: the tests' database)
 ```
 
 ## Routes
@@ -152,7 +152,11 @@ One way, in `src/lib/useAction.ts`. No component keeps its own busy or message s
 - Development and previews use a copy, the Neon branch `rebuild`. Never production. The browser tests use a second branch of their own, never the copy (the Development section).
 - Production is migrated only at a checkpoint, with Dylan's go, after a Neon snapshot. Never from a feature branch on its own.
 - `src/db/index.ts` exports `db`, which is null without `DATABASE_URL` (so the build runs without one); handle null as a failure.
-- The rebuild's tables (`projects`, `project_links`, `tasks`, `events`, `settings`, `admin_migrations`) use `timestamp with time zone` for instants and `date` read as strings (`mode: 'string'`) for days; the old tables use `timestamp` without a zone. Their constraint and index names in the SQL are the ones drizzle gives them, so the two declarations read the same.
+- The rebuild's tables (`projects`, `project_links`, `tasks`, `events`, `settings`, `admin_migrations`, and stage 3's below) use `timestamp with time zone` for instants and `date` read as strings (`mode: 'string'`) for days; the old tables use `timestamp` without a zone. Their constraint and index names in the SQL are the ones drizzle gives them, so the two declarations read the same.
+- Stage 3's tables (`migrations/0002_orders.sql`), nothing reads them yet:
+  - `session_cutoffs`: one row per user (deleted with the user), `valid_after`; a session signed in before it is refused, and a password change sets it.
+  - `orders`: one per order, its `number` an identity the database assigns; `source`, `delivery`, `paid_via` checked against `ORDER_SOURCES`, `DELIVERIES`, `PAID_VIAS`; `paid_day` and `due_day` both set or both null; each order owns one project (`project_id` unique, and that project cannot be deleted under it); `legacy_sale_id` names the old sale it came from.
+  - `order_items`: an order's lines (deleted with it), quantity 1 to 999, `unit_cents` 0 to 999,999,999, `state` checked against `ITEM_STATES`; `task_id` names at most one task (unique; set null if the task goes); `legacy_sale_id` likewise.
 
 ## Migrations
 
@@ -163,7 +167,7 @@ One way, in `src/lib/useAction.ts`. No component keeps its own busy or message s
 - Checksums: `admin_migrations.checksum` keeps the sha256 of each file as applied (`checksumOf`). Every run, dry or not, refuses while an applied file on disk differs from its stored checksum, naming the file (`changedMigrations`), and writes nothing: put the file back and add the next number. A row from before checksums has none, which is no change; `--apply` fills it from the file and says so (a dry run says it would), and adds the column to the runner's own table if it is missing.
 - What it prints: the label, the files, and a failing file's own Postgres error. Any other error (a connection error can name the full host or the role) prints only as a fixed line and its code (`safeErrorLine` in `scripts/migrations.ts`); `verify-schema` prints the same way.
 - One transaction per file needs a session: the runner uses the Neon driver's `Client` over a WebSocket (`begin`, the row, the file as one simple query, `commit`). The HTTP `neon()` client cannot: it runs one statement per query.
-- Order of work: write the file and the schema, dry run, apply to the copy, dry run again (nothing pending), the same with `--e2e` for the tests' database, then `npx tsx --conditions=react-server scripts/verify-schema.ts` (the condition loads `server-only` as Next's server does; extend its table list for new tables).
+- Order of work: write the file and the schema, dry run, apply to the copy, dry run again (nothing pending), the same with `--e2e` for the tests' database, then `npx tsx --conditions=react-server scripts/verify-schema.ts`, and again with `--e2e` (the condition loads `server-only` as Next's server does; extend its table list for new tables).
 - Production only at a checkpoint, with Dylan's go, after a Neon snapshot, by someone deliberate: point `DATABASE_URL` at production in the shell for that one command (never by editing `.env.local`), dry run, check the label, then `--apply --host <that label>`.
 
 ## The public endpoint
