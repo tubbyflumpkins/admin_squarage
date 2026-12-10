@@ -5,16 +5,14 @@ declare module 'next-auth' {
   // The stored role, raw (labs' 'user', 'admin', ...); read it through roleOf
   interface User {
     role: string
-    // At sign-in only: the database's time (epoch ms) in the statement that read the password; the token's stamp
-    signedInAt?: number
+    // At sign-in only: the proof of the password hash the sign-in verified (passwordProof), for the token
+    passwordProof?: string
   }
 
   interface Session {
     user: {
       id: string
       role: Role
-      // When this session signed in (epoch ms), from the token; absent on a token minted elsewhere
-      signedInAt?: number
     } & DefaultSession['user']
   }
 }
@@ -25,8 +23,8 @@ declare module 'next-auth/jwt' {
   interface JWT {
     id?: string
     role?: string
-    // Set once, at sign-in (epoch ms, the database's clock), never moved: a password change cuts off sessions
-    // stamped before it. Not iat, which next-auth rewrites whenever it re-issues the cookie. Labs' tokens carry none.
-    signedInAt?: number
+    // Set once, at sign-in, never moved: the proof of the password hash it signed in against (passwordProof).
+    // A password change replaces the hash, so the session stops. Never on the session object. Labs' tokens carry none.
+    passwordProof?: string
   }
 }

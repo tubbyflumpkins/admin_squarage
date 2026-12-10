@@ -1,22 +1,24 @@
-import { getServerSession } from 'next-auth'
+import { getToken } from 'next-auth/jwt'
 import { redirect } from 'next/navigation'
+import { passwordProof } from './cutoff'
 import { REQUEST_PATH_HEADER } from './paths'
 import { AccessError, SECTIONS, canSee, getSessionUser, redirectToLogin, refusal, requireSection, requireSectionForAction } from './access'
 
-vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
+// The session is the token itself (getToken), never the session object: the token's password proof must not
+// pass through the session callback, which also answers the browser
+vi.mock('next-auth/jwt', () => ({ getToken: vi.fn() }))
 // Like the real one, redirect throws, so nothing after it runs
 vi.mock('next/navigation', () => ({
   redirect: vi.fn((to: string) => {
     throw new Error(`redirect:${to}`)
   }),
 }))
-vi.mock('./options', () => ({ authOptions: {} }))
-// The request's headers: the path the middleware wrote for this request, if any
-const request = vi.hoisted(() => ({ headers: new Headers() }))
-vi.mock('next/headers', () => ({ headers: async () => request.headers }))
+// The request's headers (the path the middleware wrote, if any) and its cookies
+const request = vi.hoisted(() => ({ headers: new Headers(), cookies: { getAll: () => [] } }))
+vi.mock('next/headers', () => ({ headers: async () => request.headers, cookies: async () => request.cookies }))
 
-// The users table joined to session_cutoffs: the row the session reads by the token's id (with validAfter when the
-// user has a cutoff), or no database at all
+// The users table joined to session_cutoffs: the row the session reads by the token's id (its password hash, and
+// cutoffUser when the user has a cutoff row), or no database at all
 const table = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], connected: true, reads: 0 }))
 vi.mock('@/db', () => {
   const db = {
@@ -38,17 +40,26 @@ vi.mock('@/db', () => {
   }
 })
 
-const session = (user: Record<string, unknown> | undefined) => vi.mocked(getServerSession).mockResolvedValue(user ? { user, expires: '' } : null)
+const SECRET = 'test-signing-secret'
+const HASH = '$2b$10$stand-in-hash-one'
+const NEW_HASH = '$2b$10$stand-in-hash-two'
+const proofOf = (hash: string) => passwordProof(hash, SECRET)
+
+/** The request's token: these claims, or none. */
+const session = (claims: Record<string, unknown> | undefined) => vi.mocked(getToken).mockResolvedValue((claims ?? null) as never)
+/** The user's row: stored hash HASH and no cutoff unless the test says otherwise. */
 const row = (user: Record<string, unknown> | null) => {
-  table.rows = user ? [user] : []
+  table.rows = user ? [{ password: HASH, cutoffUser: null, ...user }] : []
 }
-/** A token for this user, and their row saying the same. */
+/** A token for this user, proving their stored hash, and their row saying the same. */
 const signedIn = (user: Record<string, unknown>) => {
-  session(user)
+  session({ ...user, passwordProof: proofOf(HASH) })
   row(user)
 }
 
+beforeEach(() => vi.stubEnv('NEXTAUTH_SECRET', SECRET))
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.clearAllMocks()
   table.rows = []
   table.connected = true
@@ -93,36 +104,65 @@ test('a token whose row is gone is signed out', async () => {
   await expect(requireSectionForAction('home')).rejects.toMatchObject({ status: 401 })
 })
 
-describe('a password change cuts off older sessions', () => {
-  const cutoff = new Date('2026-12-10T12:00:00.000Z')
+describe('a password change ends older sessions', () => {
   const user = { id: 'u1', email: 'a@b.c', name: 'A', role: 'admin' }
 
-  test('a token stamped before the cutoff is signed out, and a page sends it to /login', async () => {
-    session({ ...user, signedInAt: cutoff.getTime() - 1 })
-    row({ ...user, validAfter: cutoff })
+  test('the token is read from the request with the signing secret', async () => {
+    signedIn(user)
+    await getSessionUser()
+    expect(vi.mocked(getToken).mock.calls).toEqual([[{ req: { headers: request.headers, cookies: request.cookies }, secret: SECRET }]])
+  })
+
+  test('the race: a token proving the old hash is refused once the row holds the new one; the new hash\'s proof is let in', async () => {
+    // Whichever hash a sign-in racing the change read, its token proves that hash; the next request compares it
+    // with the hash stored now. No time is compared
+    session({ ...user, passwordProof: proofOf(HASH) })
+    row({ ...user, password: NEW_HASH, cutoffUser: 'u1' })
     expect(await getSessionUser()).toBeNull()
     request.headers = new Headers({ [REQUEST_PATH_HEADER]: '/account' })
     await expect(requireSection('account')).rejects.toThrow('redirect:/login?callbackUrl=%2Faccount')
     await expect(requireSectionForAction('account')).rejects.toMatchObject({ status: 401 })
+
+    session({ ...user, passwordProof: proofOf(NEW_HASH) })
+    expect(await getSessionUser()).toEqual(user)
   })
 
-  test('a token with no stamp is signed out once the user has a cutoff, and let in while they have none', async () => {
-    session(user)
-    row({ ...user, validAfter: cutoff })
+  test('a stale proof is refused even with no cutoff row', async () => {
+    session({ ...user, passwordProof: proofOf(HASH) })
+    row({ ...user, password: NEW_HASH })
     expect(await getSessionUser()).toBeNull()
-    row({ ...user, validAfter: null })
-    expect(await getSessionUser()).toEqual(user)
   })
 
-  test('a token stamped at or after the cutoff is signed in, with the row as it is', async () => {
-    session({ ...user, signedInAt: cutoff.getTime() })
-    row({ ...user, validAfter: cutoff })
+  test('a token with no proof is let in while the user has no cutoff row, and refused once they have one', async () => {
+    session(user)
+    row(user)
     expect(await getSessionUser()).toEqual(user)
+    row({ ...user, cutoffUser: 'u1' })
+    expect(await getSessionUser()).toBeNull()
   })
 
-  test('the cutoff is read with the row: one read, never a second query', async () => {
-    session({ ...user, signedInAt: cutoff.getTime() - 1 })
-    row({ ...user, validAfter: cutoff })
+  test('a proof that is not a string is refused', async () => {
+    session({ ...user, passwordProof: 42 })
+    row(user)
+    expect(await getSessionUser()).toBeNull()
+  })
+
+  test('the hash never leaves: the user handed back holds only id, email, name and role', async () => {
+    signedIn(user)
+    const me = await getSessionUser()
+    expect(Object.keys(me!).sort()).toEqual(['email', 'id', 'name', 'role'])
+    expect(JSON.stringify(me)).not.toContain(HASH)
+  })
+
+  test('no signing secret is signed out', async () => {
+    signedIn(user)
+    vi.stubEnv('NEXTAUTH_SECRET', '')
+    expect(await getSessionUser()).toBeNull()
+  })
+
+  test('the hash and the cutoff are read with the row: one read, never a second query', async () => {
+    session({ ...user, passwordProof: proofOf(HASH) })
+    row({ ...user, password: NEW_HASH, cutoffUser: 'u1' })
     await getSessionUser()
     expect(table.reads).toBe(1)
   })

@@ -11,8 +11,6 @@ export interface UserRecord {
   name: string
   password: string
   role: string
-  /** The database's time when this row was read (its now(), in the statement that read the password): the sign-in's stamp. */
-  readAt?: Date
 }
 
 // A bcrypt hash (cost 10) of a random string nobody knows. An unknown email is compared

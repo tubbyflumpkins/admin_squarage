@@ -3,9 +3,7 @@ import type { Session } from 'next-auth'
 import type { JWT } from 'next-auth/jwt'
 import { authOptions, findUser, onlyUser } from './options'
 import type { UserRecord } from './credentials'
-import { sessionStillValid } from './cutoff'
-import { PgDialect } from 'drizzle-orm/pg-core'
-import type { SQL } from 'drizzle-orm'
+import { passwordProof } from './cutoff'
 
 // No database. A fake query builder stands in when a test sets rows; otherwise db is null,
 // as when DATABASE_URL is missing
@@ -29,7 +27,11 @@ vi.mock('@/db', () => ({
   },
 }))
 
+// The signing secret the proof is keyed with
+const SECRET = 'test-signing-secret'
+beforeEach(() => vi.stubEnv('NEXTAUTH_SECRET', SECRET))
 afterEach(() => {
+  vi.unstubAllEnvs()
   fake.rows = null
   fake.limit.mockReset()
 })
@@ -95,54 +97,43 @@ test('a real sign-in: the token stores the stored role raw, as labs does; the se
   expect((await session(admin)).user.role).toBe('admin')
 })
 
-describe('the sign-in stamp', () => {
-  // The database's time when it read the row: the stamp. The cutoff is written with the same clock
-  const READ_AT = new Date('2026-12-10T12:00:00.000Z')
+describe("the sign-in's password proof", () => {
   const signIn = async () => jwt({ token: {} as JWT, user: (await authorize({ email: 'thomas@example.com', password: 'secret' }, {}))! })
-  afterEach(() => vi.useRealTimers())
 
-  test("findUser reads the database's now() in the statement that reads the hash", async () => {
-    fake.rows = [{ ...stored('admin'), readAt: READ_AT }]
-    await findUser('thomas@example.com')
-    const fields = fake.fields as Record<string, SQL>
-    expect(fields.password).toBeDefined()
-    expect(new PgDialect().sqlToQuery(fields.readAt).sql).toMatch(/now\(\)/)
-  })
-
-  test("a sign-in is stamped with the statement's time, never this server's clock, and the session hands it on", async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    for (const serverClock of [new Date(READ_AT.getTime() + 3_600_000), new Date(READ_AT.getTime() - 3_600_000), READ_AT]) {
-      vi.setSystemTime(serverClock)
-      fake.rows = [{ ...stored('admin'), readAt: READ_AT }]
-      const token = await signIn()
-      expect(token.signedInAt).toBe(READ_AT.getTime())
-      expect((await session(token)).user.signedInAt).toBe(READ_AT.getTime())
-    }
-  })
-
-  test('a sign-in that read the old hash before a change committed is refused once the cutoff exists, however late its stamp is taken', async () => {
-    // The read saw the old hash at READ_AT; the change's statement ran a moment later, while bcrypt compared,
-    // and wrote the cutoff from the same clock. The server's clock has moved on past the cutoff by then
-    const oldHash = await bcrypt.hash('secret', 4)
-    const cutoff = new Date(READ_AT.getTime() + 1)
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(cutoff.getTime() + 500))
-    fake.rows = [{ ...stored('admin'), password: oldHash, readAt: READ_AT }]
+  test('a sign-in puts the proof of the hash it verified on the token', async () => {
+    fake.rows = [stored('admin')]
     const token = await signIn()
-    expect(sessionStillValid(token.signedInAt, cutoff)).toBe(false)
-    // A sign-in whose read came after the change is let in
-    fake.rows = [{ ...stored('admin'), readAt: cutoff }]
-    expect(sessionStillValid((await signIn()).signedInAt, cutoff)).toBe(true)
+    expect(token.passwordProof).toBe(passwordProof(hash, SECRET))
   })
 
-  test('a later call never moves the stamp', async () => {
-    const token = await jwt({ token: { id: 'u1', role: 'admin', signedInAt: 5 } })
-    expect(token.signedInAt).toBe(5)
+  test('the proof never reaches the session object pages and the browser see', async () => {
+    fake.rows = [stored('admin')]
+    const token = await signIn()
+    const shown = await session(token)
+    expect(JSON.stringify(shown)).not.toContain(token.passwordProof!)
+    expect(shown.user).not.toHaveProperty('passwordProof')
+    expect(shown).not.toHaveProperty('passwordProof')
   })
 
-  test('a token with no stamp gives a session with none', async () => {
-    expect((await session({ id: 'u1', role: 'admin' })).user.signedInAt).toBeUndefined()
-    expect((await session({ id: 'u1', role: 'admin', signedInAt: 'x' as unknown as number })).user.signedInAt).toBeUndefined()
+  test('a later call, an update from the browser among them, never sets or moves the proof', async () => {
+    const token = await jwt({ token: { id: 'u1', role: 'admin', passwordProof: 'kept' } })
+    expect(token.passwordProof).toBe('kept')
+    const updated = await jwt({ token: { id: 'u1', role: 'admin' }, trigger: 'update', session: { passwordProof: 'forged', user: { passwordProof: 'forged' } } } as Partial<JwtArgs>)
+    expect(updated.passwordProof).toBeUndefined()
+    const moved = await jwt({ token: { id: 'u1', role: 'admin', passwordProof: 'kept' }, trigger: 'update', session: { passwordProof: 'forged' } } as Partial<JwtArgs>)
+    expect(moved.passwordProof).toBe('kept')
+  })
+
+  test('with no signing secret, sign-in fails closed', async () => {
+    vi.stubEnv('NEXTAUTH_SECRET', '')
+    fake.rows = [stored('admin')]
+    expect(await authorize({ email: 'thomas@example.com', password: 'secret' }, {})).toBeNull()
+  })
+
+  test('findUser reads the hash and nothing about times', async () => {
+    fake.rows = [stored('admin')]
+    await findUser('thomas@example.com')
+    expect(Object.keys(fake.fields as object).sort()).toEqual(['email', 'id', 'name', 'password', 'role'])
   })
 })
 

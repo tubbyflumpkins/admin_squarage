@@ -1,4 +1,4 @@
-import { getServerSession } from 'next-auth'
+import { getToken } from 'next-auth/jwt'
 
 // React's cache only remembers inside a server request; here a stand-in remembers for the whole test
 const memo = vi.hoisted(() => ({ cleared: [] as (() => void)[] }))
@@ -15,9 +15,9 @@ vi.mock('react', async (original) => {
     },
   }
 })
-vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
+vi.mock('next-auth/jwt', () => ({ getToken: vi.fn() }))
+vi.mock('next/headers', () => ({ headers: async () => new Headers(), cookies: async () => ({ getAll: () => [] }) }))
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }))
-vi.mock('./options', () => ({ authOptions: {} }))
 const reads = vi.hoisted(() => ({ count: 0 }))
 vi.mock('@/db', () => ({
   db: {
@@ -27,7 +27,7 @@ vi.mock('@/db', () => ({
           where: () => ({
             limit: async () => {
               reads.count++
-              return [{ id: 'u1', email: 'a@b.c', name: 'A', role: 'admin', validAfter: null }]
+              return [{ id: 'u1', email: 'a@b.c', name: 'A', role: 'admin', password: 'stand-in', cutoffUser: null }]
             },
           }),
         }),
@@ -40,10 +40,11 @@ afterEach(() => memo.cleared.forEach((clear) => clear()))
 
 test('one request reads the session and the user row once, however many times the layout and the page ask', async () => {
   const { getSessionUser, requireSection } = await import('./access')
-  vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'admin' }, expires: '' })
+  vi.stubEnv('NEXTAUTH_SECRET', 'test-signing-secret')
+  vi.mocked(getToken).mockResolvedValue({ id: 'u1', role: 'admin' })
   await getSessionUser()
   await requireSection('orders')
   await getSessionUser()
-  expect(getServerSession).toHaveBeenCalledTimes(1)
+  expect(getToken).toHaveBeenCalledTimes(1)
   expect(reads.count).toBe(1)
 })
