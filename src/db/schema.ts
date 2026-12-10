@@ -589,6 +589,70 @@ export const adminMigrations = pgTable('admin_migrations', {
   checksum: text('checksum'),
 })
 
+// The rebuild's tables (stage 3, orders and schedule). Created by migrations/0002_orders.sql, declared here
+// by the same names, as the stage 2 tables above are.
+
+// A session signed in before valid_after is refused; a password change sets it, signing the user out elsewhere.
+export const sessionCutoffs = pgTable('session_cutoffs', {
+  userId: varchar('user_id', { length: 255 }).primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  validAfter: timestamp('valid_after', { withTimezone: true }).notNull(),
+})
+
+export const ORDER_SOURCES = ['manual', 'legacy', 'stripe', 'custom_link'] as const
+export const DELIVERIES = ['shipping', 'local_delivery', 'pickup'] as const
+export const PAID_VIAS = ['shopify', 'cash', 'transfer', 'stripe', 'other'] as const
+export const orders = pgTable('orders', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  number: integer('number').generatedAlwaysAsIdentity().unique(), // the order's number a person reads
+  source: varchar('source', { length: 20, enum: ORDER_SOURCES }).notNull(),
+  customerName: text('customer_name').notNull(),
+  customerEmail: text('customer_email').notNull().default(''),
+  delivery: varchar('delivery', { length: 20, enum: DELIVERIES }).notNull().default('shipping'),
+  address: text('address').notNull().default(''),
+  channel: text('channel').notNull().default(''),
+  shippingCents: integer('shipping_cents').notNull().default(0),
+  taxCents: integer('tax_cents').notNull().default(0),
+  placedDay: date('placed_day', { mode: 'string' }).notNull(),
+  paidDay: date('paid_day', { mode: 'string' }),                // set with dueDay, or neither
+  paidVia: varchar('paid_via', { length: 20, enum: PAID_VIAS }),
+  dueDay: date('due_day', { mode: 'string' }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  // no onDelete: a project an order points at cannot be deleted from under it
+  projectId: varchar('project_id', { length: 255 }).notNull().unique().references(() => projects.id),
+  legacySaleId: varchar('legacy_sale_id', { length: 255 }).unique(), // the old sales row it was carried over from
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  check('orders_source_check', sql`${table.source} in ('manual', 'legacy', 'stripe', 'custom_link')`),
+  check('orders_delivery_check', sql`${table.delivery} in ('shipping', 'local_delivery', 'pickup')`),
+  check('orders_shipping_cents_check', sql`${table.shippingCents} >= 0`),
+  check('orders_tax_cents_check', sql`${table.taxCents} >= 0`),
+  check('orders_paid_via_check', sql`${table.paidVia} is null or ${table.paidVia} in ('shopify', 'cash', 'transfer', 'stripe', 'other')`),
+  check('orders_paid_due_check', sql`(${table.paidDay} is null) = (${table.dueDay} is null)`),
+])
+
+export const ITEM_STATES = ['to_build', 'building', 'ready', 'delivered'] as const
+export const orderItems = pgTable('order_items', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  orderId: varchar('order_id', { length: 255 }).notNull().references(() => orders.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull().default(0),
+  title: text('title').notNull(),
+  collection: text('collection').notNull().default(''),
+  quantity: integer('quantity').notNull().default(1),
+  unitCents: integer('unit_cents').notNull(),
+  fromStock: boolean('from_stock').notNull().default(false),
+  state: varchar('state', { length: 20, enum: ITEM_STATES }).notNull().default('to_build'),
+  taskId: varchar('task_id', { length: 255 }).unique().references(() => tasks.id, { onDelete: 'set null' }),
+  legacySaleId: varchar('legacy_sale_id', { length: 255 }).unique(), // the old sales row it was carried over from
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  index('order_items_order_id_idx').on(table.orderId),
+  check('order_items_quantity_check', sql`${table.quantity} >= 1 and ${table.quantity} <= 999`),
+  check('order_items_unit_cents_check', sql`${table.unitCents} >= 0 and ${table.unitCents} <= 999999999`),
+  check('order_items_state_check', sql`${table.state} in ('to_build', 'building', 'ready', 'delivered')`),
+])
+
 // Type exports for new email tables
 export type EmailTemplate = typeof emailTemplates.$inferSelect
 export type NewEmailTemplate = typeof emailTemplates.$inferInsert
