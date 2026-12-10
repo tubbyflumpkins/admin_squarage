@@ -1,7 +1,8 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
 import { MAX_ORDER_CENTS } from './money'
-import type { PaidVia } from './order'
+import type { ItemState, PaidVia } from './order'
+import { taskAfterState } from './rules'
 
 // The SQL of every order write that can change which lines have a build task. The Neon HTTP driver has no
 // interactive transactions: a batch of statements is handed over at once. So nothing here is planned from a read
@@ -16,6 +17,16 @@ import type { PaidVia } from './order'
  */
 export function lockOrder(orderId: string): SQL {
   return sql`select id from orders where id = ${orderId} for update`
+}
+
+/**
+ * The row of the order whose line points at this task, locked until the transaction ends: the first statement
+ * of a task-side write (the tasks' completeTask and reopenTask), which moves that line's state with the task.
+ * It takes the same lock as lockOrder, first, so the two sides run one after another on one order, and neither
+ * holds a line or a task while it waits for the order. A task no line points at finds no order and locks nothing.
+ */
+export function lockOrderOfTask(taskId: string): SQL {
+  return sql`select o.id from orders o where o.id = (select line.order_id from order_items line where line.task_id = ${taskId}) for update`
 }
 
 /** buildTaskTitle, in SQL, from the line aliased `line`: change both together. */
@@ -127,6 +138,33 @@ export function setDueDay(orderId: string, dueDay: Day): SQL {
       returning t.id
     )
     select count(*)::int as saved from due`
+}
+
+/**
+ * A line's state, set from the Schedule: only on a paid order that is not cancelled, and never to build or
+ * building on a line from stock (stateProblem, in SQL: change both together). Its build task follows in the same
+ * statement (taskAfterState): an open one is finished when the line is ready or delivered, a finished one
+ * reopened when it is to build or building. So the reconcile after it finds the line has its task and makes no
+ * second; a line with no task just changes state, and gets one from the reconcile if it now has to be made.
+ * Answers `moved`: 1 when it took.
+ */
+export function setLineState(itemId: string, state: ItemState): SQL {
+  const tick =
+    taskAfterState(state) === 'done'
+      ? sql`update tasks t set completed_at = now(), updated_at = now() from moved where t.id = moved.task_id and t.completed_at is null returning t.id`
+      : sql`update tasks t set completed_at = null, updated_at = now() from moved where t.id = moved.task_id and t.completed_at is not null returning t.id`
+  return sql`
+    with moved as (
+      update order_items it set state = ${state}, updated_at = now()
+      from orders o
+      where it.id = ${itemId} and o.id = it.order_id
+        and o.paid_day is not null and o.cancelled_at is null
+        and (not it.from_stock or ${state}::text in ('ready', 'delivered'))
+      returning it.task_id
+    ), ticked as (
+      ${tick}
+    )
+    select count(*)::int as moved from moved`
 }
 
 /** A new line, last, one of it, only while the order's total stays within what an order can hold. Returns its id when added. */

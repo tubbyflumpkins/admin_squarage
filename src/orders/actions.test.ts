@@ -5,7 +5,7 @@ import { requireSectionForAction, AccessError } from '@/auth/access'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
 import {
   addOrderItem, cancelOrder, createOrder, deleteOrder, markOrderPaid, markOrderUnpaid, removeOrderItem, saveOrderDetails, saveOrderMoney,
-  setOrderDueDay, updateOrderItem,
+  setItemState, setOrderDueDay, updateOrderItem,
 } from './actions'
 import type { BuildItem } from './buildTasks'
 import { getBuildOrder, type BuildOrder } from './queries'
@@ -160,6 +160,7 @@ test('a refused session returns ok: false and touches nothing, from every action
     markOrderUnpaid({ id: 'o1' }),
     setOrderDueDay({ id: 'o1', dueDay: '2027-01-04' }),
     cancelOrder({ id: 'o1' }),
+    setItemState({ id: 'i1', state: 'ready' }),
   ])
   for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
   expect(fake.calls).toEqual([])
@@ -583,6 +584,95 @@ describe('lines', () => {
   test('the last line of an order not paid can go', async () => {
     fake.results = [answers([{ gone: 1 }])]
     expect(await removeOrderItem({ id: 'i1' })).toEqual({ ok: true, data: undefined })
+  })
+})
+
+// The Schedule's write: a line's state, and its build task with it
+
+describe('setItemState', () => {
+  // The line's state, only on a paid order that is not cancelled, and never to build or building on a line from stock
+  const MOVE =
+    "with moved as (update order_items it set state = $1, updated_at = now() from orders o where it.id = $2 and o.id = it.order_id and o.paid_day is not null and o.cancelled_at is null and (not it.from_stock or $3::text in ('ready', 'delivered')) returning it.task_id)"
+  const COUNT = 'select count(*)::int as moved from moved'
+
+  test.each(['ready', 'delivered'] as const)('set %s: one transaction that writes the state and finishes the open build task; then the reconcile', async (state) => {
+    stored(paid({ items: [line({ taskId: 't1', taskOpen: true })] }))
+    fake.results = [answers([{ moved: 1 }])]
+    expect(await setItemState({ id: 'i1', state })).toEqual({ ok: true, data: undefined })
+    expect(written()).toEqual({
+      text: `${MOVE}, ticked as (update tasks t set completed_at = now(), updated_at = now() from moved where t.id = moved.task_id and t.completed_at is null returning t.id) ${COUNT}`,
+      params: [state, 'i1', state],
+    })
+    expect(revalidatePath).toHaveBeenCalled()
+  })
+
+  test.each(['to_build', 'building'] as const)('set %s: the same transaction reopens the finished build task, so the reconcile finds the line has one', async (state) => {
+    stored(paid({ items: [line({ state: 'ready', taskId: 't1', taskOpen: false })] }))
+    fake.results = [answers([{ moved: 1 }])]
+    expect(await setItemState({ id: 'i1', state })).toEqual({ ok: true, data: undefined })
+    expect(written()).toEqual({
+      text: `${MOVE}, ticked as (update tasks t set completed_at = null, updated_at = now() from moved where t.id = moved.task_id and t.completed_at is not null returning t.id) ${COUNT}`,
+      params: [state, 'i1', state],
+    })
+  })
+
+  test('the transaction is the same whatever the line read as: with a task or none, nothing read decides what is written', async () => {
+    const sent: unknown[] = []
+    for (const items of [[line()], [line({ taskId: 't1', taskOpen: true })], [line({ state: 'delivered', taskId: 't1', taskOpen: false })]]) {
+      again()
+      stored(paid({ items }))
+      fake.results = [answers([{ moved: 1 }])]
+      expect((await setItemState({ id: 'i1', state: 'building' })).ok).toBe(true)
+      written()
+      sent.push(executed())
+    }
+    expect(sent[1]).toEqual(sent[0])
+    expect(sent[2]).toEqual(sent[0])
+  })
+
+  test.each([
+    ['gone', null, 'That line is gone.'],
+    ['on a cancelled order', paid({ cancelled: true }), 'This order is cancelled.'],
+    ['on an order not paid', unpaid(), 'This order is not paid yet.'],
+    ['no longer on the order', paid({ items: [line({ id: 'i2' })] }), 'That line is gone.'],
+  ])('a line %s is refused, and nothing is written', async (_, order, message) => {
+    stored(order)
+    expect(await setItemState({ id: 'i1', state: 'ready' })).toEqual({ ok: false, message })
+    expect(fake.calls).toEqual([])
+  })
+
+  test('a line from stock is ready or delivered, never to build or building: refused, and nothing is written', async () => {
+    stored(paid({ items: [line({ fromStock: true, state: 'ready' })] }))
+    for (const state of ['to_build', 'building']) expect(await setItemState({ id: 'i1', state })).toEqual({ ok: false, message: 'This item is from stock.' })
+    expect(fake.calls).toEqual([])
+    fake.results = [answers([{ moved: 1 }])]
+    expect(await setItemState({ id: 'i1', state: 'delivered' })).toEqual({ ok: true, data: undefined })
+    written()
+  })
+
+  test.each([
+    ['cancelled', paid({ cancelled: true }), 'This order is cancelled.'],
+    ['marked not paid', unpaid(), 'This order is not paid yet.'],
+    ['turned From stock', paid({ items: [line({ fromStock: true, state: 'ready' })] }), 'This item is from stock.'],
+    ['removed', null, 'That line is gone.'],
+  ])('%s in the meantime: the write itself takes nothing, and the order is read again to say why', async (_, now, message) => {
+    stored(paid(), now)
+    fake.results = [answers([{ moved: 0 }])]
+    expect(await setItemState({ id: 'i1', state: 'building' })).toEqual({ ok: false, message })
+    written()
+  })
+
+  test('taken by nothing for no reason the second read can give: it says only that it did not save', async () => {
+    stored(paid())
+    fake.results = [answers([{ moved: 0 }])]
+    expect(await setItemState({ id: 'i1', state: 'building' })).toEqual({ ok: false, message: SAVE_FAILED })
+  })
+
+  test.each([['done'], [null], ['READY'], [undefined]])('%j is not a state: refused, and nothing is written', async (state) => {
+    const result = await setItemState({ id: 'i1', state })
+    expect(result).toEqual({ ok: false, message: CHECK, fields: { state: 'Pick a state.' } })
+    expect(fake.calls).toEqual([])
+    expect(getBuildOrder).not.toHaveBeenCalled()
   })
 })
 

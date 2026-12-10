@@ -11,10 +11,10 @@ import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
 import { MAX_ORDER_CENTS } from './money'
-import { DELIVERIES } from './order'
+import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
 import { getBuildOrder, type BuildOrder } from './queries'
-import { HAND_PAID_VIAS, dueDayFor, dueDayProblem, unpayProblem } from './rules'
-import { addLine, cancelOrderRow, linesOf, orderWrite, payOrder, removeLine, saveLine, setDueDay, unpayOrder } from './statements'
+import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
+import { addLine, cancelOrderRow, linesOf, orderWrite, payOrder, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
 
 // Every action here is the orders section's (admin only). An order owns its project from the moment it is
 // made: the project's name is always `Order <number> · <customer name>`, written here in SQL because the
@@ -31,9 +31,7 @@ const GONE = 'That order is gone.'
 const LINE_GONE = 'That line is gone.'
 const PAID = 'A paid order cannot be deleted. Cancel it instead.'
 const CHECK = 'Check the marked fields.'
-const CANCELLED = 'This order is cancelled.'
 const ALREADY_PAID = 'This order is already paid.'
-const NOT_PAID = 'This order is not paid yet.'
 const NO_ITEMS = 'Add an item first.'
 const LAST_ITEM = 'A paid order keeps at least one item.'
 const SAVE_FAILED = 'That did not save. Try again.'
@@ -91,6 +89,7 @@ const paidSchema = z.object({
   paidVia: z.enum(HAND_PAID_VIAS, { error: 'Pick how it was paid.' }),
 })
 const dueSchema = z.object({ id, dueDay: z.string({ error: 'Pick a day.' }).refine(isDay, 'Pick a real day.') })
+const stateSchema = z.object({ id, state: z.enum(ITEM_STATES, { error: 'Pick a state.' }) })
 
 function database() {
   if (!db) throw new Error('No database: the order cannot be saved.')
@@ -342,6 +341,39 @@ export async function setOrderDueDay(input: unknown): Promise<ActionResult> {
     const [answer] = await writeOrder(data.id, setDueDay(data.id, data.dueDay))
     // Not saved: the order changed after it was read. It is read again to say how
     if (Number(answer?.saved) !== 1) return dueRefusal(await getBuildOrder({ orderId: data.id }), data.dueDay) ?? fail(SAVE_FAILED)
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** Why this line cannot be set to this state, or null when it can: its order paid and not cancelled, and the state one the line takes. */
+function stateRefusal(order: BuildOrder | null, itemId: string, state: ItemState): string | null {
+  const item = order?.items.find((line) => line.id === itemId)
+  if (!order || !item) return LINE_GONE
+  if (order.cancelled) return CANCELLED
+  if (order.paidDay === null) return NOT_PAID
+  return stateProblem(item, state)
+}
+
+/**
+ * A line's state, set on the Schedule: to build, building, ready or delivered, on a paid order that is not
+ * cancelled. A line from stock is only ready or delivered. Its build task follows in the same statement
+ * (finished when the line is ready or delivered, reopened when it is not), behind the order's lock, and the
+ * reconcile ends the transaction: a line with no task that now has to be made gets one, and one whose task was
+ * reopened gets no second. The same checks are in the write's own WHERE.
+ */
+export async function setItemState(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = stateSchema.parse(input)
+    // Only to word a refusal and to find the order to lock: a line never moves to another order
+    const order = await getBuildOrder({ itemId: data.id })
+    const refused = stateRefusal(order, data.id, data.state)
+    if (!order || refused) return fail(refused ?? LINE_GONE)
+    const [answer] = await writeOrder(order.id, setLineState(data.id, data.state))
+    // Not moved: the order or the line changed after it was read. It is read again to say how
+    if (Number(answer?.moved) !== 1) return fail(stateRefusal(await getBuildOrder({ itemId: data.id }), data.id, data.state) ?? SAVE_FAILED)
     return ok()
   } catch (error) {
     return failureOf(error)
