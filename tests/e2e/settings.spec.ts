@@ -270,7 +270,8 @@ test('the password statement writes the hash and the cutoff together, or neither
   }
   const state = async () => ({
     users: Object.fromEntries((await client.query<{ id: string; password: string }>('select id, password from users order by id')).rows.map((r) => [r.id, r.password])),
-    cutoffs: (await client.query<{ user_id: string; now: boolean }>('select user_id, valid_after = now() as now from session_cutoffs order by user_id')).rows,
+    // The cutoff is the statement's now() rounded up to the next millisecond (see passwordUpdate)
+    cutoffs: (await client.query<{ user_id: string; now: boolean }>(`select user_id, valid_after = date_trunc('milliseconds', now()) + interval '1 millisecond' and valid_after > now() as now from session_cutoffs order by user_id`)).rows,
   })
   try {
     await client.query('begin')

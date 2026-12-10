@@ -12,8 +12,9 @@ export function onlyUser(rows: UserRecord[]): UserRecord | null {
 }
 
 /**
- * The user whose email, in lower case, is this one, with their session cutoff read in the same statement. No
- * database finds nobody, and says so in the server log.
+ * The user whose email, in lower case, is this one, with the database's time of the read (`readAt`, its now(),
+ * to the millisecond) from the same statement as the password: a sign-in is stamped with it, so the stamp and
+ * a password change's cutoff come from one clock. No database finds nobody, and says so in the server log.
  */
 export async function findUser(email: string): Promise<UserRecord | null> {
   if (!db) {
@@ -21,9 +22,16 @@ export async function findUser(email: string): Promise<UserRecord | null> {
     return null
   }
   const rows = await db
-    .select({ id: users.id, email: users.email, name: users.name, password: users.password, role: users.role, validAfter: sessionCutoffs.validAfter })
+    .select({
+      id: users.id,
+      email: users.email,
+      name: users.name,
+      password: users.password,
+      role: users.role,
+      // Read as a timestamptz, so it comes back a Date as valid_after does
+      readAt: sql`date_trunc('milliseconds', now())`.mapWith(sessionCutoffs.validAfter),
+    })
     .from(users)
-    .leftJoin(sessionCutoffs, eq(sessionCutoffs.userId, users.id))
     .where(eq(sql`lower(${users.email})`, email))
     .limit(2)
   return onlyUser(rows)
@@ -47,8 +55,8 @@ export const authOptions: NextAuthOptions = {
           return found.row
         })
         if (!user || !found.row) return null
-        const validAfter = found.row.validAfter?.getTime()
-        return { ...user, role: found.row.role, ...(validAfter === undefined ? {} : { validAfter }) }
+        const signedInAt = found.row.readAt?.getTime()
+        return { ...user, role: found.row.role, ...(typeof signedInAt === 'number' && Number.isFinite(signedInAt) ? { signedInAt } : {}) }
       },
     }),
   ],
@@ -62,11 +70,10 @@ export const authOptions: NextAuthOptions = {
         // The stored role, raw, as labs puts it; roleOf is applied wherever a role is read
         token.id = user.id
         token.role = user.role
-        // The sign-in's stamp, set here once and never moved. The cutoff is written with the database's clock
-        // and this with the server's; a database clock ahead of this one would refuse a sign-in made just
-        // after a password change. This sign-in checked the password read in the same statement as the
-        // cutoff, so it truly came after it: it is never stamped before it
-        token.signedInAt = Math.max(Date.now(), user.validAfter ?? 0)
+        // The sign-in's stamp, set here once and never moved: the database's time in the statement that read the
+        // password, the clock a password change writes its cutoff with. Never this server's clock: a sign-in
+        // that read the old hash just before a change must be stamped before its cutoff, however long bcrypt took
+        if (typeof user.signedInAt === 'number') token.signedInAt = user.signedInAt
       }
       return token
     },

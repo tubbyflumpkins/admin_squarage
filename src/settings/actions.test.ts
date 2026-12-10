@@ -227,7 +227,7 @@ describe('resetUserPassword', () => {
     expect(writes()).toHaveLength(1)
     const [query] = executed()
     expect(query.sql).toMatch(/update users set password/)
-    expect(query.sql).toMatch(/insert into session_cutoffs \(user_id, valid_after\)\s+select id, now\(\) from changed/)
+    expect(query.sql).toMatch(/insert into session_cutoffs \(user_id, valid_after\)\s+select id, date_trunc\('milliseconds', now\(\)\) \+ interval '1 millisecond' from changed/)
     expect(query.sql).toMatch(/on conflict \(user_id\) do update set valid_after = excluded.valid_after/)
     const [hash, id] = query.params as string[]
     expect(id).toBe('u2')
@@ -282,7 +282,7 @@ describe('changeOwnPassword', () => {
     await changeOwnPassword({ current: PASSWORD, next: NEW_PASSWORD })
     const [query] = executed()
     expect(query.sql).toMatch(/update users set password/)
-    expect(query.sql).toMatch(/insert into session_cutoffs \(user_id, valid_after\)\s+select id, now\(\) from changed/)
+    expect(query.sql).toMatch(/insert into session_cutoffs \(user_id, valid_after\)\s+select id, date_trunc\('milliseconds', now\(\)\) \+ interval '1 millisecond' from changed/)
   })
 
   test('a wrong current password writes nothing', async () => {

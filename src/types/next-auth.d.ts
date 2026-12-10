@@ -5,8 +5,8 @@ declare module 'next-auth' {
   // The stored role, raw (labs' 'user', 'admin', ...); read it through roleOf
   interface User {
     role: string
-    // At sign-in only: the user's session cutoff (epoch ms) read with their password, if they have one
-    validAfter?: number
+    // At sign-in only: the database's time (epoch ms) in the statement that read the password; the token's stamp
+    signedInAt?: number
   }
 
   interface Session {
@@ -25,8 +25,8 @@ declare module 'next-auth/jwt' {
   interface JWT {
     id?: string
     role?: string
-    // Set once, at sign-in (epoch ms), never moved: a password change cuts off sessions stamped before it.
-    // Not iat, which next-auth rewrites whenever it re-issues the cookie. Labs' tokens carry none.
+    // Set once, at sign-in (epoch ms, the database's clock), never moved: a password change cuts off sessions
+    // stamped before it. Not iat, which next-auth rewrites whenever it re-issues the cookie. Labs' tokens carry none.
     signedInAt?: number
   }
 }
