@@ -1,46 +1,36 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useState, type FormEvent } from 'react'
+import { useState, useTransition, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import Notice from '@/kit/Notice'
 import TextField from '@/kit/TextField'
+import { useAction } from '@/lib/useAction'
 import { createProject } from './actions'
 
 /** The form in the dialog, made afresh each time it opens. Saved, it lands on the new project. */
 function NewProjectForm({ onClose }: { onClose: () => void }) {
   const router = useRouter()
   const [name, setName] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<{ message: string; field?: string } | null>(null)
+  // Created, it stays busy until the new project's page has replaced this one
+  const [leaving, startLeaving] = useTransition()
+  const create = useAction(createProject, { onDone: ({ id }) => startLeaving(() => router.push(`/projects/${id}`)) })
 
-  async function create(e: FormEvent) {
+  function submit(e: FormEvent) {
     e.preventDefault()
-    setBusy(true)
-    setFailure(null)
-    try {
-      const result = await createProject({ name })
-      if (result.ok) {
-        router.push(`/projects/${result.data.id}`)
-        return
-      }
-      setFailure({ message: result.message, field: result.fields?.name })
-    } catch {
-      setFailure({ message: 'That did not save. Try again.' })
-    }
-    setBusy(false)
+    void create.run({ name })
   }
 
   return (
-    <form onSubmit={create}>
+    <form onSubmit={submit}>
       <DialogBody>
-        <TextField label="Name" name="name" value={name} onChange={setName} placeholder="Holiday pop-up" required autoFocus error={failure?.field} />
-        {failure && <Notice tone="danger">{failure.message}</Notice>}
+        <TextField label="Name" name="name" value={name} onChange={setName} placeholder="Holiday pop-up" required autoFocus error={create.fields.name} />
+        {create.message && <Notice tone="danger">{create.message}</Notice>}
       </DialogBody>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" busy={busy}>
+        <Button variant="primary" type="submit" busy={create.busy || leaving}>
           Create
         </Button>
       </DialogActions>

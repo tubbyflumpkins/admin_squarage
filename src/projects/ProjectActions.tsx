@@ -1,7 +1,7 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useState, type FormEvent } from 'react'
+import { useState, useTransition, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import Menu from '@/kit/Menu'
@@ -9,9 +9,8 @@ import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
 import { useToast } from '@/kit/Toast'
+import { callAction, useAction } from '@/lib/useAction'
 import { deleteProject, renameProject, setProjectDone } from './actions'
-
-const UNREACHABLE = 'That did not save. Try again.'
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
@@ -26,33 +25,22 @@ export function deletionNote(tasks: number, links: number): string {
 /** The rename form, made afresh each time its dialog opens. */
 function RenameForm({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
   const [text, setText] = useState(name)
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<{ message: string; field?: string } | null>(null)
+  const rename = useAction(renameProject, { onDone: onClose })
 
-  async function save(e: FormEvent) {
+  function save(e: FormEvent) {
     e.preventDefault()
-    setBusy(true)
-    setFailure(null)
-    try {
-      const result = await renameProject({ id, name: text })
-      setBusy(false)
-      if (result.ok) onClose()
-      else setFailure({ message: result.message, field: result.fields?.name })
-    } catch {
-      setBusy(false)
-      setFailure({ message: UNREACHABLE })
-    }
+    void rename.run({ id, name: text })
   }
 
   return (
     <form onSubmit={save}>
       <DialogBody>
-        <TextField label="Name" name="name" value={text} onChange={setText} required autoFocus error={failure?.field} />
-        {failure && <Notice tone="danger">{failure.message}</Notice>}
+        <TextField label="Name" name="name" value={text} onChange={setText} required autoFocus error={rename.fields.name} />
+        {rename.message && <Notice tone="danger">{rename.message}</Notice>}
       </DialogBody>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" busy={busy}>
+        <Button variant="primary" type="submit" busy={rename.busy}>
           Save
         </Button>
       </DialogActions>
@@ -76,40 +64,18 @@ export default function ProjectActions({
   const router = useRouter()
   const toast = useToast()
   const [open, setOpen] = useState<'rename' | 'delete' | null>(null)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteFailure, setDeleteFailure] = useState<string | null>(null)
+  // Deleted, it stays busy until the projects list has replaced the page
+  const [leaving, startLeaving] = useTransition()
+  const remove = useAction(deleteProject, { onDone: () => startLeaving(() => router.replace('/projects')) })
+  const deleting = remove.busy || leaving
   const close = () => {
     setOpen(null)
-    setDeleteFailure(null)
+    remove.clear()
   }
 
   async function toggleDone() {
-    let message: string | null
-    try {
-      const result = await setProjectDone({ id: project.id, done: !project.done })
-      message = result.ok ? null : result.message
-    } catch {
-      message = UNREACHABLE
-    }
-    if (message) toast.show(message, 'danger')
-  }
-
-  async function remove() {
-    setDeleting(true)
-    setDeleteFailure(null)
-    let message: string | null
-    try {
-      const result = await deleteProject({ id: project.id })
-      message = result.ok ? null : result.message
-    } catch {
-      message = UNREACHABLE
-    }
-    if (message) {
-      setDeleting(false)
-      setDeleteFailure(message)
-    } else {
-      router.replace('/projects')
-    }
+    const result = await callAction(setProjectDone, { id: project.id, done: !project.done })
+    if (!result.ok) toast.show(result.message, 'danger')
   }
 
   return (
@@ -128,13 +94,13 @@ export default function ProjectActions({
       <Dialog open={open === 'delete'} onClose={close} title="Delete this project?">
         <DialogBody>
           <Text>{deletionNote(taskCount, linkCount)}</Text>
-          {deleteFailure && <Notice tone="danger">{deleteFailure}</Notice>}
+          {remove.message && <Notice tone="danger">{remove.message}</Notice>}
         </DialogBody>
         <DialogActions>
           <Button onClick={close} disabled={deleting}>
             Cancel
           </Button>
-          <Button variant="danger" busy={deleting} onClick={() => void remove()}>
+          <Button variant="danger" busy={deleting} onClick={() => void remove.run({ id: project.id })}>
             Delete
           </Button>
         </DialogActions>

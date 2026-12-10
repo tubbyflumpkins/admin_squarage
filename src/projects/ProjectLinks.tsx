@@ -11,45 +11,32 @@ import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
 import TextLink from '@/kit/TextLink'
 import { useToast } from '@/kit/Toast'
+import { callAction, useAction } from '@/lib/useAction'
 import { addProjectLink, removeProjectLink, updateProjectLink } from './actions'
 
 export type ProjectLink = { id: string; label: string; url: string }
-
-type Failure = { message: string; fields?: Record<string, string> }
-const UNREACHABLE: Failure = { message: 'That did not save. Try again.' }
 
 /** The form for one link, new (no `link`) or being edited, made afresh each time the dialog opens. */
 function LinkForm({ projectId, link, onClose }: { projectId: string; link: ProjectLink | null; onClose: () => void }) {
   const [label, setLabel] = useState(link?.label ?? '')
   const [url, setUrl] = useState(link?.url ?? '')
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<Failure | null>(null)
+  const save = useAction(link ? updateProjectLink : addProjectLink, { onDone: onClose })
 
-  async function save(e: FormEvent) {
+  function submit(e: FormEvent) {
     e.preventDefault()
-    setBusy(true)
-    setFailure(null)
-    let result: { ok: true } | ({ ok: false } & Failure)
-    try {
-      result = link ? await updateProjectLink({ id: link.id, label, url }) : await addProjectLink({ projectId, label, url })
-    } catch {
-      result = { ok: false, ...UNREACHABLE }
-    }
-    setBusy(false)
-    if (result.ok) onClose()
-    else setFailure({ message: result.message, fields: result.fields })
+    void save.run(link ? { id: link.id, label, url } : { projectId, label, url })
   }
 
   return (
-    <form onSubmit={save}>
+    <form onSubmit={submit}>
       <DialogBody>
-        <TextField label="Label" name="label" value={label} onChange={setLabel} required autoFocus error={failure?.fields?.label} />
-        <TextField label="Address" name="url" value={url} onChange={setUrl} placeholder="https://" required error={failure?.fields?.url} />
-        {failure && <Notice tone="danger">{failure.message}</Notice>}
+        <TextField label="Label" name="label" value={label} onChange={setLabel} required autoFocus error={save.fields.label} />
+        <TextField label="Address" name="url" value={url} onChange={setUrl} placeholder="https://" required error={save.fields.url} />
+        {save.message && <Notice tone="danger">{save.message}</Notice>}
       </DialogBody>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" busy={busy}>
+        <Button variant="primary" type="submit" busy={save.busy}>
           Save
         </Button>
       </DialogActions>
@@ -78,16 +65,11 @@ export default function ProjectLinks({ projectId, links }: { projectId: string; 
 
   async function remove(link: ProjectLink) {
     setRemovingOne(link.id, true)
-    let message: string | null
-    try {
-      const result = await removeProjectLink({ id: link.id })
-      message = result.ok ? null : result.message
-    } catch {
-      message = 'That did not save. Try again.'
-    }
-    if (message) {
+    // callAction, not useAction: two links can be removed in quick succession
+    const result = await callAction(removeProjectLink, { id: link.id })
+    if (!result.ok) {
       setRemovingOne(link.id, false)
-      toast.show(message, 'danger')
+      toast.show(result.message, 'danger')
     }
   }
 
