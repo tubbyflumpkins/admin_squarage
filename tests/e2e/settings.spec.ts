@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Client } from '@neondatabase/serverless'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { expect, test, type Page } from '@playwright/test'
+import { passwordUpdate } from '@/settings/passwordStatement'
 import { roleUpdate } from '@/settings/roleStatement'
 import { deleteE2EUserEmailed, e2eDatabase as database, e2eDatabaseAddress } from './database'
 import { sessionCookie } from './session'
@@ -186,6 +187,51 @@ test('the role statement itself refuses to demote the last admin, whatever the c
     expect(await roles()).toEqual({ 't-a': 'creator', 't-b': 'admin', 't-c': 'creator' })
     // Someone who is not there
     expect(await run({ actorId: 't-b', targetId: 't-gone', role: 'admin' })).toEqual({ found: false, changed: false })
+  } finally {
+    await client.query('rollback').catch(() => {})
+    await client.end()
+  }
+})
+
+// No browser: the password statement on temporary `users` and `session_cutoffs` tables of this session only, which
+// shadow the real ones, inside a transaction that is rolled back. The hashes are stand-in strings.
+test('the password statement writes the hash and the cutoff together, or neither', async () => {
+  const client = new Client({ connectionString: e2eDatabaseAddress() })
+  client.on('error', () => {})
+  await client.connect()
+  const run = async (args: Parameters<typeof passwordUpdate>[0]) => {
+    const query = new PgDialect().sqlToQuery(passwordUpdate(args))
+    return (await client.query<{ changed: boolean }>(query.sql, query.params)).rows[0]
+  }
+  const state = async () => ({
+    users: Object.fromEntries((await client.query<{ id: string; password: string }>('select id, password from users order by id')).rows.map((r) => [r.id, r.password])),
+    cutoffs: (await client.query<{ user_id: string; now: boolean }>('select user_id, valid_after = now() as now from session_cutoffs order by user_id')).rows,
+  })
+  try {
+    await client.query('begin')
+    await client.query('create temporary table users (id varchar(255) primary key, password text not null) on commit drop')
+    // t-c's cutoff cannot be written: its password must then not be either
+    await client.query(`create temporary table session_cutoffs (user_id varchar(255) primary key references users(id) on delete cascade check (user_id <> 't-c'), valid_after timestamptz not null) on commit drop`)
+    expect((await client.query(`select relpersistence as kind from pg_class where oid = 'session_cutoffs'::regclass`)).rows[0]).toEqual({ kind: 't' })
+    await client.query(`insert into users (id, password) values ('t-a', 'h0'), ('t-b', 'h0'), ('t-c', 'h0')`)
+
+    // Held to a hash that is no longer stored: nothing is written
+    expect(await run({ userId: 't-a', hash: 'h1', heldTo: 'other' })).toEqual({ changed: false })
+    expect(await state()).toEqual({ users: { 't-a': 'h0', 't-b': 'h0', 't-c': 'h0' }, cutoffs: [] })
+    // Held to the stored hash: the hash and a cutoff at now()
+    expect(await run({ userId: 't-a', hash: 'h1', heldTo: 'h0' })).toEqual({ changed: true })
+    expect(await state()).toEqual({ users: { 't-a': 'h1', 't-b': 'h0', 't-c': 'h0' }, cutoffs: [{ user_id: 't-a', now: true }] })
+    // A reset moves an older cutoff forward, still one row
+    await client.query(`update session_cutoffs set valid_after = now() - interval '1 day'`)
+    expect(await run({ userId: 't-a', hash: 'h2' })).toEqual({ changed: true })
+    expect(await state()).toEqual({ users: { 't-a': 'h2', 't-b': 'h0', 't-c': 'h0' }, cutoffs: [{ user_id: 't-a', now: true }] })
+    // Someone who is not there
+    expect(await run({ userId: 't-gone', hash: 'h1' })).toEqual({ changed: false })
+    // The cutoff refused: the statement fails whole, and the password stays as it was
+    await client.query('savepoint refused')
+    await expect(run({ userId: 't-c', hash: 'h1' })).rejects.toThrow()
+    await client.query('rollback to savepoint refused')
+    expect((await state()).users['t-c']).toBe('h0')
   } finally {
     await client.query('rollback').catch(() => {})
     await client.end()

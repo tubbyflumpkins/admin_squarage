@@ -221,14 +221,20 @@ describe('setUserRole', () => {
 })
 
 describe('resetUserPassword', () => {
-  test("sets the person's password to a bcrypt hash at cost 10", async () => {
-    fake.results = [[{ id: 'u2' }]]
+  test("sets the person's password to a bcrypt hash at cost 10, and cuts off their sessions, in one statement", async () => {
+    fake.results = [{ rows: [{ changed: true }] }]
     expect(await resetUserPassword({ id: 'u2', password: NEW_PASSWORD })).toEqual({ ok: true, data: undefined })
-    const [call] = writes()
-    expect(call.chain[0]).toBe('update')
-    const { password } = written(call) as { password: string }
-    expect(password).toMatch(/^\$2[aby]\$10\$/)
-    expect(await bcrypt.compare(NEW_PASSWORD, password)).toBe(true)
+    expect(writes()).toHaveLength(1)
+    const [query] = executed()
+    expect(query.sql).toMatch(/update users set password/)
+    expect(query.sql).toMatch(/insert into session_cutoffs \(user_id, valid_after\)\s+select id, now\(\) from changed/)
+    expect(query.sql).toMatch(/on conflict \(user_id\) do update set valid_after = excluded.valid_after/)
+    const [hash, id] = query.params as string[]
+    expect(id).toBe('u2')
+    expect(hash).toMatch(/^\$2[aby]\$10\$/)
+    expect(await bcrypt.compare(NEW_PASSWORD, hash)).toBe(true)
+    // Not held to a hash: an admin sets it whatever it was
+    expect(query.params).toHaveLength(2)
   })
 
   test('your own id is refused: your own is changed on /account, with the current one', async () => {
@@ -237,7 +243,7 @@ describe('resetUserPassword', () => {
   })
 
   test('an id that does not exist: "That person is gone."', async () => {
-    fake.results = [[]]
+    fake.results = [{ rows: [{ changed: false }] }]
     expect(await resetUserPassword({ id: 'nobody', password: NEW_PASSWORD })).toEqual({ ok: false, message: 'That person is gone.' })
   })
 
@@ -254,17 +260,29 @@ describe('changeOwnPassword', () => {
   })
 
   test("checks the current password against the session user's own row, never an id from the form", async () => {
-    fake.results = [[{ password: stored }], [{ id: 'u-admin' }]]
+    fake.results = [[{ password: stored }], { rows: [{ changed: true }] }]
     expect(await changeOwnPassword({ id: 'someone-else', current: PASSWORD, next: NEW_PASSWORD })).toEqual({ ok: true, data: undefined })
     const reads = fake.calls.filter((c) => c.chain[0] === 'select')
     expect(reads).toHaveLength(1)
-    const [update] = writes()
-    const { password } = written(update) as { password: string }
-    expect(await bcrypt.compare(NEW_PASSWORD, password)).toBe(true)
     // Both the read and the write name the session's id; the form's id appears nowhere
     const whereOf = (call: (typeof fake.calls)[number]) => new PgDialect().sqlToQuery(call.args[call.chain.indexOf('where')][0] as SQL).params
     expect(whereOf(reads[0])).toEqual(['u-admin'])
-    expect(whereOf(update)).toEqual(['u-admin', stored])
+    expect(writes()).toHaveLength(1)
+    const [query] = executed()
+    const [hash, id, held] = query.params as string[]
+    expect(await bcrypt.compare(NEW_PASSWORD, hash)).toBe(true)
+    expect(id).toBe('u-admin')
+    // Held to the hash that was checked
+    expect(held).toBe(stored)
+    expect(query.sql).toMatch(/where id = \$2 and password = \$3/)
+  })
+
+  test('the new password and the cutoff of every older session are written together, in one statement', async () => {
+    fake.results = [[{ password: stored }], { rows: [{ changed: true }] }]
+    await changeOwnPassword({ current: PASSWORD, next: NEW_PASSWORD })
+    const [query] = executed()
+    expect(query.sql).toMatch(/update users set password/)
+    expect(query.sql).toMatch(/insert into session_cutoffs \(user_id, valid_after\)\s+select id, now\(\) from changed/)
   })
 
   test('a wrong current password writes nothing', async () => {
@@ -288,7 +306,7 @@ describe('changeOwnPassword', () => {
   })
 
   test('a password changed meanwhile (the guarded update matched nothing) is not written over', async () => {
-    fake.results = [[{ password: stored }], []]
+    fake.results = [[{ password: stored }], { rows: [{ changed: false }] }]
     expect(await changeOwnPassword({ current: PASSWORD, next: NEW_PASSWORD })).toEqual({ ok: false, message: 'That did not save. Try again.' })
   })
 })

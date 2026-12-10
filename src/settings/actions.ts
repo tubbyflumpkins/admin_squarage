@@ -1,7 +1,7 @@
 'use server'
 
 import bcrypt from 'bcryptjs'
-import { and, eq, sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { normalizeEmail, passwordMatches } from '@/auth/credentials'
@@ -11,6 +11,7 @@ import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { LEAD_TIME_KEY } from './queries'
+import { passwordUpdate } from './passwordStatement'
 import { roleUpdate } from './roleStatement'
 import { passwordProblem, roleChangeProblem } from './users'
 
@@ -116,15 +117,23 @@ export async function setUserRole(input: unknown): Promise<ActionResult> {
   }
 }
 
-/** Sets another person's password. Your own is changed on /account, with your current one. */
+/** Whether passwordUpdate wrote: the new hash and the cutoff, together. */
+async function setPassword(args: Parameters<typeof passwordUpdate>[0]): Promise<boolean> {
+  const result = await database().execute<{ changed: boolean }>(passwordUpdate(args))
+  return result.rows[0]?.changed === true
+}
+
+/**
+ * Sets another person's password, and signs them out everywhere they signed in before it (their session cutoff,
+ * written in the same statement). Your own is changed on /account, with your current one.
+ */
 export async function resetUserPassword(input: unknown): Promise<ActionResult> {
   try {
     const actor = await requireSectionForAction('settings')
     const data = resetSchema.parse(input)
     if (data.id === actor.id) return fail('Change your own password on your account page.')
     const hash = await bcrypt.hash(data.password, BCRYPT_COST)
-    const [changed] = await database().update(users).set({ password: hash }).where(eq(users.id, data.id)).returning({ id: users.id })
-    if (!changed) return fail(GONE)
+    if (!(await setPassword({ userId: data.id, hash }))) return fail(GONE)
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -151,7 +160,8 @@ export async function saveLeadTime(input: unknown): Promise<ActionResult> {
 /**
  * Changes the signed-in person's own password. The id is the session's, never the form's; the current password
  * is checked against that row with the compare sign-in uses. The write is held to the hash that was checked, so
- * a password changed meanwhile is not written over.
+ * a password changed meanwhile is not written over. It ends every session of theirs, this one too: the cutoff is
+ * written in the same statement as the hash, and the form then signs them out.
  */
 export async function changeOwnPassword(input: unknown): Promise<ActionResult> {
   try {
@@ -162,12 +172,7 @@ export async function changeOwnPassword(input: unknown): Promise<ActionResult> {
     if (!row) return fail(GONE)
     if (!(await passwordMatches(data.current, row.password))) return fail(CHECK, { current: 'That is not your current password.' })
     const hash = await bcrypt.hash(data.next, BCRYPT_COST)
-    const [changed] = await database()
-      .update(users)
-      .set({ password: hash })
-      .where(and(eq(users.id, actor.id), eq(users.password, row.password)))
-      .returning({ id: users.id })
-    if (!changed) return fail('That did not save. Try again.')
+    if (!(await setPassword({ userId: actor.id, hash, heldTo: row.password }))) return fail('That did not save. Try again.')
     return ok()
   } catch (error) {
     return failureOf(error)
