@@ -1,7 +1,9 @@
 import 'server-only'
-import { asc, eq } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
-import { orderItems, orders } from '@/db/schema'
+import { orderItems, orders, tasks } from '@/db/schema'
+import type { Day } from '@/kit/days'
+import type { BuildItem } from './buildTasks'
 import { totalsOf } from './money'
 import { itemsLine, type Order, type OrderItem, type OrderSummary } from './order'
 import { orderStatus } from './rules'
@@ -81,4 +83,48 @@ export async function listOrders(): Promise<OrderSummary[]> {
 export async function getOrder(id: string): Promise<Order | null> {
   const [order] = await readOrders(id)
   return order ?? null
+}
+
+/** An order as the build-task plan reads it: whether it is paid, due and cancelled, and each line with its task. */
+export type BuildOrder = {
+  id: string
+  projectId: string
+  paidDay: Day | null
+  dueDay: Day | null
+  cancelled: boolean
+  items: BuildItem[]
+}
+
+/**
+ * The order with this id, or the one this line belongs to, as the actions read it before they write: each line
+ * with whether it has a build task and whether that task is still open. Null when there is no such order (or
+ * line). Two reads; what a write assumes from them it checks again in its own WHERE.
+ */
+export async function getBuildOrder(by: { orderId: string } | { itemId: string }): Promise<BuildOrder | null> {
+  const store = database()
+  const orderId = 'orderId' in by ? sql`${by.orderId}` : sql`(select line.order_id from order_items line where line.id = ${by.itemId})`
+  const [[order], items] = await Promise.all([
+    store
+      .select({ id: orders.id, projectId: orders.projectId, paidDay: orders.paidDay, dueDay: orders.dueDay, cancelledAt: orders.cancelledAt })
+      .from(orders)
+      .where(sql`${orders.id} = ${orderId}`)
+      .limit(1),
+    store
+      .select({
+        id: orderItems.id,
+        title: orderItems.title,
+        quantity: orderItems.quantity,
+        fromStock: orderItems.fromStock,
+        state: orderItems.state,
+        taskId: orderItems.taskId,
+        taskDone: sql<boolean | null>`${tasks.completedAt} is not null`,
+      })
+      .from(orderItems)
+      .leftJoin(tasks, eq(tasks.id, orderItems.taskId))
+      .where(sql`${orderItems.orderId} = ${orderId}`)
+      .orderBy(asc(orderItems.position), asc(orderItems.createdAt)),
+  ])
+  if (!order) return null
+  const { cancelledAt, ...row } = order
+  return { ...row, cancelled: cancelledAt !== null, items: items.map(({ taskDone, ...item }) => ({ ...item, taskOpen: item.taskId === null ? null : !taskDone })) }
 }

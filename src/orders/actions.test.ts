@@ -1,5 +1,13 @@
+import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from 'drizzle-orm'
 import { requireSectionForAction, AccessError } from '@/auth/access'
-import { addOrderItem, createOrder, deleteOrder, removeOrderItem, saveOrderDetails, saveOrderMoney, updateOrderItem } from './actions'
+import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
+import {
+  addOrderItem, cancelOrder, createOrder, deleteOrder, markOrderPaid, markOrderUnpaid, removeOrderItem, saveOrderDetails, saveOrderMoney,
+  setOrderDueDay, updateOrderItem,
+} from './actions'
+import type { BuildItem } from './buildTasks'
+import { getBuildOrder, type BuildOrder } from './queries'
 
 vi.mock('@/auth/access', () => {
   class AccessError extends Error {
@@ -10,6 +18,10 @@ vi.mock('@/auth/access', () => {
   return { AccessError, requireSectionForAction: vi.fn() }
 })
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+// What the actions read before they write: the order as the build-task plan reads it, the lead time, and who
+// build tasks go to. Each test says what is there
+vi.mock('./queries', () => ({ getBuildOrder: vi.fn() }))
+vi.mock('@/settings/queries', () => ({ getLeadTimeDays: vi.fn(), getBuildOwnerId: vi.fn() }))
 vi.mock('@/kit/days', async (actual) => ({ ...(await actual<typeof import('@/kit/days')>()), todayInStudio: () => '2026-12-10' }))
 
 // A stand-in database: every query is recorded as the chain of calls that built it, and each one awaited takes
@@ -72,11 +84,38 @@ function handed(kind: 'insert' | 'update', nth = 0): Record<string, unknown> {
   return call.args[at][0] as Record<string, unknown>
 }
 
+/** Every statement handed to the database, in order, as its text on one line and its values. */
+const executed = () =>
+  fake.calls
+    .filter((c) => c.chain[0] === 'execute')
+    .map((c) => new PgDialect().sqlToQuery(c.args[0][0] as SQL))
+    .map((query) => ({ text: query.sql.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')').trim(), params: query.params }))
+/** How many transactions were run, and how many statements were handed over outside one (a read is not one). */
+const transactions = () => fake.calls.filter((c) => c.chain[0] === 'batch').length
+const LOCK = 'select id from orders where id = $1 for update'
+
+const line = (over: Partial<BuildItem> = {}): BuildItem => ({
+  id: 'i1', title: 'Chuck', quantity: 1, fromStock: false, state: 'to_build', taskId: null, taskOpen: null, ...over,
+})
+const unpaid = (over: Partial<BuildOrder> = {}): BuildOrder => ({ id: 'o1', projectId: 'p1', paidDay: null, dueDay: null, cancelled: false, items: [line()], ...over })
+const paid = (over: Partial<BuildOrder> = {}): BuildOrder => unpaid({ paidDay: '2026-12-05', dueDay: '2027-01-04', ...over })
+/** What the order reads as, read after read (the last one from then on). */
+function stored(...reads: (BuildOrder | null)[]) {
+  const mock = vi.mocked(getBuildOrder).mockReset()
+  for (const read of reads.slice(0, -1)) mock.mockResolvedValueOnce(read)
+  mock.mockResolvedValue(reads[reads.length - 1])
+}
+/** A transaction's answer: the lock's, then each statement's rows. */
+const answers = (...rows: Record<string, unknown>[][]) => [{ rows: [{ id: 'o1' }] }, ...rows.map((r) => ({ rows: r }))]
+
 beforeEach(() => {
   fake.connected = true
   fake.results = []
   fake.calls = []
   vi.mocked(requireSectionForAction).mockResolvedValue(admin)
+  stored(unpaid())
+  vi.mocked(getLeadTimeDays).mockReset().mockResolvedValue(30)
+  vi.mocked(getBuildOwnerId).mockReset().mockResolvedValue('u-build')
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -90,9 +129,14 @@ test('a refused session returns ok: false and touches nothing, from every action
     updateOrderItem(item),
     removeOrderItem({ id: 'i1' }),
     deleteOrder({ id: 'o1' }),
+    markOrderPaid({ id: 'o1', paidDay: '2026-12-05', paidVia: 'cash' }),
+    markOrderUnpaid({ id: 'o1' }),
+    setOrderDueDay({ id: 'o1', dueDay: '2027-01-04' }),
+    cancelOrder({ id: 'o1' }),
   ])
   for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
   expect(fake.calls).toEqual([])
+  expect(getBuildOrder).not.toHaveBeenCalled()
   for (const call of vi.mocked(requireSectionForAction).mock.calls) expect(call).toEqual(['orders'])
 })
 
@@ -174,13 +218,19 @@ test.each([
 })
 
 test('a new line goes last, in one statement that checks the total; too much or gone says so', async () => {
-  fake.results = [{ rows: [{ id: 'new' }] }]
+  fake.results = [answers([{ id: 'new' }])]
   const added = await addOrderItem({ orderId: 'o1', title: ' Chuck ', unitCents: 45_000 })
   expect(added.ok && added.data.id).toMatch(/^[0-9a-f-]{36}$/)
-  expect(fake.calls.map((c) => c.chain[0])).toEqual(['execute'])
-  fake.results = [{ rows: [] }, [{ id: 'o1' }]]
+  const [lock, insert, ...more] = executed()
+  expect(lock.text).toBe(LOCK)
+  expect(insert.text).toMatch(/^insert into order_items \(id, order_id, position, title, unit_cents\) select /)
+  expect(insert.text).toContain('<= $')
+  expect(more).toEqual([])
+  expect(transactions()).toBe(1)
+  // too much: the insert took no row, and the order is still there
+  fake.results = [answers([]), [{ id: 'o1' }]]
   expect(await addOrderItem({ orderId: 'o1', title: 'Chuck', unitCents: 999_999_999 })).toEqual({ ok: false, message: TOO_MUCH })
-  fake.results = [{ rows: [] }, []]
+  stored(null)
   expect(await addOrderItem({ orderId: 'gone', title: 'Chuck', unitCents: 1 })).toEqual({ ok: false, message: 'That order is gone.' })
 })
 
@@ -197,15 +247,20 @@ test.each([
 })
 
 test('a changed line that would pass the most an order holds is refused; one gone says so', async () => {
-  fake.results = [{ rows: [] }, [{ id: 'i1' }]]
+  fake.results = [answers([]), [{ id: 'i1' }]]
   expect(await updateOrderItem({ ...item, quantity: 999, unitCents: 999_999 })).toEqual({ ok: false, message: TOO_MUCH })
-  fake.results = [{ rows: [] }, []]
+  fake.results = [answers([]), []]
   expect(await updateOrderItem(item)).toEqual({ ok: false, message: 'That line is gone.' })
+  stored(null)
+  fake.calls = []
+  expect(await updateOrderItem(item)).toEqual({ ok: false, message: 'That line is gone.' })
+  expect(fake.calls).toEqual([])
 })
 
 test('removing a line already gone is ok: the person wanted it gone, and it is', async () => {
-  fake.results = [[]]
+  stored(null)
   expect(await removeOrderItem({ id: 'gone' })).toEqual({ ok: true, data: undefined })
+  expect(fake.calls).toEqual([])
 })
 
 test('a paid order cannot be deleted, and nothing is written', async () => {
@@ -234,4 +289,339 @@ test('with no database an action fails without throwing', async () => {
   fake.connected = false
   vi.spyOn(console, 'error').mockImplementation(() => {})
   expect(await createOrder({ customerName: 'Sarah K.' })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+})
+
+// Paying by hand: the due day and the build tasks
+
+const pay = { id: 'o1', paidDay: '2026-12-05', paidVia: 'transfer' }
+const SAVE_FAILED = 'That did not save. Try again.'
+
+describe('markOrderPaid', () => {
+  test('one statement behind the lock: paid only while not paid, due a lead time later, each build task claimed and made only from the row that update returned', async () => {
+    stored(unpaid({ items: [line(), line({ id: 'i2', title: 'Mateo chair', quantity: 4, state: 'building' }), line({ id: 'i3', fromStock: true })] }))
+    fake.results = [answers([{ paid: 1, made: 2 }])]
+    expect(await markOrderPaid(pay)).toEqual({ ok: true, data: undefined })
+    expect(transactions()).toBe(1)
+    const [lock, statement, ...more] = executed()
+    expect(more).toEqual([])
+    expect(lock).toEqual({ text: LOCK, params: ['o1'] })
+    expect(statement.text).toMatch(
+      /^with paid as \(update orders o set paid_day = \$1, paid_via = \$2, due_day = \$3, updated_at = now\(\) where o\.id = \$4 and o\.paid_day is null and o\.cancelled_at is null and exists \(select 1 from order_items i where i\.order_id = o\.id\) returning /,
+    )
+    expect(statement.params.slice(0, 4)).toEqual(['2026-12-05', 'transfer', '2027-01-04', 'o1'])
+    // a line from stock still to build is ready, only on the order this statement paid
+    expect(statement.text).toMatch(/stocked as \(update order_items it set state = 'ready', updated_at = now\(\) from paid where it\.order_id = paid\.id and it\.from_stock and it\.state in \('to_build', 'building'\)/)
+    // the claim takes a line only from the row `paid` returned, only while it has no task and is still to make
+    expect(statement.text).toMatch(/claimed as \(update order_items it set task_id = v\.task_id, updated_at = now\(\) from paid o, \(values /)
+    expect(statement.text).toContain("it.task_id is null and not it.from_stock and it.state in ('to_build', 'building')")
+    expect(statement.text).toMatch(/made as \(insert into tasks \(id, title, owner_id, due_day, project_id\) select task_id, title, \$\d+::varchar, due_day, project_id from claimed returning id\)/)
+    // two tasks, titled for their lines, due on the order's day, the build owner's; none for the line from stock
+    expect(statement.params).toEqual(expect.arrayContaining(['i1', 'Build Chuck', 'i2', 'Build 4 × Mateo chair', 'u-build']))
+    expect(statement.params).not.toContain('i3')
+    expect(statement.params.filter((param) => param === '2027-01-04')).toHaveLength(3)
+  })
+
+  test('the due day follows the lead time setting, across a month end', async () => {
+    vi.mocked(getLeadTimeDays).mockResolvedValue(45)
+    fake.results = [answers([{ paid: 1, made: 1 }])]
+    expect((await markOrderPaid({ ...pay, paidDay: '2026-01-31' })).ok).toBe(true)
+    expect(executed()[1].params.slice(0, 3)).toEqual(['2026-01-31', 'transfer', '2026-03-17'])
+  })
+
+  test('with nothing to make no task is claimed, and nobody is asked who builds', async () => {
+    stored(unpaid({ items: [line({ fromStock: true }), line({ id: 'i2', state: 'delivered' })] }))
+    fake.results = [answers([{ paid: 1, made: 0 }])]
+    expect((await markOrderPaid(pay)).ok).toBe(true)
+    expect(executed()[1].text).not.toContain('claimed')
+    expect(getBuildOwnerId).not.toHaveBeenCalled()
+  })
+
+  test('build tasks go to nobody when nobody is picked', async () => {
+    vi.mocked(getBuildOwnerId).mockResolvedValue(null)
+    fake.results = [answers([{ paid: 1, made: 1 }])]
+    expect((await markOrderPaid(pay)).ok).toBe(true)
+    expect(executed()[1].params).toContain(null)
+  })
+
+  test.each([
+    ['an order that is gone', null, 'That order is gone.'],
+    ['a cancelled order', unpaid({ cancelled: true }), 'This order is cancelled.'],
+    ['an order already paid', paid(), 'This order is already paid.'],
+    ['an order with no lines', unpaid({ items: [] }), 'Add an item first.'],
+  ])('%s is refused, and nothing is written', async (_, order, message) => {
+    stored(order)
+    expect(await markOrderPaid(pay)).toEqual({ ok: false, message })
+    expect(fake.calls).toEqual([])
+  })
+
+  test.each([
+    [{ paidDay: '2026-12-11' }, 'paidDay', 'Pick today or a day before it.'],
+    [{ paidDay: '2026-02-30' }, 'paidDay', 'Pick a real day.'],
+    [{ paidDay: null }, 'paidDay', 'Pick a day.'],
+    [{ paidVia: 'stripe' }, 'paidVia', 'Pick how it was paid.'],
+    [{ paidVia: null }, 'paidVia', 'Pick how it was paid.'],
+  ])('%j is refused on %s before anything is read', async (change, field, message) => {
+    expect(await markOrderPaid({ ...pay, ...change })).toEqual({ ok: false, message: CHECK, fields: { [field]: message } })
+    expect(getBuildOrder).not.toHaveBeenCalled()
+    expect(fake.calls).toEqual([])
+  })
+
+  test('today is fine', async () => {
+    fake.results = [answers([{ paid: 1, made: 1 }])]
+    expect((await markOrderPaid({ ...pay, paidDay: '2026-12-10' })).ok).toBe(true)
+  })
+
+  test('paid by another call in the meantime: this one made nothing, and says the order is already paid', async () => {
+    stored(unpaid(), paid({ items: [line({ taskId: 't1', taskOpen: true })] }))
+    fake.results = [answers([{ paid: 0, made: 0 }])]
+    expect(await markOrderPaid(pay)).toEqual({ ok: false, message: 'This order is already paid.' })
+    expect(transactions()).toBe(1)
+  })
+
+  test('its last line removed in the meantime: nothing is paid, and it says to add an item', async () => {
+    stored(unpaid(), unpaid({ items: [] }))
+    fake.results = [answers([{ paid: 0, made: 0 }])]
+    expect(await markOrderPaid(pay)).toEqual({ ok: false, message: 'Add an item first.' })
+  })
+
+  test('a planned task that was not made (its line changed after the read) is settled: the order read again and its plan written', async () => {
+    const renamed = line({ id: 'i2', title: 'Mateo chair, oak' })
+    stored(
+      unpaid({ items: [line(), line({ id: 'i2', title: 'Mateo chair' })] }),
+      paid({ items: [line({ taskId: 't1', taskOpen: true }), renamed] }),
+    )
+    fake.results = [answers([{ paid: 1, made: 1 }]), answers([{ made: 1 }])]
+    expect((await markOrderPaid(pay)).ok).toBe(true)
+    expect(transactions()).toBe(2)
+    const [, , lock, claim, ...more] = executed()
+    expect(more).toEqual([])
+    expect(lock.text).toBe(LOCK)
+    // outside the paying statement a claim checks the order's own row: paid, not cancelled, due that day
+    expect(claim.text).toMatch(/^with claimed as \(update order_items it set task_id = v\.task_id, updated_at = now\(\) from orders o, \(values /)
+    expect(claim.text).toContain('o.paid_day is not null and o.cancelled_at is null and o.due_day = v.due_day')
+    expect(claim.text).toContain('it.title = v.line_title and it.quantity = v.quantity')
+    expect(claim.params).toEqual(expect.arrayContaining(['i2', 'Build Mateo chair, oak', 'Mateo chair, oak']))
+    expect(claim.params).not.toContain('i1')
+  })
+})
+
+describe('markOrderUnpaid', () => {
+  test('clears the paid day, how and the due day while nothing has started (checked in the write), and removes the open build tasks', async () => {
+    stored(paid({ items: [line({ taskId: 't1', taskOpen: true }), line({ id: 'i2', fromStock: true, state: 'ready' }), line({ id: 'i3', taskId: 't3', taskOpen: true })] }))
+    fake.results = [answers([{ id: 'o1' }], [{ id: 't1' }, { id: 't3' }])]
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: true, data: undefined })
+    expect(transactions()).toBe(1)
+    const [lock, update, removal, ...more] = executed()
+    expect(more).toEqual([])
+    expect(lock.text).toBe(LOCK)
+    expect(update.text).toMatch(/^update orders o set paid_day = null, paid_via = null, due_day = null, updated_at = now\(\) where o\.id = \$1 and o\.paid_day is not null and o\.cancelled_at is null and not exists \(/)
+    expect(update.text).toContain("not (it.state = 'to_build' or (it.from_stock and it.state = 'ready')) or t.completed_at is not null")
+    // a task goes only while open, still its line's, and its order gives the reason
+    expect(removal.text).toBe(
+      'delete from tasks t using order_items it, orders o where t.id in ($1, $2) and t.completed_at is null and it.task_id = t.id and o.id = it.order_id and (it.from_stock or o.paid_day is null or o.cancelled_at is not null) returning t.id',
+    )
+    expect(removal.params).toEqual(['t1', 't3'])
+  })
+
+  test.each([
+    ['a line being built', line({ state: 'building', taskId: 't1', taskOpen: true })],
+    ['a finished build task', line({ state: 'to_build', taskId: 't1', taskOpen: false })],
+    ['a line ready', line({ state: 'ready' })],
+    ['a line delivered', line({ state: 'delivered' })],
+  ])('%s: work has started, so it is refused and nothing is written', async (_, started) => {
+    stored(paid({ items: [line({ id: 'i0' }), started] }))
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Work has started. Cancel the order instead.' })
+    expect(fake.calls).toEqual([])
+  })
+
+  test('work started in the meantime: the write took nothing, and it says so', async () => {
+    stored(paid({ items: [line({ taskId: 't1', taskOpen: true })] }), paid({ items: [line({ taskId: 't1', taskOpen: false })] }))
+    fake.results = [answers([], [])]
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Work has started. Cancel the order instead.' })
+  })
+
+  test('gone and cancelled say so; one not paid is already what was asked', async () => {
+    stored(null)
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'That order is gone.' })
+    stored(paid({ cancelled: true }))
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'This order is cancelled.' })
+    stored(unpaid())
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: true, data: undefined })
+    expect(fake.calls).toEqual([])
+  })
+})
+
+describe('setOrderDueDay', () => {
+  test('sets the day on a paid order and moves its open build tasks, in one statement; finished ones keep theirs', async () => {
+    fake.results = [answers([{ saved: 1 }])]
+    expect(await setOrderDueDay({ id: 'o1', dueDay: '2027-02-01' })).toEqual({ ok: true, data: undefined })
+    const [lock, statement, ...more] = executed()
+    expect(more).toEqual([])
+    expect(lock.text).toBe(LOCK)
+    expect(statement.text).toMatch(/^with due as \(update orders set due_day = \$1, updated_at = now\(\) where id = \$2 and paid_day is not null and cancelled_at is null returning id\), moved as \(update tasks t set due_day = \$3, updated_at = now\(\) from order_items it, due where it\.order_id = due\.id and t\.id = it\.task_id and t\.completed_at is null /)
+    expect(statement.params).toEqual(['2027-02-01', 'o1', '2027-02-01'])
+    expect(getBuildOrder).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['an order not paid', unpaid(), 'This order is not paid yet.'],
+    ['a cancelled order', paid({ cancelled: true }), 'This order is cancelled.'],
+    ['an order that is gone', null, 'That order is gone.'],
+  ])('%s: the write took nothing, and it says why', async (_, order, message) => {
+    stored(order)
+    fake.results = [answers([{ saved: 0 }])]
+    expect(await setOrderDueDay({ id: 'o1', dueDay: '2027-02-01' })).toEqual({ ok: false, message })
+  })
+
+  test.each([['2027-02-30'], [null], ['next week']])('%j is not a day: refused, and nothing is written', async (dueDay) => {
+    const result = await setOrderDueDay({ id: 'o1', dueDay })
+    expect(result.ok).toBe(false)
+    expect(!result.ok && result.fields?.dueDay).toBeTruthy()
+    expect(fake.calls).toEqual([])
+  })
+})
+
+describe('cancelOrder', () => {
+  test('sets cancelled, once, and removes the open build tasks in the same transaction; a finished one is not asked for', async () => {
+    stored(paid({ items: [line({ taskId: 't1', taskOpen: true }), line({ id: 'i2', taskId: 't2', taskOpen: false, state: 'ready' })] }))
+    fake.results = [answers([{ id: 'o1' }], [{ id: 't1' }])]
+    expect(await cancelOrder({ id: 'o1' })).toEqual({ ok: true, data: undefined })
+    expect(transactions()).toBe(1)
+    const [lock, update, removal, ...more] = executed()
+    expect(more).toEqual([])
+    expect(lock.text).toBe(LOCK)
+    expect(update.text).toBe('update orders set cancelled_at = now(), updated_at = now() where id = $1 and cancelled_at is null returning id')
+    expect(removal.text).toMatch(/^delete from tasks t using order_items it, orders o where t\.id in \(\$1\) and t\.completed_at is null /)
+    expect(removal.params).toEqual(['t1'])
+  })
+
+  test('an unpaid order can be cancelled too; one already cancelled is ok and writes nothing; one gone says so', async () => {
+    fake.results = [answers([{ id: 'o1' }])]
+    expect((await cancelOrder({ id: 'o1' })).ok).toBe(true)
+    expect(executed()).toHaveLength(2)
+    fake.calls = []
+    stored(paid({ cancelled: true }))
+    expect(await cancelOrder({ id: 'o1' })).toEqual({ ok: true, data: undefined })
+    expect(fake.calls).toEqual([])
+    stored(null)
+    expect(await cancelOrder({ id: 'o1' })).toEqual({ ok: false, message: 'That order is gone.' })
+  })
+})
+
+describe('lines on a paid order', () => {
+  test('a line added gets its build task in the same transaction, claimed from the order as it stands', async () => {
+    stored(paid({ items: [line({ taskId: 't1', taskOpen: true })] }))
+    fake.results = [answers([{ id: 'new' }], [{ made: 1 }])]
+    const added = await addOrderItem({ orderId: 'o1', title: 'Green', unitCents: 6_050 })
+    expect(added.ok).toBe(true)
+    expect(transactions()).toBe(1)
+    const [lock, insert, claim, ...more] = executed()
+    expect(more).toEqual([])
+    expect(lock.text).toBe(LOCK)
+    expect(insert.text).toMatch(/^insert into order_items /)
+    expect(claim.text).toMatch(/^with claimed as \(update order_items it set task_id = v\.task_id, updated_at = now\(\) from orders o, /)
+    expect(claim.params).toEqual(expect.arrayContaining([added.ok && added.data.id, 'Build Green', '2027-01-04', 'u-build']))
+  })
+
+  test('on an order not paid, or cancelled, a line added gets no task', async () => {
+    for (const order of [unpaid(), paid({ cancelled: true })]) {
+      stored(order)
+      fake.calls = []
+      fake.results = [answers([{ id: 'new' }])]
+      expect((await addOrderItem({ orderId: 'o1', title: 'Green', unitCents: 6_050 })).ok).toBe(true)
+      expect(executed()).toHaveLength(2)
+    }
+  })
+
+  test('a line retitled, or its quantity changed, retitles its open build task', async () => {
+    stored(paid({ items: [line({ taskId: 't1', taskOpen: true })] }))
+    fake.results = [answers([{ id: 'i1' }], [])]
+    expect((await updateOrderItem({ ...item, quantity: 4 })).ok).toBe(true)
+    const [lock, update, retitle, ...more] = executed()
+    expect(more).toEqual([])
+    expect(lock.text).toBe(LOCK)
+    expect(update.text).toMatch(/^update order_items it set title = /)
+    expect(retitle.text).toBe(
+      'update tasks t set title = $1, updated_at = now() from order_items it where it.id = $2 and t.id = it.task_id and t.completed_at is null and it.title = $3 and it.quantity = $4',
+    )
+    expect(retitle.params).toEqual(['Build 4 × Chuck', 'i1', 'Chuck', 4])
+  })
+
+  test('saved with the same title and quantity, or with its task finished, nothing is retitled', async () => {
+    for (const before of [line({ taskId: 't1', taskOpen: true }), line({ taskId: 't1', taskOpen: false, state: 'ready', quantity: 4 })]) {
+      stored(paid({ items: [before] }))
+      fake.calls = []
+      fake.results = [answers([{ id: 'i1' }])]
+      expect((await updateOrderItem({ ...item, quantity: 1, unitCents: 50_000 })).ok).toBe(true)
+      expect(executed()).toHaveLength(2)
+    }
+  })
+
+  test('the state follows From stock in the write itself, from the stored row: on makes a line to build or building ready, off makes a ready line to build unless its task is finished', async () => {
+    fake.results = [answers([{ id: 'i1' }])]
+    expect((await updateOrderItem({ ...item, fromStock: true })).ok).toBe(true)
+    const [, update] = executed()
+    expect(update.text).toContain(
+      "state = case when $6::boolean and not it.from_stock and it.state in ('to_build', 'building') then 'ready' when not $7::boolean and it.from_stock and it.state = 'ready' and not exists (select 1 from tasks t where t.id = it.task_id and t.completed_at is not null) then 'to_build' else it.state end",
+    )
+  })
+
+  test('turned From stock, a line loses its open build task in the same transaction', async () => {
+    stored(paid({ items: [line({ taskId: 't1', taskOpen: true })] }))
+    fake.results = [answers([{ id: 'i1' }], [{ id: 't1' }])]
+    expect((await updateOrderItem({ ...item, fromStock: true })).ok).toBe(true)
+    const [, , removal, ...more] = executed()
+    expect(more).toEqual([])
+    expect(removal.text).toMatch(/^delete from tasks t using order_items it, orders o where t\.id in \(\$1\) /)
+    expect(removal.params).toEqual(['t1'])
+  })
+
+  test('turned back from From stock, a ready line is to build again and gets a build task; one whose task is finished stays as it is', async () => {
+    stored(paid({ items: [line({ fromStock: true, state: 'ready' })] }))
+    fake.results = [answers([{ id: 'i1' }], [{ made: 1 }])]
+    expect((await updateOrderItem({ ...item, fromStock: false })).ok).toBe(true)
+    const [, , claim, ...more] = executed()
+    expect(more).toEqual([])
+    expect(claim.params).toEqual(expect.arrayContaining(['i1', 'Build Chuck']))
+    stored(paid({ items: [line({ fromStock: true, state: 'ready', taskId: 't1', taskOpen: false })] }))
+    fake.calls = []
+    fake.results = [answers([{ id: 'i1' }])]
+    expect((await updateOrderItem({ ...item, fromStock: false })).ok).toBe(true)
+    expect(executed()).toHaveLength(2)
+  })
+
+  test('the last line of a paid order is kept, and nothing is written', async () => {
+    stored(paid())
+    expect(await removeOrderItem({ id: 'i1' })).toEqual({ ok: false, message: 'A paid order keeps at least one item.' })
+    expect(fake.calls).toEqual([])
+  })
+
+  test('a line removed takes its open build task with it, in one statement that still keeps a paid order one line', async () => {
+    stored(paid({ items: [line({ taskId: 't1', taskOpen: true }), line({ id: 'i2', taskId: 't2', taskOpen: true })] }))
+    fake.results = [answers([{ gone: 1 }])]
+    expect(await removeOrderItem({ id: 'i1' })).toEqual({ ok: true, data: undefined })
+    const [lock, removal, ...more] = executed()
+    expect(more).toEqual([])
+    expect(lock.text).toBe(LOCK)
+    expect(removal.text).toBe(
+      'with gone as (delete from order_items it using orders o where it.id = $1 and o.id = it.order_id and (o.paid_day is null or (select count(*) from order_items x where x.order_id = o.id) > 1) returning it.task_id), dropped as (delete from tasks t using gone where t.id = gone.task_id and t.completed_at is null returning t.id) select count(*)::int as gone from gone',
+    )
+  })
+
+  test('the other line removed in the meantime: this one is now the last, and is kept', async () => {
+    stored(paid({ items: [line(), line({ id: 'i2' })] }), paid())
+    fake.results = [answers([{ gone: 0 }])]
+    expect(await removeOrderItem({ id: 'i1' })).toEqual({ ok: false, message: 'A paid order keeps at least one item.' })
+  })
+
+  test('the last line of an order not paid can go', async () => {
+    fake.results = [answers([{ gone: 1 }])]
+    expect(await removeOrderItem({ id: 'i1' })).toEqual({ ok: true, data: undefined })
+  })
+})
+
+test('a write that fails in the database says only that it did not save', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.mocked(getBuildOrder).mockRejectedValue(new Error('the read failed'))
+  expect(await markOrderPaid(pay)).toEqual({ ok: false, message: SAVE_FAILED })
 })
