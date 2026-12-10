@@ -44,7 +44,7 @@ function ConfirmCancel({ orderId, onClose, guard }: { orderId: string; onClose: 
   return (
     <>
       <DialogBody>
-        <Text>This is final. A cancelled order stays in the list and cannot be opened again. Its open build tasks are removed.</Text>
+        <Text>This is final. A cancelled order cannot be un-cancelled. It stays in the list, and its open build tasks are removed.</Text>
         {cancel.message && <Notice tone="danger">{cancel.message}</Notice>}
       </DialogBody>
       <DialogActions>
