@@ -1,5 +1,6 @@
-import { addDays, compareDays, type Day } from '@/kit/days'
-import type { Order, OrderStatus, OrderSummary } from './order'
+import { addDays, compareDays, formatDay, type Day } from '@/kit/days'
+import type { BuildItem } from './buildTasks'
+import type { ItemState, Order, OrderStatus, OrderSummary, PaidVia } from './order'
 
 export type { OrderStatus } from './order'
 
@@ -22,6 +23,40 @@ export function orderStatus(order: Pick<Order, 'cancelled' | 'paidDay' | 'items'
 /** The day an order is due: the day it was paid plus the lead time. */
 export function dueDayFor(paidDay: Day, leadDays: number): Day {
   return addDays(paidDay, leadDays)
+}
+
+/** The ways an order is marked paid by hand (Stripe marks its own, in stage 5). */
+export const HAND_PAID_VIAS = ['shopify', 'cash', 'transfer', 'other'] as const satisfies readonly PaidVia[]
+export const PAID_VIA_LABELS: Record<(typeof HAND_PAID_VIAS)[number], string> = { shopify: 'Shopify', cash: 'Cash', transfer: 'Transfer', other: 'Other' }
+
+const PAID_HOW: Record<PaidVia, string> = { shopify: ' by Shopify', cash: ' in cash', transfer: ' by transfer', stripe: ' by Stripe', other: '' }
+
+/** When and how an order was paid, after the word Paid: "Dec 5 by transfer"; "Dec 5" when the way is other or unknown. */
+export function paidLine(paidDay: Day, paidVia: PaidVia | null, today: Day): string {
+  return `${formatDay(paidDay, today)}${paidVia ? PAID_HOW[paidVia] : ''}`
+}
+
+export const WORK_STARTED = 'Work has started. Cancel the order instead.'
+
+/**
+ * Why a paid order cannot be marked not paid after all, or null when it can: every line must still be to build
+ * (or from stock, and so ready), and no build task finished. After that the way out is to cancel.
+ */
+export function unpayProblem(items: readonly Pick<BuildItem, 'fromStock' | 'state' | 'taskOpen'>[]): string | null {
+  const untouched = items.every((item) => (item.state === 'to_build' || (item.fromStock && item.state === 'ready')) && item.taskOpen !== false)
+  return untouched ? null : WORK_STARTED
+}
+
+/**
+ * A line's state after it is saved with From stock on or off. Turned on, a line still to build or being built
+ * is ready (there is nothing to make). Turned off, a ready line is to build again, unless its build task is
+ * finished (it was made before it was marked from stock). Not turned, the state stays. updateOrderItem writes the same rule in
+ * SQL, from the stored row: change both together.
+ */
+export function stateAfterStock(line: Pick<BuildItem, 'fromStock' | 'state' | 'taskOpen'>, fromStock: boolean): ItemState {
+  if (fromStock && !line.fromStock && (line.state === 'to_build' || line.state === 'building')) return 'ready'
+  if (!fromStock && line.fromStock && line.state === 'ready' && line.taskOpen !== false) return 'to_build'
+  return line.state
 }
 
 /** The day that matters on the list: placed for unpaid and cancelled, due for to make, paid for delivered. */
