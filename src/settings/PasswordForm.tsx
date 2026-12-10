@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, type FormEvent } from 'react'
+import { signOut } from 'next-auth/react'
 import Button from '@/kit/Button'
 import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
@@ -10,7 +11,8 @@ import { changeOwnPassword } from './actions'
 
 /**
  * Your own new password: the current one, the new one, and the new one again. "Again" is checked here and never
- * sent. The action takes who you are from the session, never from this form.
+ * sent. The action takes who you are from the session, never from this form. A change ends every session of
+ * yours, this one too, so the form then signs you out to the sign-in page, which says why.
  */
 export default function PasswordForm() {
   const [current, setCurrent] = useState('')
@@ -25,6 +27,7 @@ export default function PasswordForm() {
       setNext('')
       setAgain('')
       setDone(true)
+      void signOut({ callbackUrl: '/login?password=changed' })
     },
   })
   const message = differ ? 'Check the marked fields.' : change.message

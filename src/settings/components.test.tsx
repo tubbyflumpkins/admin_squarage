@@ -1,11 +1,13 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { signOut } from 'next-auth/react'
 import { ToastProvider } from '@/kit/Toast'
 import { changeOwnPassword } from './actions'
 import PasswordForm from './PasswordForm'
 import type { UserSummary } from './queries'
 import UsersCard from './UsersCard'
 
+vi.mock('next-auth/react', () => ({ signOut: vi.fn() }))
 vi.mock('./actions', () => ({ addUser: vi.fn(), setUserRole: vi.fn(), resetUserPassword: vi.fn(), saveLeadTime: vi.fn(), changeOwnPassword: vi.fn() }))
 
 afterEach(() => vi.clearAllMocks())
@@ -31,6 +33,27 @@ test('"New again" is checked here and never sent', async () => {
   await userEvent.type(screen.getByLabelText('New again'), 'fake-new-one-1')
   await userEvent.click(screen.getByRole('button', { name: 'Change password' }))
   expect(vi.mocked(changeOwnPassword).mock.calls).toEqual([[{ current: 'fake-current-1', next: 'fake-new-one-1' }]])
+})
+
+test('a changed password signs you out, to the sign-in page saying so', async () => {
+  vi.mocked(changeOwnPassword).mockResolvedValue({ ok: true, data: undefined })
+  render(<PasswordForm />)
+  await userEvent.type(screen.getByLabelText('Current password'), 'fake-current-1')
+  await userEvent.type(screen.getByLabelText('New password'), 'fake-new-one-1')
+  await userEvent.type(screen.getByLabelText('New again'), 'fake-new-one-1')
+  await userEvent.click(screen.getByRole('button', { name: 'Change password' }))
+  await vi.waitFor(() => expect(vi.mocked(signOut).mock.calls).toEqual([[{ callbackUrl: '/login?password=changed' }]]))
+})
+
+test('a refused change does not sign you out', async () => {
+  vi.mocked(changeOwnPassword).mockResolvedValue({ ok: false, message: 'Check the marked fields.', fields: { current: 'That is not your current password.' } })
+  render(<PasswordForm />)
+  await userEvent.type(screen.getByLabelText('Current password'), 'fake-current-1')
+  await userEvent.type(screen.getByLabelText('New password'), 'fake-new-one-1')
+  await userEvent.type(screen.getByLabelText('New again'), 'fake-new-one-1')
+  await userEvent.click(screen.getByRole('button', { name: 'Change password' }))
+  expect(await screen.findByText('That is not your current password.')).toBeInTheDocument()
+  expect(signOut).not.toHaveBeenCalled()
 })
 
 const people: UserSummary[] = [

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import Card from '@/kit/Card'
 import Logo from '@/kit/Logo'
+import Notice from '@/kit/Notice'
 import PageHeader from '@/kit/PageHeader'
 import { redirect, unstable_rethrow } from 'next/navigation'
 import { getSessionUser } from '@/auth/access'
@@ -8,6 +9,9 @@ import { safeCallbackUrl } from '@/auth/paths'
 import LoginForm from './LoginForm'
 
 export const metadata: Metadata = { title: 'Sign in · Squarage Admin' }
+
+/** The query flag the change-password form signs out to (`?password=changed`); it picks this fixed line, nothing else. */
+const PASSWORD_CHANGED = 'Password changed. Sign in with the new one.'
 
 async function signedIn(): Promise<boolean> {
   try {
@@ -20,8 +24,8 @@ async function signedIn(): Promise<boolean> {
   }
 }
 
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ callbackUrl?: string | string[] }> }) {
-  const { callbackUrl } = await searchParams
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ callbackUrl?: string | string[]; password?: string | string[] }> }) {
+  const { callbackUrl, password } = await searchParams
   const target = safeCallbackUrl(typeof callbackUrl === 'string' ? callbackUrl : null)
   // Signed in for real (the row read, not just the token): on to the page asked for. A token whose user is
   // gone, or no database, shows the form; the middleware lets /login through, so this never loops
@@ -34,6 +38,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
         </div>
         <Card>
           <PageHeader title="Sign in" />
+          {password === 'changed' && <Notice tone="ok">{PASSWORD_CHANGED}</Notice>}
           <LoginForm callbackUrl={target} />
         </Card>
       </div>

@@ -1,10 +1,38 @@
+import { render, screen } from '@testing-library/react'
 import { redirect } from 'next/navigation'
 import { getSessionUser } from '@/auth/access'
 import LoginPage from './page'
 
 vi.mock('@/auth/access', () => ({ getSessionUser: vi.fn() }))
+vi.mock('next-auth/react', () => ({ signIn: vi.fn() }))
 
-const visit = (callbackUrl?: string) => LoginPage({ searchParams: Promise.resolve(callbackUrl ? { callbackUrl } : {}) })
+const visit = (callbackUrl?: string, query: Record<string, string | string[]> = {}) =>
+  LoginPage({ searchParams: Promise.resolve({ ...(callbackUrl ? { callbackUrl } : {}), ...query }) })
+
+// jsdom has no ResizeObserver; the page's logo measures itself with one
+beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))
+afterEach(() => vi.unstubAllGlobals())
+
+const CHANGED = 'Password changed. Sign in with the new one.'
+
+test('after a password change the page says so, in its own words', async () => {
+  vi.mocked(getSessionUser).mockResolvedValue(null)
+  render(await visit(undefined, { password: 'changed' }))
+  expect(screen.getByText(CHANGED)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+})
+
+test('any other value of the flag says nothing, and nothing from the address is shown', async () => {
+  vi.mocked(getSessionUser).mockResolvedValue(null)
+  for (const password of ['Changed', 'changed ', 'Your account is locked', ['changed', 'changed']]) {
+    const { container, unmount } = render(await visit(undefined, { password }))
+    expect(screen.queryByText(CHANGED)).toBeNull()
+    expect(container.textContent).not.toContain('locked')
+    unmount()
+  }
+  render(await visit())
+  expect(screen.queryByText(CHANGED)).toBeNull()
+})
 
 /** What Next throws for its own control flow (a redirect, a bailout to dynamic rendering). */
 function nextsOwn(): unknown {
