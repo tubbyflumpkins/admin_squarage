@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import bcrypt from 'bcryptjs'
 import { Client } from '@neondatabase/serverless'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { expect, test, type Page } from '@playwright/test'
@@ -12,7 +13,8 @@ import { admin, creator } from './users'
 // never changes a real user's role, name, email or password. Its one person, E2E Person, has an @example.com
 // address and is deleted straight from the database after each test, pass or fail (the app has no delete).
 // The lead time is put back as it was found: the row removed if there was none, its value restored if there was.
-// Changing your own password is covered by the action tests only, so no real password changes.
+// Changing your own password is done only by the run's own E2E Creator, whose hash and session cutoff are put back
+// after it, pass or fail; no real password changes.
 const EMAIL = 'e2e-person@example.com'
 const NAME = 'E2E Person'
 const cleanUp = () => deleteE2EUserEmailed(EMAIL)
@@ -151,6 +153,69 @@ test('a creator opening /settings lands on Home, and can open /account from the 
   await expect(page.getByLabel('New password')).toHaveAttribute('autocomplete', 'new-password')
   await expect(page.getByLabel('New again')).toHaveAttribute('autocomplete', 'new-password')
   expect(errors).toEqual([])
+})
+
+// E2E Creator changes their own password. Their stored hash is kept and put back after, pass or fail, and the
+// session cutoff the change wrote is deleted, so later specs' minted sessions for them are let in. The passwords
+// are random and never kept.
+test.describe('a password change ends sessions', () => {
+  let storedHash: string | null = null
+  const OLD = `E2E old ${randomUUID()}`
+  const NEW = `E2E new ${randomUUID()}`
+  test.beforeEach(async () => {
+    storedHash = String((await database()`select password from users where id = ${creator.id}`)[0].password)
+    await database()`update users set password = ${await bcrypt.hash(OLD, 10)} where id = ${creator.id}`
+  })
+  test.afterEach(async () => {
+    await database()`delete from session_cutoffs where user_id = ${creator.id}`
+    if (storedHash !== null) await database()`update users set password = ${storedHash} where id = ${creator.id}`
+    storedHash = null
+  })
+
+  test("changing your own password signs out every other session, and only the new one signs in", async ({ browser, baseURL }) => {
+    const cookie = await sessionCookie(creator, baseURL)
+    const here = await browser.newContext({ baseURL })
+    const there = await browser.newContext({ baseURL })
+    try {
+      await here.addCookies([cookie])
+      await there.addCookies([cookie])
+      const mine = await here.newPage()
+      const other = await there.newPage()
+      await other.goto('/account')
+      await expect(other.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible()
+
+      await mine.goto('/account')
+      await mine.getByLabel('Current password').fill(OLD)
+      await mine.getByLabel('New password').fill(NEW)
+      await mine.getByLabel('New again').fill(NEW)
+      await mine.getByRole('button', { name: 'Change password' }).click()
+      // This session is signed out, to the sign-in page saying why
+      await expect(mine).toHaveURL(`${baseURL}/login?password=changed`)
+      await expect(mine.getByText('Password changed. Sign in with the new one.')).toBeVisible()
+      expect((await database()`select count(*)::int as n from session_cutoffs where user_id = ${creator.id}`)[0].n).toBe(1)
+
+      // The other session's next page load lands on the sign-in page, and stays there: the cut-off token does not loop
+      await other.goto('/account')
+      await expect(other).toHaveURL(`${baseURL}/login?callbackUrl=%2Faccount`)
+      await expect(other.getByRole('button', { name: 'Sign in' })).toBeVisible()
+
+      // The old password is refused; the new one signs in, on to the page asked for
+      await other.getByLabel('Email').fill(creator.email)
+      await other.getByLabel('Password').fill(OLD)
+      await other.getByRole('button', { name: 'Sign in' }).click()
+      await expect(other.getByRole('alert').filter({ hasText: 'Wrong email or password.' })).toBeVisible()
+      await other.getByLabel('Password').fill(NEW)
+      await other.getByRole('button', { name: 'Sign in' }).click()
+      await expect(other).toHaveURL(`${baseURL}/account`)
+      await expect(other.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible()
+      // And it stays signed in on the next load
+      await other.reload()
+      await expect(other.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible()
+    } finally {
+      await here.close()
+      await there.close()
+    }
+  })
 })
 
 // No browser: the role statement on the tests' database, against a temporary `users` table of this session only, which
