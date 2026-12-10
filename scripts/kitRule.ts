@@ -129,16 +129,21 @@ const isIdent = (c: string | undefined) => c !== undefined && /[\w$]/.test(c)
 /**
  * An email template: a file named `*.email.ts` holds HTML for mail clients, never rendered in the app, so its
  * markup is not scanned. It may not live under `src/app`, where it would sit among pages: there it is refused.
- * It holds template strings only, so any import (a statement or a dynamic `import(…)`), `createElement`,
- * `className` and `dangerouslySetInnerHTML` are refused: those would make it a component, which the scan
- * would then not read. HTML's own `class=` and `style=` are fine.
+ * It holds template strings only, so any import (a statement or a dynamic `import(…)`), a re-export
+ * (`export … from`), `require(…)`, `createElement`, `className` and `dangerouslySetInnerHTML` are refused: those
+ * would bring in code or make it a component, which the scan would then not read. HTML's own `class=` and
+ * `style=` are fine.
  */
 export const EMAIL_TEMPLATE_SUFFIX = '.email.ts'
 
-const NOT_IN_A_TEMPLATE: { token: string; pattern: RegExp }[] = [
+// `word` is where the violation is reported, when the match starts before it
+const NOT_IN_A_TEMPLATE: { token: string; word?: string; pattern: RegExp }[] = [
   // A statement: at a line's start or after ; { }, not import.meta or import(…)
-  { token: 'import', pattern: /(?:^|[;{}])[ \t]*import\b(?![ \t]*[.(])/gm },
+  { token: 'import', word: 'import', pattern: /(?:^|[;{}])[ \t]*import\b(?![ \t]*[.(])/gm },
   { token: 'import', pattern: /\bimport\s*\(/g },
+  // export { a } from '…', export * from '…', export type { A } from '…': a statement up to a quoted source
+  { token: 're-export', word: 'export', pattern: /(?:^|[;{}])[ \t]*export\b[^;'"`]*?\bfrom\s*['"]/gm },
+  { token: 'require', pattern: /\brequire\s*\(/g },
   { token: 'createElement', pattern: /\bcreateElement\b/g },
   { token: 'className', pattern: /\bclassName\b/g },
   { token: 'dangerouslySetInnerHTML', pattern: /\bdangerouslySetInnerHTML\b/g },
@@ -146,9 +151,9 @@ const NOT_IN_A_TEMPLATE: { token: string; pattern: RegExp }[] = [
 
 function emailTemplateViolations(source: string, file: string): Violation[] {
   const found: { offset: number; violation: Violation }[] = []
-  for (const { token, pattern } of NOT_IN_A_TEMPLATE) {
+  for (const { token, word, pattern } of NOT_IN_A_TEMPLATE) {
     for (const match of source.matchAll(pattern)) {
-      const offset = match.index + match[0].indexOf(token === 'import' ? 'import' : token)
+      const offset = match.index + Math.max(0, match[0].indexOf(word ?? token))
       const line = source.slice(0, offset).split('\n').length
       found.push({ offset, violation: { file, line, found: `${token} in an email template`, why: 'email' } })
     }

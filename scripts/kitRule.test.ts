@@ -154,7 +154,7 @@ describe('email templates', () => {
       expect(findKitRuleViolations(markup, file).length).toBeGreaterThan(0)
     }
   })
-  test('a template holds strings only: an import, createElement, className or dangerouslySetInnerHTML is refused', () => {
+  test('a template holds strings only: an import, a re-export, require, createElement, className or dangerouslySetInnerHTML is refused', () => {
     const file = 'src/email-capture/x.email.ts'
     const cases: [string, string][] = [
       ["import { render } from '@react-email/render'\nexport const A = 'x'", 'import'],
@@ -164,6 +164,13 @@ describe('email templates', () => {
       ["export const A = 1; import * as all from './all'", 'import'],
       ["export const load = () => import('./other')", 'import'],
       ["export const load = () => import ( './other' )", 'import'],
+      ["export { welcome } from './other'", 're-export'],
+      ["export * from './other'", 're-export'],
+      ["export * as all from './other'", 're-export'],
+      ["export type { Day } from '@/kit/days'", 're-export'],
+      ["export const A = 1; export {\n  B,\n  C,\n} from \"./other\"", 're-export'],
+      ["const render = require('@react-email/render')", 'require'],
+      ["export const load = () => require ( './other' )", 'require'],
       ["export const A = createElement('div')", 'createElement'],
       ["export const A = React.createElement('div')", 'createElement'],
       ['export const A = { className: "x" }', 'className'],
@@ -182,6 +189,8 @@ describe('email templates', () => {
       '// An email template: strings only',
       'export const BODY = "<table class=\\"wrap\\"><tr><td style=\\"color:#333\\"><style>p{}</style><button>Shop</button></td></tr></table>"',
       "export const NOTE = 'An important note: we import walnut from Oregon.'",
+      "export const FROM = 'Sent from the studio.'",
+      "export const REQUIRED = 'Required: a name. We require nothing else.'",
       'export const META = "x".length',
     ].join('\n')
     expect(findKitRuleViolations(template, 'src/email-capture/x.email.ts')).toEqual([])
