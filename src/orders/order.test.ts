@@ -1,4 +1,4 @@
-import { itemsLine, orderLabel } from './order'
+import { itemLabel, itemsLine, orderLabel } from './order'
 
 test('an order is labelled by its number and its customer', () => {
   expect(orderLabel(23, 'Sarah K.')).toBe('Order 23 · Sarah K.')
@@ -10,6 +10,11 @@ test('the lines in a few words: two named, then how many more', () => {
   expect(itemsLine(['Chuck', 'Green'])).toBe('Chuck, Green')
   expect(itemsLine(['Chuck', 'Green', 'Tall', 'Bench'])).toBe('Chuck, Green and 2 more')
   expect(itemsLine(['Chuck', 'Green', 'Tall'])).toBe('Chuck, Green and 1 more')
+})
+
+test('one line in a few words says how many when there is more than one', () => {
+  expect(itemLabel({ title: 'Chuck, Green', quantity: 1 })).toBe('Chuck, Green')
+  expect(itemLabel({ title: 'Mateo chair', quantity: 4 })).toBe('4 × Mateo chair')
 })
 
 test('the states, deliveries, ways paid and sources mirror the schema', async () => {

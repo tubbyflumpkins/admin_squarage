@@ -1,5 +1,5 @@
 import type { Day } from '@/kit/days'
-import type { ItemState } from './order'
+import { itemLabel, type ItemState } from './order'
 
 // Pure and client-safe. A build task is an ordinary to-do in the order's project that one line points at
 // (order_items.task_id). This file is the whole rule for which lines have one. The database is held to it by
@@ -19,7 +19,7 @@ export type BuildItem = {
 
 /** "Build Chuck, Green"; more than one says how many: "Build 4 × Mateo chair". */
 export function buildTaskTitle(item: { title: string; quantity: number }): string {
-  return item.quantity === 1 ? `Build ${item.title}` : `Build ${item.quantity} × ${item.title}`
+  return `Build ${itemLabel(item)}`
 }
 
 /**

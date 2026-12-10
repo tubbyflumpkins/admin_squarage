@@ -71,6 +71,11 @@ export function orderLabel(number: number, customerName: string): string {
   return `Order ${number} · ${customerName}`
 }
 
+/** One line in a few words: "Chuck, Green"; more than one says how many: "4 × Mateo chair". */
+export function itemLabel(item: { title: string; quantity: number }): string {
+  return item.quantity === 1 ? item.title : `${item.quantity} × ${item.title}`
+}
+
 /** The lines in a few words: "Chuck, Green", or "Chuck, Green and 2 more"; none is empty. */
 export function itemsLine(titles: readonly string[]): string {
   const named = titles.slice(0, 2).join(', ')

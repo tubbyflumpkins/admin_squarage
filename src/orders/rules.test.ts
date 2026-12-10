@@ -1,5 +1,8 @@
 import type { OrderItem } from './order'
-import { HAND_PAID_VIAS, PAID_VIA_LABELS, dueDayFor, dueDayProblem, groupOrders, orderStatus, paidLine, stateAfterStock, unpayProblem, type OrderStatus } from './rules'
+import {
+  HAND_PAID_VIAS, PAID_VIA_LABELS, STATE_LABELS, buildTaskProblem, dueDayFor, dueDayProblem, groupOrders, isOverdue, orderStatus, paidLine,
+  stateAfterStock, stateAfterTask, stateProblem, statesFor, taskAfterState, unpayProblem, type OrderStatus,
+} from './rules'
 import type { OrderSummary } from './order'
 
 function item(state: OrderItem['state']): OrderItem {
@@ -122,4 +125,69 @@ test('a due day is never before the day the order was paid; that day itself, or 
   expect(dueDayProblem('2026-12-05', '2025-12-31')).toBe('The due day cannot be before the day it was paid.')
   expect(dueDayProblem('2026-12-05', '2026-12-05')).toBeNull()
   expect(dueDayProblem('2026-12-05', '2027-01-04')).toBeNull()
+})
+
+// A line's state and its build task follow each other, whichever side is clicked
+
+test.each([
+  ['to_build', 'completed', 'ready'],
+  ['building', 'completed', 'ready'],
+  ['ready', 'completed', 'ready'],
+  ['delivered', 'completed', 'delivered'],
+  ['to_build', 'reopened', 'building'],
+  ['building', 'reopened', 'building'],
+  ['ready', 'reopened', 'building'],
+  ['delivered', 'reopened', 'building'],
+] as const)('a line %s whose build task is %s is %s', (state, event, after) => {
+  expect(stateAfterTask(state, event)).toBe(after)
+})
+
+test.each([
+  ['to_build', 'open'],
+  ['building', 'open'],
+  ['ready', 'done'],
+  ['delivered', 'done'],
+] as const)('a line set %s leaves its build task %s', (state, task) => {
+  expect(taskAfterState(state)).toBe(task)
+})
+
+test('the two rules agree: a state a finished task gives keeps the task finished, and a reopened one keeps it open', () => {
+  for (const state of ['to_build', 'building', 'ready', 'delivered'] as const) {
+    expect(taskAfterState(stateAfterTask(state, 'completed'))).toBe('done')
+    expect(taskAfterState(stateAfterTask(state, 'reopened'))).toBe('open')
+  }
+})
+
+test('a line from stock is only ever ready or delivered; any other line takes every state', () => {
+  expect(statesFor({ fromStock: true })).toEqual(['ready', 'delivered'])
+  expect(statesFor({ fromStock: false })).toEqual(['to_build', 'building', 'ready', 'delivered'])
+  for (const state of ['to_build', 'building'] as const) expect(stateProblem({ fromStock: true }, state)).toBe('This item is from stock.')
+  for (const state of ['ready', 'delivered'] as const) expect(stateProblem({ fromStock: true }, state)).toBeNull()
+  for (const state of ['to_build', 'building', 'ready', 'delivered'] as const) expect(stateProblem({ fromStock: false }, state)).toBeNull()
+  expect((['to_build', 'building', 'ready', 'delivered'] as const).map((state) => STATE_LABELS[state])).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
+})
+
+test.each([
+  // cancelled comes first, then not paid; from stock stops only a reopen
+  [{ paid: true, cancelled: true, fromStock: false }, 'completed', 'This order is cancelled.'],
+  [{ paid: true, cancelled: true, fromStock: true }, 'reopened', 'This order is cancelled.'],
+  [{ paid: false, cancelled: true, fromStock: false }, 'reopened', 'This order is cancelled.'],
+  [{ paid: false, cancelled: false, fromStock: false }, 'completed', 'This order is not paid yet.'],
+  [{ paid: false, cancelled: false, fromStock: true }, 'reopened', 'This order is not paid yet.'],
+  [{ paid: true, cancelled: false, fromStock: true }, 'reopened', 'This item is from stock. It has no build task.'],
+  [{ paid: true, cancelled: false, fromStock: true }, 'completed', null],
+  [{ paid: true, cancelled: false, fromStock: false }, 'completed', null],
+  [{ paid: true, cancelled: false, fromStock: false }, 'reopened', null],
+] as const)('a build task on %j, %s: %s', (line, event, problem) => {
+  expect(buildTaskProblem(line, event)).toBe(problem)
+})
+
+test('a line is overdue when its due day is past and it is still to build or being built', () => {
+  const today = '2026-12-10'
+  expect(isOverdue({ state: 'to_build', dueDay: '2026-12-09' }, today)).toBe(true)
+  expect(isOverdue({ state: 'building', dueDay: '2025-12-31' }, today)).toBe(true)
+  expect(isOverdue({ state: 'building', dueDay: today }, today)).toBe(false)
+  expect(isOverdue({ state: 'to_build', dueDay: '2026-12-11' }, today)).toBe(false)
+  expect(isOverdue({ state: 'ready', dueDay: '2026-12-01' }, today)).toBe(false)
+  expect(isOverdue({ state: 'delivered', dueDay: '2026-12-01' }, today)).toBe(false)
 })

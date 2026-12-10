@@ -1,6 +1,6 @@
 import { addDays, compareDays, formatDay, type Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
-import type { ItemState, Order, OrderStatus, OrderSummary, PaidVia } from './order'
+import { ITEM_STATES, type ItemState, type Order, type OrderStatus, type OrderSummary, type PaidVia } from './order'
 
 export type { OrderStatus } from './order'
 
@@ -64,6 +64,60 @@ export function stateAfterStock(line: Pick<BuildItem, 'fromStock' | 'state' | 't
   if (fromStock && !line.fromStock && (line.state === 'to_build' || line.state === 'building')) return 'ready'
   if (!fromStock && line.fromStock && line.state === 'ready' && line.taskOpen !== false) return 'to_build'
   return line.state
+}
+
+export const STATE_LABELS: Record<ItemState, string> = { to_build: 'To build', building: 'Building', ready: 'Ready', delivered: 'Delivered' }
+
+// A line's state and its build task follow each other, whichever side is clicked: the Schedule sets the state
+// and the task follows (taskAfterState); the to-do list ticks or reopens the task and the state follows
+// (stateAfterTask). Both are written again in SQL where the two are saved together (setLineState in
+// statements.ts; completeTask and reopenTask in the tasks' actions): change them together. The browser spec
+// holds every state against both on a real database.
+
+/**
+ * A line's state after its build task is ticked or reopened. Ticked, a line still to build or being built is
+ * ready; a ready or delivered one stays. Reopened, whatever it was, it is being built again.
+ */
+export function stateAfterTask(state: ItemState, event: 'completed' | 'reopened'): ItemState {
+  if (event === 'reopened') return 'building'
+  return state === 'to_build' || state === 'building' ? 'ready' : state
+}
+
+/** What a line's build task is once the line is set to this state: finished when it is ready or delivered, open otherwise. */
+export function taskAfterState(state: ItemState): 'done' | 'open' {
+  return state === 'ready' || state === 'delivered' ? 'done' : 'open'
+}
+
+/** The states a line can be set to: any, unless it is from stock (nothing to make, so only ready or delivered). */
+export function statesFor(line: { fromStock: boolean }): readonly ItemState[] {
+  return line.fromStock ? ITEM_STATES.filter((state) => taskAfterState(state) === 'done') : ITEM_STATES
+}
+
+export const FROM_STOCK = 'This item is from stock.'
+
+/** Why a line cannot be set to this state, or null when it can: one from stock is never to build or being built. */
+export function stateProblem(line: { fromStock: boolean }, state: ItemState): string | null {
+  return statesFor(line).includes(state) ? null : FROM_STOCK
+}
+
+export const ORDER_CANCELLED = 'This order is cancelled.'
+export const ORDER_NOT_PAID = 'This order is not paid yet.'
+export const NO_BUILD_TASK = 'This item is from stock. It has no build task.'
+
+/**
+ * Why a build task cannot be ticked or reopened from the to-do list, or null when it can. Only a paid order
+ * that is not cancelled has build tasks, and a line from stock keeps no open one (planBuildTasks), so a
+ * finished task is not reopened there. The tasks' writes carry the same checks in their own WHERE.
+ */
+export function buildTaskProblem(line: { paid: boolean; cancelled: boolean; fromStock: boolean }, event: 'completed' | 'reopened'): string | null {
+  if (line.cancelled) return ORDER_CANCELLED
+  if (!line.paid) return ORDER_NOT_PAID
+  return event === 'reopened' && line.fromStock ? NO_BUILD_TASK : null
+}
+
+/** Whether a line is late: its due day is past and it is still to build or being built. */
+export function isOverdue(line: { state: ItemState; dueDay: Day }, today: Day): boolean {
+  return taskAfterState(line.state) === 'open' && compareDays(line.dueDay, today) < 0
 }
 
 /** The day that matters on the list: placed for unpaid and cancelled, due for to make, paid for delivered. */
