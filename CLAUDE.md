@@ -13,7 +13,7 @@ Next.js 15 App Router, React 19, TypeScript strict, Tailwind v4 (theme in `src/a
 
 ```bash
 npm run dev     # http://127.0.0.1:3100 (never localhost: its cookies clash with the website's)
-npm run check   # typecheck, unit tests, the kit rule, the guards check; before every commit
+npm run check   # typecheck, lint, unit tests, kit rule, guards check; before every commit
 npm run build   # kit rule, guards check, next build
 npm run build:check  # the same build into .next-check, safe beside the dev server; verify with this
 npm run e2e     # Playwright on a production build (3101)
