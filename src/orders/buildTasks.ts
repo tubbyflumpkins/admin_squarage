@@ -2,8 +2,9 @@ import type { Day } from '@/kit/days'
 import type { ItemState } from './order'
 
 // Pure and client-safe. A build task is an ordinary to-do in the order's project that one line points at
-// (order_items.task_id). This file is the whole rule for which lines have one: the actions read an order, ask
-// planBuildTasks, and write what it says.
+// (order_items.task_id). This file is the whole rule for which lines have one. The database is held to it by
+// the reconcile every order write ends with (reconcileBuildTasks in statements.ts, the same rule in SQL); the
+// browser spec runs every case through both on a real database and compares.
 
 /** A line as the plan reads it. `taskOpen` is null when the line has no task. */
 export type BuildItem = {

@@ -5,31 +5,32 @@ import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
 import { orderItems, orders, projects } from '@/db/schema'
-import { compareDays, isDay, todayInStudio } from '@/kit/days'
+import { compareDays, isDay, todayInStudio, type Day } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
-import { claimBuildTasks, lockOrder, markPaid, removeBuildTasks, type Claim } from './buildStatements'
-import { buildTaskTitle, planBuildTasks, type BuildItem } from './buildTasks'
 import { MAX_ORDER_CENTS } from './money'
 import { DELIVERIES } from './order'
 import { getBuildOrder, type BuildOrder } from './queries'
-import { HAND_PAID_VIAS, dueDayFor, stateAfterStock, unpayProblem } from './rules'
+import { HAND_PAID_VIAS, dueDayFor, dueDayProblem, unpayProblem } from './rules'
+import { addLine, cancelOrderRow, linesOf, orderWrite, payOrder, removeLine, saveLine, setDueDay, unpayOrder } from './statements'
 
 // Every action here is the orders section's (admin only). An order owns its project from the moment it is
 // made: the project's name is always `Order <number> · <customer name>`, written here in SQL because the
 // number is the database's (an identity), and rewritten in the same statement when the name changes.
 //
 // Paying, and the build tasks (the rule is planBuildTasks, in buildTasks.ts): a paid order that is not cancelled
-// has one build task for each line to make. Every action that can change that reads the order, plans, and writes
-// its own change and the plan in one transaction that starts by locking the order's row (inOrderTransaction).
-// Each statement checks again what the plan read (buildStatements.ts).
+// has one build task for each line to make. Every action that can change that hands over one transaction
+// (writeOrder): the order's row locked, its own guarded write, then the build tasks reconciled in SQL from the
+// rows as they are (statements.ts). What an action reads before that only chooses the words of a refusal:
+// nothing it read decides what the transaction writes.
 
 const TOO_MUCH = 'That is more than an order can hold.'
 const GONE = 'That order is gone.'
 const LINE_GONE = 'That line is gone.'
 const PAID = 'A paid order cannot be deleted. Cancel it instead.'
+const CHECK = 'Check the marked fields.'
 const CANCELLED = 'This order is cancelled.'
 const ALREADY_PAID = 'This order is already paid.'
 const NOT_PAID = 'This order is not paid yet.'
@@ -99,59 +100,19 @@ function database() {
 /** An order's project's name from its row, aliased `alias`: "Order 23 · Sarah K." (orderLabel, in SQL). */
 const projectNameOf = (alias: 'o' | 'saved') => sql.raw(`'Order ' || ${alias}.number || ' · ' || ${alias}.customer_name`)
 
-/** The lines of the order `o` added up, as a bigint, leaving out the line `except` when given. */
-function linesOf(except?: string) {
-  const leaveOut = except === undefined ? sql`` : sql` and i.id <> ${except}`
-  return sql`(select coalesce(sum(i.quantity::bigint * i.unit_cents), 0) from order_items i where i.order_id = o.id${leaveOut})`
-}
-
-type Rows = { rows: Record<string, unknown>[] }
+type Row = Record<string, unknown>
 
 /**
- * One transaction on one order: its row locked first, then these statements in order. Hands back each
- * statement's answer (the lock's left out).
+ * One transaction on one order: its row locked, this write, then its build tasks reconciled, owned by whoever
+ * build tasks go to now. Hands back the write's rows. Whatever the write took, the transaction has committed by
+ * then, so the caller refreshes the pages before it answers.
  */
-async function inOrderTransaction(orderId: string, statements: readonly SQL[]): Promise<Rows[]> {
+async function writeOrder(orderId: string, write: SQL): Promise<Row[]> {
   const store = database()
-  const [, ...answers] = await store.batch([store.execute(lockOrder(orderId)), ...statements.map((statement) => store.execute(statement))])
-  return answers
-}
-
-/** The plan's tasks to make, each with the id it will have and its line as it was read (the claim checks both). */
-function claimsOf(create: readonly { itemId: string; title: string; dueDay: string }[], items: readonly BuildItem[]): Claim[] {
-  return create.flatMap((task) => {
-    const read = items.find((item) => item.id === task.itemId)
-    return read ? [{ ...task, taskId: crypto.randomUUID(), lineTitle: read.title, quantity: read.quantity }] : []
-  })
-}
-
-/** What planBuildTasks says for the order with these lines, as statements: removals, then the claims (`claims` of them). */
-async function buildWrites(order: Pick<BuildOrder, 'paidDay' | 'dueDay' | 'cancelled'>, items: readonly BuildItem[]): Promise<{ statements: SQL[]; claims: number }> {
-  const plan = planBuildTasks({ paid: order.paidDay !== null, cancelled: order.cancelled, dueDay: order.dueDay, items })
-  const claims = claimsOf(plan.create, items)
-  const statements: SQL[] = []
-  if (plan.remove.length > 0) statements.push(removeBuildTasks(plan.remove))
-  if (claims.length > 0) statements.push(claimBuildTasks(claims, await getBuildOwnerId()))
-  return { statements, claims: claims.length }
-}
-
-/**
- * An action's own write, then what the plan says, in one transaction. The plan was made from a read; when a
- * planned task was not made (the order or the line changed between the read and the write), the order is read
- * again and settled once.
- */
-async function writeWithBuildTasks(orderId: string, write: SQL, build: { statements: SQL[]; claims: number }): Promise<Rows> {
-  const answers = await inOrderTransaction(orderId, [write, ...build.statements])
-  if (build.claims > 0 && Number(answers[answers.length - 1].rows[0]?.made) < build.claims) await settleBuildTasks(orderId)
-  return answers[0]
-}
-
-/** Reads the order as it is now and writes what its build tasks still need (usually nothing). */
-async function settleBuildTasks(orderId: string): Promise<void> {
-  const order = await getBuildOrder({ orderId })
-  if (!order) return
-  const build = await buildWrites(order, order.items)
-  if (build.statements.length > 0) await inOrderTransaction(orderId, build.statements)
+  const [lock, ...rest] = orderWrite(orderId, write, await getBuildOwnerId())
+  const [, answer] = (await store.batch([store.execute(lock), ...rest.map((statement) => store.execute(statement))])) as { rows: Row[] }[]
+  revalidateOffice()
+  return answer.rows
 }
 
 /** Whether the order is still there: what a write that changed nothing tells apart (gone, or too much). */
@@ -234,29 +195,16 @@ export async function saveOrderMoney(input: unknown): Promise<ActionResult> {
 
 /**
  * A line, added last: its title and price each, one of it. Refused when the total would pass what an order can
- * hold. On a paid order that is not cancelled it gets its build task in the same transaction.
+ * hold (checked in the write itself). On a paid order that is not cancelled it gets its build task in the same
+ * transaction.
  */
 export async function addOrderItem(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
     await requireSectionForAction('orders')
     const data = addItemSchema.parse(input)
-    const order = await getBuildOrder({ orderId: data.orderId })
-    if (!order) return fail(GONE)
     const newId = crypto.randomUUID()
-    const line: BuildItem = { id: newId, title: data.title, quantity: 1, fromStock: false, state: 'to_build', taskId: null, taskOpen: null }
-    const added = await writeWithBuildTasks(
-      order.id,
-      sql`
-        insert into order_items (id, order_id, position, title, unit_cents)
-        select ${newId}, o.id, (select coalesce(max(i.position), -1) + 1 from order_items i where i.order_id = o.id), ${data.title}, ${data.unitCents}
-        from orders o
-        where o.id = ${data.orderId}
-          and o.shipping_cents::bigint + o.tax_cents + ${linesOf()} + ${data.unitCents}::bigint <= ${MAX_ORDER_CENTS}
-        returning id`,
-      await buildWrites(order, [...order.items, line]),
-    )
-    if (added.rows.length === 0) return fail((await orderExists(data.orderId)) ? TOO_MUCH : GONE)
-    revalidateOffice()
+    const added = await writeOrder(data.orderId, addLine({ id: newId, ...data }))
+    if (added.length === 0) return fail((await orderExists(data.orderId)) ? TOO_MUCH : GONE)
     return ok({ id: newId })
   } catch (error) {
     return failureOf(error)
@@ -265,47 +213,22 @@ export async function addOrderItem(input: unknown): Promise<ActionResult<{ id: s
 
 /**
  * Everything a line has. Refused when the total would pass what an order can hold (checked in the write itself).
- * Its state follows From stock (stateAfterStock, written here in SQL from the stored row: change both together).
- * In the same transaction its open build task is retitled when the title or quantity changed, and the plan is
- * written: turned From stock it loses its open task, turned back it gets one.
+ * In the same transaction its state follows From stock, its open build task is retitled when the title or
+ * quantity changed, and the build tasks are reconciled: turned From stock it loses its open task, turned back
+ * it gets one.
  */
 export async function updateOrderItem(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('orders')
     const data = updateItemSchema.parse(input)
+    // Only for the order's id, to lock it: a line never moves to another order
     const order = await getBuildOrder({ itemId: data.id })
-    const before = order?.items.find((item) => item.id === data.id)
-    if (!order || !before) return fail(LINE_GONE)
-    const after: BuildItem = { ...before, title: data.title, quantity: data.quantity, fromStock: data.fromStock, state: stateAfterStock(before, data.fromStock) }
-    const build = await buildWrites(order, order.items.map((item) => (item.id === data.id ? after : item)))
-    // Only when this save took (the line reads as saved) and the task is still open
-    const retitled = before.taskOpen === true && (before.title !== data.title || before.quantity !== data.quantity)
-    const retitle = sql`
-      update tasks t set title = ${buildTaskTitle(data)}, updated_at = now()
-      from order_items it
-      where it.id = ${data.id} and t.id = it.task_id and t.completed_at is null and it.title = ${data.title} and it.quantity = ${data.quantity}`
-    const saved = await writeWithBuildTasks(
-      order.id,
-      sql`
-        update order_items it set title = ${data.title}, collection = ${data.collection}, quantity = ${data.quantity},
-          unit_cents = ${data.unitCents}, from_stock = ${data.fromStock},
-          state = case
-            when ${data.fromStock}::boolean and not it.from_stock and it.state in ('to_build', 'building') then 'ready'
-            when not ${data.fromStock}::boolean and it.from_stock and it.state = 'ready'
-              and not exists (select 1 from tasks t where t.id = it.task_id and t.completed_at is not null) then 'to_build'
-            else it.state end,
-          updated_at = now()
-        from orders o
-        where it.id = ${data.id} and o.id = it.order_id
-          and o.shipping_cents::bigint + o.tax_cents + ${linesOf(data.id)} + ${data.quantity}::bigint * ${data.unitCents} <= ${MAX_ORDER_CENTS}
-        returning it.id`,
-      { statements: [...(retitled ? [retitle] : []), ...build.statements], claims: build.claims },
-    )
-    if (saved.rows.length === 0) {
+    if (!order) return fail(LINE_GONE)
+    const saved = await writeOrder(order.id, saveLine(data))
+    if (saved.length === 0) {
       const [line] = await database().select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.id, data.id)).limit(1)
       return fail(line ? TOO_MUCH : LINE_GONE)
     }
-    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -323,24 +246,9 @@ export async function removeOrderItem(input: unknown): Promise<ActionResult> {
     const order = await getBuildOrder({ itemId: data.id })
     if (!order) return ok()
     if (order.paidDay !== null && order.items.length === 1) return fail(LAST_ITEM)
-    const removed = await writeWithBuildTasks(
-      order.id,
-      sql`
-        with gone as (
-          delete from order_items it using orders o
-          where it.id = ${data.id} and o.id = it.order_id
-            and (o.paid_day is null or (select count(*) from order_items x where x.order_id = o.id) > 1)
-          returning it.task_id
-        ), dropped as (
-          delete from tasks t using gone where t.id = gone.task_id and t.completed_at is null
-          returning t.id
-        )
-        select count(*)::int as gone from gone`,
-      await buildWrites(order, order.items.filter((item) => item.id !== data.id)),
-    )
+    const [removed] = await writeOrder(order.id, removeLine(data.id))
     // Not removed and still there: it had become the paid order's last line
-    if (Number(removed.rows[0]?.gone) === 0 && (await getBuildOrder({ itemId: data.id }))) return fail(LAST_ITEM)
-    revalidateOffice()
+    if (Number(removed?.gone) === 0 && (await getBuildOrder({ itemId: data.id }))) return fail(LAST_ITEM)
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -358,7 +266,8 @@ function payProblem(order: BuildOrder | null): string | null {
 /**
  * Marks an order paid by hand: the day (today or before) and how. It is due a lead time after that day, and
  * each line that has to be made gets a build task due then, owned by whoever build tasks go to, in the order's
- * project. All of it is one statement (markPaid), so a second call makes nothing.
+ * project. The pay is one statement that takes the order only while it is not paid, so a second call pays
+ * nothing; the build tasks are the reconcile's, in the same transaction.
  */
 export async function markOrderPaid(input: unknown): Promise<ActionResult> {
   try {
@@ -368,14 +277,9 @@ export async function markOrderPaid(input: unknown): Promise<ActionResult> {
     const problem = payProblem(order)
     if (!order || problem) return fail(problem ?? GONE)
     const dueDay = dueDayFor(data.paidDay, await getLeadTimeDays())
-    const claims = claimsOf(planBuildTasks({ paid: true, cancelled: false, dueDay, items: order.items }).create, order.items)
-    const ownerId = claims.length > 0 ? await getBuildOwnerId() : null
-    const [answer] = await inOrderTransaction(order.id, [markPaid({ id: order.id, paidDay: data.paidDay, paidVia: data.paidVia, dueDay }, claims, ownerId)])
-    const [result] = answer.rows
+    const [answer] = await writeOrder(order.id, payOrder({ id: order.id, paidDay: data.paidDay, paidVia: data.paidVia, dueDay }))
     // Not paid by this call: the order changed after it was read. It is read again to say how
-    if (Number(result?.paid) !== 1) return fail(payProblem(await getBuildOrder({ orderId: data.id })) ?? SAVE_FAILED)
-    if (Number(result.made) < claims.length) await settleBuildTasks(order.id)
-    revalidateOffice()
+    if (Number(answer?.paid) !== 1) return fail(payProblem(await getBuildOrder({ orderId: data.id })) ?? SAVE_FAILED)
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -390,9 +294,9 @@ function unpayRefusal(order: BuildOrder | null): string | null {
 }
 
 /**
- * Not paid after all: clears the paid day, how and the due day, and removes the open build tasks. Only while
- * nothing has started (unpayProblem; the same rule is in the write's own WHERE). After that the order is
- * cancelled instead.
+ * Not paid after all: clears the paid day, how and the due day, and the reconcile removes the open build tasks.
+ * Only while nothing has started (unpayProblem; the same rule is in the write's own WHERE). After that the
+ * order is cancelled instead.
  */
 export async function markOrderUnpaid(input: unknown): Promise<ActionResult> {
   try {
@@ -402,60 +306,42 @@ export async function markOrderUnpaid(input: unknown): Promise<ActionResult> {
     const problem = unpayRefusal(order)
     if (!order || problem) return fail(problem ?? GONE)
     if (order.paidDay === null) return ok()
-    const unpaid = await writeWithBuildTasks(
-      order.id,
-      sql`
-        update orders o set paid_day = null, paid_via = null, due_day = null, updated_at = now()
-        where o.id = ${data.id} and o.paid_day is not null and o.cancelled_at is null
-          and not exists (
-            select 1 from order_items it left join tasks t on t.id = it.task_id
-            where it.order_id = o.id
-              and (not (it.state = 'to_build' or (it.from_stock and it.state = 'ready')) or t.completed_at is not null)
-          )
-        returning o.id`,
-      await buildWrites({ paidDay: null, dueDay: null, cancelled: false }, order.items),
-    )
-    if (unpaid.rows.length === 0) {
+    const unpaid = await writeOrder(order.id, unpayOrder(order.id))
+    if (unpaid.length === 0) {
       const now = await getBuildOrder({ orderId: data.id })
       const refusal = unpayRefusal(now)
       if (refusal) return fail(refusal)
       if (now?.paidDay !== null) return fail(SAVE_FAILED)
     }
-    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
   }
 }
 
+/** Why this order's due day cannot be set to this day, as the answer to give, or null when it can. */
+function dueRefusal(order: BuildOrder | null, dueDay: Day): ActionResult<never> | null {
+  if (!order) return fail(GONE)
+  if (order.cancelled) return fail(CANCELLED)
+  if (order.paidDay === null) return fail(NOT_PAID)
+  const problem = dueDayProblem(order.paidDay, dueDay)
+  return problem ? fail(CHECK, { dueDay: problem }) : null
+}
+
 /**
- * The due day of a paid order, set by hand. Every open build task of the order moves to it in the same
- * statement; a finished one keeps the day it had.
+ * The due day of a paid order, set by hand: never before the day it was paid (dueDayProblem; the same rule is
+ * in the write's own WHERE). Every open build task of the order moves to it in the same statement; a finished
+ * one keeps the day it had.
  */
 export async function setOrderDueDay(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('orders')
     const data = dueSchema.parse(input)
-    const [answer] = await inOrderTransaction(data.id, [
-      sql`
-        with due as (
-          update orders set due_day = ${data.dueDay}, updated_at = now()
-          where id = ${data.id} and paid_day is not null and cancelled_at is null
-          returning id
-        ), moved as (
-          update tasks t set due_day = ${data.dueDay}, updated_at = now()
-          from order_items it, due
-          where it.order_id = due.id and t.id = it.task_id and t.completed_at is null
-          returning t.id
-        )
-        select count(*)::int as saved from due`,
-    ])
-    if (Number(answer.rows[0]?.saved) !== 1) {
-      const order = await getBuildOrder({ orderId: data.id })
-      if (!order) return fail(GONE)
-      return fail(order.cancelled ? CANCELLED : order.paidDay === null ? NOT_PAID : SAVE_FAILED)
-    }
-    revalidateOffice()
+    const refused = dueRefusal(await getBuildOrder({ orderId: data.id }), data.dueDay)
+    if (refused) return refused
+    const [answer] = await writeOrder(data.id, setDueDay(data.id, data.dueDay))
+    // Not saved: the order changed after it was read. It is read again to say how
+    if (Number(answer?.saved) !== 1) return dueRefusal(await getBuildOrder({ orderId: data.id }), data.dueDay) ?? fail(SAVE_FAILED)
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -463,8 +349,8 @@ export async function setOrderDueDay(input: unknown): Promise<ActionResult> {
 }
 
 /**
- * Cancels an order, paid or not, for good: there is no way back. Its open build tasks are removed in the same
- * transaction; finished ones stay. One already cancelled is fine.
+ * Cancels an order, paid or not, for good: there is no way back. The reconcile removes its open build tasks in
+ * the same transaction; finished ones stay. One already cancelled is fine.
  */
 export async function cancelOrder(input: unknown): Promise<ActionResult> {
   try {
@@ -473,14 +359,9 @@ export async function cancelOrder(input: unknown): Promise<ActionResult> {
     const order = await getBuildOrder({ orderId: data.id })
     if (!order) return fail(GONE)
     if (order.cancelled) return ok()
-    const cancelled = await writeWithBuildTasks(
-      order.id,
-      sql`update orders set cancelled_at = now(), updated_at = now() where id = ${data.id} and cancelled_at is null returning id`,
-      await buildWrites({ ...order, cancelled: true }, order.items),
-    )
+    const cancelled = await writeOrder(order.id, cancelOrderRow(order.id))
     // Taken by nothing: cancelled by another call (fine), or deleted
-    if (cancelled.rows.length === 0 && !(await orderExists(data.id))) return fail(GONE)
-    revalidateOffice()
+    if (cancelled.length === 0 && !(await orderExists(data.id))) return fail(GONE)
     return ok()
   } catch (error) {
     return failureOf(error)

@@ -85,7 +85,7 @@ export async function getOrder(id: string): Promise<Order | null> {
   return order ?? null
 }
 
-/** An order as the build-task plan reads it: whether it is paid, due and cancelled, and each line with its task. */
+/** An order as planBuildTasks reads it: whether it is paid, due and cancelled, and each line with its task. */
 export type BuildOrder = {
   id: string
   projectId: string
@@ -96,9 +96,10 @@ export type BuildOrder = {
 }
 
 /**
- * The order with this id, or the one this line belongs to, as the actions read it before they write: each line
- * with whether it has a build task and whether that task is still open. Null when there is no such order (or
- * line). Two reads; what a write assumes from them it checks again in its own WHERE.
+ * The order with this id, or the one this line belongs to, as planBuildTasks reads it: each line with whether
+ * it has a build task and whether that task is still open. Null when there is no such order (or line). Two
+ * reads, and stale by the time a write runs: an action uses it only to word a refusal and to find a line's
+ * order, never to decide what is written (the write's own WHERE and the reconcile do that).
  */
 export async function getBuildOrder(by: { orderId: string } | { itemId: string }): Promise<BuildOrder | null> {
   const store = database()
