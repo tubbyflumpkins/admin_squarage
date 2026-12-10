@@ -10,14 +10,19 @@ import { formatMoney } from '@/kit/money'
 import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import { useAction } from '@/lib/useAction'
+import { useGuardedClose, useHoldOpen, type CloseGuard } from '@/lib/useCloseGuard'
 import { deleteExpense } from './actions'
 import Amount from './Amount'
 import ExpenseDialog from './ExpenseDialog'
 import type { ExpenseRow } from './expense'
 
-/** The row menu's Delete asks first, in a small dialog of its own. It closes only once the expense is gone; a failure shows in it. */
-function ConfirmDelete({ expense, today, onClose }: { expense: ExpenseRow; today: Day; onClose: () => void }) {
+/**
+ * The row menu's Delete asks first, in a small dialog of its own. Once Delete is pressed the dialog stays until
+ * the expense is gone, so a failure shows in it.
+ */
+function ConfirmDelete({ expense, today, onClose, guard }: { expense: ExpenseRow; today: Day; onClose: () => void; guard: CloseGuard }) {
   const remove = useAction(deleteExpense, { onDone: onClose })
+  useHoldOpen(guard, remove.busy)
   return (
     <>
       <DialogBody>
@@ -28,7 +33,9 @@ function ConfirmDelete({ expense, today, onClose }: { expense: ExpenseRow; today
         {remove.message && <Notice tone="danger">{remove.message}</Notice>}
       </DialogBody>
       <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
+        <Button onClick={onClose} disabled={remove.busy}>
+          Cancel
+        </Button>
         <Button variant="danger" busy={remove.busy} onClick={() => void remove.run({ id: expense.id })}>
           Delete
         </Button>
@@ -54,6 +61,8 @@ export default function ExpenseList({
 }) {
   const [open, setOpen] = useState<ExpenseRow | null>(null)
   const [deleting, setDeleting] = useState<ExpenseRow | null>(null)
+  const stopDeleting = () => setDeleting(null)
+  const deletion = useGuardedClose(stopDeleting)
   return (
     <>
       <List
@@ -86,8 +95,8 @@ export default function ExpenseList({
         empty={{ title: 'No expenses here.', hint: 'Try another month, or add one.' }}
       />
       <ExpenseDialog open={open} categories={categories} paidBy={paidBy} today={today} onClose={() => setOpen(null)} />
-      <Dialog open={deleting !== null} onClose={() => setDeleting(null)} title="Delete this expense?">
-        {deleting && <ConfirmDelete key={deleting.id} expense={deleting} today={today} onClose={() => setDeleting(null)} />}
+      <Dialog open={deleting !== null} onClose={deletion.requestClose} title="Delete this expense?">
+        {deleting && <ConfirmDelete key={deleting.id} expense={deleting} today={today} onClose={stopDeleting} guard={deletion.guard} />}
       </Dialog>
     </>
   )

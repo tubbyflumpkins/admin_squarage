@@ -72,6 +72,10 @@ export default function ProjectActions({
     setOpen(null)
     remove.clear()
   }
+  // Once Delete is pressed the dialog stays until the project is gone, so a failure shows in it
+  const closeUnlessDeleting = () => {
+    if (!deleting) close()
+  }
 
   async function toggleDone() {
     const result = await callAction(setProjectDone, { id: project.id, done: !project.done })
@@ -91,7 +95,7 @@ export default function ProjectActions({
       <Dialog open={open === 'rename'} onClose={close} title="Rename">
         {open === 'rename' && <RenameForm id={project.id} name={project.name} onClose={close} />}
       </Dialog>
-      <Dialog open={open === 'delete'} onClose={close} title="Delete this project?">
+      <Dialog open={open === 'delete'} onClose={closeUnlessDeleting} title="Delete this project?">
         <DialogBody>
           <Text>{deletionNote(taskCount, linkCount)}</Text>
           {remove.message && <Notice tone="danger">{remove.message}</Notice>}

@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { deleteExpense, saveExpense } from './actions'
 import Amount from './Amount'
@@ -111,4 +111,19 @@ test('a row is named by its expense and opens it', async () => {
   render(<ExpenseList rows={[moneyOut]} categories={categories} paidBy={paidBy} today="2026-12-08" />)
   await userEvent.click(screen.getByRole('button', { name: 'CNC Enclosure, Feb 25' }))
   expect(screen.getByRole('dialog', { name: 'CNC Enclosure' })).toBeInTheDocument()
+})
+
+test('while the delete is on its way, Escape and Cancel keep the dialog, so a failure shows in it', async () => {
+  let answer!: (result: { ok: false; message: string }) => void
+  vi.mocked(deleteExpense).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  render(<ExpenseList rows={[moneyOut]} categories={categories} paidBy={paidBy} today="2026-12-08" />)
+  await userEvent.click(screen.getByRole('button', { name: 'Actions for CNC Enclosure' }))
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+  const dialog = screen.getByRole('dialog', { name: 'Delete this expense?' })
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+  await userEvent.keyboard('{Escape}')
+  expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  expect(screen.getByRole('dialog', { name: 'Delete this expense?' })).toBeInTheDocument()
+  await act(async () => answer({ ok: false, message: 'You cannot do that.' }))
+  expect(within(screen.getByRole('dialog', { name: 'Delete this expense?' })).getByRole('alert')).toHaveTextContent('You cannot do that.')
 })

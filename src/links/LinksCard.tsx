@@ -13,6 +13,7 @@ import TextField from '@/kit/TextField'
 import TextLink from '@/kit/TextLink'
 import { useToast } from '@/kit/Toast'
 import { callAction, useAction } from '@/lib/useAction'
+import { useGuardedClose, useHoldOpen, type CloseGuard } from '@/lib/useCloseGuard'
 import { addLink, moveLink, removeLink, updateLink } from './actions'
 import type { QuickLink } from './queries'
 
@@ -45,11 +46,12 @@ function LinkForm({ link, onClose }: { link: QuickLink | null; onClose: () => vo
 }
 
 /**
- * The row menu's Remove asks first, in a small dialog of its own, as an expense row's Delete does. The dialog
- * closes only once the link is gone; a failure shows in it.
+ * The row menu's Remove asks first, in a small dialog of its own, as an expense row's Delete does. Once Remove
+ * is pressed the dialog stays until the link is gone, so a failure shows in it.
  */
-function ConfirmRemove({ link, onClose }: { link: QuickLink; onClose: () => void }) {
+function ConfirmRemove({ link, onClose, guard }: { link: QuickLink; onClose: () => void; guard: CloseGuard }) {
   const remove = useAction(removeLink, { onDone: onClose })
+  useHoldOpen(guard, remove.busy)
   return (
     <>
       <DialogBody>
@@ -57,7 +59,9 @@ function ConfirmRemove({ link, onClose }: { link: QuickLink; onClose: () => void
         {remove.message && <Notice tone="danger">{remove.message}</Notice>}
       </DialogBody>
       <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
+        <Button onClick={onClose} disabled={remove.busy}>
+          Cancel
+        </Button>
         <Button variant="danger" busy={remove.busy} onClick={() => void remove.run({ id: link.id })}>
           Remove
         </Button>
@@ -76,6 +80,8 @@ export default function LinksCard({ links }: { links: QuickLink[] }) {
   // null: closed; 'new': adding; a link: editing it
   const [editing, setEditing] = useState<QuickLink | 'new' | null>(null)
   const [removing, setRemoving] = useState<QuickLink | null>(null)
+  const stopRemoving = () => setRemoving(null)
+  const removal = useGuardedClose(stopRemoving)
 
   /** Moves a link; a failure shows as a toast. callAction, not useAction: two moves can follow in quick succession. */
   async function move(id: string, direction: 'up' | 'down') {
@@ -130,8 +136,8 @@ export default function LinksCard({ links }: { links: QuickLink[] }) {
       <Dialog open={editing !== null} onClose={close} title={editing === 'new' ? 'New link' : 'Link'}>
         {editing !== null && <LinkForm key={editing === 'new' ? 'new' : editing.id} link={editing === 'new' ? null : editing} onClose={close} />}
       </Dialog>
-      <Dialog open={removing !== null} onClose={() => setRemoving(null)} title="Remove this link?">
-        {removing && <ConfirmRemove key={removing.id} link={removing} onClose={() => setRemoving(null)} />}
+      <Dialog open={removing !== null} onClose={removal.requestClose} title="Remove this link?">
+        {removing && <ConfirmRemove key={removing.id} link={removing} onClose={stopRemoving} guard={removal.guard} />}
       </Dialog>
     </Card>
   )

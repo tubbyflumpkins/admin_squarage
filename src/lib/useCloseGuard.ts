@@ -59,3 +59,17 @@ export function useCloseGuard({
   const stopAsking = useCallback(() => setAsking(false), [])
   return { asking, stopAsking, requestClose }
 }
+
+/**
+ * For a short confirm in a dialog (Remove this link?): while `hold` (its action is in flight) a close from the
+ * dialog (Escape, the backdrop, its close button) does nothing, so a failure that arrives shows in the dialog
+ * instead of being lost with it. The owner hands it the guard from `useGuardedClose`.
+ */
+export function useHoldOpen(guard: CloseGuard, hold: boolean): void {
+  useEffect(() => {
+    guard.current = () => hold
+    return () => {
+      guard.current = null
+    }
+  }, [guard, hold])
+}

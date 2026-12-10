@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import { removeLink } from './actions'
@@ -52,4 +52,16 @@ test('a failed remove says so in the dialog and keeps it open', async () => {
   await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
   expect(await within(dialog).findByRole('alert')).toHaveTextContent('You cannot do that.')
   expect(screen.getByRole('dialog', { name: 'Remove this link?' })).toBe(dialog)
+})
+
+test('while the remove is on its way, Escape and Cancel keep the dialog, so a failure shows in it', async () => {
+  let answer!: (result: { ok: false; message: string }) => void
+  vi.mocked(removeLink).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  const dialog = await chooseRemove('Drive')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+  await userEvent.keyboard('{Escape}')
+  expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  expect(screen.getByRole('dialog', { name: 'Remove this link?' })).toBeInTheDocument()
+  await act(async () => answer({ ok: false, message: 'You cannot do that.' }))
+  expect(within(screen.getByRole('dialog', { name: 'Remove this link?' })).getByRole('alert')).toHaveTextContent('You cannot do that.')
 })

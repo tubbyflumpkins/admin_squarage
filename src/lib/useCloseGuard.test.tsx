@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react'
-import { useCloseGuard, useGuardedClose } from './useCloseGuard'
+import { useCloseGuard, useGuardedClose, useHoldOpen } from './useCloseGuard'
 
 /** The owner (who renders the Dialog) and the form, as one dialog wires them. */
 function wire(changed: boolean, onAsk = vi.fn()) {
@@ -62,4 +62,19 @@ test('once the form matches what it opened with again, the question goes, by wha
   // Changed again, it does not ask until a close asks it to
   form.rerender({ changed: true })
   expect(form.result.current.asking).toBe(false)
+})
+
+test('useHoldOpen: while held, a close from the dialog does nothing; let go, it closes', () => {
+  const onClose = vi.fn()
+  const owner = renderHook(() => useGuardedClose(onClose))
+  const held = renderHook(({ hold }) => useHoldOpen(owner.result.current.guard, hold), { initialProps: { hold: true } })
+  act(() => owner.result.current.requestClose())
+  expect(onClose).not.toHaveBeenCalled()
+  held.rerender({ hold: false })
+  act(() => owner.result.current.requestClose())
+  expect(onClose).toHaveBeenCalledTimes(1)
+  held.rerender({ hold: true })
+  held.unmount()
+  act(() => owner.result.current.requestClose())
+  expect(onClose).toHaveBeenCalledTimes(2)
 })
