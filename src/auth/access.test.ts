@@ -1,7 +1,7 @@
 import { getServerSession } from 'next-auth'
 import { redirect } from 'next/navigation'
 import { REQUEST_PATH_HEADER } from './paths'
-import { AccessError, SECTIONS, canSee, getSessionUser, refusal, requireSection, requireSectionForAction } from './access'
+import { AccessError, SECTIONS, canSee, getSessionUser, redirectToLogin, refusal, requireSection, requireSectionForAction } from './access'
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
 // Like the real one, redirect throws, so nothing after it runs
@@ -162,6 +162,13 @@ test('a path that is not safe never rides along: plain /login', async () => {
     await expect(requireSection('home')).rejects.toThrow()
     expect(redirect).toHaveBeenCalledWith('/login')
   }
+})
+
+test('redirectToLogin (the office layout\'s fallback) carries the path asked for, as requireSection does', async () => {
+  request.headers = new Headers({ [REQUEST_PATH_HEADER]: '/account' })
+  await expect(redirectToLogin()).rejects.toThrow('redirect:/login?callbackUrl=%2Faccount')
+  request.headers = new Headers({ [REQUEST_PATH_HEADER]: '//evil.example' })
+  await expect(redirectToLogin()).rejects.toThrow(/^redirect:\/login$/)
 })
 
 test('requireSection sends a creator away from an admin section to home', async () => {

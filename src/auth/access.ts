@@ -37,13 +37,20 @@ export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
 })
 
 /**
- * The signed-in user, if they may see this section. Otherwise home, or off to /login carrying the path asked
- * for (from the middleware's REQUEST_PATH_HEADER, through safeCallbackUrl's rules), so signing in lands back
- * on it. For pages only.
+ * Off to /login carrying the path asked for (from the middleware's REQUEST_PATH_HEADER, through safeCallbackUrl's
+ * rules), so signing in lands back on it. For pages and layouts only.
+ */
+export async function redirectToLogin(): Promise<never> {
+  redirect(loginPathFor((await headers()).get(REQUEST_PATH_HEADER)))
+}
+
+/**
+ * The signed-in user, if they may see this section. Otherwise home, or off to /login (redirectToLogin). For
+ * pages only.
  */
 export async function requireSection(section: Section): Promise<SessionUser> {
   const user = await getSessionUser()
-  if (!user) redirect(loginPathFor((await headers()).get(REQUEST_PATH_HEADER)))
+  if (!user) return redirectToLogin()
   if (!canSee(user.role, section)) redirect('/')
   return user
 }
