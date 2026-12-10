@@ -6,7 +6,6 @@ import Card from '@/kit/Card'
 import DateField from '@/kit/DateField'
 import { formatDay, type Day } from '@/kit/days'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
-import Divider from '@/kit/Divider'
 import Facts from '@/kit/Facts'
 import MoneyField from '@/kit/MoneyField'
 import { formatMoney } from '@/kit/money'
@@ -109,6 +108,8 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
   const close = () => setOpen(false)
   const { guard, requestClose } = useGuardedClose(close)
   const totals = totalsOf(order)
+  // Paid and due are set together, or neither is
+  const paid = order.paidDay !== null && order.dueDay !== null ? { paidDay: order.paidDay, dueDay: order.dueDay } : null
   return (
     <Card title="Money" action={<Button size="sm" onClick={() => setOpen(true)}>Edit</Button>}>
       <div className="flex flex-col gap-4">
@@ -118,36 +119,23 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
             { label: 'Shipping', value: amount(totals.shippingCents) },
             { label: 'Tax', value: amount(totals.taxCents) },
             { label: 'Total', value: <Text as="span" weight="medium" numeric>{formatMoney(totals.totalCents, { cents: 'always' })}</Text> },
+            ...(paid ? [{ label: 'Paid', value: paidLine(paid.paidDay, order.paidVia, today) }, { label: 'Due', value: formatDay(paid.dueDay, today) }] : []),
           ]}
         />
-        {order.paidDay !== null && order.dueDay !== null ? (
-          <>
-            <Divider />
-            <Facts
-              rows={[
-                { label: 'Paid', value: paidLine(order.paidDay, order.paidVia, today) },
-                { label: 'Due', value: formatDay(order.dueDay, today) },
-              ]}
-            />
-            {!order.cancelled &&
-              (changingDue ? (
-                <DueDayForm orderId={order.id} dueDay={order.dueDay} onClose={() => setChangingDue(false)} />
-              ) : (
-                <div>
-                  <Button size="sm" onClick={() => setChangingDue(true)}>
-                    Change due day
-                  </Button>
-                </div>
-              ))}
-          </>
-        ) : (
-          !order.cancelled && (
-            <div>
-              <Button variant="primary" onClick={() => setPaying(true)}>
-                Mark paid
-              </Button>
-            </div>
-          )
+        {paid && !order.cancelled && changingDue && <DueDayForm orderId={order.id} dueDay={paid.dueDay} onClose={() => setChangingDue(false)} />}
+        {paid && !order.cancelled && !changingDue && (
+          <div>
+            <Button size="sm" onClick={() => setChangingDue(true)}>
+              Change due day
+            </Button>
+          </div>
+        )}
+        {!paid && !order.cancelled && (
+          <div>
+            <Button variant="primary" onClick={() => setPaying(true)}>
+              Mark paid
+            </Button>
+          </div>
         )}
       </div>
       <Dialog open={open} onClose={requestClose} title="Shipping and tax">
