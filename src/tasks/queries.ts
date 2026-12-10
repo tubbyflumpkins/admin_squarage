@@ -2,7 +2,7 @@ import 'server-only'
 import { and, asc, count, desc, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 import type { Role } from '@/auth/roles'
 import { db } from '@/db'
-import { orders, projects, tasks, users } from '@/db/schema'
+import { orderItems, orders, projects, tasks, users } from '@/db/schema'
 import { hiddenInOrderProject } from '@/orders/projectAccess'
 import type { TaskRow } from './groups'
 
@@ -28,6 +28,7 @@ function rowsOf(where: SQL | undefined, viewer: Role) {
       projectId: tasks.projectId,
       projectName: projects.name,
       orderId: orders.id,
+      buildItemId: orderItems.id,
       repeat: tasks.repeat,
       completedAt: tasks.completedAt,
     })
@@ -35,6 +36,8 @@ function rowsOf(where: SQL | undefined, viewer: Role) {
     .leftJoin(users, eq(users.id, tasks.ownerId))
     .leftJoin(projects, eq(projects.id, tasks.projectId))
     .leftJoin(orders, eq(orders.projectId, tasks.projectId))
+    // At most one line points at a task (order_items.task_id is unique)
+    .leftJoin(orderItems, eq(orderItems.taskId, tasks.id))
     .where(where)
 }
 

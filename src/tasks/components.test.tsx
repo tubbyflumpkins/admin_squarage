@@ -34,6 +34,7 @@ function task(over: Partial<TaskRow> = {}): TaskRow {
     projectId: null,
     projectName: null,
     orderId: null,
+    buildItemId: null,
     repeat: null,
     completedAt: null,
     ...over,
@@ -210,6 +211,32 @@ test("for someone who can open orders, an order's task opens its dialog with its
   renderList([{ ...orderTask(), notes: 'Ship to the back door.' }], { showProject: true, canOpenOrders: true })
   await userEvent.click(screen.getByRole('button', { name: /Send the invoice/ }))
   expect(within(screen.getByRole('dialog', { name: 'Task' })).getByLabelText('Notes')).toHaveValue('Ship to the back door.')
+})
+
+const buildTask = () => task({ title: 'Build Chuck', projectId: 'p-order', projectName: 'Order 23 · Sarah K.', orderId: 'o23', buildItemId: 'i1', notes: 'Walnut top.' })
+
+test("a build task's dialog says whose it is, and has no Project, no Repeat and no Delete", () => {
+  render(<TaskDialog task={buildTask()} people={people} projects={projects} onClose={vi.fn()} />)
+  const dialog = screen.getByRole('dialog', { name: 'Task' })
+  expect(within(dialog).getByText('Build task for Order 23 · Sarah K.')).toBeInTheDocument()
+  expect(within(dialog).queryByLabelText('Project')).toBeNull()
+  expect(within(dialog).queryByLabelText('Repeat')).toBeNull()
+  expect(within(dialog).queryByRole('button', { name: 'Delete' })).toBeNull()
+  for (const label of ['Title', 'Owner', 'Due', 'Notes']) expect(within(dialog).getByLabelText(label)).toBeInTheDocument()
+})
+
+test("a build task saves its title, owner, day and notes, with its project as it is and no repeat", async () => {
+  vi.mocked(updateTask).mockResolvedValue({ ok: true, data: undefined })
+  render(<TaskDialog task={buildTask()} people={people} projects={projects} onClose={vi.fn()} />)
+  await userEvent.selectOptions(screen.getByLabelText('Owner'), 'u2')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(updateTask).toHaveBeenCalledWith({ id: 't1', title: 'Build Chuck', ownerId: 'u2', dueDay: '2026-12-09', notes: 'Walnut top.', projectId: 'p-order', repeat: null })
+})
+
+test("an ordinary task in an order's project keeps its Delete and says nothing of a build", () => {
+  render(<TaskDialog task={orderTask()} people={people} projects={projects} onClose={vi.fn()} />)
+  expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  expect(screen.queryByText(/Build task for/)).toBeNull()
 })
 
 test('an ordinary project is plain text whoever looks', () => {

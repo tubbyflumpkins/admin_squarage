@@ -8,6 +8,7 @@ import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import type { Day } from '@/kit/days'
 import Notice from '@/kit/Notice'
 import Select from '@/kit/Select'
+import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
@@ -25,7 +26,11 @@ function choices(list: Option[], id: string | null, name: string | null): { valu
 
 const repeatOptions = REPEATS.map((r) => ({ value: r, label: REPEAT_LABELS[r] }))
 
-/** The form inside the dialog, made afresh for each task it opens. */
+/**
+ * The form inside the dialog, made afresh for each task it opens. An order's build task (`buildItemId`) is the
+ * order's: it says so, and has no Project, no Repeat and no Delete (it goes when its item is marked From stock
+ * on the order; the actions hold the same rule).
+ */
 function TaskForm({ task, people, projects, onClose, guard }: { task: TaskRow; people: Option[]; projects: Option[]; onClose: () => void; guard: CloseGuard }) {
   const [title, setTitle] = useState(task.title)
   const [ownerId, setOwnerId] = useState(task.ownerId)
@@ -54,16 +59,26 @@ function TaskForm({ task, people, projects, onClose, guard }: { task: TaskRow; p
 
   const error = (field: string) => save.fields[field]
   const failure = save.message ?? remove.message
+  const build = task.buildItemId !== null
 
   return (
     <form onSubmit={submit} onChange={stopAsking}>
       <DialogBody>
+        {build && (
+          <Text size="sm" tone="muted">
+            Build task for {task.projectName}
+          </Text>
+        )}
         <TextField label="Title" name="title" value={title} onChange={setTitle} required autoFocus error={error('title')} />
         <div className="grid grid-cols-2 gap-4">
           <Select label="Owner" name="ownerId" value={ownerId} onChange={setOwnerId} placeholder="Nobody" options={choices(people, task.ownerId, task.ownerName)} error={error('ownerId')} />
           <DateField label="Due" name="dueDay" value={dueDay} onChange={setDueDay} error={error('dueDay')} />
-          <Select label="Repeat" name="repeat" value={repeat} onChange={setRepeat} placeholder="Does not repeat" options={repeatOptions} error={error('repeat')} />
-          <Select label="Project" name="projectId" value={projectId} onChange={setProjectId} placeholder="No project" options={choices(projects, task.projectId, task.projectName)} error={error('projectId')} />
+          {!build && (
+            <>
+              <Select label="Repeat" name="repeat" value={repeat} onChange={setRepeat} placeholder="Does not repeat" options={repeatOptions} error={error('repeat')} />
+              <Select label="Project" name="projectId" value={projectId} onChange={setProjectId} placeholder="No project" options={choices(projects, task.projectId, task.projectName)} error={error('projectId')} />
+            </>
+          )}
         </div>
         <TextField label="Notes" name="notes" value={notes} onChange={setNotes} multiline error={error('notes')} />
         {failure && <Notice tone="danger">{failure}</Notice>}
@@ -80,9 +95,11 @@ function TaskForm({ task, people, projects, onClose, guard }: { task: TaskRow; p
         </DialogActions>
       ) : (
         <DialogActions>
-          <div className="mr-auto">
-            <ConfirmButton label="Delete" confirmLabel="Delete for good?" onConfirm={confirmDelete} busy={remove.busy} disabled={save.busy} />
-          </div>
+          {!build && (
+            <div className="mr-auto">
+              <ConfirmButton label="Delete" confirmLabel="Delete for good?" onConfirm={confirmDelete} busy={remove.busy} disabled={save.busy} />
+            </div>
+          )}
           <Button onClick={requestClose}>Cancel</Button>
           <Button variant="primary" type="submit" busy={save.busy} disabled={remove.busy}>
             Save

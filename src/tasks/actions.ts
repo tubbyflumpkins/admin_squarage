@@ -1,10 +1,10 @@
 'use server'
 
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
-import { projects, tasks, users } from '@/db/schema'
+import { orderItems, projects, tasks, users } from '@/db/schema'
 import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { NOT_ALLOWED, mayWriteInProject } from '@/orders/projectAccess'
@@ -40,6 +40,9 @@ const updateSchema = z
   })
 
 const byId = z.object({ id })
+
+/** What the task side says when asked to delete the task an order line points at. */
+const BUILD_TASK = "This is an order's build task. Mark the item From stock on the order."
 
 function database() {
   if (!db) throw new Error('No database: the task cannot be saved.')
@@ -80,33 +83,40 @@ export async function addTask(input: unknown): Promise<ActionResult<{ id: string
   }
 }
 
-/** Everything a task has. A repeat needs a due day, and aims each next one at that day of the month. */
+/**
+ * Everything a task has. A repeat needs a due day, and aims each next one at that day of the month. An order's
+ * build task (an order line points at it) keeps its project and stays without a repeat, whatever is sent: the
+ * order owns those. A task never becomes a build task after it is made, so reading that first holds.
+ */
 export async function updateTask(input: unknown): Promise<ActionResult> {
   try {
     const user = await requireSectionForAction('home')
     const data = updateSchema.parse(input)
-    const refused = await unknownReference(data.ownerId, data.projectId)
-    if (refused) return refused
     const store = database()
     const [before] = await store
-      .select({ projectId: tasks.projectId, dueDay: tasks.dueDay, repeat: tasks.repeat, repeatAnchorDay: tasks.repeatAnchorDay })
+      .select({ projectId: tasks.projectId, dueDay: tasks.dueDay, repeat: tasks.repeat, repeatAnchorDay: tasks.repeatAnchorDay, buildItemId: orderItems.id })
       .from(tasks)
+      .leftJoin(orderItems, eq(orderItems.taskId, tasks.id))
       .where(eq(tasks.id, data.id))
       .limit(1)
+    const build = before !== undefined && before.buildItemId != null
+    const next = build ? { ...data, projectId: before.projectId, repeat: before.repeat } : data
+    const refused = await unknownReference(next.ownerId, build ? null : next.projectId)
+    if (refused) return refused
     // A task in an order's project, or one moved into it, is changed only by a role that can see orders (a
     // creator may tick it off, nothing more)
     if (!(await mayWriteInProject(before?.projectId, user.role))) return fail(NOT_ALLOWED)
-    if (data.projectId !== before?.projectId && !(await mayWriteInProject(data.projectId, user.role))) return fail(NOT_ALLOWED)
+    if (next.projectId !== before?.projectId && !(await mayWriteInProject(next.projectId, user.role))) return fail(NOT_ALLOWED)
     const [saved] = await store
       .update(tasks)
       .set({
-        title: data.title,
-        ownerId: data.ownerId,
-        dueDay: data.dueDay,
-        notes: data.notes,
-        projectId: data.projectId,
-        repeat: data.repeat,
-        repeatAnchorDay: anchorAfterSave(before, data),
+        title: next.title,
+        ownerId: next.ownerId,
+        dueDay: next.dueDay,
+        notes: next.notes,
+        projectId: next.projectId,
+        repeat: next.repeat,
+        repeatAnchorDay: anchorAfterSave(before, next),
         updatedAt: sql`now()`,
       })
       .where(eq(tasks.id, data.id))
@@ -203,15 +213,25 @@ export async function reopenTask(input: unknown): Promise<ActionResult> {
   }
 }
 
-/** Deletes a task for good. One in an order's project only by a role that can see orders. */
+/**
+ * Deletes a task for good. One in an order's project only by a role that can see orders; and never an order's
+ * build task (the task a line points at), open or finished: that goes from the order, by marking the item From
+ * stock. The delete carries that check itself.
+ */
 export async function deleteTask(input: unknown): Promise<ActionResult> {
   try {
     const user = await requireSectionForAction('home')
     const { id: taskId } = byId.parse(input)
     const store = database()
-    const [task] = await store.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, taskId)).limit(1)
+    const [task] = await store
+      .select({ projectId: tasks.projectId, buildItemId: orderItems.id })
+      .from(tasks)
+      .leftJoin(orderItems, eq(orderItems.taskId, tasks.id))
+      .where(eq(tasks.id, taskId))
+      .limit(1)
     if (!(await mayWriteInProject(task?.projectId, user.role))) return fail(NOT_ALLOWED)
-    await store.delete(tasks).where(eq(tasks.id, taskId))
+    if (task !== undefined && task.buildItemId != null) return fail(BUILD_TASK)
+    await store.delete(tasks).where(and(eq(tasks.id, taskId), sql`not exists (select 1 from order_items line where line.task_id = tasks.id)`))
     revalidateOffice()
     return ok()
   } catch (error) {

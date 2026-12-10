@@ -30,7 +30,8 @@ test('for an admin, notes are read as they are', async () => {
   expect(notesRead()).toBe('"tasks"."notes"')
 })
 
-test('every row carries the order whose project holds it', async () => {
+test('every row carries the order whose project holds it, and the order line whose build task it is', async () => {
   await listOpenTasks({ viewer: 'creator' })
-  expect(Object.keys(fake.columns[0])).toContain('orderId')
+  expect(Object.keys(fake.columns[0])).toEqual(expect.arrayContaining(['orderId', 'buildItemId']))
+  expect((fake.columns[0].buildItemId as { name: string; table: unknown }).name).toBe('id')
 })

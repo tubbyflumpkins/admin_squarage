@@ -139,7 +139,8 @@ test('an unknown owner is refused, and nothing is written', async () => {
 })
 
 test('an unknown project is refused, and nothing is written', async () => {
-  fake.results = [[{ id: 'u1' }], []]
+  // the stored task, then the owner (found), then the project (not)
+  fake.results = [[{ projectId: null, dueDay: '2026-01-31', repeat: null, repeatAnchorDay: null, buildItemId: null }], [{ id: 'u1' }], []]
   const result = await updateTask({ ...task, ownerId: 'u1', projectId: 'gone' })
   expect(!result.ok && result.fields?.projectId).toBeTruthy()
   expect(writes()).toEqual([])
@@ -235,7 +236,7 @@ test("a creator cannot add a task to an order's project, nor move one into it; n
   vi.mocked(requireSectionForAction).mockResolvedValue(creator)
   fake.results = [[{ id: 'p-order' }]]
   expect(await addTask({ title: 'Call the printer', projectId: 'p-order' })).toEqual({ ok: false, message: 'Not allowed.' })
-  fake.results = [[{ id: 'p-order' }], [{ projectId: null, dueDay: '2026-01-31', repeat: 'monthly', repeatAnchorDay: 31 }]]
+  fake.results = [[{ projectId: null, dueDay: '2026-01-31', repeat: 'monthly', repeatAnchorDay: 31 }], [{ id: 'p-order' }]]
   expect(await updateTask({ ...task, projectId: 'p-order' })).toEqual({ ok: false, message: 'Not allowed.' })
   expect(writes()).toEqual([])
 })
@@ -244,7 +245,7 @@ test("a creator cannot change a task already in an order's project, whatever the
   access.orderProjects = new Set(['p-order'])
   vi.mocked(requireSectionForAction).mockResolvedValue(creator)
   const stored = { projectId: 'p-order', dueDay: '2026-01-31', repeat: 'monthly', repeatAnchorDay: 31 }
-  fake.results = [[{ id: 'p-order' }], [stored]]
+  fake.results = [[stored], [{ id: 'p-order' }]]
   expect(await updateTask({ ...task, title: 'Renamed', projectId: 'p-order' })).toEqual({ ok: false, message: 'Not allowed.' })
   fake.results = [[stored]]
   expect(await updateTask({ ...task, projectId: null })).toEqual({ ok: false, message: 'Not allowed.' })
@@ -280,7 +281,7 @@ test("a creator may tick off and reopen a task in an order's project: the tick a
 
 test("an admin may change and delete a task in an order's project", async () => {
   access.orderProjects = new Set(['p-order'])
-  fake.results = [[{ id: 'p-order' }], [{ projectId: 'p-order', dueDay: '2026-01-31', repeat: 'monthly', repeatAnchorDay: 31 }], [{ id: 't1' }]]
+  fake.results = [[{ projectId: 'p-order', dueDay: '2026-01-31', repeat: 'monthly', repeatAnchorDay: 31 }], [{ id: 'p-order' }], [{ id: 't1' }]]
   expect((await updateTask({ ...task, projectId: 'p-order' })).ok).toBe(true)
   fake.results = [[{ projectId: 'p-order' }]]
   expect((await deleteTask({ id: 't1' })).ok).toBe(true)
@@ -291,4 +292,54 @@ test("an admin may add a task to an order's project", async () => {
   fake.results = [[{ id: 'p-order' }]]
   expect((await addTask({ title: 'Send the invoice', projectId: 'p-order' })).ok).toBe(true)
   expect(writes().map((c) => c.chain[0])).toEqual(['insert'])
+})
+
+// A build task: the task an order line points at (order_items.task_id)
+
+const BUILD_REFUSAL = "This is an order's build task. Mark the item From stock on the order."
+const build = { projectId: 'p-order', dueDay: '2027-01-04', repeat: null, repeatAnchorDay: null, buildItemId: 'i1' }
+
+test("an order's build task is not deleted from the task side, open or finished: it says where to go, and nothing is written", async () => {
+  access.orderProjects = new Set(['p-order'])
+  fake.results = [[build]]
+  expect(await deleteTask({ id: 't1' })).toEqual({ ok: false, message: BUILD_REFUSAL })
+  expect(writes()).toEqual([])
+})
+
+test('a delete carries the check itself: it takes a task only while no order line points at it', async () => {
+  access.orderProjects = new Set(['p-order'])
+  fake.results = [[{ projectId: 'p-order', buildItemId: null }]]
+  expect((await deleteTask({ id: 't1' })).ok).toBe(true)
+  const [remove] = writes()
+  const where = new PgDialect().sqlToQuery(remove.args[remove.chain.indexOf('where')][0] as SQL)
+  expect(flat(where.sql)).toContain('not exists (select 1 from order_items line where line.task_id = tasks.id)')
+})
+
+test('deleting a task already gone is still ok', async () => {
+  fake.results = [[], []]
+  expect(await deleteTask({ id: 'gone' })).toEqual({ ok: true, data: undefined })
+})
+
+test("a creator is told Not allowed for a build task, as for any task in an order's project", async () => {
+  access.orderProjects = new Set(['p-order'])
+  vi.mocked(requireSectionForAction).mockResolvedValue(creator)
+  fake.results = [[build]]
+  expect(await deleteTask({ id: 't1' })).toEqual({ ok: false, message: 'Not allowed.' })
+})
+
+test("a build task keeps its project and stays without a repeat, whatever a save sends; its title, owner, day and notes are saved", async () => {
+  access.orderProjects = new Set(['p-order'])
+  // the stored task, the owner's lookup, the write: the project sent is never looked up
+  fake.results = [[build], [{ id: 'u2' }], [{ id: 't1' }]]
+  const result = await updateTask({ id: 't1', title: 'Build Chuck, walnut', ownerId: 'u2', dueDay: '2027-01-10', notes: 'Walnut top.', projectId: 'p-elsewhere', repeat: 'monthly' })
+  expect(result).toEqual({ ok: true, data: undefined })
+  const update = fake.calls.find((c) => c.chain[0] === 'update')!
+  expect(update.args[update.chain.indexOf('set')][0]).toMatchObject({
+    title: 'Build Chuck, walnut', ownerId: 'u2', dueDay: '2027-01-10', notes: 'Walnut top.', projectId: 'p-order', repeat: null, repeatAnchorDay: null,
+  })
+  // moved out of the order's project it is not
+  fake.results = [[build], [{ id: 't1' }]]
+  expect((await updateTask({ ...task, projectId: null, repeat: null })).ok).toBe(true)
+  const second = fake.calls.filter((c) => c.chain[0] === 'update')[1]
+  expect(second.args[second.chain.indexOf('set')][0]).toMatchObject({ projectId: 'p-order', repeat: null })
 })

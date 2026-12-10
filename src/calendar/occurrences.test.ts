@@ -82,7 +82,7 @@ test('a daily event begun long ago still lands in a far range', () => {
 })
 
 function task(changes: Partial<TaskRow>): TaskRow {
-  return { id: 't1', title: 'Send the proofs', ownerId: null, ownerName: 'Mateo', dueDay: '2026-12-09', notes: '', projectId: null, projectName: null, orderId: null, repeat: null, completedAt: null, ...changes }
+  return { id: 't1', title: 'Send the proofs', ownerId: null, ownerName: 'Mateo', dueDay: '2026-12-09', notes: '', projectId: null, projectName: null, orderId: null, buildItemId: null, repeat: null, completedAt: null, ...changes }
 }
 
 test('calendar items: an event on each day it covers, continues after the first; tasks with a due day in range', () => {

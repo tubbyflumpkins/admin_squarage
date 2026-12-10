@@ -11,6 +11,7 @@ function task(title: string, dueDay: string | null): TaskRow {
     projectId: null,
     projectName: null,
     orderId: null,
+    buildItemId: null,
     repeat: null,
     completedAt: null,
   }

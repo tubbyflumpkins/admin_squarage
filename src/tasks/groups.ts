@@ -13,6 +13,8 @@ export type TaskRow = {
   projectName: string | null
   /** The order whose project holds the task, or null. */
   orderId: string | null
+  /** The order line whose build task this is, or null: such a task is the order's (it is not deleted, moved or repeated here). */
+  buildItemId: string | null
   repeat: Repeat | null
   completedAt: string | null
 }
