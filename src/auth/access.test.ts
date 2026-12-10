@@ -15,16 +15,19 @@ vi.mock('./options', () => ({ authOptions: {} }))
 const request = vi.hoisted(() => ({ headers: new Headers() }))
 vi.mock('next/headers', () => ({ headers: async () => request.headers }))
 
-// The users table: the row the session reads by the token's id, or no database at all
+// The users table joined to session_cutoffs: the row the session reads by the token's id (with validAfter when the
+// user has a cutoff), or no database at all
 const table = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], connected: true, reads: 0 }))
 vi.mock('@/db', () => {
   const db = {
     select: () => ({
       from: () => ({
-        where: () => {
-          table.reads++
-          return { limit: async () => table.rows }
-        },
+        leftJoin: () => ({
+          where: () => {
+            table.reads++
+            return { limit: async () => table.rows }
+          },
+        }),
       }),
     }),
   }
@@ -88,6 +91,41 @@ test('a token whose row is gone is signed out', async () => {
   row(null)
   expect(await getSessionUser()).toBeNull()
   await expect(requireSectionForAction('home')).rejects.toMatchObject({ status: 401 })
+})
+
+describe('a password change cuts off older sessions', () => {
+  const cutoff = new Date('2026-12-10T12:00:00.000Z')
+  const user = { id: 'u1', email: 'a@b.c', name: 'A', role: 'admin' }
+
+  test('a token stamped before the cutoff is signed out, and a page sends it to /login', async () => {
+    session({ ...user, signedInAt: cutoff.getTime() - 1 })
+    row({ ...user, validAfter: cutoff })
+    expect(await getSessionUser()).toBeNull()
+    request.headers = new Headers({ [REQUEST_PATH_HEADER]: '/account' })
+    await expect(requireSection('account')).rejects.toThrow('redirect:/login?callbackUrl=%2Faccount')
+    await expect(requireSectionForAction('account')).rejects.toMatchObject({ status: 401 })
+  })
+
+  test('a token with no stamp is signed out once the user has a cutoff, and let in while they have none', async () => {
+    session(user)
+    row({ ...user, validAfter: cutoff })
+    expect(await getSessionUser()).toBeNull()
+    row({ ...user, validAfter: null })
+    expect(await getSessionUser()).toEqual(user)
+  })
+
+  test('a token stamped at or after the cutoff is signed in, with the row as it is', async () => {
+    session({ ...user, signedInAt: cutoff.getTime() })
+    row({ ...user, validAfter: cutoff })
+    expect(await getSessionUser()).toEqual(user)
+  })
+
+  test('the cutoff is read with the row: one read, never a second query', async () => {
+    session({ ...user, signedInAt: cutoff.getTime() - 1 })
+    row({ ...user, validAfter: cutoff })
+    await getSessionUser()
+    expect(table.reads).toBe(1)
+  })
 })
 
 test('no database is signed out', async () => {

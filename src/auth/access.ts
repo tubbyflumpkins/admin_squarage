@@ -5,7 +5,8 @@ import { redirect } from 'next/navigation'
 import { cache } from 'react'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { users } from '@/db/schema'
+import { sessionCutoffs, users } from '@/db/schema'
+import { sessionStillValid } from './cutoff'
 import { roleOf, type SessionUser } from './roles'
 import { authOptions } from './options'
 import { loginPathFor, REQUEST_PATH_HEADER } from './paths'
@@ -16,15 +17,22 @@ export { SECTIONS, canSee, type Section } from './sections'
 /**
  * Who is signed in, or null. The token only names the user: their row is read on every request, so a role
  * change or a removed user takes effect at once. The name, email and role are the row's, the role read
- * through roleOf. A token with no id, a row that is gone, or no database is signed out.
+ * through roleOf. A token with no id, a row that is gone, or no database is signed out. So is a token that
+ * signed in before the user's session cutoff (a password change), read in the same statement as the row.
  * Cached for the request, so the layout and the page share one session read and one row read.
  */
 export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   const session = await getServerSession(authOptions)
   const id = session?.user?.id
   if (typeof id !== 'string' || !id || !db) return null
-  const [row] = await db.select({ id: users.id, email: users.email, name: users.name, role: users.role }).from(users).where(eq(users.id, id)).limit(1)
+  const [row] = await db
+    .select({ id: users.id, email: users.email, name: users.name, role: users.role, validAfter: sessionCutoffs.validAfter })
+    .from(users)
+    .leftJoin(sessionCutoffs, eq(sessionCutoffs.userId, users.id))
+    .where(eq(users.id, id))
+    .limit(1)
   if (!row) return null
+  if (!sessionStillValid(session?.user?.signedInAt, row.validAfter ?? null)) return null
   return { id: row.id, email: row.email, name: row.name, role: roleOf(row.role) }
 })
 

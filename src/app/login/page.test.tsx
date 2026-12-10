@@ -20,6 +20,13 @@ test('a row that cannot be read shows the form, as for anyone signed out', async
   expect(await visit('/projects')).toBeTruthy()
 })
 
+test('a token the session read refuses (cut off by a password change, or its row gone) shows the form, so it never loops', async () => {
+  // getSessionUser is the read requireSection uses: a token it refuses on a page is sent here, and here it is
+  // signed out too, never sent back on
+  vi.mocked(getSessionUser).mockResolvedValue(null)
+  expect(await visit('/projects')).toBeTruthy()
+})
+
 test("Next's own control flow from the session read is thrown on, never taken for signed out", async () => {
   const own = nextsOwn()
   vi.mocked(getSessionUser).mockRejectedValue(own)

@@ -23,11 +23,13 @@ vi.mock('@/db', () => ({
   db: {
     select: () => ({
       from: () => ({
-        where: () => ({
-          limit: async () => {
-            reads.count++
-            return [{ id: 'u1', email: 'a@b.c', name: 'A', role: 'admin' }]
-          },
+        leftJoin: () => ({
+          where: () => ({
+            limit: async () => {
+              reads.count++
+              return [{ id: 'u1', email: 'a@b.c', name: 'A', role: 'admin', validAfter: null }]
+            },
+          }),
         }),
       }),
     }),
