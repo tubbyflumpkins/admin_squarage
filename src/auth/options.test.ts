@@ -13,6 +13,7 @@ vi.mock('@/db', () => ({
     const builder = {
       select: () => builder,
       from: () => builder,
+      leftJoin: () => builder,
       where: () => builder,
       limit: (n: number) => {
         fake.limit(n)
@@ -87,6 +88,47 @@ test('a real sign-in: the token stores the stored role raw, as labs does; the se
   const admin = await jwt({ token: {} as JWT, user: (await authorize({ email: 'thomas@example.com', password: 'secret' }, {}))! })
   expect(admin.role).toBe('admin')
   expect((await session(admin)).user.role).toBe('admin')
+})
+
+describe('the sign-in stamp', () => {
+  const NOW = new Date('2026-12-10T12:00:00.000Z')
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  test('a sign-in stamps the token with the time, and the session hands it on', async () => {
+    fake.rows = [{ ...stored('admin'), validAfter: null }]
+    const token = await jwt({ token: {} as JWT, user: (await authorize({ email: 'thomas@example.com', password: 'secret' }, {}))! })
+    expect(token.signedInAt).toBe(NOW.getTime())
+    expect((await session(token)).user.signedInAt).toBe(NOW.getTime())
+  })
+
+  test('a later call never moves the stamp', async () => {
+    const token = await jwt({ token: { id: 'u1', role: 'admin', signedInAt: 5 } })
+    expect(token.signedInAt).toBe(5)
+  })
+
+  test("a sign-in that read a cutoff ahead of this server's clock is stamped at the cutoff, so it is not refused", async () => {
+    // The database wrote the cutoff with its own clock, 2s ahead of this one. This sign-in checked the new
+    // password, read in the same statement as the cutoff, so it truly came after it
+    const ahead = new Date(NOW.getTime() + 2000)
+    fake.rows = [{ ...stored('admin'), validAfter: ahead }]
+    const token = await jwt({ token: {} as JWT, user: (await authorize({ email: 'thomas@example.com', password: 'secret' }, {}))! })
+    expect(token.signedInAt).toBe(ahead.getTime())
+  })
+
+  test('a cutoff behind the clock leaves the stamp at the time', async () => {
+    fake.rows = [{ ...stored('admin'), validAfter: new Date(NOW.getTime() - 60_000) }]
+    const token = await jwt({ token: {} as JWT, user: (await authorize({ email: 'thomas@example.com', password: 'secret' }, {}))! })
+    expect(token.signedInAt).toBe(NOW.getTime())
+  })
+
+  test('a token with no stamp gives a session with none', async () => {
+    expect((await session({ id: 'u1', role: 'admin' })).user.signedInAt).toBeUndefined()
+    expect((await session({ id: 'u1', role: 'admin', signedInAt: 'x' as unknown as number })).user.signedInAt).toBeUndefined()
+  })
 })
 
 test('a refused sign-in gives null from authorize', async () => {

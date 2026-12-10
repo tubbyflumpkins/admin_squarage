@@ -11,6 +11,8 @@ export interface UserRecord {
   name: string
   password: string
   role: string
+  /** The user's session cutoff (session_cutoffs), read in the same statement as the password; null when none. */
+  validAfter?: Date | null
 }
 
 // A bcrypt hash (cost 10) of a random string nobody knows. An unknown email is compared

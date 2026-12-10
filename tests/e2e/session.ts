@@ -15,7 +15,11 @@ function localHost(baseURL: string | undefined): string {
   return url.hostname
 }
 
-/** A signed session cookie for the base URL's host (127.0.0.1), as a real sign-in would set it, without a password or a database. Local origins only. */
+/**
+ * A signed session cookie for the base URL's host (127.0.0.1), as a real sign-in would set it, without a password
+ * or a database. Stamped `signedInAt` now, as a sign-in is, so a user with a session cutoff is still let in by a
+ * cookie minted after it. Local origins only.
+ */
 export async function sessionCookie(
   user: SessionUser,
   baseURL: string | undefined = process.env.NEXTAUTH_URL,
@@ -25,7 +29,7 @@ export async function sessionCookie(
   if (!secret) throw new Error('NEXTAUTH_SECRET is not set: playwright.config.ts loads it from .env.local')
   const value = await encode({
     secret,
-    token: { sub: user.id, id: user.id, email: user.email, name: user.name, role: user.role },
+    token: { sub: user.id, id: user.id, email: user.email, name: user.name, role: user.role, signedInAt: Date.now() },
   })
   return { name: 'next-auth.session-token', value, domain, path: '/' }
 }
