@@ -12,44 +12,31 @@ import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
 import TextLink from '@/kit/TextLink'
 import { useToast } from '@/kit/Toast'
+import { callAction, useAction } from '@/lib/useAction'
 import { addLink, moveLink, removeLink, updateLink } from './actions'
 import type { QuickLink } from './queries'
-
-type Failure = { message: string; fields?: Record<string, string> }
-const UNREACHABLE = 'That did not save. Try again.'
 
 /** The form for one link, new (no `link`) or being edited, made afresh each time the dialog opens. */
 function LinkForm({ link, onClose }: { link: QuickLink | null; onClose: () => void }) {
   const [name, setName] = useState(link?.name ?? '')
   const [url, setUrl] = useState(link?.url ?? '')
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<Failure | null>(null)
+  const save = useAction(link ? updateLink : addLink, { onDone: onClose })
 
-  async function save(e: FormEvent) {
+  function submit(e: FormEvent) {
     e.preventDefault()
-    setBusy(true)
-    setFailure(null)
-    let result: { ok: true } | ({ ok: false } & Failure)
-    try {
-      result = link ? await updateLink({ id: link.id, name, url }) : await addLink({ name, url })
-    } catch {
-      result = { ok: false, message: UNREACHABLE }
-    }
-    setBusy(false)
-    if (result.ok) onClose()
-    else setFailure({ message: result.message, fields: result.fields })
+    void save.run(link ? { id: link.id, name, url } : { name, url })
   }
 
   return (
-    <form onSubmit={save}>
+    <form onSubmit={submit}>
       <DialogBody>
-        <TextField label="Name" name="name" value={name} onChange={setName} required autoFocus error={failure?.fields?.name} />
-        <TextField label="Address" name="url" value={url} onChange={setUrl} placeholder="https://" required error={failure?.fields?.url} />
-        {failure && <Notice tone="danger">{failure.message}</Notice>}
+        <TextField label="Name" name="name" value={name} onChange={setName} required autoFocus error={save.fields.name} />
+        <TextField label="Address" name="url" value={url} onChange={setUrl} placeholder="https://" required error={save.fields.url} />
+        {save.message && <Notice tone="danger">{save.message}</Notice>}
       </DialogBody>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" busy={busy}>
+        <Button variant="primary" type="submit" busy={save.busy}>
           Save
         </Button>
       </DialogActions>
@@ -57,31 +44,21 @@ function LinkForm({ link, onClose }: { link: QuickLink | null; onClose: () => vo
   )
 }
 
-/** The row menu's Remove asks first, in a small dialog of its own, as an expense row's Delete does. */
+/**
+ * The row menu's Remove asks first, in a small dialog of its own, as an expense row's Delete does. The dialog
+ * closes only once the link is gone; a failure shows in it.
+ */
 function ConfirmRemove({ link, onClose }: { link: QuickLink; onClose: () => void }) {
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
-  async function remove() {
-    setBusy(true)
-    setMessage(null)
-    try {
-      const result = await removeLink({ id: link.id })
-      if (result.ok) return onClose()
-      setMessage(result.message)
-    } catch {
-      setMessage(UNREACHABLE)
-    }
-    setBusy(false)
-  }
+  const remove = useAction(removeLink, { onDone: onClose })
   return (
     <>
       <DialogBody>
         <Text>{link.name}. It goes from everyone&apos;s list.</Text>
-        {message && <Notice tone="danger">{message}</Notice>}
+        {remove.message && <Notice tone="danger">{remove.message}</Notice>}
       </DialogBody>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="danger" busy={busy} onClick={() => void remove()}>
+        <Button variant="danger" busy={remove.busy} onClick={() => void remove.run({ id: link.id })}>
           Remove
         </Button>
       </DialogActions>
@@ -100,16 +77,10 @@ export default function LinksCard({ links }: { links: QuickLink[] }) {
   const [editing, setEditing] = useState<QuickLink | 'new' | null>(null)
   const [removing, setRemoving] = useState<QuickLink | null>(null)
 
-  /** Runs an action; a failure shows as a toast. */
-  async function run(action: () => Promise<{ ok: true } | { ok: false; message: string }>) {
-    let message: string | null
-    try {
-      const result = await action()
-      message = result.ok ? null : result.message
-    } catch {
-      message = UNREACHABLE
-    }
-    if (message) toast.show(message, 'danger')
+  /** Moves a link; a failure shows as a toast. callAction, not useAction: two moves can follow in quick succession. */
+  async function move(id: string, direction: 'up' | 'down') {
+    const result = await callAction(moveLink, { id, direction })
+    if (!result.ok) toast.show(result.message, 'danger')
   }
 
   const close = () => setEditing(null)
@@ -146,8 +117,8 @@ export default function LinksCard({ links }: { links: QuickLink[] }) {
               label={`Link actions: ${link.name}`}
               items={[
                 { label: 'Edit', onSelect: () => setEditing(link) },
-                ...(at > 0 ? [{ label: 'Move up', onSelect: () => void run(() => moveLink({ id: link.id, direction: 'up' })) }] : []),
-                ...(at < links.length - 1 ? [{ label: 'Move down', onSelect: () => void run(() => moveLink({ id: link.id, direction: 'down' })) }] : []),
+                ...(at > 0 ? [{ label: 'Move up', onSelect: () => void move(link.id, 'up') }] : []),
+                ...(at < links.length - 1 ? [{ label: 'Move down', onSelect: () => void move(link.id, 'down') }] : []),
                 { label: 'Remove', onSelect: () => setRemoving(link), tone: 'danger' as const },
               ]}
             />
