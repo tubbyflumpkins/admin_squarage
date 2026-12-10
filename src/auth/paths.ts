@@ -82,3 +82,16 @@ export function loginUrlFor(url: { origin: string; pathname: string; search: str
   if (target !== '/') login.searchParams.set('callbackUrl', target)
   return login
 }
+
+/**
+ * The request header that carries the path and query a page request asked for, from the middleware to the
+ * page (a server component cannot read the request's address). The middleware writes it on every request it
+ * lets through, over anything the browser sent under that name; it is still read through `safeCallbackUrl`.
+ */
+export const REQUEST_PATH_HEADER = 'x-admin-request-path'
+
+/** The login page's path for a page asked for: `/login?callbackUrl=…`, or plain `/login` for the root or an unsafe value. */
+export function loginPathFor(raw: string | null | undefined): string {
+  const target = safeCallbackUrl(raw)
+  return target === HOME ? '/login' : `/login?${new URLSearchParams({ callbackUrl: target })}`
+}

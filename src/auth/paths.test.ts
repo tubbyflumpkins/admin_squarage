@@ -1,4 +1,4 @@
-import { isPublicPath, loginUrlFor, safeCallbackUrl } from './paths'
+import { isPublicPath, loginPathFor, loginUrlFor, safeCallbackUrl } from './paths'
 
 test.each([
   ['/orders', '/orders'],
@@ -103,4 +103,15 @@ test('the login URL carries the page asked for, path and query, but not the root
   const login = loginUrlFor(new URL('https://admin.example/orders?tab=schedule'))
   expect(login.pathname).toBe('/login')
   expect(login.searchParams.get('callbackUrl')).toBe('/orders?tab=schedule')
+})
+
+describe('loginPathFor', () => {
+  test('the path asked for rides along as callbackUrl', () => {
+    expect(loginPathFor('/orders?tab=schedule')).toBe('/login?callbackUrl=%2Forders%3Ftab%3Dschedule')
+  })
+  test('the root, nothing, or anything safeCallbackUrl refuses is plain /login', () => {
+    for (const raw of [null, '', '/', '//evil.example', 'https://evil.example/x', '/\\evil.example', '/login?callbackUrl=/x', '/.//evil.example']) {
+      expect(loginPathFor(raw), String(raw)).toBe('/login')
+    }
+  })
 })

@@ -1,5 +1,6 @@
 import 'server-only'
 import { getServerSession } from 'next-auth'
+import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { cache } from 'react'
 import { eq } from 'drizzle-orm'
@@ -7,6 +8,7 @@ import { db } from '@/db'
 import { users } from '@/db/schema'
 import { roleOf, type SessionUser } from './roles'
 import { authOptions } from './options'
+import { loginPathFor, REQUEST_PATH_HEADER } from './paths'
 import { canSee, type Section } from './sections'
 
 export { SECTIONS, canSee, type Section } from './sections'
@@ -26,10 +28,14 @@ export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   return { id: row.id, email: row.email, name: row.name, role: roleOf(row.role) }
 })
 
-/** The signed-in user, if they may see this section. Otherwise off to /login, or home. For pages only. */
+/**
+ * The signed-in user, if they may see this section. Otherwise home, or off to /login carrying the path asked
+ * for (from the middleware's REQUEST_PATH_HEADER, through safeCallbackUrl's rules), so signing in lands back
+ * on it. For pages only.
+ */
 export async function requireSection(section: Section): Promise<SessionUser> {
   const user = await getSessionUser()
-  if (!user) redirect('/login')
+  if (!user) redirect(loginPathFor((await headers()).get(REQUEST_PATH_HEADER)))
   if (!canSee(user.role, section)) redirect('/')
   return user
 }

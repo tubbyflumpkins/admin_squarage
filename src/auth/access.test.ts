@@ -1,5 +1,6 @@
 import { getServerSession } from 'next-auth'
 import { redirect } from 'next/navigation'
+import { REQUEST_PATH_HEADER } from './paths'
 import { AccessError, SECTIONS, canSee, getSessionUser, refusal, requireSection, requireSectionForAction } from './access'
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
@@ -10,6 +11,9 @@ vi.mock('next/navigation', () => ({
   }),
 }))
 vi.mock('./options', () => ({ authOptions: {} }))
+// The request's headers: the path the middleware wrote for this request, if any
+const request = vi.hoisted(() => ({ headers: new Headers() }))
+vi.mock('next/headers', () => ({ headers: async () => request.headers }))
 
 // The users table: the row the session reads by the token's id, or no database at all
 const table = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], connected: true, reads: 0 }))
@@ -100,8 +104,26 @@ test('a signed-out request does not read the database', async () => {
 
 test('requireSection sends a signed-out visitor to /login', async () => {
   session(undefined)
+  request.headers = new Headers()
   await expect(requireSection('home')).rejects.toThrow('redirect:/login')
   expect(redirect).toHaveBeenCalledWith('/login')
+})
+
+test('requireSection sends a signed-out visitor to /login carrying the path they asked for', async () => {
+  session(undefined)
+  request.headers = new Headers({ [REQUEST_PATH_HEADER]: '/projects/p1?tab=links' })
+  await expect(requireSection('projects')).rejects.toThrow()
+  expect(redirect).toHaveBeenCalledWith('/login?callbackUrl=%2Fprojects%2Fp1%3Ftab%3Dlinks')
+})
+
+test('a path that is not safe never rides along: plain /login', async () => {
+  session(undefined)
+  for (const path of ['//evil.example', 'https://evil.example/', '/login', '/']) {
+    vi.mocked(redirect).mockClear()
+    request.headers = new Headers({ [REQUEST_PATH_HEADER]: path })
+    await expect(requireSection('home')).rejects.toThrow()
+    expect(redirect).toHaveBeenCalledWith('/login')
+  }
 })
 
 test('requireSection sends a creator away from an admin section to home', async () => {

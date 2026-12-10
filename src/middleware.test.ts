@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { NextRequest } from 'next/server'
 import { getToken } from 'next-auth/jwt'
+import { REQUEST_PATH_HEADER } from '@/auth/paths'
 import { config, middleware } from './middleware'
 
 vi.mock('next-auth/jwt', () => ({ getToken: vi.fn() }))
@@ -86,4 +87,23 @@ test('the matcher skips only Next static files and images; isPublicPath decides 
   for (const path of ['/', '/orders', '/favicon.ico', '/favicon.ico/orders', '/fonts/a', '/images/a', '/api/tasks', '/login'])
     expect(matcher.test(path)).toBe(true)
   for (const path of ['/_next/static/a.js', '/_next/image']) expect(matcher.test(path)).toBe(false)
+})
+
+describe('the path asked for, handed to the page', () => {
+  const forwarded = (res: Response) => res.headers.get(`x-middleware-request-${REQUEST_PATH_HEADER}`)
+
+  test('every request let through carries its own path and query, signed in or on a public path', async () => {
+    signedIn()
+    expect(forwarded(await middleware(request('/orders?tab=schedule')))).toBe('/orders?tab=schedule')
+    signedOut()
+    expect(forwarded(await middleware(request('/login?callbackUrl=%2Forders')))).toBe('/login?callbackUrl=%2Forders')
+  })
+
+  test('a value the browser sent under that name never gets through: the middleware writes its own', async () => {
+    signedIn()
+    const sent = new NextRequest(new URL('/projects', SITE), { headers: { [REQUEST_PATH_HEADER]: '//evil.example' } })
+    const res = await middleware(sent)
+    passes(res)
+    expect(forwarded(res)).toBe('/projects')
+  })
 })

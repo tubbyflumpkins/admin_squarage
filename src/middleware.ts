@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { getToken } from 'next-auth/jwt'
-import { isPublicPath, loginUrlFor } from '@/auth/paths'
+import { REQUEST_PATH_HEADER, isPublicPath, loginUrlFor } from '@/auth/paths'
 
 async function isSignedIn(request: NextRequest): Promise<boolean> {
   try {
@@ -12,13 +12,23 @@ async function isSignedIn(request: NextRequest): Promise<boolean> {
   }
 }
 
+/**
+ * On to the page, carrying the path and query asked for in REQUEST_PATH_HEADER (requireSection's callbackUrl),
+ * written over any value the browser sent under that name.
+ */
+function onward(request: NextRequest): NextResponse {
+  const headers = new Headers(request.headers)
+  headers.set(REQUEST_PATH_HEADER, request.nextUrl.pathname + request.nextUrl.search)
+  return NextResponse.next({ request: { headers } })
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
 
   // /login is public and always let through: a signed token may name a user whose row is gone, and only the
   // page can read the row. It sends a real user on to the page asked for (src/app/login/page.tsx)
-  if (isPublicPath(pathname)) return NextResponse.next()
-  if (await isSignedIn(request)) return NextResponse.next()
+  if (isPublicPath(pathname)) return onward(request)
+  if (await isSignedIn(request)) return onward(request)
 
   // API callers get a status they can read, not a login page
   if (pathname === '/api' || pathname.startsWith('/api/')) {
