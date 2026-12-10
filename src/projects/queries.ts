@@ -2,7 +2,7 @@ import 'server-only'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { occurrencesBetween } from '@/calendar/occurrences'
 import { db } from '@/db'
-import { events, projectLinks, projects } from '@/db/schema'
+import { events, orders, projectLinks, projects } from '@/db/schema'
 import { addDays, compareDays, todayInStudio, type Day } from '@/kit/days'
 
 function database() {
@@ -18,6 +18,8 @@ export type Project = {
   notes: string
   doneAt: string | null
   links: { id: string; label: string; url: string }[]
+  /** The order that owns this project, or null: an order's project is the order's, and never listed here. */
+  orderId: string | null
 }
 
 // The next date: the earliest due day of the project's open tasks (overdue ones included), or of its events
@@ -31,6 +33,8 @@ function nextDayOf(today: Day) {
     (select min(greatest(e.start_day, ${today}::date)) from events e where e.project_id = projects.id and e.repeat is null and e.end_day >= ${today}::date)
   )::text`
 }
+// An order's project is the order's: it is on no list and in no picker. `projects.id` written out, as above
+const notAnOrders = sql`not exists (select 1 from orders o where o.project_id = projects.id)`
 const openTasks = sql<number>`(select count(*)::int from tasks t where t.project_id = projects.id and t.completed_at is null)`
 
 /** How far ahead a repeating event's next day is looked for. */
@@ -67,7 +71,7 @@ export async function listProjects(status: 'open' | 'done'): Promise<ProjectSumm
   const rows = await database()
     .select({ id: projects.id, name: projects.name, nextDay, openTasks, doneAt: projects.doneAt })
     .from(projects)
-    .where(status === 'open' ? isNull(projects.doneAt) : isNotNull(projects.doneAt))
+    .where(and(status === 'open' ? isNull(projects.doneAt) : isNotNull(projects.doneAt), notAnOrders))
     .orderBy(...(status === 'open' ? [sql`${nextDay} asc nulls last`, asc(projects.name)] : [desc(projects.doneAt), asc(projects.name)]))
   const summaries = rows.map((row) => ({ ...row, openTasks: Number(row.openTasks), doneAt: row.doneAt ? row.doneAt.toISOString() : null }))
   if (status === 'done') return summaries
@@ -89,8 +93,9 @@ export async function getProject(id: string): Promise<Project | null> {
   const store = database()
   const [[project], links] = await Promise.all([
     store
-      .select({ id: projects.id, name: projects.name, notes: projects.notes, doneAt: projects.doneAt })
+      .select({ id: projects.id, name: projects.name, notes: projects.notes, doneAt: projects.doneAt, orderId: orders.id })
       .from(projects)
+      .leftJoin(orders, eq(orders.projectId, projects.id))
       .where(eq(projects.id, id))
       .limit(1),
     store
@@ -103,7 +108,11 @@ export async function getProject(id: string): Promise<Project | null> {
   return { ...project, doneAt: project.doneAt ? project.doneAt.toISOString() : null, links }
 }
 
-/** Open projects (no `done_at`), by name: what a project picker offers. Throws with no database. */
+/** Open projects (no `done_at`), by name, orders' projects left out: what a project picker offers. Throws with no database. */
 export async function listProjectNames(): Promise<{ id: string; name: string }[]> {
-  return database().select({ id: projects.id, name: projects.name }).from(projects).where(isNull(projects.doneAt)).orderBy(asc(projects.name))
+  return database()
+    .select({ id: projects.id, name: projects.name })
+    .from(projects)
+    .where(and(isNull(projects.doneAt), notAnOrders))
+    .orderBy(asc(projects.name))
 }

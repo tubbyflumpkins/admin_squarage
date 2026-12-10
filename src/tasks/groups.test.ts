@@ -10,6 +10,7 @@ function task(title: string, dueDay: string | null): TaskRow {
     notes: '',
     projectId: null,
     projectName: null,
+    orderId: null,
     repeat: null,
     completedAt: null,
   }

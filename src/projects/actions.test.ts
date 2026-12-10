@@ -19,6 +19,17 @@ vi.mock('@/auth/access', () => {
   return { AccessError, requireSectionForAction: vi.fn() }
 })
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+// The order-project check (src/orders/projectAccess.ts) has its own answer here: no project is an order's
+// unless a test says so
+const access = vi.hoisted(() => ({ orderProjects: new Set<string>() }))
+vi.mock('@/orders/projectAccess', () => ({
+  BELONGS_TO_ORDER: 'This belongs to an order.',
+  NOT_ALLOWED: 'Not allowed.',
+  orderProjectAccess: vi.fn(async (projectId: string, role: string) => {
+    const ofOrder = access.orderProjects.has(projectId)
+    return { orderId: ofOrder ? `order-of-${projectId}` : null, mayWrite: !ofOrder || role === 'admin' }
+  }),
+}))
 
 // A stand-in database: every query is recorded as the chain of calls that built it, and each one awaited takes
 // the next queued result (an empty list when none is queued).
@@ -79,6 +90,7 @@ const creator = { id: 'u2', name: 'Mateo', email: 'm@example.com', role: 'creato
 const ADDRESS_MESSAGE = 'Use a web address that starts with http or https.'
 
 beforeEach(() => {
+  access.orderProjects = new Set()
   fake.connected = true
   fake.results = []
   fake.calls = []
@@ -181,4 +193,43 @@ test('with no database an action fails without throwing', async () => {
   fake.connected = false
   vi.spyOn(console, 'error').mockImplementation(() => {})
   expect(await createProject({ name: 'Pop-up' })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+})
+
+const admin = { id: 'u1', name: 'Dylan', email: 'd@example.com', role: 'admin' as const }
+
+test("an order's project cannot be renamed, marked done or deleted from here, by anyone; nothing is written", async () => {
+  access.orderProjects = new Set(['p-order'])
+  for (const who of [creator, admin]) {
+    vi.mocked(requireSectionForAction).mockResolvedValue(who)
+    expect(await renameProject({ id: 'p-order', name: 'Pop-up' })).toEqual({ ok: false, message: 'This belongs to an order.' })
+    expect(await setProjectDone({ id: 'p-order', done: true })).toEqual({ ok: false, message: 'This belongs to an order.' })
+    expect(await deleteProject({ id: 'p-order' })).toEqual({ ok: false, message: 'This belongs to an order.' })
+  }
+  expect(writes()).toEqual([])
+})
+
+test("a creator cannot write an order's project's notes or links; nothing is written", async () => {
+  access.orderProjects = new Set(['p-order'])
+  expect(await saveProjectNotes({ id: 'p-order', notes: 'x' })).toEqual({ ok: false, message: 'Not allowed.' })
+  fake.results = [[{ id: 'p-order' }]]
+  expect(await addProjectLink({ projectId: 'p-order', label: 'Venue', url: 'https://example.com' })).toEqual({ ok: false, message: 'Not allowed.' })
+  fake.results = [[{ projectId: 'p-order' }]]
+  expect(await updateProjectLink({ id: 'l1', label: 'Venue', url: 'https://example.com' })).toEqual({ ok: false, message: 'Not allowed.' })
+  fake.results = [[{ projectId: 'p-order' }]]
+  expect(await removeProjectLink({ id: 'l1' })).toEqual({ ok: false, message: 'Not allowed.' })
+  expect(writes()).toEqual([])
+})
+
+test("an admin may write an order's project's notes and links", async () => {
+  access.orderProjects = new Set(['p-order'])
+  vi.mocked(requireSectionForAction).mockResolvedValue(admin)
+  fake.results = [[{ id: 'p-order' }]]
+  expect((await saveProjectNotes({ id: 'p-order', notes: 'x' })).ok).toBe(true)
+  fake.results = [[{ id: 'p-order' }]]
+  expect((await addProjectLink({ projectId: 'p-order', label: 'Venue', url: 'https://example.com' })).ok).toBe(true)
+  fake.results = [[{ projectId: 'p-order' }], [{ projectId: 'p-order' }]]
+  expect((await updateProjectLink({ id: 'l1', label: 'Venue', url: 'https://example.com' })).ok).toBe(true)
+  fake.results = [[{ projectId: 'p-order' }], [{ projectId: 'p-order' }]]
+  expect((await removeProjectLink({ id: 'l1' })).ok).toBe(true)
+  expect(writes().map((c) => c.chain[0])).toEqual(['update', 'insert', 'update', 'delete'])
 })

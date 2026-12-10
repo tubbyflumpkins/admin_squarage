@@ -6,6 +6,7 @@ import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
 import { projectLinks, projects } from '@/db/schema'
 import { failureOf } from '@/lib/action'
+import { BELONGS_TO_ORDER, NOT_ALLOWED, orderProjectAccess } from '@/orders/projectAccess'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { safeHttpUrl } from '@/lib/url'
@@ -37,9 +38,18 @@ const updateLinkSchema = z.object({ id, label, url })
 const GONE = 'That project is gone.'
 const LINK_GONE = 'That link is gone.'
 
+// An order's project is the order's (src/orders/projectAccess.ts): renaming, closing or deleting it from here is
+// refused for everyone, and its notes and links are written only by a role that can see orders.
+
 function database() {
   if (!db) throw new Error('No database: the project cannot be saved.')
   return db
+}
+
+/** The project a link belongs to; null when the link is gone. */
+async function projectOfLink(linkId: string): Promise<string | null> {
+  const [link] = await database().select({ projectId: projectLinks.projectId }).from(projectLinks).where(eq(projectLinks.id, linkId)).limit(1)
+  return link?.projectId ?? null
 }
 
 /** A new, open project with a name and nothing else. */
@@ -58,8 +68,9 @@ export async function createProject(input: unknown): Promise<ActionResult<{ id: 
 
 export async function renameProject(input: unknown): Promise<ActionResult> {
   try {
-    await requireSectionForAction('projects')
+    const user = await requireSectionForAction('projects')
     const data = renameSchema.parse(input)
+    if ((await orderProjectAccess(data.id, user.role)).orderId !== null) return fail(BELONGS_TO_ORDER)
     const [saved] = await database()
       .update(projects)
       .set({ name: data.name, updatedAt: sql`now()` })
@@ -76,8 +87,9 @@ export async function renameProject(input: unknown): Promise<ActionResult> {
 /** The project's one notes field, saved whole. */
 export async function saveProjectNotes(input: unknown): Promise<ActionResult> {
   try {
-    await requireSectionForAction('projects')
+    const user = await requireSectionForAction('projects')
     const data = notesSchema.parse(input)
+    if (!(await orderProjectAccess(data.id, user.role)).mayWrite) return fail(NOT_ALLOWED)
     const [saved] = await database()
       .update(projects)
       .set({ notes: data.notes, updatedAt: sql`now()` })
@@ -94,8 +106,9 @@ export async function saveProjectNotes(input: unknown): Promise<ActionResult> {
 /** Marks a project done, or open again. Its tasks are left as they are. */
 export async function setProjectDone(input: unknown): Promise<ActionResult> {
   try {
-    await requireSectionForAction('projects')
+    const user = await requireSectionForAction('projects')
     const data = doneSchema.parse(input)
+    if ((await orderProjectAccess(data.id, user.role)).orderId !== null) return fail(BELONGS_TO_ORDER)
     const [saved] = await database()
       .update(projects)
       .set({ doneAt: data.done ? sql`now()` : null, updatedAt: sql`now()` })
@@ -115,8 +128,9 @@ export async function setProjectDone(input: unknown): Promise<ActionResult> {
  */
 export async function deleteProject(input: unknown): Promise<ActionResult> {
   try {
-    await requireSectionForAction('projects')
+    const user = await requireSectionForAction('projects')
     const data = byId.parse(input)
+    if ((await orderProjectAccess(data.id, user.role)).orderId !== null) return fail(BELONGS_TO_ORDER)
     const [deleted] = await database().delete(projects).where(eq(projects.id, data.id)).returning({ id: projects.id })
     if (!deleted) return fail(GONE)
     revalidateOffice()
@@ -129,11 +143,12 @@ export async function deleteProject(input: unknown): Promise<ActionResult> {
 /** A label and an address, added after the project's other links. */
 export async function addProjectLink(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
-    await requireSectionForAction('projects')
+    const user = await requireSectionForAction('projects')
     const data = addLinkSchema.parse(input)
     const store = database()
     const [project] = await store.select({ id: projects.id }).from(projects).where(eq(projects.id, data.projectId)).limit(1)
     if (!project) return fail(GONE)
+    if (!(await orderProjectAccess(data.projectId, user.role)).mayWrite) return fail(NOT_ALLOWED)
     const newId = crypto.randomUUID()
     await store.insert(projectLinks).values({
       id: newId,
@@ -151,8 +166,11 @@ export async function addProjectLink(input: unknown): Promise<ActionResult<{ id:
 
 export async function updateProjectLink(input: unknown): Promise<ActionResult> {
   try {
-    await requireSectionForAction('projects')
+    const user = await requireSectionForAction('projects')
     const data = updateLinkSchema.parse(input)
+    const projectId = await projectOfLink(data.id)
+    if (projectId === null) return fail(LINK_GONE)
+    if (!(await orderProjectAccess(projectId, user.role)).mayWrite) return fail(NOT_ALLOWED)
     const [saved] = await database()
       .update(projectLinks)
       .set({ label: data.label, url: data.url, updatedAt: sql`now()` })
@@ -169,8 +187,11 @@ export async function updateProjectLink(input: unknown): Promise<ActionResult> {
 /** Removes a link. One already gone is fine. */
 export async function removeProjectLink(input: unknown): Promise<ActionResult> {
   try {
-    await requireSectionForAction('projects')
+    const user = await requireSectionForAction('projects')
     const data = byId.parse(input)
+    const projectId = await projectOfLink(data.id)
+    if (projectId === null) return ok()
+    if (!(await orderProjectAccess(projectId, user.role)).mayWrite) return fail(NOT_ALLOWED)
     const [removed] = await database().delete(projectLinks).where(eq(projectLinks.id, data.id)).returning({ projectId: projectLinks.projectId })
     if (removed) revalidateOffice()
     return ok()

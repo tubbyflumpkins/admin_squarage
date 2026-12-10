@@ -12,6 +12,17 @@ vi.mock('@/auth/access', () => {
   return { AccessError, requireSectionForAction: vi.fn() }
 })
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+// The order-project check (src/orders/projectAccess.ts) has its own answer here: no project is an order's
+// unless a test says so
+const access = vi.hoisted(() => ({ orderProjects: new Set<string>() }))
+vi.mock('@/orders/projectAccess', () => ({
+  BELONGS_TO_ORDER: 'This belongs to an order.',
+  NOT_ALLOWED: 'Not allowed.',
+  orderProjectAccess: vi.fn(async (projectId: string, role: string) => {
+    const ofOrder = access.orderProjects.has(projectId)
+    return { orderId: ofOrder ? `order-of-${projectId}` : null, mayWrite: !ofOrder || role === 'admin' }
+  }),
+}))
 
 // A stand-in database: every query is recorded as the chain of calls that built it, and each one awaited takes
 // the next queued result (an empty list when none is queued).
@@ -68,6 +79,7 @@ const flat = (text: string) => text.replace(/\s+/g, ' ').replace(/\( /g, '(').re
 const someone = { id: 'u1', name: 'Dylan', email: 'd@example.com', role: 'admin' as const }
 
 beforeEach(() => {
+  access.orderProjects = new Set()
   fake.connected = true
   fake.results = []
   fake.calls = []
@@ -212,4 +224,30 @@ test('with no database an action fails without throwing', async () => {
   fake.connected = false
   vi.spyOn(console, 'error').mockImplementation(() => {})
   expect(await addTask({ title: 'Call the printer' })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+})
+
+const creator = { id: 'u2', name: 'Mateo', email: 'm@example.com', role: 'creator' as const }
+
+test("a creator cannot add a task to an order's project, nor move one into it; nothing is written", async () => {
+  access.orderProjects = new Set(['p-order'])
+  vi.mocked(requireSectionForAction).mockResolvedValue(creator)
+  fake.results = [[{ id: 'p-order' }]]
+  expect(await addTask({ title: 'Call the printer', projectId: 'p-order' })).toEqual({ ok: false, message: 'Not allowed.' })
+  fake.results = [[{ id: 'p-order' }], [{ projectId: null, dueDay: '2026-01-31', repeat: 'monthly', repeatAnchorDay: 31 }]]
+  expect(await updateTask({ ...task, projectId: 'p-order' })).toEqual({ ok: false, message: 'Not allowed.' })
+  expect(writes()).toEqual([])
+})
+
+test("a creator may still save a task already in an order's project (a build task given to them)", async () => {
+  access.orderProjects = new Set(['p-order'])
+  vi.mocked(requireSectionForAction).mockResolvedValue(creator)
+  fake.results = [[{ id: 'p-order' }], [{ projectId: 'p-order', dueDay: '2026-01-31', repeat: 'monthly', repeatAnchorDay: 31 }], [{ id: 't1' }]]
+  expect((await updateTask({ ...task, projectId: 'p-order' })).ok).toBe(true)
+})
+
+test("an admin may add a task to an order's project", async () => {
+  access.orderProjects = new Set(['p-order'])
+  fake.results = [[{ id: 'p-order' }]]
+  expect((await addTask({ title: 'Send the invoice', projectId: 'p-order' })).ok).toBe(true)
+  expect(writes().map((c) => c.chain[0])).toEqual(['insert'])
 })

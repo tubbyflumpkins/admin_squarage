@@ -11,6 +11,8 @@ export type TaskRow = {
   notes: string
   projectId: string | null
   projectName: string | null
+  /** The order whose project holds the task, or null. */
+  orderId: string | null
   repeat: Repeat | null
   completedAt: string | null
 }

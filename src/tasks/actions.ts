@@ -7,6 +7,7 @@ import { db } from '@/db'
 import { projects, tasks, users } from '@/db/schema'
 import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
+import { NOT_ALLOWED, orderProjectAccess } from '@/orders/projectAccess'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { TASK_NOTES_MAX, TASK_TITLE_MAX } from './limits'
@@ -62,10 +63,12 @@ async function unknownReference(ownerId: string | null | undefined, projectId: s
 /** One line and Enter: a title, and the owner, day and project the place it was typed in gives it. */
 export async function addTask(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
-    await requireSectionForAction('home')
+    const user = await requireSectionForAction('home')
     const data = addSchema.parse(input)
     const refused = await unknownReference(data.ownerId, data.projectId)
     if (refused) return refused
+    // An order's project takes tasks only from a role that can see orders
+    if (data.projectId && !(await orderProjectAccess(data.projectId, user.role)).mayWrite) return fail(NOT_ALLOWED)
     const newId = crypto.randomUUID()
     await database()
       .insert(tasks)
@@ -80,7 +83,7 @@ export async function addTask(input: unknown): Promise<ActionResult<{ id: string
 /** Everything a task has. A repeat needs a due day, and aims each next one at that day of the month. */
 export async function updateTask(input: unknown): Promise<ActionResult> {
   try {
-    await requireSectionForAction('home')
+    const user = await requireSectionForAction('home')
     const data = updateSchema.parse(input)
     const refused = await unknownReference(data.ownerId, data.projectId)
     if (refused) return refused
@@ -90,6 +93,10 @@ export async function updateTask(input: unknown): Promise<ActionResult> {
       .from(tasks)
       .where(eq(tasks.id, data.id))
       .limit(1)
+    // Moving a task into an order's project takes a role that can see orders; a task already there keeps it
+    if (data.projectId && data.projectId !== before?.projectId && !(await orderProjectAccess(data.projectId, user.role)).mayWrite) {
+      return fail(NOT_ALLOWED)
+    }
     const [saved] = await store
       .update(tasks)
       .set({

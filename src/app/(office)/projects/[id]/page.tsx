@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
-import { requireSection } from '@/auth/access'
+import { notFound, redirect } from 'next/navigation'
+import { canSee, requireSection } from '@/auth/access'
 import { listUpcomingEvents } from '@/calendar/queries'
 import { compareDays, formatDay, todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
@@ -16,10 +16,15 @@ import { countDoneTasks, listOpenTasks, listPeople } from '@/tasks/queries'
 export const metadata: Metadata = { title: 'Project · Squarage Admin' }
 
 export default async function ProjectPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireSection('projects')
+  const user = await requireSection('projects')
   const { id } = await params
   const project = await getProject(id)
   if (!project) notFound()
+  // An order's project is shown on its order's page, to whoever can see orders; to anyone else it is not here
+  if (project.orderId !== null) {
+    if (canSee(user.role, 'orders')) redirect(`/orders/${project.orderId}`)
+    notFound()
+  }
   const today = todayInStudio()
   const [rows, doneCount, people, projects, upcoming] = await Promise.all([
     listOpenTasks({ projectId: id }),

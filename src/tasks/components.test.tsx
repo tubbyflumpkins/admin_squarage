@@ -33,6 +33,7 @@ function task(over: Partial<TaskRow> = {}): TaskRow {
     notes: '',
     projectId: null,
     projectName: null,
+    orderId: null,
     repeat: null,
     completedAt: null,
     ...over,

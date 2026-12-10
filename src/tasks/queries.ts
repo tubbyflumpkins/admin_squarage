@@ -1,7 +1,7 @@
 import 'server-only'
 import { and, asc, count, desc, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
-import { projects, tasks, users } from '@/db/schema'
+import { orders, projects, tasks, users } from '@/db/schema'
 import type { TaskRow } from './groups'
 
 function database() {
@@ -18,6 +18,7 @@ const columns = {
   notes: tasks.notes,
   projectId: tasks.projectId,
   projectName: projects.name,
+  orderId: orders.id,
   repeat: tasks.repeat,
   completedAt: tasks.completedAt,
 }
@@ -28,6 +29,7 @@ function rowsOf(where: SQL | undefined) {
     .from(tasks)
     .leftJoin(users, eq(users.id, tasks.ownerId))
     .leftJoin(projects, eq(projects.id, tasks.projectId))
+    .leftJoin(orders, eq(orders.projectId, tasks.projectId))
     .where(where)
 }
 
