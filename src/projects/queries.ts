@@ -34,7 +34,7 @@ function nextDayOf(today: Day) {
   )::text`
 }
 // An order's project is the order's: it is on no list and in no picker. `projects.id` written out, as above
-const notAnOrders = sql`not exists (select 1 from orders o where o.project_id = projects.id)`
+const notAnOrdersProject = sql`not exists (select 1 from orders o where o.project_id = projects.id)`
 const openTasks = sql<number>`(select count(*)::int from tasks t where t.project_id = projects.id and t.completed_at is null)`
 
 /** How far ahead a repeating event's next day is looked for. */
@@ -71,7 +71,7 @@ export async function listProjects(status: 'open' | 'done'): Promise<ProjectSumm
   const rows = await database()
     .select({ id: projects.id, name: projects.name, nextDay, openTasks, doneAt: projects.doneAt })
     .from(projects)
-    .where(and(status === 'open' ? isNull(projects.doneAt) : isNotNull(projects.doneAt), notAnOrders))
+    .where(and(status === 'open' ? isNull(projects.doneAt) : isNotNull(projects.doneAt), notAnOrdersProject))
     .orderBy(...(status === 'open' ? [sql`${nextDay} asc nulls last`, asc(projects.name)] : [desc(projects.doneAt), asc(projects.name)]))
   const summaries = rows.map((row) => ({ ...row, openTasks: Number(row.openTasks), doneAt: row.doneAt ? row.doneAt.toISOString() : null }))
   if (status === 'done') return summaries
@@ -113,6 +113,6 @@ export async function listProjectNames(): Promise<{ id: string; name: string }[]
   return database()
     .select({ id: projects.id, name: projects.name })
     .from(projects)
-    .where(and(isNull(projects.doneAt), notAnOrders))
+    .where(and(isNull(projects.doneAt), notAnOrdersProject))
     .orderBy(asc(projects.name))
 }
