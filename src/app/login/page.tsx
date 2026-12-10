@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Card from '@/kit/Card'
 import Logo from '@/kit/Logo'
 import PageHeader from '@/kit/PageHeader'
-import { redirect } from 'next/navigation'
+import { redirect, unstable_rethrow } from 'next/navigation'
 import { getSessionUser } from '@/auth/access'
 import { safeCallbackUrl } from '@/auth/paths'
 import LoginForm from './LoginForm'
@@ -12,7 +12,9 @@ export const metadata: Metadata = { title: 'Sign in · Squarage Admin' }
 async function signedIn(): Promise<boolean> {
   try {
     return (await getSessionUser()) !== null
-  } catch {
+  } catch (error) {
+    // Next's own control flow (a bailout to dynamic rendering, say) is thrown on, never taken for signed out
+    unstable_rethrow(error)
     // The row could not be read: show the form, as for anyone signed out
     return false
   }
