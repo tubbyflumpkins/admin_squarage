@@ -12,7 +12,7 @@ The studio's to-do list, and the reason for the rebuild: the old one felt like a
 ```
 src/tasks/groups.ts      TaskRow (what every list reads); groupTasks: Overdue, Today, This week, Later, No date (pure)
 src/tasks/repeat.ts      Repeat, REPEATS, REPEAT_LABELS, anchorDayOf, anchorAfterSave, nextDueDay (pure)
-src/tasks/queries.ts     listOpenTasks({ ownerId?, projectId? }), listDoneTasks({ projectId?, limit? }) newest first (200),
+src/tasks/queries.ts     listOpenTasks({ viewer, ownerId?, projectId? }), listDoneTasks({ viewer, projectId?, limit? }) newest first (200),
                          countDoneTasks(projectId?), listPeople() (every user, by name). Throw with no database
 src/tasks/actions.ts     addTask, updateTask, completeTask, reopenTask, deleteTask (section home)
 src/tasks/TaskList.tsx   the List, grouped by default, CheckCircle in leading; a row opens TaskDialog
@@ -28,12 +28,14 @@ tests/e2e/tasks.spec.ts
 
 `TaskList`, `TaskDialog` and `QuickAdd` are reused on Home, project pages and the calendar; their props are a contract.
 
-- `TaskList`: `rows`, `today`, `people`, `projects`, `showOwner?`, `showProject?`, `dense?`, `grouped?` (default true), `empty: { title, hint? }`. It holds its own dialog. A row whose `completedAt` is set shows a checked circle that reopens it (the Done view).
+- `TaskList`: `rows`, `today`, `people`, `projects`, `canOpenOrders` (an order's task links its label and opens its dialog only when true; otherwise its row is plain but its circle still ticks), `showOwner?`, `showProject?`, `dense?`, `grouped?` (default true), `empty: { title, hint? }`. It holds its own dialog. A row whose `completedAt` is set shows a checked circle that reopens it (the Done view).
 - `TaskDialog`: `task: TaskRow | null` (open while set), `people`, `projects`, `onClose`. A task's own owner or project is kept in the pickers even when the list lacks it (a closed project).
 - `QuickAdd`: `defaults: { ownerId?, projectId? }`.
 - They need the office layout's `ToastProvider` above them.
 
 ## Rules
+
+- **A task in an order's project** (the orders skill): `listOpenTasks` and `listDoneTasks` take the `viewer`'s role and, for one that cannot see orders, blank such a task's notes in the read itself. That role may tick it and reopen it, nothing else: `addTask` into the project, and `updateTask` or `deleteTask` on a task in it (or moved into it), say "Not allowed.".
 
 - `/tasks` and `/tasks/done` use section `home`, as do all five actions; they are not in the bar (Home links them). Mine is the default, Everyone is `?who=everyone`; on Mine the one-line add owns the task to you, on Everyone to nobody. `/tasks/done?project=<id>` narrows Done to one project.
 - Every action that writes calls `revalidateOffice()` (`src/lib/revalidate.ts`: every office page, the one it was called from refreshed). That refresh is what brings a successor onto the page.

@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { requireSection } from '@/auth/access'
+import { canSee, requireSection } from '@/auth/access'
 import CalendarView from '@/calendar/CalendarView'
 import { calendarItems } from '@/calendar/occurrences'
 import { getEvent, listEvents } from '@/calendar/queries'
@@ -14,18 +14,18 @@ type Params = Record<string, string | string[] | undefined>
 
 /** `/calendar?view=month|week&day=YYYY-MM-DD` (month and today by default), `&event=<id>` to open one. */
 export default async function CalendarPage({ searchParams }: { searchParams: Promise<Params> }) {
-  await requireSection('calendar')
+  const user = await requireSection('calendar')
   const params = await searchParams
   const today = todayInStudio()
   const { view, day } = parseCalendarAddress(params, today)
   const { from, to } = visibleRange(view, day)
   const eventId = Array.isArray(params.event) ? params.event[0] : params.event
   const [events, tasks, people, projects, openEvent] = await Promise.all([
-    listEvents(from, to),
-    listOpenTasks(),
+    listEvents(from, to, user.role),
+    listOpenTasks({ viewer: user.role }),
     listPeople(),
     listProjectNames(),
-    eventId ? getEvent(eventId) : null,
+    eventId ? getEvent(eventId, user.role) : null,
   ])
   return (
     <CalendarView
@@ -38,6 +38,7 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
       people={people}
       projects={projects}
       openEvent={openEvent}
+      canOpenOrders={canSee(user.role, 'orders')}
     />
   )
 }

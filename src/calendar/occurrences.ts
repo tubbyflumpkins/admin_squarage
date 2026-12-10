@@ -19,6 +19,8 @@ export type EventRow = {
   repeatUntil: Day | null
   projectId: string | null
   projectName: string | null
+  /** The order whose project holds the event, or null. */
+  orderId: string | null
 }
 
 /** One line on a calendar day: an event (on each day it covers; `continues` after its first) or a task due. */

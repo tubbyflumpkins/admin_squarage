@@ -13,8 +13,8 @@ The studio's calendar: events and task due dates together, in a month view and a
 src/calendar/occurrences.ts  EventRow, CalendarItem, EVENT_REPEATS; occurrencesBetween (a series' repeats in a range),
                              calendarItems (events on each day they cover, tasks due, in a day's order) (pure, client-safe)
 src/calendar/range.ts        visibleRange (whole weeks, Monday first), parseCalendarAddress, calendarHref (pure)
-src/calendar/queries.ts      listEvents(from, to, projectId?), getEvent(id), listCalendarItems(from, to),
-                             listUpcomingEvents({ projectId?, from, to?, limit? }). Throw with no database
+src/calendar/queries.ts      listEvents(from, to, viewer, projectId?), getEvent(id, viewer), listCalendarItems(from, to, viewer),
+                             listUpcomingEvents({ viewer, projectId?, from, to?, limit? }). Throw with no database
 src/calendar/actions.ts      saveEvent, deleteEvent (section calendar)
 src/calendar/CalendarView.tsx the header (title, back, forward, Today, Month or Week, New event), MonthGrid or WeekColumns, both dialogs
 src/calendar/EventDialog.tsx a whole event (the series): title, All day, days, times, repeat, Until, location, project, notes
@@ -40,6 +40,7 @@ tests/e2e/calendar.spec.ts
 ## Traps
 
 - `EventRow`, `CalendarItem` and `EVENT_REPEATS` live in `occurrences.ts`, client-safe. Client code imports from a `queries.ts` with `import type` only (erased at build, so no database code reaches the browser), and never imports the schema. `EVENT_REPEATS` mirrors the schema's (a test holds them equal).
+- **An event in an order's project** (the orders skill): the reads take the `viewer`'s role and, for one that cannot see orders, blank its place and notes in the read itself; `EventRow.orderId` names the order, and `CalendarView` (`canOpenOrders`) does not open it for them, nor a task of an order's. `saveEvent` refuses that role putting an event into an order's project or changing one in it, and `deleteEvent` deleting one ("Not allowed.").
 - Never work out a repeat's days in SQL: `occurrencesBetween` is the one rule. `listEvents` fetches every series begun by the range's end and lets it decide.
 - The calendar never writes a task. Its task lines open `TaskDialog`, whose actions keep the tasks rules (`updated_at = now()` on every write).
 - The e2e spec's events, projects and tasks are titled `E2E calendar: …` and deleted by that prefix after each test (`deleteEventsTitled`, `deleteProjectsNamed`, `deleteTasksTitled` in `tests/e2e/database.ts`).

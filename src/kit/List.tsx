@@ -47,6 +47,7 @@ export type ListProps<Row> = ListBaseProps<Row> &
          */
         rowHref?: (row: Row) => string
         onRowSelect?: never
+        canSelect?: never
       }
     | {
         /**
@@ -54,6 +55,8 @@ export type ListProps<Row> = ListBaseProps<Row> &
          * kit's own button, so keep it plain content. Controls go in `leading` or `trailing`, never in a column.
          */
         onRowSelect?: (row: Row) => void
+        /** Which rows may be selected (all, when left out). A row refused is drawn plain: no button, no hover. */
+        canSelect?: (row: Row) => boolean
         rowHref?: never
       }
   )
@@ -105,6 +108,7 @@ export default function List<Row>({
   rowKey,
   rowHref,
   onRowSelect,
+  canSelect,
   leading,
   trailing,
   showHeader = false,
@@ -121,7 +125,8 @@ export default function List<Row>({
 
   function renderRow(row: Row, index: number) {
     const href = rowHref?.(row)
-    const pressable = href !== undefined || onRowSelect !== undefined
+    const selectable = onRowSelect !== undefined && (canSelect?.(row) ?? true)
+    const pressable = href !== undefined || selectable
     return (
       <div
         key={rowKey(row)}
@@ -146,7 +151,7 @@ export default function List<Row>({
               </div>
             )
           }
-          if (onRowSelect && i === 0) {
+          if (onRowSelect && selectable && i === 0) {
             return (
               <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 ${align}`}>
                 <button type="button" data-list-select="" onClick={() => onRowSelect(row)} className={`${stretched} cursor-pointer ${align || 'text-left'}`}>

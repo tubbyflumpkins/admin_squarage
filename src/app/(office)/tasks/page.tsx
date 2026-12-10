@@ -20,7 +20,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
   const user = await requireSection('home')
   const everyone = (await searchParams).who === 'everyone'
   const [rows, people, projects] = await Promise.all([
-    listOpenTasks(everyone ? {} : { ownerId: user.id }),
+    listOpenTasks({ viewer: user.role, ...(everyone ? {} : { ownerId: user.id }) }),
     listPeople(),
     listProjectNames(),
   ])

@@ -21,6 +21,7 @@ const event: EventRow = {
   repeatUntil: null,
   projectId: null,
   projectName: null,
+  orderId: null,
 }
 
 function open(onClose = vi.fn(), row: EventRow | null = event) {

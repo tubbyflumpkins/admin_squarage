@@ -15,6 +15,7 @@ function event(changes: Partial<EventRow>): EventRow {
     repeatUntil: null,
     projectId: null,
     projectName: null,
+    orderId: null,
     ...changes,
   }
 }

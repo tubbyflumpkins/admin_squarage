@@ -30,8 +30,8 @@ tests/e2e/projects.spec.ts
 
 The cards are separate so a second page (an order's, in stage 3) lays out the same ones with more on top. Their props are a contract:
 
-- `ProjectTasks`: `projectId`, `rows` (`listOpenTasks({ projectId })`), `doneCount` (`countDoneTasks(projectId)`), `today`, `people`, `projects`, `canOpenOrders` (`canSee(user.role, 'orders')`). No hooks: a server page renders it.
-- `ProjectLinks`: `projectId`, `links` (from `getProject`). `ProjectNotes`: `projectId`, `notes`. `ProjectEvents`: `rows` (`listUpcomingEvents({ projectId, from: today, limit: 5 })`), `today`.
+- `ProjectTasks`: `projectId`, `rows` (`listOpenTasks({ viewer, projectId })`), `doneCount` (`countDoneTasks(projectId)`), `today`, `people`, `projects`, `canOpenOrders` (`canSee(user.role, 'orders')`). No hooks: a server page renders it.
+- `ProjectLinks`: `projectId`, `links` (from `getProject`). `ProjectNotes`: `projectId`, `notes`. `ProjectEvents`: `rows` (`listUpcomingEvents({ viewer, projectId, from: today, limit: 5 })`), `today`.
 - `ProjectActions`: `project: { id, name, done }`, `taskCount` (open and done), `linkCount`, read by the page as it renders, so the Delete dialog's counts need no extra query.
 - They need the office layout's `ToastProvider` above them.
 

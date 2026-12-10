@@ -26,10 +26,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const everyone = (await searchParams).who === 'everyone'
   const today = todayInStudio()
   const [rows, people, projects, week, links, notes] = await Promise.all([
-    listOpenTasks(everyone ? {} : { ownerId: user.id }),
+    listOpenTasks({ viewer: user.role, ...(everyone ? {} : { ownerId: user.id }) }),
     listPeople(),
     listProjectNames(),
-    listCalendarItems(today, endOfWeek(today)),
+    listCalendarItems(today, endOfWeek(today), user.role),
     listQuickLinks(),
     listNotes(user.id),
   ])

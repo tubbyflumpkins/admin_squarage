@@ -27,7 +27,7 @@ tests/e2e/home.spec.ts
 
 - One `PageHeader` ("Home"), then a three-column grid: My to-do spans two, and the third stacks This week, Quick links, Notes. Stage 3's order cards are not drawn yet; they go in this grid.
 - My to-do is the same `TaskList` as `/tasks` with `dense`, `showProject`, `showOwner` on Everyone, grouped; `QuickAdd` above it owns a new task to you on Mine, to nobody on Everyone. Its title links to `/tasks` (`?who=everyone` kept) and reads "Everyone's to-do" on Everyone. `WhoSwitch` sits in the card's action and writes `/?who=everyone`.
-- This week is `listCalendarItems(today, endOfWeek(today))`: today to Sunday, never the week's past days. A day with nothing is not drawn (the List drops empty groups). A task due is quiet. An event's row opens it on the calendar's week; a task's opens its day's week. Empty: "Nothing on the calendar this week."
+- This week is `listCalendarItems(today, endOfWeek(today), user.role)`: today to Sunday, never the week's past days. A day with nothing is not drawn (the List drops empty groups). A task due is quiet. An event's row opens it on the calendar's week; a task's opens its day's week. Empty: "Nothing on the calendar this week."
 
 ## Quick links
 

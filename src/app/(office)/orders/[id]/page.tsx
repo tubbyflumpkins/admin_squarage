@@ -31,7 +31,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   const today = todayInStudio()
   const [project, rows, doneCount, people, projects] = await Promise.all([
     getProject(order.projectId),
-    listOpenTasks({ projectId: order.projectId }),
+    listOpenTasks({ viewer: user.role, projectId: order.projectId }),
     countDoneTasks(order.projectId),
     listPeople(),
     listProjectNames(),

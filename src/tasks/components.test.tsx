@@ -196,6 +196,22 @@ test("an order's task shows its label as plain text for someone who cannot open 
   expect(screen.queryByRole('link', { name: 'Order 23 · Sarah K.' })).toBeNull()
 })
 
+test("for someone who cannot open orders, an order's task does not open its dialog, and its tick still works", async () => {
+  vi.mocked(completeTask).mockResolvedValue({ ok: true, data: undefined })
+  renderList([orderTask()], { showProject: true, canOpenOrders: false })
+  expect(screen.queryByRole('button', { name: /Send the invoice/ })).toBeNull()
+  await userEvent.click(screen.getByText('Send the invoice'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Send the invoice' }))
+  expect(completeTask).toHaveBeenCalledWith({ id: 't1' })
+})
+
+test("for someone who can open orders, an order's task opens its dialog with its notes", async () => {
+  renderList([{ ...orderTask(), notes: 'Ship to the back door.' }], { showProject: true, canOpenOrders: true })
+  await userEvent.click(screen.getByRole('button', { name: /Send the invoice/ }))
+  expect(within(screen.getByRole('dialog', { name: 'Task' })).getByLabelText('Notes')).toHaveValue('Ship to the back door.')
+})
+
 test('an ordinary project is plain text whoever looks', () => {
   renderList([task({ projectId: 'p1', projectName: 'Holiday pop-up' })], { showProject: true, canOpenOrders: true })
   expect(screen.getByText('Holiday pop-up')).toBeInTheDocument()

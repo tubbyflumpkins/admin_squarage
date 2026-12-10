@@ -20,7 +20,7 @@ export default async function DoneTasksPage({ searchParams }: { searchParams: Pr
   const user = await requireSection('home')
   const project = (await searchParams).project
   const projectId = typeof project === 'string' && project ? project : undefined
-  const [rows, people, projects] = await Promise.all([listDoneTasks({ projectId }), listPeople(), listProjectNames()])
+  const [rows, people, projects] = await Promise.all([listDoneTasks({ viewer: user.role, projectId }), listPeople(), listProjectNames()])
   return (
     <>
       <PageHeader title="To-do">

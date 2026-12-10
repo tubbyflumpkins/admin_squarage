@@ -104,7 +104,7 @@ The six fields take the same `name?`, `required?` and `disabled?`, handed to the
 
 **List** (`@/kit/List`, the one list every tool uses)
 
-`columns: { key, header?, width?, align?: 'left' | 'right', render(row) }[]`, `rows?` or `groups?: { key, label, rows, tone?: 'danger' }[]`, `rowKey(row)`, `rowHref?(row)` or `onRowSelect?(row)` (never both: a type error), `leading?(row)`, `trailing?(row)`, `showHeader?`, `dense?` (the Home card size), `empty: { title, hint? }`, `footer?`.
+`columns: { key, header?, width?, align?: 'left' | 'right', render(row) }[]`, `rows?` or `groups?: { key, label, rows, tone?: 'danger' }[]`, `rowKey(row)`, `rowHref?(row)` or `onRowSelect?(row)` (never both: a type error) with `canSelect?(row)` (a row it refuses is drawn plain, no button and no hover), `leading?(row)`, `trailing?(row)`, `showHeader?`, `dense?` (the Home card size), `empty: { title, hint? }`, `footer?`.
 
 - It is one grid and every row is a subgrid, so columns line up across rows and groups whatever their content. `width` is a grid track; the first column defaults to `1fr`, the rest to `max-content`. Any fractional track (`2fr`) is kept from widening (`minmax(0,2fr)`).
 - A group with no rows is not drawn. With no rows at all it shows `EmptyState` from `empty`.

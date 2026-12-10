@@ -38,6 +38,7 @@ export default function CalendarView({
   people,
   projects,
   openEvent,
+  canOpenOrders,
 }: {
   view: CalendarViewName
   day: Day
@@ -50,9 +51,15 @@ export default function CalendarView({
   projects: Option[]
   /** An event asked for in the address (`&event=`), opened at once. */
   openEvent: EventRow | null
+  /** Whether this viewer may open what sits in an order's project; for anyone else such a line is plain text. */
+  canOpenOrders: boolean
 }) {
   const router = useRouter()
-  const [editing, setEditing] = useState<{ event: EventRow | null; day: Day } | null>(openEvent ? { event: openEvent, day: openEvent.startDay } : null)
+  // A line in an order's project opens nothing for someone who cannot see orders: they see its title, nothing more
+  const opens = (row: { orderId: string | null } | undefined) => row !== undefined && (row.orderId === null || canOpenOrders)
+  const [editing, setEditing] = useState<{ event: EventRow | null; day: Day } | null>(
+    openEvent && opens(openEvent) ? { event: openEvent, day: openEvent.startDay } : null,
+  )
   const [task, setTask] = useState<TaskRow | null>(null)
 
   const step = (n: number) => (view === 'month' ? addMonths(day, n) : addDays(day, 7 * n))
@@ -63,21 +70,20 @@ export default function CalendarView({
   for (const item of items) {
     const list = (entries[item.day] ??= [])
     if (item.kind === 'event') {
+      const event = events.find((e) => e.id === item.id)
       list.push({
         key: `event ${item.id}`,
         label: item.title,
         time: item.time ? formatTime(item.time) : undefined,
-        onSelect: () => {
-          const event = events.find((e) => e.id === item.id)
-          if (event) setEditing({ event, day: item.day })
-        },
+        onSelect: event && opens(event) ? () => setEditing({ event, day: item.day }) : undefined,
       })
     } else {
+      const task = tasks.find((t) => t.id === item.id)
       list.push({
         key: `task ${item.id}`,
         label: item.title,
         quiet: true,
-        onSelect: () => setTask(tasks.find((t) => t.id === item.id) ?? null),
+        onSelect: task && opens(task) ? () => setTask(task) : undefined,
       })
     }
   }

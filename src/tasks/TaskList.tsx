@@ -19,7 +19,8 @@ type Option = { id: string; name: string }
  * Tasks as the kit's List, grouped by time unless `grouped` is false. The circle checks an open task off (or,
  * for a done one, opens it again): the row leaves at once, and comes back with a toast if that did not save.
  * Pressing a row opens the task in a dialog. A task in an order's project shows the order's label, a link to the
- * order for someone who can open orders (`canOpenOrders`) and plain text for anyone else.
+ * order for someone who can open orders (`canOpenOrders`) and plain text for anyone else; for anyone else such a
+ * row does not open (its notes were never read for them), and its circle still checks it off.
  */
 export default function TaskList({
   rows,
@@ -106,6 +107,8 @@ export default function TaskList({
         {...(grouped ? { groups: groupTasks(shown, today) } : { rows: shown })}
         rowKey={(row) => row.id}
         onRowSelect={setSelected}
+        // An order's task is its title, label, owner, day and tick to someone who cannot open orders: no dialog
+        canSelect={(row) => row.orderId === null || canOpenOrders}
         leading={(row) => (
           <CheckCircle checked={row.completedAt !== null} onChange={() => void toggle(row)} label={row.title} />
         )}

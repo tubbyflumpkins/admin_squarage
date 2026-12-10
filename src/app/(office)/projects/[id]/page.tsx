@@ -27,11 +27,11 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
   }
   const today = todayInStudio()
   const [rows, doneCount, people, projects, upcoming] = await Promise.all([
-    listOpenTasks({ projectId: id }),
+    listOpenTasks({ viewer: user.role, projectId: id }),
     countDoneTasks(id),
     listPeople(),
     listProjectNames(),
-    listUpcomingEvents({ projectId: id, from: today, limit: 5 }),
+    listUpcomingEvents({ viewer: user.role, projectId: id, from: today, limit: 5 }),
   ])
   // The open tasks come by due day, none last, and the events by day: the earlier of the two firsts is the next date
   const taskDay = rows[0]?.dueDay ?? null

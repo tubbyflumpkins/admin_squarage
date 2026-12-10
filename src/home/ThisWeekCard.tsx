@@ -19,7 +19,7 @@ function byDay(items: CalendarItem[], today: Day) {
 /**
  * The rest of this week, today to Sunday, as a card: events and the tasks due, by day, each opening its week on
  * the calendar (an event opens itself there). A day with nothing is not listed. No hooks, so the page renders it
- * with what it read (`listCalendarItems(today, endOfWeek(today))`).
+ * with what it read (`listCalendarItems(today, endOfWeek(today), viewer)`).
  */
 export default function ThisWeekCard({ items, today }: { items: CalendarItem[]; today: Day }) {
   return (

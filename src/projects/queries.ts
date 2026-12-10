@@ -52,7 +52,7 @@ async function nextRepeatDays(projectIds: string[], today: Day): Promise<Map<str
     .from(events)
     .where(and(inArray(events.projectId, projectIds), isNotNull(events.repeat)))
   for (const row of rows) {
-    const [first] = occurrencesBetween({ ...row, projectName: null }, today, addDays(today, LOOK_AHEAD_DAYS))
+    const [first] = occurrencesBetween({ ...row, projectName: null, orderId: null }, today, addDays(today, LOOK_AHEAD_DAYS))
     if (!first || row.projectId === null) continue
     const day = compareDays(first.startDay, today) < 0 ? today : first.startDay
     const known = next.get(row.projectId)
