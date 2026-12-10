@@ -2,6 +2,8 @@
  * The pure core of scripts/migrate.ts. A migration is a hand-written SQL file in migrations/ named
  * NNNN_words.sql (four digits, then lower-case words joined by underscores), applied once, in name order.
  */
+import { createHash } from 'node:crypto'
+
 const MIGRATION_NAME = /^\d{4}_[a-z0-9]+(?:_[a-z0-9]+)*\.sql$/
 
 /** An error of the scripts' own, whose message names nothing of the connection: safe to print as it is. */
@@ -19,6 +21,26 @@ export function pendingMigrations(files: string[], applied: string[]): string[] 
   if (shared.length > 0) throw new RunnerError(`Two migrations share a number: ${shared.join(', ')}`)
   const done = new Set(applied)
   return sorted.filter((file) => !done.has(file))
+}
+
+/** A migration file's checksum, as admin_migrations stores it: the sha256 of its text, in hex. */
+export function checksumOf(sql: string): string {
+  return createHash('sha256').update(sql, 'utf8').digest('hex')
+}
+
+/**
+ * The applied files whose text on disk no longer matches the checksum stored when they were applied, in name
+ * order. A file applied before checksums were kept (null) is no change; nor is a file not yet applied.
+ */
+export function changedMigrations(files: { name: string; checksum: string }[], applied: { name: string; checksum: string | null }[]): string[] {
+  const stored = new Map(applied.map((row) => [row.name, row.checksum]))
+  return files
+    .filter((file) => {
+      const checksum = stored.get(file.name)
+      return checksum != null && checksum !== file.checksum
+    })
+    .map((file) => file.name)
+    .sort()
 }
 
 /** The first label of a connection address's host, `-pooler` dropped; null if it has none or cannot be read. */

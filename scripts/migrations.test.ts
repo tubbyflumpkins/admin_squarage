@@ -1,4 +1,4 @@
-import { RunnerError, databaseLabel, pendingMigrations, requireHostForApply, safeErrorLine } from './migrations'
+import { RunnerError, changedMigrations, checksumOf, databaseLabel, pendingMigrations, requireHostForApply, safeErrorLine } from './migrations'
 
 test('pending files come in name order', () => {
   expect(pendingMigrations(['0003_c.sql', '0001_a.sql', '0002_b_more.sql'], [])).toEqual(['0001_a.sql', '0002_b_more.sql', '0003_c.sql'])
@@ -73,5 +73,33 @@ describe('requireHostForApply: a write names its database', () => {
   test('--apply naming this database passes, in any order', () => {
     expect(() => requireHostForApply(['--apply', '--host', 'ep-copy'], 'ep-copy')).not.toThrow()
     expect(() => requireHostForApply(['--host', 'ep-copy', '--apply'], 'ep-copy')).not.toThrow()
+  })
+})
+
+describe('checksums: an applied file never changes', () => {
+  test('a checksum is the sha256 of the text, in hex', () => {
+    expect(checksumOf('')).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+    expect(checksumOf('create table a ();\n')).toMatch(/^[0-9a-f]{64}$/)
+    expect(checksumOf('create table a ();\n')).not.toBe(checksumOf('create table a ();'))
+  })
+  test('unchanged files are no change', () => {
+    const files = [{ name: '0001_a.sql', checksum: checksumOf('a') }, { name: '0002_b.sql', checksum: checksumOf('b') }]
+    expect(changedMigrations(files, files)).toEqual([])
+  })
+  test('one edited file is named', () => {
+    const files = [{ name: '0001_a.sql', checksum: checksumOf('a edited') }, { name: '0002_b.sql', checksum: checksumOf('b') }]
+    const applied = [{ name: '0001_a.sql', checksum: checksumOf('a') }, { name: '0002_b.sql', checksum: checksumOf('b') }]
+    expect(changedMigrations(files, applied)).toEqual(['0001_a.sql'])
+  })
+  test('a stored checksum that is null is no change', () => {
+    expect(changedMigrations([{ name: '0001_a.sql', checksum: checksumOf('a') }], [{ name: '0001_a.sql', checksum: null }])).toEqual([])
+  })
+  test('a file not yet applied, or an applied name with no file, is no change', () => {
+    expect(changedMigrations([{ name: '0002_b.sql', checksum: checksumOf('b') }], [{ name: '0001_gone.sql', checksum: checksumOf('x') }])).toEqual([])
+  })
+  test('changed files come in name order', () => {
+    const files = [{ name: '0002_b.sql', checksum: 'new' }, { name: '0001_a.sql', checksum: 'new' }]
+    const applied = [{ name: '0001_a.sql', checksum: 'old' }, { name: '0002_b.sql', checksum: 'old' }]
+    expect(changedMigrations(files, applied)).toEqual(['0001_a.sql', '0002_b.sql'])
   })
 })

@@ -585,6 +585,8 @@ export const settings = pgTable('settings', {
 export const adminMigrations = pgTable('admin_migrations', {
   name: varchar('name', { length: 255 }).primaryKey(),
   appliedAt: timestamp('applied_at', { withTimezone: true }).defaultNow().notNull(),
+  // sha256 of the file as applied; null for a file applied before checksums were kept, until the runner fills it
+  checksum: text('checksum'),
 })
 
 // Type exports for new email tables
