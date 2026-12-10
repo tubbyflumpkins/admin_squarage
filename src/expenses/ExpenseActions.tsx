@@ -7,6 +7,7 @@ import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import Menu from '@/kit/Menu'
 import Notice from '@/kit/Notice'
 import TextField from '@/kit/TextField'
+import { useAction } from '@/lib/useAction'
 import { addExpenseCategory, addPaidBy } from './actions'
 import ExpenseDialog from './ExpenseDialog'
 
@@ -19,30 +20,20 @@ const LOOKUPS = {
 /** A new category or paid-by name. Add-only: names are never renamed or removed here (expenses store the name). */
 function LookupForm({ lookup, onClose }: { lookup: Lookup; onClose: () => void }) {
   const [name, setName] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<{ message: string; field?: string } | null>(null)
-  async function add(e: FormEvent) {
+  const add = useAction(LOOKUPS[lookup].add, { onDone: onClose })
+  function submit(e: FormEvent) {
     e.preventDefault()
-    setBusy(true)
-    setFailure(null)
-    try {
-      const result = await LOOKUPS[lookup].add({ name })
-      if (result.ok) return onClose()
-      setFailure({ message: result.message, field: result.fields?.name })
-    } catch {
-      setFailure({ message: 'That did not save. Try again.' })
-    }
-    setBusy(false)
+    void add.run({ name })
   }
   return (
-    <form onSubmit={add}>
+    <form onSubmit={submit}>
       <DialogBody>
-        <TextField label="Name" name="name" value={name} onChange={setName} required autoFocus error={failure?.field} />
-        {failure && <Notice tone="danger">{failure.message}</Notice>}
+        <TextField label="Name" name="name" value={name} onChange={setName} required autoFocus error={add.fields.name} />
+        {add.message && <Notice tone="danger">{add.message}</Notice>}
       </DialogBody>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" busy={busy}>
+        <Button variant="primary" type="submit" busy={add.busy}>
           Add
         </Button>
       </DialogActions>

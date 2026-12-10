@@ -9,27 +9,15 @@ import Menu from '@/kit/Menu'
 import { formatMoney } from '@/kit/money'
 import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
+import { useAction } from '@/lib/useAction'
 import { deleteExpense } from './actions'
 import Amount from './Amount'
 import ExpenseDialog from './ExpenseDialog'
 import type { ExpenseRow } from './expense'
 
-/** The row menu's Delete asks first, in a small dialog of its own. */
+/** The row menu's Delete asks first, in a small dialog of its own. It closes only once the expense is gone; a failure shows in it. */
 function ConfirmDelete({ expense, today, onClose }: { expense: ExpenseRow; today: Day; onClose: () => void }) {
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
-  async function remove() {
-    setBusy(true)
-    setMessage(null)
-    try {
-      const result = await deleteExpense({ id: expense.id })
-      if (result.ok) return onClose()
-      setMessage(result.message)
-    } catch {
-      setMessage('That did not save. Try again.')
-    }
-    setBusy(false)
-  }
+  const remove = useAction(deleteExpense, { onDone: onClose })
   return (
     <>
       <DialogBody>
@@ -37,11 +25,11 @@ function ConfirmDelete({ expense, today, onClose }: { expense: ExpenseRow; today
           {expense.name}, {formatMoney(Math.abs(expense.costCents), { cents: 'always' })}
           {expense.day ? `, ${formatDay(expense.day, today)}` : ''}. It is gone for good.
         </Text>
-        {message && <Notice tone="danger">{message}</Notice>}
+        {remove.message && <Notice tone="danger">{remove.message}</Notice>}
       </DialogBody>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="danger" busy={busy} onClick={() => void remove()}>
+        <Button variant="danger" busy={remove.busy} onClick={() => void remove.run({ id: expense.id })}>
           Delete
         </Button>
       </DialogActions>
