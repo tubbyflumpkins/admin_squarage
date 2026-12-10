@@ -1,4 +1,4 @@
-import { pgTable, serial, text, varchar, timestamp, boolean, integer, jsonb, index, real, primaryKey, customType, date, smallint, check } from 'drizzle-orm/pg-core'
+import { pgTable, text, varchar, timestamp, boolean, integer, jsonb, index, real, primaryKey, customType, date, smallint, check } from 'drizzle-orm/pg-core'
 import { relations, sql } from 'drizzle-orm'
 
 export interface CollectionColor {
@@ -341,7 +341,7 @@ export const emailTemplates = pgTable('email_templates', {
   subject: text('subject').notNull(),
   htmlContent: text('html_content'),
   reactComponent: text('react_component'), // Stores the component name/type
-  variables: jsonb('variables').$type<Record<string, any>>(), // Variable schema for template
+  variables: jsonb('variables').$type<Record<string, unknown>>(), // Variable schema for template
   category: varchar('category', { length: 50 }).default('marketing').notNull(),
   isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -357,7 +357,7 @@ export const emailCampaigns = pgTable('email_campaigns', {
   scheduledAt: timestamp('scheduled_at'),
   sentAt: timestamp('sent_at'),
   recipientCount: integer('recipient_count').default(0).notNull(),
-  segmentRules: jsonb('segment_rules').$type<Record<string, any>>(), // Segmentation criteria
+  segmentRules: jsonb('segment_rules').$type<Record<string, unknown>>(), // Segmentation criteria
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 })
@@ -374,7 +374,7 @@ export const emailSends = pgTable('email_sends', {
   clickedAt: timestamp('clicked_at'),
   resendId: varchar('resend_id', { length: 255 }), // Resend's email ID for tracking
   errorMessage: text('error_message'),
-  metadata: jsonb('metadata').$type<Record<string, any>>(), // Additional tracking data
+  metadata: jsonb('metadata').$type<Record<string, unknown>>(), // Additional tracking data
   createdAt: timestamp('created_at').defaultNow().notNull(),
 })
 
@@ -383,7 +383,7 @@ export const emailQueue = pgTable('email_queue', {
   id: varchar('id', { length: 255 }).primaryKey(),
   recipientEmail: varchar('recipient_email', { length: 255 }).notNull(),
   templateId: varchar('template_id', { length: 255 }).references(() => emailTemplates.id, { onDelete: 'cascade' }),
-  variables: jsonb('variables').$type<Record<string, any>>(), // Template variables
+  variables: jsonb('variables').$type<Record<string, unknown>>(), // Template variables
   priority: integer('priority').default(5).notNull(), // 1-10, higher = more priority
   scheduledFor: timestamp('scheduled_for').defaultNow().notNull(),
   attempts: integer('attempts').default(0).notNull(),

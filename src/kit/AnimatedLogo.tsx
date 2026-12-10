@@ -53,6 +53,11 @@ export default function AnimatedLogo({
   const letterRefs = useRef<(SVGSVGElement | null)[]>([]);
   const shouldAnimateRef = useRef(false);
   const hasRunRef = useRef(false);
+  // The latest callback, so the animation's effect calls it without restarting when the parent passes a new one
+  const onAnimationCompleteRef = useRef(onAnimationComplete);
+  useEffect(() => {
+    onAnimationCompleteRef.current = onAnimationComplete;
+  });
 
   const [scaleFactor, setScaleFactor] = useState(0);
 
@@ -268,7 +273,7 @@ export default function AnimatedLogo({
 
       if (!cancelled) {
         hasAnimatedThisPageLoad = true;
-        onAnimationComplete?.();
+        onAnimationCompleteRef.current?.();
       }
     };
 

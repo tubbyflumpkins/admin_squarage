@@ -21,7 +21,7 @@ export default function LinkIcon({ src, name }: { src: string | null; name: stri
 
   if (safe && failed !== safe) {
     return (
-      // A plain img: an outside site's icon, from any host
+      // eslint-disable-next-line @next/next/no-img-element -- a plain img: an outside site's icon, from any host
       <img
         ref={watch}
         src={safe}

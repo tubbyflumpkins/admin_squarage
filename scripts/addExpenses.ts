@@ -23,7 +23,6 @@ export async function runAddExpenses(args: readonly string[], deps: AddExpensesD
   const apply = args.includes('--apply')
   const includeDuplicates = args.includes('--include-duplicates')
   const hostAt = args.indexOf('--host')
-  const host = hostAt >= 0 ? args[hostAt + 1] : undefined
   const file = args.find((a, i) => !a.startsWith('--') && !(hostAt >= 0 && i === hostAt + 1))
   if (!file) throw new RunnerError(USAGE)
   // Before anything is read: a write must name the database it means

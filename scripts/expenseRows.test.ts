@@ -77,7 +77,8 @@ test('the largest cost the column takes passes; one cent more is flagged', () =>
 })
 
 test('a missing vendor is blank', () => {
-  const { vendor: _, ...noVendor } = good
+  const noVendor: Partial<typeof good> = { ...good }
+  delete noVendor.vendor
   expect(checkRows([noVendor], lookups)[0]).toMatchObject({ problems: [], vendor: '' })
 })
 
