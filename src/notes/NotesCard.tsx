@@ -1,19 +1,18 @@
 'use client'
 
-import { useRef, useState, type FormEvent, type SyntheticEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
+import ConfirmButton from '@/kit/ConfirmButton'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import List from '@/kit/List'
 import Notice from '@/kit/Notice'
 import TextField from '@/kit/TextField'
+import type { ActionResult } from '@/lib/result'
+import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { addNote, deleteNote, saveNote } from './actions'
 import type { Note } from './queries'
-
-type Failure = { message: string; fields?: Record<string, string> }
-type Result = { ok: true } | ({ ok: false } & Failure)
-const UNREACHABLE: Failure = { message: 'That did not save. Try again.' }
 
 /**
  * One note's title and body, or a new note's (no `note`). A new note is added with its title, then its body is
@@ -25,91 +24,59 @@ function NoteForm({ note, onClose, guard }: { note: Note | null; onClose: () => 
   const [noteId, setNoteId] = useState(note?.id ?? null)
   const [title, setTitle] = useState(note?.title ?? '')
   const [content, setContent] = useState(note?.content ?? '')
-  const [busy, setBusy] = useState<'save' | 'delete' | null>(null)
-  const [failure, setFailure] = useState<Failure | null>(null)
   const changed = title !== (note?.title ?? '') || content !== (note?.content ?? '')
-  const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed, onClose, onAsk: () => setArmed(false) })
-  // Delete takes two presses: the first arms it ("Delete for good?"), anything else in the dialog disarms it
-  const [armed, setArmed] = useState(false)
-  const deleteBox = useRef<HTMLDivElement>(null)
-  const disarmUnlessDelete = (e: SyntheticEvent) => {
-    if (armed && !(e.target instanceof Node && deleteBox.current?.contains(e.target))) setArmed(false)
-  }
+  const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed, onClose })
 
-  async function run(which: 'save' | 'delete', action: () => Promise<Result>) {
-    setBusy(which)
-    setFailure(null)
-    let result: Result
-    try {
-      result = await action()
-    } catch {
-      result = { ok: false, ...UNREACHABLE }
-    }
-    setBusy(null)
-    if (result.ok) onClose()
-    else setFailure({ message: result.message, fields: result.fields })
-  }
-
-  async function addThenSave(): Promise<Result> {
-    const added = await addNote({ title })
+  /** Saves the note; a new one is added with its title first, then its body saved. */
+  async function addOrSave(input: { id: string | null; title: string; content: string }): Promise<ActionResult> {
+    if (input.id) return saveNote(input)
+    const added = await addNote({ title: input.title })
     if (!added.ok) return added
     setNoteId(added.data.id)
-    return content === '' ? { ok: true } : saveNote({ id: added.data.id, title, content })
+    return input.content === '' ? { ok: true, data: undefined } : saveNote({ ...input, id: added.data.id })
   }
+  const save = useAction(addOrSave, { onDone: onClose })
+  const remove = useAction(deleteNote, { onDone: onClose })
 
-  function save(e: FormEvent) {
+  // One failure shows at a time: the latest press's
+  function submit(e: FormEvent) {
     e.preventDefault()
-    void run('save', () => (noteId ? saveNote({ id: noteId, title, content }) : addThenSave()))
+    remove.clear()
+    void save.run({ id: noteId, title, content })
   }
+  function confirmDelete() {
+    if (!noteId) return
+    save.clear()
+    void remove.run({ id: noteId })
+  }
+  const failure = save.message ?? remove.message
 
   return (
-    <form
-      onSubmit={save}
-      onChange={() => {
-        setArmed(false)
-        stopAsking()
-      }}
-      onPointerDown={disarmUnlessDelete}
-      onFocus={disarmUnlessDelete}
-      onKeyDown={(e) => {
-        // Escape first puts Delete back; only then does it close the dialog
-        if (armed && e.key === 'Escape') {
-          e.stopPropagation()
-          setArmed(false)
-        }
-      }}
-    >
+    <form onSubmit={submit} onChange={stopAsking}>
       <DialogBody>
-        <TextField label="Title" name="title" value={title} onChange={setTitle} required autoFocus={noteId === null} error={failure?.fields?.title} />
-        <TextField label="Note" name="content" value={content} onChange={setContent} multiline rows={14} error={failure?.fields?.content} />
-        {failure && <Notice tone="danger">{failure.message}</Notice>}
+        <TextField label="Title" name="title" value={title} onChange={setTitle} required autoFocus={noteId === null} error={save.fields.title} />
+        <TextField label="Note" name="content" value={content} onChange={setContent} multiline rows={14} error={save.fields.content} />
+        {failure && <Notice tone="danger">{failure}</Notice>}
         {asking && !failure && <Notice tone="neutral">You have unsaved changes.</Notice>}
       </DialogBody>
       {asking ? (
         <DialogActions>
-          <Button onClick={onClose} disabled={busy === 'save'}>
+          <Button onClick={onClose} disabled={save.busy}>
             Discard
           </Button>
-          <Button variant="primary" type="submit" busy={busy === 'save'}>
+          <Button variant="primary" type="submit" busy={save.busy}>
             Save
           </Button>
         </DialogActions>
       ) : (
         <DialogActions>
           {noteId && (
-            <div ref={deleteBox} className="mr-auto">
-              <Button
-                variant="danger"
-                busy={busy === 'delete'}
-                disabled={busy === 'save'}
-                onClick={() => (armed ? void run('delete', () => deleteNote({ id: noteId })) : setArmed(true))}
-              >
-                {armed ? 'Delete for good?' : 'Delete'}
-              </Button>
+            <div className="mr-auto">
+              <ConfirmButton label="Delete" confirmLabel="Delete for good?" onConfirm={confirmDelete} busy={remove.busy} disabled={save.busy} />
             </div>
           )}
           <Button onClick={requestClose}>Cancel</Button>
-          <Button variant="primary" type="submit" busy={busy === 'save'} disabled={busy === 'delete'}>
+          <Button variant="primary" type="submit" busy={save.busy} disabled={remove.busy}>
             Save
           </Button>
         </DialogActions>
