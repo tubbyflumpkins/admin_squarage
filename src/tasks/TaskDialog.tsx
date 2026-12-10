@@ -35,8 +35,10 @@ function TaskForm({ task, people, projects, onClose, guard }: { task: TaskRow; p
   const [notes, setNotes] = useState(task.notes)
   const save = useAction(updateTask, { onDone: onClose })
   const remove = useAction(deleteTask, { onDone: onClose })
+  // What it opened with, kept: a fresher row from the page is not an unsaved change
+  const [start] = useState(() => ({ title, ownerId, dueDay, repeat, projectId, notes }))
   const changed =
-    title !== task.title || ownerId !== task.ownerId || dueDay !== task.dueDay || repeat !== task.repeat || projectId !== task.projectId || notes !== task.notes
+    title !== start.title || ownerId !== start.ownerId || dueDay !== start.dueDay || repeat !== start.repeat || projectId !== start.projectId || notes !== start.notes
   const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed, onClose })
 
   // One failure shows at a time: the latest press's

@@ -51,3 +51,15 @@ test('the form unmounted, its guard goes with it', () => {
   act(() => owner.result.current.requestClose())
   expect(onClose).toHaveBeenCalledTimes(1)
 })
+
+test('once the form matches what it opened with again, the question goes, by whatever means it got there', () => {
+  const { owner, form } = wire(true)
+  act(() => owner.result.current.requestClose())
+  expect(form.result.current.asking).toBe(true)
+  // A picker, say, that never fires the form's change event: only `changed` says so
+  form.rerender({ changed: false })
+  expect(form.result.current.asking).toBe(false)
+  // Changed again, it does not ask until a close asks it to
+  form.rerender({ changed: true })
+  expect(form.result.current.asking).toBe(false)
+})

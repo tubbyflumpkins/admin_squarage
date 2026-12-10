@@ -248,3 +248,25 @@ test('a row checked off here and later reopened elsewhere shows again when it co
   )
   expect(screen.getByText('Send the invoice')).toBeInTheDocument()
 })
+
+test('the dialog compares against the task as it opened: a fresher row from the page is not an unsaved change', async () => {
+  const onClose = vi.fn()
+  const { rerender } = render(<TaskDialog task={task()} people={people} projects={projects} onClose={onClose} />)
+  // The list refreshed under the open dialog (another tab renamed it): the form still holds what it opened with
+  rerender(<TaskDialog task={task({ title: 'Send the invoice today', notes: 'Net 30.' })} people={people} projects={projects} onClose={onClose} />)
+  await userEvent.keyboard('{Escape}')
+  expect(screen.queryByText('You have unsaved changes.')).toBeNull()
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+
+test('changed and then put back with a picker, the unsaved notice goes and Escape closes', async () => {
+  const onClose = vi.fn()
+  render(<TaskDialog task={task()} people={people} projects={projects} onClose={onClose} />)
+  await userEvent.selectOptions(screen.getByLabelText('Owner'), 'u2')
+  await userEvent.keyboard('{Escape}')
+  expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument()
+  await userEvent.selectOptions(screen.getByLabelText('Owner'), 'u1')
+  expect(screen.queryByText('You have unsaved changes.')).toBeNull()
+  await userEvent.keyboard('{Escape}')
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
