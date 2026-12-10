@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
+import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { addDays, formatDay, todayInStudio } from '@/kit/days'
-import { lockOrder, markPaid } from '@/orders/buildStatements'
-import { orderLabel } from '@/orders/order'
-import { paidLine } from '@/orders/rules'
+import { addDays, formatDay, todayInStudio, type Day } from '@/kit/days'
+import { buildTaskTitle, planBuildTasks, type BuildItem } from '@/orders/buildTasks'
+import { ITEM_STATES, orderLabel } from '@/orders/order'
+import { paidLine, stateAfterStock } from '@/orders/rules'
+import { addLine, cancelOrderRow, lockOrder, orderWrite, payOrder, reconcileBuildTasks, saveLine, unpayOrder } from '@/orders/statements'
 import { deleteEventsTitled, deleteOrdersNamed, deleteTasksTitled, e2eDatabase as database } from './database'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
@@ -469,6 +471,10 @@ test('marked paid twice at once, an order gets one build task for each line; lin
   expect((await linesOf(order.id)).map((line) => [line.title, line.due, line.owner])).toEqual([[CHUCK_TASK, dueDay, null], [CHAIRS_TASK, dueDay, null]])
   expect(await tasksIn(order.projectId)).toHaveLength(2)
 
+  // The due day is never before the day it was paid
+  expect(await act('setOrderDueDay', { id: order.id, dueDay: addDays(today, -1) })).toContain('The due day cannot be before the day it was paid.')
+  expect((await paidOf(order.id)).due).toBe(dueDay)
+
   // A line added to the paid order gets its build task with it
   const added = await act('addOrderItem', { orderId: order.id, title: `${PREFIX}Green`, unitCents: 6_050 })
   expect(added).toContain('"ok":true')
@@ -495,22 +501,269 @@ test('marked paid twice at once, an order gets one build task for each line; lin
   expect(await act('setOrderDueDay', { id: order.id, dueDay })).toContain('This order is not paid yet.')
 })
 
-test('the paying statement itself, sent twice at once from the same read, pays once and makes each task once', async () => {
+// The transactions themselves, straight at the tests' database. An order write is one batch (orderWrite): the
+// order's row locked, the action's guarded statement, the build tasks reconciled from the rows as they are.
+// Nothing in a batch comes from a read taken before it, so sending two of them in either order, or at once, is
+// everything two racing actions can do.
+
+const dialect = new PgDialect()
+/** One transaction of these statements, as the actions' batch sends them. Each statement's rows. */
+function send(statements: SQL[]) {
+  const sql = database()
+  return sql.transaction(
+    statements.map((statement) => {
+      const query = dialect.sqlToQuery(statement)
+      return sql.query(query.sql, query.params)
+    }),
+  )
+}
+
+type StoredLine = BuildItem & { taskTitle: string | null; taskDue: Day | null; taskOwner: string | null }
+type StoredOrder = { paid: boolean; cancelled: boolean; dueDay: Day | null; items: StoredLine[]; tasks: number }
+/** The order as planBuildTasks reads it, each line with its task as stored, and how many tasks its project holds. */
+async function storedOrder(orderId: string): Promise<StoredOrder> {
+  const sql = database()
+  const [order] = await sql`
+    select o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, o.due_day::text as due,
+      (select count(*)::int from tasks t where t.project_id = o.project_id) as tasks
+    from orders o where o.id = ${orderId}`
+  const lines = await sql`
+    select i.id, i.title, i.quantity, i.from_stock, i.state, i.task_id, t.completed_at is null as open,
+      t.title as task_title, t.due_day::text as task_due, t.owner_id as task_owner
+    from order_items i left join tasks t on t.id = i.task_id where i.order_id = ${orderId} order by i.position, i.id`
+  return {
+    paid: order.paid,
+    cancelled: order.cancelled,
+    dueDay: order.due,
+    tasks: order.tasks,
+    items: lines.map((line) => ({
+      id: line.id,
+      title: line.title,
+      quantity: line.quantity,
+      fromStock: line.from_stock,
+      state: line.state,
+      taskId: line.task_id,
+      taskOpen: line.task_id === null ? null : line.open,
+      taskTitle: line.task_title,
+      taskDue: line.task_due,
+      taskOwner: line.task_owner,
+    })),
+  }
+}
+/**
+ * The order's build tasks are what the rule says: planBuildTasks has nothing to make or remove, every open build
+ * task is titled for its line as stored and due on the order's day, and the project holds no task a line does
+ * not point at.
+ */
+function expectSettled(order: StoredOrder) {
+  expect(planBuildTasks(order)).toEqual({ create: [], remove: [] })
+  for (const item of order.items) if (item.taskOpen) expect([item.taskTitle, item.taskDue]).toEqual([buildTaskTitle(item), order.dueDay])
+  expect(order.tasks).toBe(order.items.filter((item) => item.taskId !== null).length)
+}
+
+test('the paying transaction, sent twice at once, pays once and makes each task once', async () => {
   const order = await makeOrder(`${PREFIX}Paid at once`)
-  const [chuck] = await addTwoLines(order.id)
+  await addTwoLines(order.id)
   const today = todayInStudio()
   const dueDay = addDays(today, 30)
+  const pay = () => send(orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay }), null))
+  const answers = await Promise.all([pay(), pay()])
+  // each batch: the lock, the pay, the removal, the tasks made
+  expect(answers.map(([, [paid], , [made]]) => [paid.paid, made.made]).sort()).toEqual([[0, 0], [1, 2]])
+  expect(await tasksIn(order.projectId)).toEqual([{ title: CHAIRS_TASK, due: dueDay, done: false }, { title: CHUCK_TASK, due: dueDay, done: false }])
+  expect((await linesOf(order.id)).map((line) => line.title)).toEqual([CHUCK_TASK, CHAIRS_TASK])
+  expectSettled(await storedOrder(order.id))
+})
+
+// A line of every shape: from stock or not, in each state, with no task, an open one, a finished one
+const SHAPES = [false, true].flatMap((fromStock) => ITEM_STATES.flatMap((state) => (['none', 'open', 'done'] as const).map((task) => ({ fromStock, state, task }))))
+/** Puts `sets` lines of every shape on the order, in SHAPES' order, one of it or four by turns, each task in the order's project. */
+async function addShapedLines(order: { id: string; projectId: string }, sets = 1) {
   const sql = database()
-  const dialect = new PgDialect()
-  // What two calls that both read the order unpaid would each send: the lock, then the statement, each with a task id of its own
-  const send = () => {
-    const claims = [{ itemId: chuck, taskId: crypto.randomUUID(), title: CHUCK_TASK, dueDay, lineTitle: `${PREFIX}Chuck`, quantity: 1 }]
-    const lock = dialect.sqlToQuery(lockOrder(order.id))
-    const statement = dialect.sqlToQuery(markPaid({ id: order.id, paidDay: today, paidVia: 'cash', dueDay }, claims, null))
-    return sql.transaction([sql.query(lock.sql, lock.params), sql.query(statement.sql, statement.params)])
+  const lines = Array.from({ length: sets }, () => SHAPES).flat().map((shape, position) => ({
+    id: crypto.randomUUID(),
+    position,
+    title: `${PREFIX}${position} ${shape.state} ${shape.fromStock ? 'stock' : 'made'} ${shape.task}`,
+    quantity: position % 2 === 0 ? 1 : 4,
+    from_stock: shape.fromStock,
+    state: shape.state,
+    task_id: shape.task === 'none' ? null : crypto.randomUUID(),
+    done: shape.task === 'done',
+  }))
+  const tasks = lines.filter((line) => line.task_id !== null).map((line) => ({ id: line.task_id, title: `${PREFIX}as it was ${line.position}`, done: line.done }))
+  await sql.query(
+    `insert into tasks (id, title, project_id, due_day, completed_at)
+     select x.id, x.title, $2, '2026-01-01', case when x.done then now() end from jsonb_to_recordset($1::jsonb) as x(id text, title text, done boolean)`,
+    [JSON.stringify(tasks), order.projectId],
+  )
+  await sql.query(
+    `insert into order_items (id, order_id, position, title, quantity, unit_cents, from_stock, state, task_id)
+     select x.id, $2, x.position, x.title, x.quantity, 100, x.from_stock, x.state, x.task_id
+     from jsonb_to_recordset($1::jsonb) as x(id text, position int, title text, quantity int, from_stock boolean, state text, task_id text)`,
+    [JSON.stringify(lines), order.id],
+  )
+}
+
+test('the reconcile writes what planBuildTasks says: every line shape, on an order not paid, paid, and cancelled either way', async () => {
+  const sql = database()
+  const today = todayInStudio()
+  const dueDay = addDays(today, 30)
+  const made = { create: 0, remove: 0 }
+  for (const [name, paid, cancelled] of [['not paid', false, false], ['paid', true, false], ['paid, cancelled', true, true], ['not paid, cancelled', false, true]] as const) {
+    const order = await makeOrder(`${PREFIX}Rule ${name}`)
+    if (paid) await sql`update orders set paid_day = ${today}, paid_via = 'cash', due_day = ${dueDay} where id = ${order.id}`
+    if (cancelled) await sql`update orders set cancelled_at = now() where id = ${order.id}`
+    await addShapedLines(order)
+
+    const before = await storedOrder(order.id)
+    expect(before.items).toHaveLength(SHAPES.length)
+    const plan = planBuildTasks(before)
+    await send([lockOrder(order.id), ...reconcileBuildTasks(order.id, creator.id)])
+    const after = await storedOrder(order.id)
+
+    for (const [at, was] of before.items.entries()) {
+      const now = after.items[at]
+      const planned = plan.create.find((task) => task.itemId === was.id)
+      const what = `${name}: ${was.title}`
+      if (was.taskId !== null && plan.remove.includes(was.taskId)) {
+        expect([what, now.taskId]).toEqual([what, null])
+      } else if (planned) {
+        expect([what, now.taskOpen, now.taskTitle, now.taskDue, now.taskOwner]).toEqual([what, true, planned.title, planned.dueDay, creator.id])
+        expect(now.taskId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      } else {
+        expect([what, now.taskId, now.taskOpen, now.taskTitle, now.taskDue]).toEqual([what, was.taskId, was.taskOpen, was.taskTitle, was.taskDue])
+      }
+      // nothing but the task changes: the line is as it was
+      expect([now.title, now.quantity, now.fromStock, now.state]).toEqual([was.title, was.quantity, was.fromStock, was.state])
+    }
+    // a removed task is gone from the project, a made one is in it, and no other task came or went
+    expect(after.tasks).toBe(before.tasks - plan.remove.length + plan.create.length)
+    expect(planBuildTasks(after)).toEqual({ create: [], remove: [] })
+    // run again, it changes nothing
+    await send([lockOrder(order.id), ...reconcileBuildTasks(order.id, creator.id)])
+    expect(await storedOrder(order.id)).toEqual(after)
+    made.create += plan.create.length
+    made.remove += plan.remove.length
   }
-  const answers = await Promise.all([send(), send()])
-  expect(answers.map(([, [answer]]) => [answer.paid, answer.made]).sort()).toEqual([[0, 0], [1, 1]])
-  expect(await tasksIn(order.projectId)).toEqual([{ title: CHUCK_TASK, due: dueDay, done: false }])
-  expect((await linesOf(order.id)).map((line) => line.title)).toEqual([CHUCK_TASK, null])
+  // the table reached both halves of the rule: on the paid order two lines get a task and four lose one; each other order loses all eight open ones
+  expect(made).toEqual({ create: 2, remove: 4 + 8 + 8 + 8 })
+})
+
+test('a saved line ends in the state stateAfterStock says: every line shape, From stock turned on and off, on an order paid and not', async () => {
+  const today = todayInStudio()
+  for (const paid of [true, false]) {
+    const order = await makeOrder(`${PREFIX}State ${paid ? 'paid' : 'not paid'}`)
+    if (paid) await database()`update orders set paid_day = ${today}, paid_via = 'cash', due_day = ${addDays(today, 30)} where id = ${order.id}`
+    // every shape twice: the first set saved with From stock on, the second with it off
+    await addShapedLines(order, 2)
+    const before = await storedOrder(order.id)
+    const target = (at: number) => at < SHAPES.length
+    const saves = before.items.map((item, at) => saveLine({ id: item.id, title: item.title, collection: '', quantity: item.quantity, unitCents: 100, fromStock: target(at) }))
+    await send([lockOrder(order.id), ...saves, ...reconcileBuildTasks(order.id, null)])
+    const after = await storedOrder(order.id)
+    expect(after.items.map((item, at) => [before.items[at].title, target(at), item.fromStock, item.state])).toEqual(
+      before.items.map((item, at) => [item.title, target(at), target(at), stateAfterStock(item, target(at))]),
+    )
+    // nothing was renamed, so no task was retitled; and the build tasks follow the new states
+    for (const [at, item] of after.items.entries()) if (item.taskId !== null && item.taskId === before.items[at].taskId) expect(item.taskTitle).toBe(before.items[at].taskTitle)
+    expect(planBuildTasks(after)).toEqual({ create: [], remove: [] })
+  }
+})
+
+// Two writes to one order, each a whole transaction, sent in either order and at once. Whichever commits first,
+// the build tasks end as the rule says
+const GREEN = `${PREFIX}Green`
+type Race = {
+  name: string
+  /** An order made for this run, and the two transactions that race on it. */
+  setUp: () => Promise<{ orderId: string; first: SQL[]; second: SQL[] }>
+  /** What must be true afterwards, beyond the build tasks being settled. */
+  check: (order: StoredOrder) => void
+}
+const racePay = (orderId: string) => orderWrite(orderId, payOrder({ id: orderId, paidDay: todayInStudio(), paidVia: 'cash', dueDay: addDays(todayInStudio(), 30) }), null)
+const raceAdd = (orderId: string) => orderWrite(orderId, addLine({ id: crypto.randomUUID(), orderId, title: GREEN, unitCents: 6_050 }), null)
+async function twoLineOrder(name: string, paid: boolean) {
+  const order = await makeOrder(`${PREFIX}${name}`)
+  const [chuck, chairs] = await addTwoLines(order.id)
+  if (paid) {
+    await send(racePay(order.id))
+    // the race starts from a paid order with a build task on each line
+    expect(open(await storedOrder(order.id))).toBe(2)
+  }
+  return { order, chuck, chairs }
+}
+function open(order: StoredOrder) {
+  return order.items.filter((item) => item.taskOpen === true).length
+}
+
+const races: Race[] = [
+  {
+    name: 'a line added while the order is being paid',
+    setUp: async () => {
+      const { order } = await twoLineOrder('Race add, pay', false)
+      return { orderId: order.id, first: raceAdd(order.id), second: racePay(order.id) }
+    },
+    check: (order) => expect([order.paid, order.items.length, open(order)]).toEqual([true, 3, 3]),
+  },
+  {
+    name: 'From stock turned off while the order is being paid',
+    setUp: async () => {
+      const { order, chairs } = await twoLineOrder('Race stock, pay', false)
+      await database()`update order_items set from_stock = true, state = 'ready' where id = ${chairs}`
+      const save = saveLine({ id: chairs, title: `${PREFIX}Mateo chair`, collection: '', quantity: 4, unitCents: 20_000, fromStock: false })
+      return { orderId: order.id, first: orderWrite(order.id, save, null), second: racePay(order.id) }
+    },
+    check: (order) => expect([order.paid, order.items.map((item) => [item.fromStock, item.state]), open(order)]).toEqual([true, [[false, 'to_build'], [false, 'to_build']], 2]),
+  },
+  {
+    name: 'a line retitled, four of it now two, while the order is being paid',
+    setUp: async () => {
+      const { order, chairs } = await twoLineOrder('Race retitle, pay', false)
+      const save = saveLine({ id: chairs, title: `${PREFIX}Mateo chair, oak`, collection: '', quantity: 2, unitCents: 20_000, fromStock: false })
+      return { orderId: order.id, first: orderWrite(order.id, save, null), second: racePay(order.id) }
+    },
+    check: (order) => expect([order.paid, order.items.map((item) => item.taskTitle)]).toEqual([true, [CHUCK_TASK, `Build 2 × ${PREFIX}Mateo chair, oak`]]),
+  },
+  {
+    name: 'a line added to a paid order while it is being marked not paid',
+    setUp: async () => {
+      const { order } = await twoLineOrder('Race add, unpay', true)
+      return { orderId: order.id, first: raceAdd(order.id), second: orderWrite(order.id, unpayOrder(order.id), null) }
+    },
+    check: (order) => expect([order.paid, order.items.length, order.tasks]).toEqual([false, 3, 0]),
+  },
+  {
+    name: 'a line added to a paid order while it is being cancelled',
+    setUp: async () => {
+      const { order } = await twoLineOrder('Race add, cancel', true)
+      return { orderId: order.id, first: raceAdd(order.id), second: orderWrite(order.id, cancelOrderRow(order.id), null) }
+    },
+    check: (order) => expect([order.cancelled, order.items.length, order.tasks]).toEqual([true, 3, 0]),
+  },
+]
+for (const race of races) {
+  test(`${race.name}: whichever commits first, the build tasks end as the rule says`, async () => {
+    for (const how of ['the first, then the second', 'the second, then the first', 'both at once'] as const) {
+      const { orderId, first, second } = await race.setUp()
+      if (how === 'the first, then the second') await send(first).then(() => send(second))
+      else if (how === 'the second, then the first') await send(second).then(() => send(first))
+      else await Promise.all([send(first), send(second)])
+      const order = await storedOrder(orderId)
+      expectSettled(order)
+      race.check(order)
+    }
+  })
+}
+
+test('a finished build task reopened just before its order is cancelled goes with the open ones', async () => {
+  const { order, chuck } = await twoLineOrder('Race reopen, cancel', true)
+  const sql = database()
+  const [{ task }] = await sql`select task_id as task from order_items where id = ${chuck}`
+  await sql`update tasks set completed_at = now(), updated_at = now() where id = ${task}`
+  // What a cancel that read the task finished used to leave behind: the reopen commits, then the cancel's transaction
+  await sql`update tasks set completed_at = null, updated_at = now() where id = ${task}`
+  await send(orderWrite(order.id, cancelOrderRow(order.id), null))
+  const after = await storedOrder(order.id)
+  expectSettled(after)
+  expect([after.cancelled, after.tasks]).toEqual([true, 0])
 })
