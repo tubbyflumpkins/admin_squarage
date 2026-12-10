@@ -1,7 +1,7 @@
 import { notFound, redirect } from 'next/navigation'
 import { z } from 'zod'
 import { AccessError } from '@/auth/access'
-import { failureOf } from './action'
+import { failureLine, failureOf } from './action'
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
 vi.mock('@/auth/options', () => ({ authOptions: {} }))
@@ -82,4 +82,57 @@ test('redirect() and notFound() inside an action are thrown on, never swallowed'
     expect(() => failureOf(thrown)).toThrow(thrown as Error)
   }
   expect(log).not.toHaveBeenCalled()
+})
+
+describe('failureLine', () => {
+  test('an error that is not a database error: its name and the first line of its stack inside src/, never its message', () => {
+    const error = new TypeError('Cannot read the private walnut order for a client')
+    const line = failureLine(error)
+    expect(line).toMatch(/^Action failed: TypeError at .*src\/lib\/action\.test\.ts:\d+:\d+/)
+    for (const value of ['walnut', 'private', 'client', 'Cannot read']) expect(line).not.toContain(value)
+    // only the part from src/ on: no home folder or build path
+    expect(line).not.toMatch(/\/Users\/|webpack-internal|node_modules/)
+  })
+
+  test('a stack line from outside src/ is skipped, and a message that looks like a stack line is never read as one', () => {
+    const error = new Error('a typed note\n    at evil (src/typed/by/someone.ts:1:1)')
+    error.stack = [
+      'Error: a typed note',
+      '    at evil (src/typed/by/someone.ts:1:1)',
+      '    at Object.query (/app/node_modules/drizzle-orm/src/neon-http/session.js:10:5)',
+      '    at saveTask (webpack-internal:///(rsc)/./src/tasks/actions.ts:42:7)',
+    ].join('\n')
+    const line = failureLine(error)
+    expect(line).toBe('Action failed: Error at saveTask (src/tasks/actions.ts:42:7)')
+  })
+
+  test('no stack inside src/: its name only', () => {
+    const error = new Error('x')
+    error.stack = 'Error: x\n    at run (/app/node_modules/next/dist/server.js:1:1)'
+    expect(failureLine(error)).toBe('Action failed: Error')
+    expect(failureLine('a string')).toBe('Action failed: string')
+  })
+
+  test('a database error adds its constraint name; never a parameter, its message or its cause\'s message', () => {
+    const params = ['Pick up the private walnut', 'a-customer@example.com']
+    const cause = Object.assign(new Error(`duplicate key value violates unique constraint "users_email_unique": Key (email)=(${params[1]})`), {
+      code: '23505',
+      constraint: 'users_email_unique',
+      detail: `Key (email)=(${params[1]}) already exists.`,
+    })
+    const error = Object.assign(new Error(`Failed query: insert into users (name, email) values ($1, $2)\nparams: ${params.join(',')}`), {
+      name: 'DrizzleQueryError',
+      query: 'insert into users (name, email) values ($1, $2)',
+      params,
+      cause,
+    })
+    const line = failureLine(error)
+    expect(line).toBe('Action failed: DrizzleQueryError (Postgres 23505, constraint users_email_unique) query: insert into users (name, email) values ($1, $2)')
+    for (const value of [...params, 'walnut', 'example.com', 'duplicate key', 'Failed query', 'already exists']) expect(line).not.toContain(value)
+  })
+
+  test('a constraint that is not a plain name is left out', () => {
+    const error = Object.assign(new Error('x'), { code: '23514', constraint: 'a typed (value)' })
+    expect(failureLine(error)).toBe('Action failed: Error (Postgres 23514)')
+  })
 })
