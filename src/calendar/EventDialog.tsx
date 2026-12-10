@@ -1,7 +1,8 @@
 'use client'
 
-import { useRef, useState, type FormEvent, type SyntheticEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
+import ConfirmButton from '@/kit/ConfirmButton'
 import DateField from '@/kit/DateField'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import { addDays, compareDays, countDays, formatDay, type Day } from '@/kit/days'
@@ -10,6 +11,7 @@ import Notice from '@/kit/Notice'
 import Select from '@/kit/Select'
 import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
+import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import TextLink from '@/kit/TextLink'
 import TimeField from '@/kit/TimeField'
@@ -28,9 +30,6 @@ function projectChoices(list: Option[], id: string | null, name: string | null):
   const all = id && !list.some((o) => o.id === id) ? [...list, { id, name: name ?? 'Unknown' }] : list
   return all.map((o) => ({ value: o.id, label: o.name }))
 }
-
-type Failure = { message: string; fields?: Record<string, string> }
-const UNREACHABLE: Failure = { message: 'That did not save. Try again.' }
 
 /** The form inside the dialog, made afresh for each event (or new day) it opens. */
 function EventForm({
@@ -61,14 +60,8 @@ function EventForm({
   const [repeat, setRepeat] = useState<EventRepeat | null>(event?.repeat ?? null)
   const [repeatUntil, setRepeatUntil] = useState<Day | null>(event?.repeatUntil ?? null)
   const [projectId, setProjectId] = useState<string | null>(event?.projectId ?? null)
-  const [busy, setBusy] = useState<'save' | 'delete' | null>(null)
-  const [failure, setFailure] = useState<Failure | null>(null)
-  // Delete takes two presses: the first arms it ("Delete for good?"), anything else in the dialog disarms it
-  const [armed, setArmed] = useState(false)
-  const deleteBox = useRef<HTMLDivElement>(null)
-  const disarmUnlessDelete = (e: SyntheticEvent) => {
-    if (armed && !(e.target instanceof Node && deleteBox.current?.contains(e.target))) setArmed(false)
-  }
+  const save = useAction(saveEvent, { onDone: onClose })
+  const remove = useAction(deleteEvent, { onDone: onClose })
   // What a save would store differs from what the dialog opened with: times only count when not all day, and
   // Until only with a repeat, so All day flipped and flipped back is no change
   const [start] = useState(() => ({ title, allDay, startDay, endDay, startTime, endTime, location, notes, repeat, repeatUntil, projectId }))
@@ -84,7 +77,7 @@ function EventForm({
     repeat !== start.repeat ||
     (repeat === null ? null : repeatUntil) !== (start.repeat === null ? null : start.repeatUntil) ||
     projectId !== start.projectId
-  const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed, onClose, onAsk: () => setArmed(false) })
+  const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed, onClose })
 
   /** A new start moves the end with it, so the event keeps its length. */
   function changeStart(next: Day | null) {
@@ -94,7 +87,6 @@ function EventForm({
 
   function changeAllDay(on: boolean) {
     // A switch is a button: the form's change event never sees it
-    setArmed(false)
     stopAsking()
     setAllDay(on)
     if (!on && startTime === null && endTime === null) {
@@ -103,61 +95,38 @@ function EventForm({
     }
   }
 
-  async function run(which: 'save' | 'delete', action: () => Promise<{ ok: true } | ({ ok: false } & Failure)>) {
-    setBusy(which)
-    setFailure(null)
-    let result: Awaited<ReturnType<typeof action>>
-    try {
-      result = await action()
-    } catch {
-      result = { ok: false, ...UNREACHABLE }
-    }
-    setBusy(null)
-    if (result.ok) onClose()
-    else setFailure({ message: result.message, fields: result.fields })
-  }
-
-  function save(e: FormEvent) {
+  // One failure shows at a time: the latest press's
+  function submit(e: FormEvent) {
     e.preventDefault()
-    void run('save', () =>
-      saveEvent({
-        id: event?.id,
-        title,
-        // a cleared day is sent empty, and refused on its own field
-        startDay: startDay ?? '',
-        endDay: endDay ?? '',
-        allDay,
-        startTime: allDay ? null : startTime,
-        endTime: allDay ? null : endTime,
-        location,
-        notes,
-        repeat,
-        repeatUntil: repeat === null ? null : repeatUntil,
-        projectId,
-      }),
-    )
+    remove.clear()
+    void save.run({
+      id: event?.id,
+      title,
+      // a cleared day is sent empty, and refused on its own field
+      startDay: startDay ?? '',
+      endDay: endDay ?? '',
+      allDay,
+      startTime: allDay ? null : startTime,
+      endTime: allDay ? null : endTime,
+      location,
+      notes,
+      repeat,
+      repeatUntil: repeat === null ? null : repeatUntil,
+      projectId,
+    })
+  }
+  function confirmDelete() {
+    if (!event) return
+    save.clear()
+    void remove.run({ id: event.id })
   }
 
-  const error = (field: string) => failure?.fields?.[field]
+  const error = (field: string) => save.fields[field]
+  const failure = save.message ?? remove.message
   const projectTasks = projectId === null ? [] : tasks.filter((t) => t.projectId === projectId)
 
   return (
-    <form
-      onSubmit={save}
-      onChange={() => {
-        setArmed(false)
-        stopAsking()
-      }}
-      onPointerDown={disarmUnlessDelete}
-      onFocus={disarmUnlessDelete}
-      onKeyDown={(e) => {
-        // Escape first puts Delete back; only then does it close the dialog
-        if (armed && e.key === 'Escape') {
-          e.stopPropagation()
-          setArmed(false)
-        }
-      }}
-    >
+    <form onSubmit={submit} onChange={stopAsking}>
       <DialogBody>
         {event?.repeat && <Notice tone="neutral">This changes every repeat.</Notice>}
         <TextField label="Title" name="title" value={title} onChange={setTitle} required autoFocus error={error('title')} />
@@ -203,34 +172,27 @@ function EventForm({
             />
           </div>
         )}
-        {failure && <Notice tone="danger">{failure.message}</Notice>}
+        {failure && <Notice tone="danger">{failure}</Notice>}
         {asking && !failure && <Notice tone="neutral">You have unsaved changes.</Notice>}
       </DialogBody>
       {asking ? (
         <DialogActions>
-          <Button onClick={onClose} disabled={busy === 'save'}>
+          <Button onClick={onClose} disabled={save.busy}>
             Discard
           </Button>
-          <Button variant="primary" type="submit" busy={busy === 'save'}>
+          <Button variant="primary" type="submit" busy={save.busy}>
             Save
           </Button>
         </DialogActions>
       ) : (
         <DialogActions>
           {event && (
-            <div ref={deleteBox} className="mr-auto">
-              <Button
-                variant="danger"
-                busy={busy === 'delete'}
-                disabled={busy === 'save'}
-                onClick={() => (armed ? void run('delete', () => deleteEvent({ id: event.id })) : setArmed(true))}
-              >
-                {armed ? 'Delete for good?' : 'Delete'}
-              </Button>
+            <div className="mr-auto">
+              <ConfirmButton label="Delete" confirmLabel="Delete for good?" onConfirm={confirmDelete} busy={remove.busy} disabled={save.busy} />
             </div>
           )}
           <Button onClick={requestClose}>Cancel</Button>
-          <Button variant="primary" type="submit" busy={busy === 'save'} disabled={busy === 'delete'}>
+          <Button variant="primary" type="submit" busy={save.busy} disabled={remove.busy}>
             Save
           </Button>
         </DialogActions>
