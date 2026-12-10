@@ -155,21 +155,23 @@ Stage 2's final review parked these. They come first because every order compone
 
 ### Task 4: A password change ends sessions
 
+Amended during the build (2026-12-10). The first design stamped the token with a sign-in time and compared it to a cutoff time; review showed that no comparison of times is exact (a sign-in that reads the old hash just before the change commits is stamped after it). The design below replaced it.
+
 **Files:**
-- Create: `src/auth/cutoff.ts` (+ test)
-- Modify: `src/auth/options.ts`, `src/auth/access.ts`, `src/settings/actions.ts`, `src/settings/PasswordForm.tsx`, `src/app/login/page.tsx` (or `LoginForm.tsx`), `tests/e2e/` (the settings or account spec), `.claude/skills/settings/SKILL.md`, `docs/swap-checklist.md`
+- Create: `src/auth/cutoff.ts` (+ test), `src/settings/passwordStatement.ts`
+- Modify: `src/auth/options.ts`, `src/auth/access.ts`, `src/settings/actions.ts`, `src/settings/PasswordForm.tsx`, `src/app/login/page.tsx`, `src/app/(office)/layout.tsx`, `tests/e2e/session.ts`, `tests/e2e/settings.spec.ts`, `.claude/skills/settings/SKILL.md`
 
 **Interfaces:**
 - Consumes: `sessionCutoffs` (Task 3); `useAction` (Task 2).
-- Produces: `sessionStillValid(signedInAtMs: number | undefined, validAfter: Date | null): boolean` in `src/auth/cutoff.ts`: `true` when `validAfter` is null; otherwise `true` only when `signedInAtMs` is a number and `>= validAfter.getTime()`.
+- Produces: `passwordProof(passwordHash: string, secret: string): string` (HMAC-SHA256 of the stored hash keyed with the signing secret, base64url, 22 characters) and `sessionStillValid(tokenProof: string | undefined, currentProof: string, hasCutoff: boolean): boolean` in `src/auth/cutoff.ts`: `true` for a string proof equal to the current one; for no proof, `true` only when the user has no cutoff row; otherwise `false`.
 
-- [ ] **Step 1: The rule**, tests first: no cutoff is valid whatever the token holds; a token with no stamp and a cutoff is not valid; a stamp one millisecond before the cutoff is not valid; equal is valid.
-- [ ] **Step 2: Stamp the token.** The `jwt` callback sets `token.signedInAt = Date.now()` when it is handed a `user` (the sign-in), and never again; the `session` callback exposes it. Do not use `iat`: next-auth rewrites it whenever it re-issues the cookie.
-- [ ] **Step 3: Read the cutoff with the user's row.** `getSessionUser` reads `valid_after` in the same statement as the row (a left join) and returns null when `sessionStillValid` says no. No second query per request.
-- [ ] **Step 4: Write the cutoff with the password.** `changeOwnPassword` and `resetUserPassword` set the new hash and upsert `valid_after = now()` for that user in one statement or one `sql.transaction`. The password is never changed without the cutoff.
+- [ ] **Step 1: The rule**, tests first, as a table of cases.
+- [ ] **Step 2: Prove the hash.** At sign-in the token gets `passwordProof` of the hash the password was just checked against, once. It never reaches the browser's session object or a log, and nothing on the client can set it.
+- [ ] **Step 3: Check it on every request.** `getSessionUser` reads the user's current hash with the user's row (one statement; the hash never leaves the function) and returns null unless `sessionStillValid`. A session proves one stored hash; a change replaces the hash; so there is no window.
+- [ ] **Step 4: Write the cutoff with the password.** `changeOwnPassword` and `resetUserPassword` set the new hash and upsert the user's `session_cutoffs` row in one statement. The row's only job is to end tokens that carry no proof (sessions from before this shipped, the old admin's included).
 - [ ] **Step 5: After your own change** the form signs you out and the sign-in page says `Password changed. Sign in with the new one.` (a fixed message chosen by a query flag, never text from the address).
-- [ ] **Step 6: Browser test:** two contexts signed in as the test creator; one changes the password; the other's next page load lands on `/login`; signing in with the new password works; the old one does not. The spec restores the test user's password and deletes its cutoff row.
-- [ ] **Step 7:** Checks. Settings skill: the cutoff, and that labs does not read it. Swap checklist: no new line needed unless something was learned. Commit.
+- [ ] **Step 6: Browser test:** two contexts signed in as the test creator; one changes the password; the other's next page load lands on `/login`; signing in with the new password works; the old one does not. The spec restores the test user's password and deletes its cutoff row, each step whatever the other does.
+- [ ] **Step 7:** Checks. Settings skill: the proof, the cutoff row's one job, and that labs issues its own tokens and is not changed. Commit.
 
 ---
 
