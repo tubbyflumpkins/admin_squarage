@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 import { requireSectionForAction, AccessError } from '@/auth/access'
-import { addUser, changeOwnPassword, resetUserPassword, saveLeadTime, setUserRole } from './actions'
+import { addUser, changeOwnPassword, resetUserPassword, saveBuildOwner, saveLeadTime, setUserRole } from './actions'
 
 vi.mock('@/auth/access', () => {
   class AccessError extends Error {
@@ -94,6 +94,7 @@ describe('who may', () => {
       setUserRole({ id: 'u2', role: 'admin' }),
       resetUserPassword({ id: 'u2', password: PASSWORD }),
       saveLeadTime({ days: 31 }),
+      saveBuildOwner({ userId: 'u2' }),
     ])
     for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
     expect(fake.calls).toEqual([])
@@ -327,6 +328,38 @@ describe('saveLeadTime', () => {
       expect(call.chain).toEqual(['insert', 'values', 'onConflictDoUpdate'])
       expect(written(call)).toMatchObject({ key: 'lead_time_days', value: String(days) })
     }
+  })
+})
+
+describe('saveBuildOwner', () => {
+  const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+  test('a person is stored by one upsert that takes the id from the users table itself', async () => {
+    fake.results = [{ rows: [{ key: 'build_owner_id' }] }]
+    expect(await saveBuildOwner({ userId: 'u2' })).toEqual({ ok: true, data: undefined })
+    const [statement, ...more] = executed()
+    expect(more).toEqual([])
+    expect(flat(statement.sql)).toMatch(/^insert into settings \(key, value, updated_at\) select \$1, u\.id, now\(\) from users u where u\.id = \$2 on conflict \(key\) do update set /)
+    expect(statement.params).toEqual(['build_owner_id', 'u2'])
+  })
+
+  test('an id that is not a user is refused: the upsert found nobody and wrote nothing', async () => {
+    fake.results = [{ rows: [] }]
+    expect(await saveBuildOwner({ userId: 'gone' })).toEqual({ ok: false, message: 'Check the marked fields.', fields: { userId: 'Pick someone from the list.' } })
+  })
+
+  test('Nobody removes the setting', async () => {
+    expect(await saveBuildOwner({ userId: null })).toEqual({ ok: true, data: undefined })
+    expect(writes().map((call) => call.chain)).toEqual([['delete', 'where']])
+  })
+
+  test('anything but an id or null is refused, and nothing is written', async () => {
+    for (const userId of ['', 7, undefined, 'x'.repeat(256)]) {
+      const result = await saveBuildOwner({ userId })
+      expect(result.ok).toBe(false)
+      expect(!result.ok && result.fields?.userId).toBeTruthy()
+    }
+    expect(fake.calls).toEqual([])
   })
 })
 

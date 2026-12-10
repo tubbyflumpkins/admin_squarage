@@ -10,12 +10,12 @@ import { settings, users } from '@/db/schema'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
-import { LEAD_TIME_KEY } from './queries'
+import { BUILD_OWNER_KEY, LEAD_TIME_KEY } from './queries'
 import { passwordUpdate } from './passwordStatement'
 import { roleUpdate } from './roleStatement'
 import { passwordProblem, roleChangeProblem } from './users'
 
-// Who can sign in, and the lead time. Admins only (section settings), but changeOwnPassword, which is
+// Who can sign in, the lead time and who build tasks go to. Admins only (section settings), but changeOwnPassword, which is
 // everyone's (section account). No action returns, logs or echoes a password or a hash: a failure that is not
 // a refusal or a form error goes to failureOf, which logs its name, code and SQL text, never its message or
 // parameters (a database error can carry a hash among them), and a form error says what is wrong, never what was typed.
@@ -44,6 +44,7 @@ const resetSchema = z.object({ id, password })
 const leadTimeSchema = z.object({
   days: z.number({ error: 'Enter a whole number from 1 to 365.' }).int('Enter a whole number from 1 to 365.').min(1, 'Enter a whole number from 1 to 365.').max(365, 'Enter a whole number from 1 to 365.'),
 })
+const buildOwnerSchema = z.object({ userId: z.string({ error: 'Pick someone from the list.' }).min(1, 'Pick someone from the list.').max(255, 'Pick someone from the list.').nullable() })
 const ownSchema = z.object({
   current: z.string({ error: 'Enter your current password.' }).min(1, 'Enter your current password.').max(1000, 'That is not your current password.'),
   next: password,
@@ -150,6 +151,31 @@ export async function saveLeadTime(input: unknown): Promise<ActionResult> {
       .insert(settings)
       .values({ key: LEAD_TIME_KEY, value, updatedAt: new Date() })
       .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } })
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * Who an order's build tasks go to: a person, or nobody (null), which removes the setting. The id is stored
+ * only if a user has it: the upsert takes it from the users table itself, so a made-up id writes nothing.
+ */
+export async function saveBuildOwner(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('settings')
+    const { userId } = buildOwnerSchema.parse(input)
+    if (userId === null) {
+      await database().delete(settings).where(eq(settings.key, BUILD_OWNER_KEY))
+    } else {
+      const stored = await database().execute(sql`
+        insert into settings (key, value, updated_at)
+        select ${BUILD_OWNER_KEY}, u.id, now() from users u where u.id = ${userId}
+        on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at
+        returning key`)
+      if (stored.rows.length === 0) return fail(CHECK, { userId: 'Pick someone from the list.' })
+    }
     revalidateOffice()
     return ok()
   } catch (error) {

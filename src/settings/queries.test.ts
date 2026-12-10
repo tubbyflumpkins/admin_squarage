@@ -1,19 +1,21 @@
 import { getTableName, type Table } from 'drizzle-orm'
-import { getLeadTimeDays, listUsers } from './queries'
+import { BUILD_OWNER_KEY, getBuildOwnerId, getLeadTimeDays, listUsers } from './queries'
 
 // The settings table: the lead_time_days row, if any, or no database at all. The users table: its rows, and
-// what listUsers asked for (the columns it selected, the table it read)
+// what listUsers asked for (the columns it selected, the table it read). `owners` is what the build owner's read
+// (the setting joined to the user it names) finds
 const table = vi.hoisted(() => ({
   rows: [] as { value: string }[],
   users: [] as Record<string, unknown>[],
-  selected: [] as { columns: Record<string, { name: string }>; from?: string }[],
+  owners: [] as { id: string }[],
+  selected: [] as { columns: Record<string, { name: string }>; from?: string; joined?: string }[],
   connected: true,
   broken: false,
 }))
 vi.mock('@/db', () => {
   const db = {
     select: (columns: Record<string, { name: string }>) => {
-      const query: { columns: Record<string, { name: string }>; from?: string } = { columns }
+      const query: { columns: Record<string, { name: string }>; from?: string; joined?: string } = { columns }
       table.selected.push(query)
       return {
         from: (from: Table) => {
@@ -25,6 +27,10 @@ vi.mock('@/db', () => {
                 return table.rows
               },
             }),
+            innerJoin: (joined: Table) => {
+              query.joined = getTableName(joined)
+              return { where: () => ({ limit: async () => table.owners }) }
+            },
             orderBy: async () => {
               if (table.broken) throw new Error('the query failed')
               return table.users
@@ -44,6 +50,7 @@ vi.mock('@/db', () => {
 afterEach(() => {
   table.rows = []
   table.users = []
+  table.owners = []
   table.selected = []
   table.connected = true
   table.broken = false
@@ -103,4 +110,23 @@ test('listUsers reads every stored role through roleOf, and the created time as 
 test('listUsers with no database throws, as the lead time does', async () => {
   table.connected = false
   await expect(listUsers()).rejects.toThrow()
+})
+
+test('the build owner is the user the build_owner_id setting names', async () => {
+  table.owners = [{ id: 'u1' }]
+  expect(await getBuildOwnerId()).toBe('u1')
+  expect(BUILD_OWNER_KEY).toBe('build_owner_id')
+})
+
+test('nobody when the setting is unset or no user has that id: it is read joined to users, so only a real user comes back', async () => {
+  expect(await getBuildOwnerId()).toBeNull()
+  const [query] = table.selected
+  expect(query.from).toBe('settings')
+  expect(query.joined).toBe('users')
+  expect(Object.values(query.columns).map((column) => column.name)).toEqual(['id'])
+})
+
+test('the build owner with no database throws, as the lead time does', async () => {
+  table.connected = false
+  await expect(getBuildOwnerId()).rejects.toThrow()
 })

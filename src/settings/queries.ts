@@ -7,6 +7,8 @@ import { settings, users } from '@/db/schema'
 const DEFAULT_LEAD_TIME_DAYS = 30
 /** The settings row the lead time is stored in; saveLeadTime writes the same key. */
 export const LEAD_TIME_KEY = 'lead_time_days'
+/** The settings row that names who an order's build tasks go to; saveBuildOwner writes the same key. */
+export const BUILD_OWNER_KEY = 'build_owner_id'
 
 /** A person who can sign in, as Settings lists them. Never their password hash. */
 export interface UserSummary {
@@ -42,4 +44,19 @@ export async function getLeadTimeDays(): Promise<number> {
   const value = row?.value.trim() ?? ''
   const days = /^\d{1,3}$/.test(value) ? Number(value) : 0
   return days >= 1 && days <= 365 ? days : DEFAULT_LEAD_TIME_DAYS
+}
+
+/**
+ * Who an order's build tasks go to: the user the `build_owner_id` setting names. Null (nobody) when it is unset
+ * or when no user has that id, which the read itself decides: the setting is joined to the user it names.
+ */
+export async function getBuildOwnerId(): Promise<string | null> {
+  if (!db) throw new Error('No database: the settings cannot be read.')
+  const [owner] = await db
+    .select({ id: users.id })
+    .from(settings)
+    .innerJoin(users, eq(users.id, settings.value))
+    .where(eq(settings.key, BUILD_OWNER_KEY))
+    .limit(1)
+  return owner?.id ?? null
 }

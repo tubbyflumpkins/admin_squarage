@@ -1,14 +1,15 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { signOut } from 'next-auth/react'
 import { ToastProvider } from '@/kit/Toast'
-import { changeOwnPassword } from './actions'
+import { changeOwnPassword, saveBuildOwner } from './actions'
+import LeadTimeCard from './LeadTimeCard'
 import PasswordForm from './PasswordForm'
 import type { UserSummary } from './queries'
 import UsersCard from './UsersCard'
 
 vi.mock('next-auth/react', () => ({ signOut: vi.fn() }))
-vi.mock('./actions', () => ({ addUser: vi.fn(), setUserRole: vi.fn(), resetUserPassword: vi.fn(), saveLeadTime: vi.fn(), changeOwnPassword: vi.fn() }))
+vi.mock('./actions', () => ({ addUser: vi.fn(), setUserRole: vi.fn(), resetUserPassword: vi.fn(), saveLeadTime: vi.fn(), saveBuildOwner: vi.fn(), changeOwnPassword: vi.fn() }))
 
 afterEach(() => vi.clearAllMocks())
 
@@ -86,4 +87,46 @@ test("your own row offers only Change password, to /account", async () => {
   const items = screen.getAllByRole('menuitem')
   expect(items.map((item) => item.textContent)).toEqual(['Change password'])
   expect(items[0]).toHaveAttribute('href', '/account')
+})
+
+const owners = [
+  { id: 'me', name: 'Dylan' },
+  { id: 'm', name: 'Mateo' },
+]
+
+function ordersCard(buildOwnerId: string | null) {
+  return (
+    <ToastProvider>
+      <LeadTimeCard days={30} buildOwnerId={buildOwnerId} people={owners} />
+    </ToastProvider>
+  )
+}
+
+test('the Orders card holds the lead time and who build tasks go to: nobody, or one of the people', () => {
+  render(ordersCard(null))
+  expect(screen.getByRole('heading', { level: 3, name: 'Orders' })).toBeInTheDocument()
+  expect(screen.getByLabelText('Due after')).toHaveValue(30)
+  const picker = screen.getByLabelText('Build tasks go to')
+  expect(picker).toHaveValue('')
+  expect(within(picker).getAllByRole('option').map((o) => o.textContent)).toEqual(['Nobody', 'Dylan', 'Mateo'])
+})
+
+test('picking a person saves at once and says so; picking Nobody saves that', async () => {
+  vi.mocked(saveBuildOwner).mockResolvedValue({ ok: true, data: undefined })
+  render(ordersCard(null))
+  await userEvent.selectOptions(screen.getByLabelText('Build tasks go to'), 'Mateo')
+  expect(saveBuildOwner).toHaveBeenLastCalledWith({ userId: 'm' })
+  expect(await screen.findByText('Build tasks go to Mateo.')).toBeInTheDocument()
+  expect(screen.getByLabelText('Build tasks go to')).toHaveValue('m')
+  await userEvent.selectOptions(screen.getByLabelText('Build tasks go to'), 'Nobody')
+  expect(saveBuildOwner).toHaveBeenLastCalledWith({ userId: null })
+  expect(await screen.findByText('Build tasks go to nobody.')).toBeInTheDocument()
+})
+
+test('a refused pick says why and goes back to who is stored', async () => {
+  vi.mocked(saveBuildOwner).mockResolvedValue({ ok: false, message: 'Check the marked fields.', fields: { userId: 'Pick someone from the list.' } })
+  render(ordersCard('me'))
+  await userEvent.selectOptions(screen.getByLabelText('Build tasks go to'), 'Mateo')
+  expect(await screen.findByText('Pick someone from the list.')).toBeInTheDocument()
+  expect(screen.getByLabelText('Build tasks go to')).toHaveValue('me')
 })
