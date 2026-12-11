@@ -406,7 +406,7 @@ test('an order cancelled while its build task was being ticked: the write takes 
   expect(transactions()).toBe(1)
 })
 
-test("reopening a build task makes its line building again in the same statement, behind the order's lock", async () => {
+test("reopening a build task makes its line building again in the same statement, behind the order's lock, and titles and dates the task as its line and order are now", async () => {
   fake.results = [answered([{ reopened: 1, finished: true, from_stock: false, paid: true, cancelled: false }], [{ id: 'o1' }])]
   expect(await reopenTask({ id: 't1' })).toEqual({ ok: true, data: undefined })
   expect(transactions()).toBe(1)
@@ -415,8 +415,13 @@ test("reopening a build task makes its line building again in the same statement
   const text = flat(statement.sql)
   expect(text).toContain("moved as (update order_items it set state = 'building', updated_at = now() from reopened where it.task_id = reopened.id and it.state <> 'building' returning it.id)")
   // the write itself leaves a finished build task finished on a line from stock, or an order not paid or cancelled
-  expect(text).toMatch(/update tasks set completed_at = null, updated_at = now\(\) where id = \$\d+ and completed_at is not null and not exists \(select 1 from build where build\.from_stock or not build\.paid or build\.cancelled\)/)
-  expect(text).toContain('with build as (select it.from_stock, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled from order_items it join orders o on o.id = it.order_id where it.task_id = $1)')
+  expect(text).toMatch(/where id = \$\d+ and completed_at is not null and not exists \(select 1 from build where build\.from_stock or not build\.paid or build\.cancelled\)/)
+  expect(text).toContain(
+    "with build as (select it.from_stock, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, case when it.quantity = 1 then 'Build ' || it.title else 'Build ' || it.quantity || ' × ' || it.title end as title, o.due_day from order_items it join orders o on o.id = it.order_id where it.task_id = $1)",
+  )
+  // The line's title and the order's due day may have changed while the task was finished: the reopen brings both
+  // back in step. A task no line points at has no `build` row, and keeps its own title and day
+  expect(text).toContain('update tasks set completed_at = null, title = coalesce((select title from build), tasks.title), due_day = coalesce((select due_day from build), tasks.due_day), updated_at = now() where id =')
 })
 
 test.each([

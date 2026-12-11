@@ -9,7 +9,7 @@ import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { NOT_ALLOWED, mayWriteInProject } from '@/orders/projectAccess'
 import { buildTaskProblem } from '@/orders/rules'
-import { lockOrderOfTask } from '@/orders/statements'
+import { buildTitleOf, lockOrderOfTask } from '@/orders/statements'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { TASK_NOTES_MAX, TASK_TITLE_MAX } from './limits'
@@ -229,7 +229,9 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
  *
  * An order's build task takes its line with it, in the same statement: whatever state the line was in, it is
  * being built again (stateAfterTask in the orders' rules, in SQL: change both together). As a tick does, it
- * runs in one transaction behind the order's lock. A finished build task stays finished when its order is
+ * runs in one transaction behind the order's lock. The reopened build task takes its line's title and its
+ * order's due day as they are now (both can change while it is finished, and a finished task keeps its own),
+ * as a line save and a due day change do to an open one. A task no line points at keeps its title and day. A finished build task stays finished when its order is
  * cancelled or not paid, or its line is from stock: there it would be an open build task the order's rule
  * (planBuildTasks) says must not exist. That check is in the write's own WHERE, on the rows as they are behind
  * the lock, and the same statement hands back what it found, so the refusal is worded from what the write saw,
@@ -242,11 +244,15 @@ export async function reopenTask(input: unknown): Promise<ActionResult> {
     const store = database()
     const reopen = sql`
       with build as (
-        select it.from_stock, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled
+        select it.from_stock, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled,
+          ${buildTitleOf('it')} as title, o.due_day
         from order_items it join orders o on o.id = it.order_id
         where it.task_id = ${taskId}
       ), reopened as (
-        update tasks set completed_at = null, updated_at = now()
+        update tasks set completed_at = null,
+          title = coalesce((select title from build), tasks.title),
+          due_day = coalesce((select due_day from build), tasks.due_day),
+          updated_at = now()
         where id = ${taskId} and completed_at is not null
           and not exists (select 1 from build where build.from_stock or not build.paid or build.cancelled)
         returning id, project_id

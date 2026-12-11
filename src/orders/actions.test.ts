@@ -592,7 +592,7 @@ describe('lines', () => {
 describe('setItemState', () => {
   // The line's state, only on a paid order that is not cancelled, and never to build or building on a line from stock
   const MOVE =
-    "with moved as (update order_items it set state = $1, updated_at = now() from orders o where it.id = $2 and o.id = it.order_id and o.paid_day is not null and o.cancelled_at is null and (not it.from_stock or $3::text in ('ready', 'delivered')) returning it.task_id)"
+    "with moved as (update order_items it set state = $1, updated_at = now() from orders o where it.id = $2 and o.id = it.order_id and o.paid_day is not null and o.cancelled_at is null and (not it.from_stock or $3::text in ('ready', 'delivered')) returning it.task_id, case when it.quantity = 1 then 'Build ' || it.title else 'Build ' || it.quantity || ' × ' || it.title end as title, o.due_day)"
   const COUNT = 'select count(*)::int as moved from moved'
 
   test.each(['ready', 'delivered'] as const)('set %s: one transaction that writes the state and finishes the open build task; then the reconcile', async (state) => {
@@ -606,12 +606,13 @@ describe('setItemState', () => {
     expect(revalidatePath).toHaveBeenCalled()
   })
 
-  test.each(['to_build', 'building'] as const)('set %s: the same transaction reopens the finished build task, so the reconcile finds the line has one', async (state) => {
+  // Reopened, the task takes the line's title and the order's due day as they are now: either may have changed while it was finished
+  test.each(['to_build', 'building'] as const)('set %s: the same transaction reopens the finished build task, titled and due as the line and the order are now, so the reconcile finds the line has one', async (state) => {
     stored(paid({ items: [line({ state: 'ready', taskId: 't1', taskOpen: false })] }))
     fake.results = [answers([{ moved: 1 }])]
     expect(await setItemState({ id: 'i1', state })).toEqual({ ok: true, data: undefined })
     expect(written()).toEqual({
-      text: `${MOVE}, ticked as (update tasks t set completed_at = null, updated_at = now() from moved where t.id = moved.task_id and t.completed_at is not null returning t.id) ${COUNT}`,
+      text: `${MOVE}, ticked as (update tasks t set completed_at = null, title = moved.title, due_day = moved.due_day, updated_at = now() from moved where t.id = moved.task_id and t.completed_at is not null returning t.id) ${COUNT}`,
       params: [state, 'i1', state],
     })
   })

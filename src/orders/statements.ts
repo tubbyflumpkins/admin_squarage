@@ -30,7 +30,7 @@ export function lockOrderOfTask(taskId: string): SQL {
 }
 
 /** buildTaskTitle, in SQL, from the line aliased `line`: change both together. */
-const buildTitleOf = (line: 'it' | 'saved') =>
+export const buildTitleOf = (line: 'it' | 'saved') =>
   sql.raw(`case when ${line}.quantity = 1 then 'Build ' || ${line}.title else 'Build ' || ${line}.quantity || ' × ' || ${line}.title end`)
 
 /**
@@ -146,13 +146,15 @@ export function setDueDay(orderId: string, dueDay: Day): SQL {
  * statement (taskAfterState): an open one is finished when the line is ready or delivered, a finished one
  * reopened when it is to build or building. So the reconcile after it finds the line has its task and makes no
  * second; a line with no task just changes state, and gets one from the reconcile if it now has to be made.
+ * A reopened task takes the line's title and the order's due day as they are now: a finished task keeps its
+ * own when either changes, so reopened as it was it could name the wrong thing or the wrong day.
  * Answers `moved`: 1 when it took.
  */
 export function setLineState(itemId: string, state: ItemState): SQL {
   const tick =
     taskAfterState(state) === 'done'
       ? sql`update tasks t set completed_at = now(), updated_at = now() from moved where t.id = moved.task_id and t.completed_at is null returning t.id`
-      : sql`update tasks t set completed_at = null, updated_at = now() from moved where t.id = moved.task_id and t.completed_at is not null returning t.id`
+      : sql`update tasks t set completed_at = null, title = moved.title, due_day = moved.due_day, updated_at = now() from moved where t.id = moved.task_id and t.completed_at is not null returning t.id`
   return sql`
     with moved as (
       update order_items it set state = ${state}, updated_at = now()
@@ -160,7 +162,7 @@ export function setLineState(itemId: string, state: ItemState): SQL {
       where it.id = ${itemId} and o.id = it.order_id
         and o.paid_day is not null and o.cancelled_at is null
         and (not it.from_stock or ${state}::text in ('ready', 'delivered'))
-      returning it.task_id
+      returning it.task_id, ${buildTitleOf('it')} as title, o.due_day
     ), ticked as (
       ${tick}
     )
