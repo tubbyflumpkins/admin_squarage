@@ -66,6 +66,26 @@ function LiveSelect({ label, initial = null, error }: { label: string; initial?:
   return <Select label={label} value={value} options={owners} placeholder="Nobody" onChange={setValue} error={error} />
 }
 
+const states = [
+  { value: 'to_build', label: 'To build' },
+  { value: 'building', label: 'Building' },
+  { value: 'ready', label: 'Ready' },
+  { value: 'delivered', label: 'Delivered' },
+] as const
+
+/** A Select as a list row holds one: compact, its label for a screen reader only, and no empty choice. */
+function RowSelect() {
+  const [value, setValue] = useState<(typeof states)[number]['value']>('building')
+  return (
+    <div className="flex items-center gap-4">
+      <Text as="span">Chuck</Text>
+      <div className="w-36">
+        <Select label="State of the Chuck" hideLabel hideEmpty compact value={value} options={states} onChange={(next) => next && setValue(next)} />
+      </div>
+    </div>
+  )
+}
+
 const views = [
   { value: 'week', label: 'Week' },
   { value: 'month', label: 'Month' },
@@ -171,6 +191,9 @@ export default function InputsDemo() {
             <LiveSelect label="Maker" initial="mateo" />
             <LiveSelect label="Driver" error="Pick who delivers it" />
           </Grid>
+          <div className="mt-6">
+            <RowSelect />
+          </div>
         </Card>
       </Part>
 

@@ -1,9 +1,14 @@
 'use client'
 
 import { useId } from 'react'
-import { Field, controlProps, inputClass } from './Field'
+import { Field, controlProps, inputClass, look } from './Field'
 
-/** One choice from a short list, with the browser's own menu. The empty first option hands on null. */
+/**
+ * One choice from a short list, with the browser's own menu. The empty first option hands on null. In a list
+ * row (a line's state on the Schedule): `hideLabel` keeps the label for a screen reader only, `compact` is a sm
+ * Button tall (32px) so it sits inside a row, and `hideEmpty` leaves the empty option out for a choice that is
+ * never none (it stays while the value is null, so the control never shows a choice it does not hold).
+ */
 export default function Select<T extends string>({
   label,
   value,
@@ -13,6 +18,9 @@ export default function Select<T extends string>({
   name,
   required,
   disabled,
+  hideLabel,
+  hideEmpty = false,
+  compact = false,
   error,
 }: {
   label: string
@@ -23,11 +31,14 @@ export default function Select<T extends string>({
   name?: string
   required?: boolean
   disabled?: boolean
+  hideLabel?: boolean
+  hideEmpty?: boolean
+  compact?: boolean
   error?: string
 }) {
   const id = useId()
   return (
-    <Field id={id} label={label} error={error}>
+    <Field id={id} label={label} hideLabel={hideLabel} error={error}>
       <div className="relative">
         <select
           {...controlProps(id, error)}
@@ -36,9 +47,9 @@ export default function Select<T extends string>({
           disabled={disabled}
           value={value ?? ''}
           onChange={(e) => onChange(e.target.value === '' ? null : (e.target.value as T))}
-          className={`${inputClass} appearance-none pr-9`}
+          className={`${compact ? `h-8 ${look}` : inputClass} appearance-none pr-9`}
         >
-          <option value="">{placeholder}</option>
+          {(!hideEmpty || value === null) && <option value="">{placeholder}</option>}
           {options.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
