@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { canSee, requireSection } from '@/auth/access'
 import { listCalendarItems } from '@/calendar/queries'
 import ThisWeekCard from '@/home/ThisWeekCard'
+import ToBuildCard from '@/home/ToBuildCard'
 import Card from '@/kit/Card'
 import { endOfWeek, todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
@@ -9,6 +10,7 @@ import LinksCard from '@/links/LinksCard'
 import { listQuickLinks } from '@/links/queries'
 import NotesCard from '@/notes/NotesCard'
 import { listNotes } from '@/notes/queries'
+import { listToBuild } from '@/orders/queries'
 import { listProjectNames } from '@/projects/queries'
 import { listOpenTasks, listPeople } from '@/tasks/queries'
 import QuickAdd from '@/tasks/QuickAdd'
@@ -17,21 +19,28 @@ import WhoSwitch from '@/tasks/WhoSwitch'
 
 export const metadata: Metadata = { title: 'Home · Squarage Admin' }
 
+/** How many lines the To build card shows: the next few due. */
+const TO_BUILD_SHOWN = 5
+
 /**
  * Home: the to-do list, two thirds wide (the same list as /tasks, Mine or Everyone in the address), and beside
- * it the rest of this week, the quick links and the person's notes. Everything is read at once, then drawn.
+ * it the rest of this week, the next lines to build, the quick links and the person's notes. Everything is read
+ * at once, then drawn. To build is for someone who can see orders only: for anyone else no order is read at all.
  */
 export default async function HomePage({ searchParams }: { searchParams: Promise<{ who?: string | string[] }> }) {
   const user = await requireSection('home')
   const everyone = (await searchParams).who === 'everyone'
   const today = todayInStudio()
-  const [rows, people, projects, week, links, notes] = await Promise.all([
+  // Asked before any order is read: a creator's Home runs no order query
+  const seesOrders = canSee(user.role, 'orders')
+  const [rows, people, projects, week, links, notes, toBuild] = await Promise.all([
     listOpenTasks({ viewer: user.role, ...(everyone ? {} : { ownerId: user.id }) }),
     listPeople(),
     listProjectNames(),
     listCalendarItems(today, endOfWeek(today), user.role),
     listQuickLinks(),
     listNotes(user.id),
+    seesOrders ? listToBuild(TO_BUILD_SHOWN) : null,
   ])
   return (
     <>
@@ -51,7 +60,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               today={today}
               people={people}
               projects={projects}
-              canOpenOrders={canSee(user.role, 'orders')}
+              canOpenOrders={seesOrders}
               showOwner={everyone}
               showProject
               dense
@@ -61,6 +70,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         </div>
         <div className="flex min-w-0 flex-col gap-6">
           <ThisWeekCard items={week} today={today} />
+          {toBuild && <ToBuildCard rows={toBuild} today={today} />}
           <LinksCard links={links} />
           <NotesCard notes={notes} />
         </div>
