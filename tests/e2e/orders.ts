@@ -1,0 +1,274 @@
+import { readFileSync } from 'node:fs'
+import { Client } from '@neondatabase/serverless'
+import { expect, test, type Page } from '@playwright/test'
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { todayInStudio, type Day } from '@/kit/days'
+import { buildTaskTitle, planBuildTasks, type BuildItem } from '@/orders/buildTasks'
+import { ITEM_STATES, orderLabel } from '@/orders/order'
+import { deleteEventsTitled, deleteOrdersNamed, deleteTasksTitled, e2eDatabase as database, e2eDatabaseAddress } from './database'
+
+// What the specs that make orders share (orders.spec.ts, schedule.spec.ts). Not a spec itself.
+//
+// Every order they make has a customer named "E2E orders: …", and every task and event a title starting the
+// same. All are deleted after each test, pass or fail: the orders with their lines, their projects and those
+// projects' tasks (deleteOrdersNamed), then any task or event left by title (an event outlives its project).
+// The specs run one after another (one worker), so they share the prefix without taking each other's rows.
+export const PREFIX = 'E2E orders: '
+export async function cleanUp() {
+  await deleteOrdersNamed(PREFIX)
+  await deleteTasksTitled(PREFIX)
+  await deleteEventsTitled(PREFIX)
+}
+
+// The two settings the paid tests set (the lead time, and who build tasks go to) are put back after each test
+// as they were found before the spec ran: the row removed if there was none, its value restored if there was.
+const SETTINGS = ['lead_time_days', 'build_owner_id'] as const
+export async function readSetting(key: (typeof SETTINGS)[number]): Promise<string | null> {
+  const [row] = await database()`select value from settings where key = ${key}`
+  return row ? String(row.value) : null
+}
+export async function putSetting(key: (typeof SETTINGS)[number], value: string | null): Promise<void> {
+  if (value === null) await database()`delete from settings where key = ${key}`
+  else await database()`insert into settings (key, value) values (${key}, ${value}) on conflict (key) do update set value = excluded.value, updated_at = now()`
+}
+
+/** A spec's own rows out before it starts and after each test, and the two settings put back: call once, at the top of the spec. */
+export function ownRows() {
+  const settingsBefore: Record<string, string | null> = {}
+  test.beforeAll(async () => {
+    await cleanUp()
+    for (const key of SETTINGS) settingsBefore[key] = await readSetting(key)
+  })
+  test.afterEach(async () => {
+    await letGoOfOrders()
+    await cleanUp()
+    for (const key of SETTINGS) await putSetting(key, settingsBefore[key])
+  })
+}
+
+/**
+ * The page's errors, collected while it runs, so a test can say there were none. A resource from another site
+ * that fails to load is not the page's: Home draws the real quick links' site icons, and one can answer 404.
+ */
+export function errorsOf(page: Page): string[] {
+  const errors: string[] = []
+  page.on('console', (message) => {
+    if (message.type() !== 'error') return
+    const from = message.location().url
+    if (from && new URL(from).origin !== new URL(page.url()).origin) return
+    errors.push(message.text())
+  })
+  page.on('pageerror', (error) => errors.push(error.message))
+  return errors
+}
+
+/** The card on the page with this title. */
+export const card = (page: Page, title: string) => page.locator('section', { has: page.getByRole('heading', { level: 3, name: title, exact: true }) })
+
+/**
+ * Calls a server action the way the page's own code does (a POST to a page with the action's id in
+ * `Next-Action`), as whoever the context's cookie names, and hands back the answer's text. The id is read from
+ * the build the run is serving (scripts/e2e-server.ts builds into .next-e2e), by its file (as the manifest names it,
+ * relative to src/) and its export name.
+ */
+export async function callAction(page: Page, baseURL: string | undefined, at: string, file: string, name: string, input: unknown): Promise<string> {
+  const manifest = JSON.parse(readFileSync('.next-e2e/server/server-reference-manifest.json', 'utf8')) as {
+    node: Record<string, { filename?: string; exportedName?: string }>
+  }
+  const id = Object.entries(manifest.node).find(([, action]) => action.filename === file && action.exportedName === name)?.[0]
+  if (!id) throw new Error(`No server action ${name} in ${file} in the build`)
+  const response = await page.request.post(at, {
+    headers: { 'Next-Action': id, 'Content-Type': 'text/plain;charset=UTF-8', Accept: 'text/x-component', Origin: baseURL ?? '' },
+    data: JSON.stringify([input]),
+    maxRedirects: 0,
+  })
+  return response.text()
+}
+
+/**
+ * An order made straight in the tests' database: its project, then the order, then the project named with
+ * `orderLabel` from the number the database gave it (the app does that last step in SQL, in one transaction).
+ */
+export async function makeOrder(customerName: string): Promise<{ id: string; projectId: string; number: number }> {
+  const sql = database()
+  const id = crypto.randomUUID()
+  const projectId = crypto.randomUUID()
+  await sql.transaction([
+    sql`insert into projects (id, name) values (${projectId}, '')`,
+    sql`insert into orders (id, source, customer_name, placed_day, project_id) values (${id}, 'manual', ${customerName}, ${todayInStudio()}, ${projectId})`,
+  ])
+  const number = Number((await sql`select number from orders where id = ${id}`)[0].number)
+  await sql`update projects set name = ${orderLabel(number, customerName)} where id = ${projectId}`
+  return { id, projectId, number }
+}
+
+/** Two lines on an order, straight in the tests' database: one Chuck, four Mateo chairs. Their ids, in that order. */
+export async function addTwoLines(orderId: string): Promise<[string, string]> {
+  const [first, second] = [crypto.randomUUID(), crypto.randomUUID()]
+  await database()`insert into order_items (id, order_id, position, title, quantity, unit_cents) values
+    (${first}, ${orderId}, 0, ${`${PREFIX}Chuck`}, 1, 45000), (${second}, ${orderId}, 1, ${`${PREFIX}Mateo chair`}, 4, 20000)`
+  return [first, second]
+}
+export const CHUCK_TASK = `Build ${PREFIX}Chuck`
+export const CHAIRS_TASK = `Build 4 × ${PREFIX}Mateo chair`
+
+/** Each line of the order in its order, with its build task if it has one. */
+export const linesOf = (orderId: string) => database()`
+  select i.state, i.from_stock, t.id as task, t.title, t.due_day::text as due, t.owner_id as owner, t.project_id as project, t.completed_at is not null as done
+  from order_items i left join tasks t on t.id = i.task_id where i.order_id = ${orderId} order by i.position`
+/** Every task in the order's project, by title. */
+export const tasksIn = (projectId: string) => database()`select title, due_day::text as due, completed_at is not null as done from tasks where project_id = ${projectId} order by title`
+export const paidOf = async (orderId: string) => (await database()`select paid_day::text as paid, paid_via as via, due_day::text as due, cancelled_at is not null as cancelled from orders where id = ${orderId}`)[0]
+
+// The transactions themselves, straight at the tests' database. An order write is one batch (orderWrite): the
+// order's row locked, the action's guarded statement, the build tasks reconciled from the rows as they are.
+// Nothing in a batch comes from a read taken before it. So two of them sent in either order are everything two
+// racing actions can do, and that holds only because of the lock: it makes one batch wait for the other to
+// commit, where without it their statements could interleave. Sending two at once does not force that
+// interleave, so no test of that kind fails when the lock is taken out. The held-lock tests in
+// schedule.spec.ts are the ones that do: they hold the order's row on a session of their own (whileOrderLocked,
+// below) and show a write waiting on it.
+
+const dialect = new PgDialect()
+/** One transaction of these statements, as the actions' batch sends them. Each statement's rows. */
+export function send(statements: SQL[]) {
+  const sql = database()
+  return sql.transaction(
+    statements.map((statement) => {
+      const query = dialect.sqlToQuery(statement)
+      return sql.query(query.sql, query.params)
+    }),
+  )
+}
+
+export type StoredLine = BuildItem & { taskTitle: string | null; taskDue: Day | null; taskOwner: string | null }
+export type StoredOrder = { paid: boolean; cancelled: boolean; dueDay: Day | null; items: StoredLine[]; tasks: number }
+/** The order as planBuildTasks reads it, each line with its task as stored, and how many tasks its project holds. */
+export async function storedOrder(orderId: string): Promise<StoredOrder> {
+  const sql = database()
+  const [order] = await sql`
+    select o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, o.due_day::text as due,
+      (select count(*)::int from tasks t where t.project_id = o.project_id) as tasks
+    from orders o where o.id = ${orderId}`
+  const lines = await sql`
+    select i.id, i.title, i.quantity, i.from_stock, i.state, i.task_id, t.completed_at is null as open,
+      t.title as task_title, t.due_day::text as task_due, t.owner_id as task_owner
+    from order_items i left join tasks t on t.id = i.task_id where i.order_id = ${orderId} order by i.position, i.id`
+  return {
+    paid: order.paid,
+    cancelled: order.cancelled,
+    dueDay: order.due,
+    tasks: order.tasks,
+    items: lines.map((line) => ({
+      id: line.id,
+      title: line.title,
+      quantity: line.quantity,
+      fromStock: line.from_stock,
+      state: line.state,
+      taskId: line.task_id,
+      taskOpen: line.task_id === null ? null : line.open,
+      taskTitle: line.task_title,
+      taskDue: line.task_due,
+      taskOwner: line.task_owner,
+    })),
+  }
+}
+/**
+ * The order's build tasks are what the rule says: planBuildTasks has nothing to make or remove, every open build
+ * task is titled for its line as stored and due on the order's day, and the project holds no task a line does
+ * not point at.
+ */
+export function expectSettled(order: StoredOrder) {
+  expect(planBuildTasks(order)).toEqual({ create: [], remove: [] })
+  for (const item of order.items) if (item.taskOpen) expect([item.taskTitle, item.taskDue]).toEqual([buildTaskTitle(item), order.dueDay])
+  expect(order.tasks).toBe(order.items.filter((item) => item.taskId !== null).length)
+}
+
+
+// A line of every shape: from stock or not, in each state, with no task, an open one, a finished one
+export const SHAPES = [false, true].flatMap((fromStock) => ITEM_STATES.flatMap((state) => (['none', 'open', 'done'] as const).map((task) => ({ fromStock, state, task }))))
+/** Puts `sets` lines of every shape on the order, in SHAPES' order, one of it or four by turns, each task in the order's project. */
+export async function addShapedLines(order: { id: string; projectId: string }, sets = 1) {
+  const sql = database()
+  const lines = Array.from({ length: sets }, () => SHAPES).flat().map((shape, position) => ({
+    id: crypto.randomUUID(),
+    position,
+    title: `${PREFIX}${position} ${shape.state} ${shape.fromStock ? 'stock' : 'made'} ${shape.task}`,
+    quantity: position % 2 === 0 ? 1 : 4,
+    from_stock: shape.fromStock,
+    state: shape.state,
+    task_id: shape.task === 'none' ? null : crypto.randomUUID(),
+    done: shape.task === 'done',
+  }))
+  const tasks = lines.filter((line) => line.task_id !== null).map((line) => ({ id: line.task_id, title: `${PREFIX}as it was ${line.position}`, done: line.done }))
+  await sql.query(
+    `insert into tasks (id, title, project_id, due_day, completed_at)
+     select x.id, x.title, $2, '2026-01-01', case when x.done then now() end from jsonb_to_recordset($1::jsonb) as x(id text, title text, done boolean)`,
+    [JSON.stringify(tasks), order.projectId],
+  )
+  await sql.query(
+    `insert into order_items (id, order_id, position, title, quantity, unit_cents, from_stock, state, task_id)
+     select x.id, $2, x.position, x.title, x.quantity, 100, x.from_stock, x.state, x.task_id
+     from jsonb_to_recordset($1::jsonb) as x(id text, position int, title text, quantity int, from_stock boolean, state text, task_id text)`,
+    [JSON.stringify(lines), order.id],
+  )
+}
+
+// Sessions holding an order's row (holdOrder). A test that is cut off by its time limit never reaches its
+// finally, and a row still held would make the clean-up after it wait: so ownRows closes any left open first.
+const holders = new Set<Client>()
+async function letGoOfOrders() {
+  for (const holder of [...holders]) {
+    holders.delete(holder)
+    // closing the session ends its transaction, and with it the lock
+    await holder.end().catch(() => {})
+  }
+}
+
+/**
+ * Locks the order's row in a transaction on a session of the test's own (the Neon driver's Client over a
+ * WebSocket: the HTTP client cannot hold a transaction open), and hands back what lets it go. Letting go twice
+ * is fine.
+ */
+export async function holdOrder(orderId: string): Promise<() => Promise<void>> {
+  const holder = new Client({ connectionString: e2eDatabaseAddress() })
+  holder.on('error', () => {}) // a dropped socket shows up as the failed query below
+  await holder.connect()
+  holders.add(holder)
+  await holder.query('begin')
+  await holder.query('select id from orders where id = $1 for update', [orderId])
+  return async () => {
+    if (!holders.delete(holder)) return
+    await holder.query('commit').catch(() => {})
+    await holder.end().catch(() => {})
+  }
+}
+
+/**
+ * Runs `write` while the order's row is held locked (holdOrder). It waits until the database shows another
+ * statement waiting on a lock, hands that moment to `whileHeld` (the write has not landed: say so), then lets
+ * the row go and hands back what the write answered. A write that never waits, because it takes no lock on the
+ * order, never shows up as waiting, and the poll fails: that is the test. Give the test more than the poll's 20
+ * seconds (test.setTimeout), so the poll is what reports.
+ */
+export async function whileOrderLocked<T>(orderId: string, write: () => Promise<T>, whileHeld: (settled: () => boolean) => Promise<void>): Promise<T> {
+  const letGo = await holdOrder(orderId)
+  try {
+    let settled = false
+    const pending = write().then(
+      (value) => ((settled = true), { value }),
+      (error: unknown) => ((settled = true), { error }),
+    )
+    // Another session's statement waiting on a row lock: the write, stopped at the order's row
+    const waiting = async () => Number((await database()`select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and pid <> pg_backend_pid() and query ilike '%for update%'`)[0].waiting)
+    await expect.poll(waiting, { message: "a write waiting on the order's lock", timeout: 20_000 }).toBeGreaterThan(0)
+    await whileHeld(() => settled)
+    await letGo()
+    const outcome = await pending
+    if ('error' in outcome) throw outcome.error
+    return outcome.value
+  } finally {
+    await letGo()
+  }
+}
