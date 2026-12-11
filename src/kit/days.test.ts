@@ -1,4 +1,4 @@
-import { addDays, addMonths, compareDays, countDays, dayOfInstant, daysBetween, endOfMonth, endOfWeek, formatDay, formatLongDay, formatMonth, formatTime, formatWeek, isDay, startOfMonth, startOfWeek, todayInStudio, weekdayOf } from './days'
+import { addDays, addMonths, compareDays, countDays, dayOfInstant, daysBetween, endOfMonth, endOfWeek, formatDay, formatLongDay, formatMonth, formatTime, formatWeek, isDay, shortMonth, startOfMonth, startOfWeek, todayInStudio, weekdayOf } from './days'
 
 test('today is the studio day, not the server day', () => { expect(todayInStudio(new Date('2026-12-07T05:30:00Z'))).toBe('2026-12-06'); expect(todayInStudio(new Date('2026-12-07T08:30:00Z'))).toBe('2026-12-07'); expect(todayInStudio(new Date('2026-07-01T06:59:00Z'))).toBe('2026-06-30') })
 test('formatDay', () => { const t = '2026-12-06'; expect(formatDay('2026-12-06', t)).toBe('Today'); expect(formatDay('2026-12-07', t)).toBe('Tomorrow'); expect(formatDay('2026-12-13', t)).toBe('Dec 13'); expect(formatDay('2026-10-31', t)).toBe('Oct 31'); expect(formatDay('2027-01-15', t)).toBe('Jan 15, 2027') })
@@ -96,3 +96,5 @@ test('formatMonth, formatLongDay and formatWeek', () => {
   expect(formatWeek('2026-11-30')).toBe('Nov 30 to Dec 6, 2026')
   expect(formatWeek('2026-12-28')).toBe('Dec 28, 2026 to Jan 3, 2027')
 })
+
+test('shortMonth names a month of the year short', () => { expect([1, 2, 12].map(shortMonth)).toEqual(['Jan', 'Feb', 'Dec']) })

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import BarChart from '../BarChart'
 import Button from '../Button'
 import Card from '../Card'
 import Divider from '../Divider'
@@ -6,6 +7,8 @@ import EmptyState from '../EmptyState'
 import Facts from '../Facts'
 import IconButton from '../IconButton'
 import LinkIcon from '../LinkIcon'
+import { shortMonth } from '../days'
+import { formatMoney } from '../money'
 import Loading from '../Loading'
 import Logo from '../Logo'
 import Notice from '../Notice'
@@ -24,6 +27,12 @@ function Part({ name, children }: { name: string; children: ReactNode }) {
     </section>
   )
 }
+
+// A year of revenue beside expenses, in cents: the bar chart's demo
+const DEMO_MONTHS = [
+  [133500, 42010], [10000, 18050], [37500, 61200], [45000, 23000], [35000, 9900], [110000, 52500],
+  [116000, 40100], [50000, 15800], [0, 7300], [130000, 66000], [0, 12000], [55000, 31000],
+].map((values, i) => ({ label: shortMonth(i + 1), values }))
 
 function Row({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap items-center gap-3">{children}</div>
@@ -239,6 +248,20 @@ export default function DisplayDemo() {
             <Stat label="Waiting on payment" value="$2,150" note="Oldest is 12 days" />
           </Card>
         </div>
+      </Part>
+
+      <Part name="Bar chart">
+        <Card title="By month">
+          <BarChart
+            label="Revenue and expenses by month, 2025"
+            series={[
+              { name: 'Revenue', tone: 'green' },
+              { name: 'Expenses', tone: 'neutral' },
+            ]}
+            groups={DEMO_MONTHS}
+            format={(cents) => formatMoney(cents)}
+          />
+        </Card>
       </Part>
 
       <Part name="Facts">

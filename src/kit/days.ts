@@ -149,6 +149,11 @@ export function formatMonth(day: Day): string {
   return `${MONTH_NAMES[m - 1]} ${y}`
 }
 
+/** "Jan" for 1, "Dec" for 12: a month of the year named short, as a chart's month labels. */
+export function shortMonth(month: number): string {
+  return MONTHS[month - 1]
+}
+
 /** "Wednesday, December 9": a day named in full, for a screen reader. */
 export function formatLongDay(day: Day): string {
   const [, m, d] = split(day)

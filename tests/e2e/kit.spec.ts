@@ -181,3 +181,33 @@ test('a dialog stays open when a press crosses its edge either way', async ({ pa
   await page.mouse.click(outside.x, outside.y)
   await expect(dialog).toBeHidden()
 })
+
+test('the bar chart: twelve months of two bars fit the page at desktop width, and a month shows its values on hover and on focus', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await openKit(page)
+  const chart = page.getByRole('figure', { name: 'Revenue and expenses by month, 2025' })
+  await chart.scrollIntoViewIfNeeded()
+  await expect(chart.getByRole('group')).toHaveCount(12)
+  // nothing scrolls sideways: not the page, not the chart
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  expect(await chart.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+  const december = chart.getByRole('group', { name: 'Dec' })
+  const box = (await december.boundingBox())!
+  const chartBox = (await chart.boundingBox())!
+  expect(box.x + box.width).toBeLessThanOrEqual(chartBox.x + chartBox.width + 0.5)
+  // each bar is named with its value; a month's panel is hidden until hovered or focused
+  await expect(chart.getByRole('img', { name: 'Revenue, Mar: $375' })).toBeAttached()
+  const panel = (group: Locator) => group.locator('[data-values]')
+  await expect(panel(december)).toBeHidden()
+  await december.hover()
+  await expect(panel(december)).toBeVisible()
+  await expect(panel(december)).toContainText('Revenue$550')
+  const march = chart.getByRole('group', { name: 'Mar' })
+  // from February to March by the keyboard, the mouse away
+  await page.mouse.move(0, 0)
+  await chart.getByRole('group', { name: 'Feb' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(march).toBeFocused()
+  await expect(panel(march)).toBeVisible()
+  await expect(panel(march)).toContainText('Expenses$612')
+})
