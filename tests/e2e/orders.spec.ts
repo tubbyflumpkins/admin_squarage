@@ -304,11 +304,16 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   await expect(money.getByText(formatDay(latest, today), { exact: true })).toBeVisible()
   expect((await linesOf(order.id)).map((line) => [line.title, line.due, line.done])).toEqual([[CHUCK_TASK, later, true], [CHAIRS_TASK, latest, false]])
 
-  // Not paid after all is refused once a task is finished
+  // Not paid after all is refused once a task is finished: its dialog says why, and stays
   await page.getByRole('button', { name: 'Order actions' }).click()
   await page.getByRole('menuitem', { name: 'Not paid after all' }).click()
-  await expect(page.getByText('Work has started. Cancel the order instead.')).toBeVisible()
+  const unpaying = page.getByRole('dialog', { name: 'Mark this order not paid?' })
+  await unpaying.getByRole('button', { name: 'Not paid after all' }).click()
+  await unpaying.getByRole('button', { name: 'Mark not paid?' }).click()
+  await expect(unpaying.getByText('Work has started. Cancel the order instead.')).toBeVisible()
   expect(await paidOf(order.id)).toEqual({ paid: paidDay, via: 'transfer', due: latest, cancelled: false })
+  await unpaying.getByRole('button', { name: 'Keep as paid' }).click()
+  await expect(unpaying).toBeHidden()
 
   // The chairs come from stock after all: the line is ready and its open build task is gone
   const items = card(page, 'Items')
@@ -343,6 +348,48 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   expect((await linesOf(order.id)).map((row) => row.task)).toEqual([chuckTask, null])
   await expect(money.getByRole('button', { name: 'Change due day' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Order actions' })).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('not paid after all asks first: Keep as paid changes nothing, and only the second press clears the paid day and removes the build tasks', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const order = await makeOrder(`${PREFIX}Not paid after all`)
+  await addTwoLines(order.id)
+  const today = todayInStudio()
+  const dueDay = addDays(today, 30)
+  await send(orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay }), null))
+  const paid = { paid: today, via: 'cash', due: dueDay, cancelled: false }
+  expect(await paidOf(order.id)).toEqual(paid)
+  expect(await tasksIn(order.projectId)).toHaveLength(2)
+
+  await page.goto(`/orders/${order.id}`)
+  await expect(page.getByText('To make', { exact: true })).toBeVisible()
+
+  // The menu item only asks: a dialog says what would go, and nothing has changed
+  await page.getByRole('button', { name: 'Order actions' }).click()
+  await page.getByRole('menuitem', { name: 'Not paid after all' }).click()
+  const asking = page.getByRole('dialog', { name: 'Mark this order not paid?' })
+  await expect(asking.getByText('The paid day and the due day are cleared. Its build tasks are removed.')).toBeVisible()
+  expect(await paidOf(order.id)).toEqual(paid)
+
+  // Keep as paid: closed, and still nothing has changed
+  await asking.getByRole('button', { name: 'Keep as paid' }).click()
+  await expect(asking).toBeHidden()
+  expect(await paidOf(order.id)).toEqual(paid)
+  expect(await tasksIn(order.projectId)).toHaveLength(2)
+
+  // Asked again and confirmed: the first press only arms the button, the second marks it not paid
+  await page.getByRole('button', { name: 'Order actions' }).click()
+  await page.getByRole('menuitem', { name: 'Not paid after all' }).click()
+  await asking.getByRole('button', { name: 'Not paid after all' }).click()
+  await expect(asking.getByRole('button', { name: 'Mark not paid?' })).toBeVisible()
+  expect(await paidOf(order.id)).toEqual(paid)
+  await asking.getByRole('button', { name: 'Mark not paid?' }).click()
+  await expect(asking).toBeHidden()
+  await expect(page.getByText('Unpaid', { exact: true })).toBeVisible()
+  expect(await paidOf(order.id)).toEqual({ paid: null, via: null, due: null, cancelled: false })
+  expect(await tasksIn(order.projectId)).toEqual([])
   expect(errors).toEqual([])
 })
 

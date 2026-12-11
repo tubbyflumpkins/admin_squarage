@@ -177,11 +177,7 @@ test('a line opens in its dialog, with quantity, price, collection and from stoc
   expect(updateOrderItem).toHaveBeenCalledWith({ id: 'i1', title: 'Chuck', collection: 'Warped', quantity: 2, unitCents: 45_000, fromStock: true })
 })
 
-const actions = (paid: boolean, cancelled = false) => (
-  <ToastProvider>
-    <OrderActions orderId="o1" paid={paid} cancelled={cancelled} />
-  </ToastProvider>
-)
+const actions = (paid: boolean, cancelled = false) => <OrderActions orderId="o1" paid={paid} cancelled={cancelled} />
 async function menuItems() {
   await userEvent.click(screen.getByRole('button', { name: 'Order actions' }))
   return screen.getAllByRole('menuitem').map((entry) => entry.textContent)
@@ -200,13 +196,49 @@ test('an unpaid order can be deleted from its menu, after a second press', async
   expect(router.replace).toHaveBeenCalledWith('/orders')
 })
 
-test('a paid order offers Not paid after all and Cancel order, never Delete; a refusal shows as a toast', async () => {
-  vi.mocked(markOrderUnpaid).mockResolvedValue({ ok: false, message: 'Work has started. Cancel the order instead.' })
+test('a paid order offers Not paid after all and Cancel order, never Delete', async () => {
   render(actions(true))
   expect(await menuItems()).toEqual(['Not paid after all', 'Cancel order'])
+})
+
+test('Not paid after all asks first: a dialog says what is cleared, and Keep as paid closes it with nothing done', async () => {
+  render(actions(true))
+  await menuItems()
   await userEvent.click(screen.getByRole('menuitem', { name: 'Not paid after all' }))
+  expect(markOrderUnpaid).not.toHaveBeenCalled()
+  const dialog = screen.getByRole('dialog', { name: 'Mark this order not paid?' })
+  expect(within(dialog).getByText('The paid day and the due day are cleared. Its build tasks are removed.')).toBeInTheDocument()
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Keep as paid' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(markOrderUnpaid).not.toHaveBeenCalled()
+})
+
+test('Not paid after all takes two presses in its dialog, and only the second marks the order not paid', async () => {
+  vi.mocked(markOrderUnpaid).mockResolvedValue({ ok: true, data: undefined })
+  render(actions(true))
+  await menuItems()
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Not paid after all' }))
+  const dialog = screen.getByRole('dialog', { name: 'Mark this order not paid?' })
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Not paid after all' }))
+  expect(markOrderUnpaid).not.toHaveBeenCalled()
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Mark not paid?' }))
   expect(markOrderUnpaid).toHaveBeenCalledWith({ id: 'o1' })
-  expect(await screen.findByText('Work has started. Cancel the order instead.')).toBeInTheDocument()
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+test('a refused Not paid after all says why in the dialog, which stays; nothing is said in a toast', async () => {
+  vi.mocked(markOrderUnpaid).mockResolvedValue({ ok: false, message: 'Work has started. Cancel the order instead.' })
+  render(actions(true))
+  await menuItems()
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Not paid after all' }))
+  const dialog = screen.getByRole('dialog', { name: 'Mark this order not paid?' })
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Not paid after all' }))
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Mark not paid?' }))
+  expect(await within(dialog).findByText('Work has started. Cancel the order instead.')).toBeInTheDocument()
+  expect(screen.getAllByText('Work has started. Cancel the order instead.')).toHaveLength(1)
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Keep as paid' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(markOrderUnpaid).toHaveBeenCalledTimes(1)
 })
 
 test('Cancel order says it is final before the second press, and cancels only on that press', async () => {
