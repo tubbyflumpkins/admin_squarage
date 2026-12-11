@@ -84,6 +84,28 @@ export async function deleteOrdersNamed(prefix: string): Promise<void> {
   `
 }
 
+/** What every old-tracker row the sales carry-over's spec invents starts its id with. */
+export const E2E_SALE = 'e2e-sale-'
+
+/**
+ * Deletes what the sales carry-over's spec put in the old tracker's tables (rows whose id starts `e2e-sale-`,
+ * the only ones a test ever writes there) and everything carried from them: the orders first (their lines go
+ * with them), then the projects they owned (whose tasks go with those), then the old rows, children first.
+ */
+export async function deleteE2ESales(): Promise<void> {
+  const sql = e2eDatabase()
+  const n = E2E_SALE.length
+  await sql.transaction([
+    sql`with gone as (delete from orders where left(legacy_sale_id, ${n}) = ${E2E_SALE} returning project_id)
+        delete from projects where id in (select project_id from gone)`,
+    sql`delete from sale_subtasks where left(sale_id, ${n}) = ${E2E_SALE}`,
+    sql`delete from sales where left(id, ${n}) = ${E2E_SALE}`,
+    sql`delete from products where left(id, ${n}) = ${E2E_SALE}`,
+    sql`delete from collections where left(id, ${n}) = ${E2E_SALE}`,
+    sql`delete from sale_channels where left(id, ${n}) = ${E2E_SALE}`,
+  ])
+}
+
 /**
  * Deletes the user with this email: a spec's own person, never a real one. The email must be an
  * `e2e-…@example.com` address other than the run's two session users (tests/e2e/users.ts removes those).
