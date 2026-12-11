@@ -1,16 +1,20 @@
 import type { Metadata } from 'next'
 import { requireSection } from '@/auth/access'
-import EmptyState from '@/kit/EmptyState'
+import { todayInStudio } from '@/kit/days'
 import OrdersHeader from '@/orders/OrdersHeader'
+import { listSchedule } from '@/orders/queries'
+import ScheduleList from '@/orders/ScheduleList'
 
 export const metadata: Metadata = { title: 'Schedule · Squarage Admin' }
 
+/** The Schedule: every line of a paid order that has to be made, with its state; then the lines delivered lately. */
 export default async function OrderSchedulePage() {
   await requireSection('orders')
+  const { toMake, delivered } = await listSchedule()
   return (
     <>
       <OrdersHeader current="/orders/schedule" />
-      <EmptyState title="Not built yet" hint="Coming soon." />
+      <ScheduleList toMake={toMake} delivered={delivered} today={todayInStudio()} />
     </>
   )
 }

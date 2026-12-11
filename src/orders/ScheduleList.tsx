@@ -1,0 +1,105 @@
+'use client'
+
+import { useState } from 'react'
+import { formatDay, type Day } from '@/kit/days'
+import List from '@/kit/List'
+import Pill from '@/kit/Pill'
+import Select from '@/kit/Select'
+import Text from '@/kit/Text'
+import { useToast } from '@/kit/Toast'
+import { callAction } from '@/lib/useAction'
+import { setItemState } from './actions'
+import { itemLabel, type ItemState } from './order'
+import type { ScheduleRow } from './queries'
+import { STATE_LABELS, isOverdue, statesFor } from './rules'
+
+/** A state picked in a row: shown while its save runs, and after it until the page's rows come back. */
+type Pick = { state: ItemState; busy: boolean; toMake: readonly ScheduleRow[]; delivered: readonly ScheduleRow[] }
+
+/**
+ * The Schedule: every line that has to be made, then the ones delivered lately. A row says whose it is (and
+ * opens the order), what and how many, when it was bought and when it is due (in the to-do list's overdue colour
+ * once that day is past and the line is not ready), and where it stands: a select that saves as it is picked.
+ * The line's build task follows the state (setItemState). A line from stock is only ready or delivered.
+ */
+export default function ScheduleList({ toMake, delivered, today }: { toMake: readonly ScheduleRow[]; delivered: readonly ScheduleRow[]; today: Day }) {
+  const toast = useToast()
+  const [picks, setPicks] = useState<ReadonlyMap<string, Pick>>(new Map())
+
+  /** What the row shows: the pick while it saves and until fresh rows arrive, then whatever is stored. */
+  function stateOf(row: ScheduleRow): ItemState {
+    const pick = picks.get(row.itemId)
+    return pick && (pick.busy || (pick.toMake === toMake && pick.delivered === delivered)) ? pick.state : row.state
+  }
+
+  function setPick(itemId: string, pick: Pick | null) {
+    setPicks((now) => {
+      const next = new Map(now)
+      if (pick) next.set(itemId, pick)
+      else next.delete(itemId)
+      return next
+    })
+  }
+
+  async function choose(row: ScheduleRow, state: ItemState) {
+    const pick = { state, toMake, delivered }
+    setPick(row.itemId, { ...pick, busy: true })
+    // callAction, not useAction: two rows can be set in quick succession
+    const result = await callAction(setItemState, { id: row.itemId, state })
+    if (result.ok) setPick(row.itemId, { ...pick, busy: false })
+    else {
+      setPick(row.itemId, null)
+      toast.show(result.message, 'danger')
+    }
+  }
+
+  return (
+    <List
+      columns={[
+        { key: 'customer', header: 'Customer', width: '1fr', render: (row) => row.customerName },
+        {
+          key: 'item',
+          header: 'Item',
+          width: '2fr',
+          render: (row) => (
+            <span className="flex items-center gap-2">
+              <span className="truncate">{itemLabel(row)}</span>
+              {row.fromStock && <Pill>From stock</Pill>}
+            </span>
+          ),
+        },
+        { key: 'bought', header: 'Bought', render: (row) => <Text as="span" size="sm" tone="muted">{formatDay(row.paidDay, today)}</Text> },
+        {
+          key: 'due',
+          header: 'Due',
+          render: (row) => (
+            <Text as="span" size="sm" tone={isOverdue({ state: stateOf(row), dueDay: row.dueDay }, today) ? 'danger' : 'muted'}>
+              {formatDay(row.dueDay, today)}
+            </Text>
+          ),
+        },
+      ]}
+      groups={[
+        { key: 'toMake', label: 'To make', rows: toMake },
+        { key: 'delivered', label: 'Delivered', rows: delivered },
+      ]}
+      rowKey={(row) => row.itemId}
+      rowHref={(row) => `/orders/${row.orderId}`}
+      trailing={(row) => (
+        <div className="w-36">
+          <Select
+            label={`State of ${itemLabel(row)}`}
+            hideLabel
+            hideEmpty
+            compact
+            value={stateOf(row)}
+            options={statesFor(row).map((state) => ({ value: state, label: STATE_LABELS[state] }))}
+            onChange={(state) => state && void choose(row, state)}
+          />
+        </div>
+      )}
+      showHeader
+      empty={{ title: 'Nothing to make.' }}
+    />
+  )
+}

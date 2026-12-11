@@ -1,13 +1,15 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
-import { addOrderItem, cancelOrder, deleteOrder, markOrderPaid, markOrderUnpaid, saveOrderDetails, setOrderDueDay, updateOrderItem } from './actions'
+import { addOrderItem, cancelOrder, deleteOrder, markOrderPaid, markOrderUnpaid, saveOrderDetails, setItemState, setOrderDueDay, updateOrderItem } from './actions'
 import CustomerCard from './CustomerCard'
 import ItemsCard from './ItemsCard'
 import MoneyCard from './MoneyCard'
 import OrderActions from './OrderActions'
 import OrderList from './OrderList'
 import type { OrderItem, OrderSummary } from './order'
+import type { ScheduleRow } from './queries'
+import ScheduleList from './ScheduleList'
 
 vi.mock('./actions', () => ({
   createOrder: vi.fn(),
@@ -21,6 +23,7 @@ vi.mock('./actions', () => ({
   markOrderUnpaid: vi.fn(),
   setOrderDueDay: vi.fn(),
   cancelOrder: vi.fn(),
+  setItemState: vi.fn(),
 }))
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => router }))
@@ -245,4 +248,87 @@ test('the line dialog says what From stock means for the build task', async () =
   render(<ItemsCard orderId="o1" items={[item()]} />)
   await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
   expect(within(screen.getByRole('dialog', { name: 'Chuck' })).getByText('An item from stock needs no build task.')).toBeInTheDocument()
+})
+
+// The Schedule
+
+const scheduled = (over: Partial<ScheduleRow> = {}): ScheduleRow => ({
+  itemId: 'i1', orderId: 'o1', orderNumber: 23, customerName: 'Sarah K.', title: 'Mateo chair', quantity: 4, fromStock: false, state: 'to_build',
+  paidDay: '2026-12-05', dueDay: '2027-01-04', ...over,
+})
+const schedule = (toMake: ScheduleRow[], delivered: ScheduleRow[] = []) => (
+  <ToastProvider>
+    <ScheduleList toMake={toMake} delivered={delivered} today={TODAY} />
+  </ToastProvider>
+)
+const rowOf = (text: string) => screen.getByText(text).closest('[role="row"]') as HTMLElement
+
+test('the schedule groups To make and Delivered; a row says whose, what and how many, bought on and due on, and opens the order', () => {
+  render(schedule([scheduled(), scheduled({ itemId: 'i2', orderId: 'o2', customerName: 'Ana R.', title: 'Chuck', quantity: 1 })], [scheduled({ itemId: 'i3', orderId: 'o3', customerName: 'Tom B.', title: 'Green', quantity: 1, state: 'delivered' })]))
+  expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual(['To make', 'Delivered'])
+  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Customer', 'Item', 'Bought', 'Due', ''])
+  expect(screen.getByRole('link', { name: 'Sarah K.' })).toHaveAttribute('href', '/orders/o1')
+  const row = rowOf('Sarah K.')
+  expect(within(row).getByText('4 × Mateo chair')).toBeInTheDocument()
+  expect(within(row).getByText('Dec 5')).toBeInTheDocument()
+  expect(within(row).getByText('Jan 4, 2027')).toBeInTheDocument()
+  expect(within(row).queryByText('From stock')).toBeNull()
+  expect(within(rowOf('Ana R.')).getByText('Chuck')).toBeInTheDocument()
+  expect(within(rowOf('Tom B.')).getByLabelText('State of Green')).toHaveValue('delivered')
+})
+
+test('a line from stock wears a quiet From stock pill, and is only ever ready or delivered', () => {
+  render(schedule([scheduled({ fromStock: true, state: 'ready' })]))
+  const row = rowOf('Sarah K.')
+  expect(within(row).getByText('From stock')).toBeInTheDocument()
+  expect(within(within(row).getByLabelText('State of 4 × Mateo chair')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Ready', 'Delivered'])
+})
+
+test('the due day is in the overdue colour only when it is past and the line is not ready yet', () => {
+  render(schedule([
+    scheduled({ customerName: 'Late', dueDay: '2026-12-01' }),
+    scheduled({ itemId: 'i2', customerName: 'Late but ready', dueDay: '2026-12-02', state: 'ready' }),
+    scheduled({ itemId: 'i3', customerName: 'Due today', dueDay: TODAY, state: 'building' }),
+  ]))
+  expect(within(rowOf('Late')).getByText('Dec 1').className).toContain('text-squarage-red')
+  expect(within(rowOf('Late but ready')).getByText('Dec 2').className).not.toContain('text-squarage-red')
+  expect(within(rowOf('Due today')).getByText('Today').className).not.toContain('text-squarage-red')
+})
+
+test('the state is a select in the row that saves as it is picked, and shows the pick at once', async () => {
+  let answer: (result: { ok: true; data: undefined }) => void = () => {}
+  vi.mocked(setItemState).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  render(schedule([scheduled()]))
+  const select = screen.getByLabelText('State of 4 × Mateo chair')
+  expect(select).toHaveValue('to_build')
+  expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
+  await userEvent.selectOptions(select, 'Ready')
+  expect(setItemState).toHaveBeenCalledWith({ id: 'i1', state: 'ready' })
+  expect(select).toHaveValue('ready')
+  answer({ ok: true, data: undefined })
+  // it stays as picked until the page's rows come back
+  await waitFor(() => expect(select).toHaveValue('ready'))
+})
+
+test('once the rows come back, the row shows what is stored, not what was picked', async () => {
+  vi.mocked(setItemState).mockResolvedValue({ ok: true, data: undefined })
+  const { rerender } = render(schedule([scheduled()]))
+  await userEvent.selectOptions(screen.getByLabelText('State of 4 × Mateo chair'), 'Ready')
+  // the write landed, and someone else has since set it building: the fresh rows say so
+  rerender(schedule([scheduled({ state: 'building' })]))
+  await waitFor(() => expect(screen.getByLabelText('State of 4 × Mateo chair')).toHaveValue('building'))
+})
+
+test('a refused state goes back to what it was, and says why', async () => {
+  vi.mocked(setItemState).mockResolvedValue({ ok: false, message: 'This order is cancelled.' })
+  render(schedule([scheduled()]))
+  const select = screen.getByLabelText('State of 4 × Mateo chair')
+  await userEvent.selectOptions(select, 'Building')
+  expect(await screen.findByText('This order is cancelled.')).toBeInTheDocument()
+  expect(select).toHaveValue('to_build')
+})
+
+test('an empty schedule says so', () => {
+  render(schedule([]))
+  expect(screen.getByText('Nothing to make.')).toBeInTheDocument()
 })
