@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { planBuildTasks } from '@/orders/buildTasks'
 import { numbersFor, type PaidLine } from '@/orders/numbers'
@@ -5,7 +6,7 @@ import { orderLabel } from '@/orders/order'
 import { planSales, runCarryOver, type SaleSource } from '../../scripts/carryOver'
 import { insertOrders, readSaleSource, saleDeps } from '../../scripts/carryOverDatabase'
 import { E2E_SALE, deleteE2ESales, e2eDatabase as database, e2eDatabaseAddress } from './database'
-import { PREFIX as ORDERS, callAction, ownRows, putSetting, readSetting, storedOrder } from './orders'
+import { PREFIX as ORDERS, callAction, makeOrder, ownRows, putSetting, readSetting, storedOrder } from './orders'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
@@ -239,4 +240,29 @@ test('a carried open order and a carried fulfilled order are unchanged by an ord
   // The open order still has its one build task and its two to-dos; the fulfilled one still has none
   expect(await tasksOf(open.project)).toHaveLength(3)
   expect(await tasksOf(pair.project)).toEqual([])
+})
+
+test("the runbook's undo statements take out everything carried from a sale, and nothing made in the app", async () => {
+  await seed()
+  await putSetting('build_owner_id', admin.id)
+  expect((await apply()).code).toBe(0)
+  expect(await counts()).toEqual({ orders: 3, lines: 4, projects: 3, tasks: 3 })
+  // An order made by hand, with a to-do in its project: no legacy id, so the undo must leave it
+  const byHand = await makeOrder(`${PREFIX}by hand`)
+  await database()`insert into tasks (id, title, project_id) values (${crypto.randomUUID()}, ${`${ORDERS}kept to-do`}, ${byHand.projectId})`
+
+  // The statements as the carry-over skill gives them: the block that hangs from legacy_sale_id, run together in its order.
+  // On the tests' database the only rows with a legacy_sale_id are this spec's
+  const skill = readFileSync('.claude/skills/carry-over/SKILL.md', 'utf8')
+  const block = [...skill.matchAll(/```sql\n([\s\S]*?)```/g)].map((match) => match[1]).find((sql) => sql.includes('legacy_sale_id'))
+  const statements = (block ?? '').split(';').map((one) => one.trim()).filter(Boolean)
+  expect(statements.map((one) => one.split(/\s+/).slice(0, 3).join(' '))).toEqual(['delete from tasks', 'delete from order_items', 'with gone as'])
+  const sql = database()
+  await sql.transaction(statements.map((one) => sql.query(one)))
+
+  expect(await counts()).toEqual({ orders: 0, lines: 0, projects: 1, tasks: 0 })
+  expect(await database()`select count(*)::int as n from tasks where project_id = ${byHand.projectId}`).toEqual([{ n: 1 }])
+  expect(await database()`select count(*)::int as n from orders o join projects p on p.id = o.project_id where o.id = ${byHand.id}`).toEqual([{ n: 1 }])
+  // The old rows are untouched, and a run after the undo would carry them again
+  expect((await run([])).out).toMatch(/^4 sales in 3 orders: 3 to add, 0 already carried, 0 skipped\.$/m)
 })
