@@ -8,7 +8,7 @@ No secrets, connection strings, database ids, hosts or email addresses go in thi
 
 - [ ] Stage 3 is built, reviewed and looked at by Dylan on `http://127.0.0.1:3100`.
 - [ ] Dylan has answered the open checkpoint questions (stage 2 and stage 3 lists).
-- [ ] **Rehearsal.** On a throwaway Neon branch of production: `migrate` (every file), then the three carry-overs (`scripts/carry-over-todos.ts`, `scripts/carry-over-events.ts`, `scripts/carry-over-sales.ts`), each as a dry run and then applied to that branch. Totals read to Dylan. The branch is deleted afterwards. The commands are the ones in `.claude/skills/carry-over/SKILL.md`, pointed at the throwaway branch.
+- [ ] **Rehearsal.** On a throwaway Neon branch of production: `migrate` (every file), then the three carry-overs (`scripts/carry-over-todos.ts`, `scripts/carry-over-events.ts`, `scripts/carry-over-sales.ts`), each as a dry run and then applied to that branch. Totals read to Dylan. The branch is deleted afterwards. The steps and their commands are in `.claude/skills/carry-over/SKILL.md` ("Against production, at the swap", and "The rehearsal" under it).
 - [ ] Ask Dylan who builds. Give that first name to the sales carry-over with `--owner`.
 - [ ] `main` has no commits that `rebuild` lacks (`git log rebuild..main` is empty), or they are merged into `rebuild` and the checks pass again.
 - [ ] **Production environment variables** exist on the Vercel project for Production. They carry over from the old admin and must not be lost in the move: `DATABASE_URL`, `NEXTAUTH_SECRET`, `NEXTAUTH_URL`, `EMAIL_CAPTURE_API_KEY`, `ALLOWED_ORIGINS`, `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `RESEND_REPLY_TO`. `ALLOWED_ORIGINS` must list the website's `www` origin: the new code has no built-in default, and without it the website's welcome popup fails.
@@ -18,14 +18,16 @@ No secrets, connection strings, database ids, hosts or email addresses go in thi
 
 ## The freeze
 
-From the production dry run of the carry-over until the swap is done, nobody uses the old admin's to-do list, calendar or sales tracker. A row added or edited there after the dry run is not what Dylan approved. Tell Thomas and Mateo the window before it starts. Keep it short: dry run, go, apply, swap, in one sitting.
+From the production dry run of the carry-over (the skill's step 4) until the swap is done, nobody uses the old admin's to-do list, calendar or sales tracker. A row added or edited there after the dry run is not what Dylan approved. Tell Thomas and Mateo the window before it starts. Keep it short: dry run, go, apply, swap, in one sitting.
 
 ## On the day
 
+Steps 2 to 4 here are the nine numbered steps of the carry-over skill (`.claude/skills/carry-over/SKILL.md`, "Against production, at the swap"). Follow them there, in its order. Every command is written there and none is repeated here.
+
 1. Tag `main` (the tag `admin-v1` already marks the old admin; add a dated tag if `main` has moved since).
-2. Neon snapshot of production: a branch with no compute, named for the date. The command is in the carry-over skill.
-3. `migrate` against production: dry run, read the list to Dylan, then `--apply --host <label>` on his go.
-4. The three carry-overs against production (to-dos, events, then sales with `scripts/carry-over-sales.ts`), each `--production`: dry run, compare the three labels as the skill says, read the totals to Dylan, then apply on his go. The sales go in before any order is made by hand, so the old sales take the first order numbers.
+2. The three labels and the Neon snapshot of production (a branch with no compute, named for the date): **the skill's steps 1 and 2**.
+3. `migrate` against production, a dry run, its list read to Dylan, then the apply on his go: **the skill's step 3**.
+4. The three carry-overs against production (to-dos, events, then sales with `scripts/carry-over-sales.ts`), the dry runs, the labels compared, the totals read to Dylan, the applies on his go, then the checks: **the skill's steps 4 to 9**. The sales go in before any order is made by hand, so the old sales take the first order numbers.
 5. Merge `rebuild` into `main` and push. Vercel deploys production.
 6. Check, signed in as Dylan on `admin.squarage.com`: Home shows his to-dos, the calendar shows his events, Orders shows the carried sales, Expenses shows the books. Then the website's welcome popup: one real sign-up from `www.squarage.com` returns a code.
 7. Tell Thomas and Mateo it is live. Their passwords are unchanged.

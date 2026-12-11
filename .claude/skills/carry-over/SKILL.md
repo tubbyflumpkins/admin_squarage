@@ -34,15 +34,15 @@ The first line of every run says three things: the database's label, where its c
 
 A dry run's last line says how to write: `Add --apply --host <label> to write`, and it repeats `--production` and `--owner` when the run had them, so the apply is the dry run's command plus `--apply --host <label>`.
 
-`--production` goes on **every** production command. With it, a run whose connection came from `.env.local` is refused before anything is read. A run from the command's environment without `--production` prints a caution line.
+`--production` goes on **every** production run of the three scripts. With it, a run whose connection came from `.env.local` is refused before anything is read. A run from the command's environment without `--production` prints a caution line. (`npm run migrate` has no such flag: the label in its first line is its only check.)
 
 ### Against production, at the swap
 
-Written for an operator in a shell with no terminal to type into. Run each command exactly as shown, filling in only the named placeholders.
+Written for an operator in a shell with no terminal to type into. Run each command exactly as shown, filling in only the named placeholders. **The nine steps below are the one order of the day**: `docs/swap-checklist.md` refers to them by number and repeats no command.
 
-**Placeholders.** `<project id>` is the Neon project holding production. `<production branch>` is its production branch's name. Take them from the operator's own notes, or find them with `npx neonctl projects list` and `npx neonctl branches list --project-id <project id>`. They are not in this repo, and the commands always pass `--project-id`, so no `.neon` context file is ever relied on. The Neon CLI must be signed in to the owner's account: `npx neonctl me` shows which.
+**Placeholders.** `<project id>` is the Neon project holding production. `<production branch>` is its production branch's name. Take them from the operator's own notes, or find them with `npx neonctl projects list` and `npx neonctl branches list --project-id <project id>`. With more than one organization on the account, `projects list` stops and names their ids: run it again with `--org-id <one of them>`. They are not in this repo, and the commands always pass `--project-id`, so no `.neon` context file is ever relied on. The Neon CLI must be signed in to the owner's account: `npx neonctl me` shows which.
 
-**The connection.** Every production command, the dry runs included, gets production's `DATABASE_URL` from `npx neonctl connection-string` in a command substitution inside that same command. Nothing is typed, and nothing is echoed. Never echo, log or print that substitution, never assign it to an exported variable, and never write it, its host or its label into a file in this repo. If the CLI fails, the substitution is empty and the script refuses with "DATABASE_URL is missing or cannot be read." Never run `vercel env pull` or `vercel link` here: they overwrite `.env.local`.
+**The connection.** Every production command, the dry runs included, gets production's `DATABASE_URL` from `npx neonctl connection-string` in a command substitution inside that same command. The migrate runner takes the direct connection and the three scripts the pooled one (`--pooled`); each step says why. Nothing is typed, and nothing is echoed. Never echo, log or print that substitution, never assign it to an exported variable, and never write it, its host or its label into a file in this repo. If the CLI fails, the substitution is empty and the script refuses with "DATABASE_URL is missing or cannot be read." Never run `vercel env pull` or `vercel link` here: they overwrite `.env.local`.
 
 1. **Record the three labels**, before anything else:
    - **The copy's**: the label in the first line of a plain run with nothing in the environment, `npx tsx scripts/carry-over-todos.ts | head -1`. That line must say `from .env.local (the copy)`.
@@ -53,7 +53,16 @@ Written for an operator in a shell with no terminal to type into. Run each comma
    `npx neonctl branches create --project-id <project id> --parent <production branch> --name before-carry-over-<YYYY-MM-DD> --no-compute --no-secrets`
 
    Undo with the statements under "Undoing a carry-over" below, not with this branch. Restoring production from it (`npx neonctl branches restore <production branch> before-carry-over-<YYYY-MM-DD> --project-id <project id> --preserve-under-name <name>`) rolls back **every** table to that moment, including labs' and orders written since. That is only for a disaster, and only on the owner's word.
-3. **Production dry run**, all three scripts:
+3. **Migrate.** The new tables come before any carry-over: without them the dry runs of step 4 stop on a missing table (`42P01`). This takes the **direct** connection, no `--pooled`: the runner holds one session for each file's transaction. The dry run:
+
+   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id>)" npm run migrate`
+
+   Its `Database:` line (the first after npm's own two) must name production's expected label from step 1 and say `Dry run`. Stop if it names any other label. The runner has no `--production` flag, so that line is the only thing that says which database this is. If it says "DATABASE_URL is missing or cannot be read." instead, the CLI gave no connection: nothing was read. Read what it prints (the `Pending:` files, and any line about checksums) to the owner and wait for the owner's go. Then apply, with that label as `<label>`:
+
+   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id>)" npm run migrate -- --apply --host <label>`
+
+   Its `Database:` line must name the same label and say `APPLY`, then comes `Applied: <file>` for each pending file. Each file is one transaction. If one fails it leaves nothing, nothing after it is applied, and the run says so: stop and tell the owner. Then run the dry run once more: it must say `Pending: none`.
+4. **Production dry run**, all three scripts. These take the **pooled** connection (`--pooled`), as the app does: the scripts read and write over HTTP and hold no session.
 
    `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-todos.ts --production`
 
@@ -62,9 +71,9 @@ Written for an operator in a shell with no terminal to type into. Run each comma
    `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-sales.ts --production --owner "<first name>"`
 
    Each first line must say `from this command's environment` and `Dry run`. `<first name>` is the first name of whoever builds: ask the owner before this step. Production's Settings names nobody until the sales apply stores that person, so without `--owner` the sales run stops before it prints a plan.
-4. **Compare the labels.** Stop unless the label all three runs printed **equals production's expected label** and **differs from the copy's**.
-5. **Read it to the owner.** Give the printed label, all three scripts' totals (for sales: the orders, where they stand, the build tasks with who they go to and their due day, and the revenue by month), and any skipped rows or form-limit notes. Wait for the owner's go. Nothing is applied without it.
-6. **Apply**, each with the label from step 4 as `<label>`:
+5. **Compare the labels.** Stop unless the label all three runs printed **equals production's expected label** (the one the migrate of step 3 printed too) and **differs from the copy's**.
+6. **Read it to the owner.** Give the printed label, all three scripts' totals (for sales: the orders, where they stand, the build tasks with who they go to and their due day, and the revenue by month), and any skipped rows or form-limit notes. Wait for the owner's go. Nothing is applied without it.
+7. **Apply**, each with the label from step 5 as `<label>`, on the pooled connection as in step 4:
 
    `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-todos.ts --apply --production --host <label>`
 
@@ -73,14 +82,16 @@ Written for an operator in a shell with no terminal to type into. Run each comma
    `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-sales.ts --apply --production --host <label> --owner "<first name>"`
 
    The sales apply takes the same `--owner` its approved dry run had. Run the sales last, and before anyone makes an order by hand: order numbers are the database's and go up in the order rows are written, so the old sales take the next numbers, in day order. Each first line must say `APPLY`. A wrong or missing `--host` is refused before anything is read. Each run's inserts are one transaction: all land, or none do.
-7. **Compare** each apply's "Added N" with the "to add" number of the dry run the owner approved. If they differ, something changed in between: tell the owner before going on.
-8. **Production dry run again**, all three scripts, with the commands of step 3. Each must say "Dry run: nothing left to add", and its already-carried count must be the approved dry run's already-carried count plus the apply's "Added N".
+8. **Compare** each apply's "Added N" with the "to add" number of the dry run the owner approved. If they differ, something changed in between: tell the owner before going on.
+9. **Production dry run again**, all three scripts, with the commands of step 4. Each must say "Dry run: nothing left to add", and its already-carried count must be the approved dry run's already-carried count plus the apply's "Added N". The sales run now also says `--owner` is not used: no open sale is left to carry.
 
-**If an apply fails.** It prints `The batch failed`, sometimes with a code, then two lines. They mean the batch is one transaction, so most likely nothing was added; but if the database committed and its answer was lost, all of it was. What to do: run the step 3 dry run. Its `already carried` count shows what landed. If rows are still to add, run the step 6 apply again; it adds only what is missing.
+**If an apply fails.** It prints `The batch failed`, sometimes with a code, then two lines. They mean the batch is one transaction, so most likely nothing was added; but if the database committed and its answer was lost, all of it was. What to do: run the step 4 dry run. Its `already carried` count shows what landed. If rows are still to add, run the step 7 apply again; it adds only what is missing.
+
+**The rehearsal** (the checklist's "Before the day") is steps 1 and 3 to 9 on a throwaway branch of production, its name in place of `<production branch>`. Create it as in step 2, under another name and without `--no-compute` (the runs need a compute); keep `--no-secrets`. Its expected label is its own: found as in step 1, and different from both the copy's and production's. Afterwards: `npx neonctl branches delete <its name> --project-id <project id>`.
 
 ### The old admin until the swap
 
-From the production dry run until the swap, nobody uses the old admin's to-do list, calendar or sales tracker. The owner tells Thomas and Mateo before step 3, and the operator does not start step 3 until the owner says they know. The reason: after the apply, an edit, a completion or a deletion made there is never mirrored into the new tables. A later run picks up only brand-new rows, and the old admin's browsers save their whole state, so an open old tab can also write old values back over the old rows.
+From the production dry run until the swap, nobody uses the old admin's to-do list, calendar or sales tracker. The owner tells Thomas and Mateo before step 4, and the operator does not start step 4 until the owner says they know. The reason: after the apply, an edit, a completion or a deletion made there is never mirrored into the new tables. A later run picks up only brand-new rows, and the old admin's browsers save their whole state, so an open old tab can also write old values back over the old rows.
 
 If something did change in the old admin after the apply:
 - **Before anyone has used the new app's to-dos, calendar or orders:** undo (below), then run the carry-over again.
@@ -109,7 +120,7 @@ The inserts are `on conflict (legacy_todo_id) do nothing` and `(legacy_event_id)
 
 ## Undoing a carry-over
 
-Only the carried rows, by their legacy ids, never by title or name. Only on the owner's word. Run the statements together, in this order, on the branch you mean (the copy's or production's): in the Neon console's SQL editor, or with `npx neonctl psql <branch> --project-id <project id> -- -c "<the statements>"` where `psql` is installed. Before and after, the scripts' dry run (with `--production` and the step 3 connection for production) shows the already-carried counts.
+Only the carried rows, by their legacy ids, never by title or name. Only on the owner's word. Run the statements together, in this order, on the branch you mean (the copy's or production's): in the Neon console's SQL editor, or with `npx neonctl psql <branch> --project-id <project id> -- -c "<the statements>"` where `psql` is installed. Before and after, the scripts' dry run (with `--production` and the step 4 connection for production) shows the already-carried counts.
 
 To-dos and events:
 
