@@ -126,7 +126,7 @@ If something did change in the old admin after the apply:
 
 ## Running twice
 
-The inserts are `on conflict (legacy_todo_id) do nothing` and `(legacy_event_id)`, and the plan leaves out ids already carried. A sale group whose first sale's id is already an order's `legacy_sale_id` is left alone, and every statement of an order writes only beside the row the one before it made, so an order carried meanwhile adds nothing, not even a project. A sale typed into an already carried group afterwards is not added to that order: its line says which sale, to add by hand. **A row edited in the old admin after it was carried is not copied again:** the new row is the truth from then on, and the dry run counts it as already carried. A row made in the old admin after a run is carried by the next one.
+The inserts are `on conflict (legacy_todo_id) do nothing` and `(legacy_event_id)`, and the plan leaves out ids already carried. A sale group whose first sale's id is already an order's `legacy_sale_id` is left alone, and every statement of an order writes only beside the row the one before it made, so an order carried meanwhile adds nothing, not even a project. A sale typed into an already carried group afterwards is not added to that order: its line says which sale, to add by hand. **A row edited in the old admin after it was carried is not copied again:** the new row is the truth from then on, and the dry run counts it as already carried. A row made in the old admin after a run is carried by the next one. A carried order deleted in the new app is carried again by a later run.
 
 ## Undoing a carry-over
 
@@ -139,6 +139,10 @@ delete from tasks where legacy_todo_id is not null;
 delete from events where legacy_event_id is not null;
 ```
 
+What the to-dos' and events' undo loses: every edit and completion made to a carried task or event in the new app since the carry-over (a title, owner, day, notes, a project given, a completion or a reopening). It never touches rows created fresh in the new app.
+
+One exception to watch: a carried task that was given a repeat in the new app and then completed made successors. They are fresh rows, so they stay, still repeating, and their `repeat_of_id` now points at a deleted row. Delete or fix them by hand if the undo is meant to start clean.
+
 Sales: the tasks in the carried orders' projects, then their lines, then the orders and the projects they owned. The last two are one statement, because once an order is gone nothing says which project was its.
 
 ```sql
@@ -149,10 +153,6 @@ delete from projects where id in (select project_id from gone);
 ```
 
 What the sales' undo loses: everything done to a carried order in the new app since (a line's state, a build task ticked, a to-do, a link or notes added to its project, the customer's details, a due day moved). An event put in such a project stays, in no project. It never touches an order made in the new app. Two things it does not put back: the build owner an apply stored with `--owner` stays in Settings, and **order numbers are never reused**, so sales carried again take new numbers after the highest one ever given ("Order numbers after a failed apply or an undo", above, has the owner's two options). The spec runs these three statements, read out of this file, on the tests' database.
-
-What it loses: every edit and completion made to a carried task or event in the new app since the carry-over (a title, owner, day, notes, a project given, a completion or a reopening). It never touches rows created fresh in the new app.
-
-One exception to watch: a carried task that was given a repeat in the new app and then completed made successors. They are fresh rows, so they stay, still repeating, and their `repeat_of_id` now points at a deleted row. Delete or fix them by hand if the undo is meant to start clean.
 
 Run the scripts again after an undo, and they copy the old tables as they are then.
 

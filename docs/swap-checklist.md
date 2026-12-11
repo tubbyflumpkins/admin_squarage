@@ -30,7 +30,7 @@ Steps 2 to 4 here are the nine numbered steps of the carry-over skill (`.claude/
    - **From here on, never run `npm run db:push` in `~/code/admin_squarage`, also after a rollback. It would offer to drop the new tables and everything in them.**
 4. The three carry-overs against production (to-dos, events, then sales with `scripts/carry-over-sales.ts`), the dry runs, the labels compared, the totals read to Dylan, the applies on his go, then the checks: **the skill's steps 4 to 9**. The sales go in before any order is made by hand, so the old sales take the first order numbers.
 5. Merge `rebuild` into `main` and push. Vercel deploys production.
-6. Check, signed in as Dylan on `admin.squarage.com`: Home shows his to-dos, the calendar shows his events, Orders shows the carried sales, Expenses shows the books. Then the website's welcome popup: one real sign-up from `www.squarage.com` returns a code.
+6. Check, signed in as Dylan on `admin.squarage.com`: Home shows his to-dos, the calendar shows his events, Orders shows the carried sales, Expenses shows the books, the Schedule shows the two open items, their build tasks are on Dylan's to-do, and Settings shows who build tasks go to. Then the website's welcome popup: one real sign-up from `www.squarage.com` returns a code.
 7. Tell Thomas and Mateo it is live. Their passwords are unchanged.
 
 ## Undo
