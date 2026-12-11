@@ -1,11 +1,11 @@
 import 'server-only'
-import { asc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { orderItems, orders, tasks } from '@/db/schema'
 import type { Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
 import { totalsOf } from './money'
-import { itemsLine, type Order, type OrderItem, type OrderSummary } from './order'
+import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
 import { orderStatus } from './rules'
 
 export type { Order, OrderItem, OrderSummary } from './order'
@@ -128,4 +128,68 @@ export async function getBuildOrder(by: { orderId: string } | { itemId: string }
   if (!order) return null
   const { cancelledAt, ...row } = order
   return { ...row, cancelled: cancelledAt !== null, items: items.map(({ taskDone, ...item }) => ({ ...item, taskOpen: item.taskId === null ? null : !taskDone })) }
+}
+
+/** One line of a paid order as the Schedule shows it: what it is, whose, bought on, due on, and where it stands. */
+export type ScheduleRow = {
+  itemId: string
+  orderId: string
+  orderNumber: number
+  customerName: string
+  title: string
+  quantity: number
+  fromStock: boolean
+  state: ItemState
+  paidDay: Day
+  dueDay: Day
+}
+
+/** The lines the Schedule lists first: by the day they are due, then the order's number, then their place on the order. */
+const BY_DUE = [asc(orders.dueDay), asc(orders.number), asc(orderItems.position), asc(orderItems.createdAt)]
+
+/**
+ * Lines of paid orders that are not cancelled, in the states asked for. A paid order has both its days (the
+ * table holds them set together); a row without one is left out, so the days are never null to a page.
+ */
+async function scheduleLines(states: SQL, orderBy: SQL[], limit?: number): Promise<ScheduleRow[]> {
+  const read = database()
+    .select({
+      itemId: orderItems.id,
+      orderId: orders.id,
+      orderNumber: orders.number,
+      customerName: orders.customerName,
+      title: orderItems.title,
+      quantity: orderItems.quantity,
+      fromStock: orderItems.fromStock,
+      state: orderItems.state,
+      paidDay: orders.paidDay,
+      dueDay: orders.dueDay,
+    })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(and(isNotNull(orders.paidDay), isNotNull(orders.dueDay), isNull(orders.cancelledAt), states))
+    .orderBy(...orderBy)
+  const rows = await (limit === undefined ? read : read.limit(limit))
+  return rows.flatMap((row) => (row.paidDay !== null && row.dueDay !== null ? [{ ...row, paidDay: row.paidDay, dueDay: row.dueDay }] : []))
+}
+
+/** How many delivered lines the Schedule keeps in view. */
+const DELIVERED_SHOWN = 30
+
+/**
+ * The Schedule: every line of a paid order that is not cancelled. `toMake` is every line not delivered yet (a
+ * line from stock too: it still has to be delivered), by due day, then order number. `delivered` is the 30
+ * delivered lines most recently paid.
+ */
+export async function listSchedule(): Promise<{ toMake: ScheduleRow[]; delivered: ScheduleRow[] }> {
+  const [toMake, delivered] = await Promise.all([
+    scheduleLines(ne(orderItems.state, 'delivered'), BY_DUE),
+    scheduleLines(eq(orderItems.state, 'delivered'), [desc(orders.paidDay), desc(orders.number), asc(orderItems.position), asc(orderItems.createdAt)], DELIVERED_SHOWN),
+  ])
+  return { toMake, delivered }
+}
+
+/** The first `limit` lines of the Schedule still to build or being built: Home's To build card. */
+export async function listToBuild(limit: number): Promise<ScheduleRow[]> {
+  return scheduleLines(inArray(orderItems.state, ['to_build', 'building']), BY_DUE, limit)
 }

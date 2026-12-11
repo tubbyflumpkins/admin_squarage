@@ -1,15 +1,17 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { getBuildOrder } from './queries'
+import { getBuildOrder, listSchedule, listToBuild } from './queries'
 
 // A stand-in database: each select answers the next queued rows (the order's, then its lines'), and records
 // what it was asked to match
-const fake = vi.hoisted(() => ({ results: [] as unknown[][], wheres: [] as unknown[] }))
+const fake = vi.hoisted(() => ({ results: [] as unknown[][], wheres: [] as unknown[], orders: [] as unknown[][], limits: [] as unknown[] }))
 vi.mock('@/db', () => {
   const select = () => {
     const chain: Record<string, unknown> = {}
-    for (const step of ['from', 'leftJoin', 'orderBy', 'limit']) chain[step] = () => chain
+    for (const step of ['from', 'leftJoin', 'innerJoin']) chain[step] = () => chain
     chain.where = (condition: unknown) => (fake.wheres.push(condition), chain)
+    chain.orderBy = (...by: unknown[]) => (fake.orders.push(by), chain)
+    chain.limit = (count: unknown) => (fake.limits.push(count), chain)
     chain.then = (resolve: (rows: unknown[]) => unknown) => resolve(fake.results.shift() ?? [])
     return chain
   }
@@ -23,6 +25,8 @@ const line = { id: 'i1', title: 'Chuck', quantity: 1, fromStock: false, state: '
 beforeEach(() => {
   fake.results = []
   fake.wheres = []
+  fake.orders = []
+  fake.limits = []
 })
 
 test('an order as the plan reads it: each line says whether it has a task, and whether that task is open', async () => {
@@ -45,4 +49,42 @@ test('asked by a line, it reads the order that line belongs to, and every line o
   await getBuildOrder({ itemId: 'i1' })
   expect(where(0)).toEqual({ sql: '"orders"."id" = (select line.order_id from order_items line where line.id = $1)', params: ['i1'], typings: ['none'] })
   expect(where(1).sql).toBe('"order_items"."order_id" = (select line.order_id from order_items line where line.id = $1)')
+})
+
+// The Schedule: every line of a paid order that is not cancelled
+
+const dialect = new PgDialect()
+const orderedBy = (at: number) => fake.orders[at].map((by) => dialect.sqlToQuery(by as SQL).sql)
+const scheduled = {
+  itemId: 'i1', orderId: 'o1', orderNumber: 23, customerName: 'Sarah K.', title: 'Mateo chair', quantity: 4, fromStock: false, state: 'to_build',
+  paidDay: '2026-12-05', dueDay: '2027-01-04',
+}
+const LIVE = '"orders"."paid_day" is not null and "orders"."due_day" is not null and "orders"."cancelled_at" is null'
+const BY_DUE = ['"orders"."due_day" asc', '"orders"."number" asc', '"order_items"."position" asc', '"order_items"."created_at" asc']
+
+test('the schedule: lines not delivered by due day then order number, and the 30 delivered lines most recently paid', async () => {
+  fake.results = [[scheduled, { ...scheduled, itemId: 'i2', fromStock: true, state: 'ready' }], [{ ...scheduled, itemId: 'i3', state: 'delivered' }]]
+  const schedule = await listSchedule()
+  expect(schedule.toMake).toEqual([scheduled, { ...scheduled, itemId: 'i2', fromStock: true, state: 'ready' }])
+  expect(schedule.delivered).toEqual([{ ...scheduled, itemId: 'i3', state: 'delivered' }])
+  // to make: paid, not cancelled, anything but delivered, every one of them
+  expect(where(0)).toMatchObject({ sql: `(${LIVE} and "order_items"."state" <> $1)`, params: ['delivered'] })
+  expect(orderedBy(0)).toEqual(BY_DUE)
+  // delivered: the same orders' delivered lines, newest paid first, thirty at most
+  expect(where(1)).toMatchObject({ sql: `(${LIVE} and "order_items"."state" = $1)`, params: ['delivered'] })
+  expect(orderedBy(1)).toEqual(['"orders"."paid_day" desc', '"orders"."number" desc', '"order_items"."position" asc', '"order_items"."created_at" asc'])
+  expect(fake.limits).toEqual([30])
+})
+
+test('to build: the first few lines of the schedule still to build or being built', async () => {
+  fake.results = [[scheduled]]
+  expect(await listToBuild(5)).toEqual([scheduled])
+  expect(where(0)).toMatchObject({ sql: `(${LIVE} and "order_items"."state" in ($1, $2))`, params: ['to_build', 'building'] })
+  expect(orderedBy(0)).toEqual(BY_DUE)
+  expect(fake.limits).toEqual([5])
+})
+
+test('a line whose order has no paid day or due day is left out, should one ever be read', async () => {
+  fake.results = [[{ ...scheduled, dueDay: null }, scheduled], []]
+  expect((await listSchedule()).toMake).toEqual([scheduled])
 })
