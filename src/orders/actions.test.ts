@@ -227,10 +227,27 @@ test.each([
 })
 
 test('money whose total would pass the most an order holds is refused; the check is in the write', async () => {
-  fake.results = [{ rows: [] }, [{ id: 'o1' }]]
+  fake.results = [answers([]), [{ id: 'o1' }]]
   expect(await saveOrderMoney({ id: 'o1', shippingCents: 999_999_999, taxCents: 0 })).toEqual({ ok: false, message: TOO_MUCH })
-  fake.results = [{ rows: [] }, []]
+  fake.results = [answers([]), []]
   expect(await saveOrderMoney({ id: 'gone', shippingCents: 0, taxCents: 0 })).toEqual({ ok: false, message: 'That order is gone.' })
+})
+
+test('money saves behind the order\'s lock, as every order write does: one transaction, the lock first, then the update that checks the total', async () => {
+  fake.results = [answers([{ id: 'o1' }])]
+  expect(await saveOrderMoney({ id: 'o1', shippingCents: 4_000, taxCents: 350 })).toEqual({ ok: true, data: undefined })
+  // A line added by another call waits for this lock or is seen by this update: the sum it checks is never stale
+  expect(transactions()).toBe(1)
+  const [lock, update, ...more] = executed()
+  expect(more).toEqual([])
+  expect(lock).toEqual({ text: LOCK, params: ['o1'] })
+  expect(update.text).toBe(
+    'update orders o set shipping_cents = $1, tax_cents = $2, updated_at = now() where o.id = $3 and $4::bigint + $5::bigint + (select coalesce(sum(i.quantity::bigint * i.unit_cents), 0) from order_items i where i.order_id = o.id) <= $6 returning o.id',
+  )
+  expect(update.params).toEqual([4_000, 350, 'o1', 4_000, 350, 999_999_999])
+  // Only the two statements, and both inside the batch
+  expect(fake.calls.filter((c) => c.chain[0] !== 'execute' && c.chain[0] !== 'batch')).toEqual([])
+  expect(revalidatePath).toHaveBeenCalled()
 })
 
 test.each([

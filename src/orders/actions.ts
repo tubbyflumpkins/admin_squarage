@@ -14,7 +14,7 @@ import { MAX_ORDER_CENTS } from './money'
 import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
 import { getBuildOrder, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
-import { addLine, cancelOrderRow, linesOf, orderWrite, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
+import { addLine, cancelOrderRow, linesOf, lockOrder, orderWrite, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
 
 // Every action here is the orders section's (admin only). An order owns its project from the moment it is
 // made: the project's name is always `Order <number> · <customer name>`, written here in SQL because the
@@ -171,16 +171,23 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
   }
 }
 
-/** Shipping and tax. Refused when the total would pass what an order can hold (checked in the write itself). */
+/**
+ * Shipping and tax. Refused when the total would pass what an order can hold (checked in the write itself).
+ * One transaction behind the order's lock, as every order write is, so the lines the check adds up are the ones
+ * there when it runs: a line being added at the same moment waits, or is counted. No line changes, so there is
+ * no reconcile.
+ */
 export async function saveOrderMoney(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('orders')
     const data = moneySchema.parse(input)
-    const result = await database().execute(sql`
+    const store = database()
+    const save = sql`
       update orders o set shipping_cents = ${data.shippingCents}, tax_cents = ${data.taxCents}, updated_at = now()
       where o.id = ${data.id} and ${data.shippingCents}::bigint + ${data.taxCents}::bigint + ${linesOf()} <= ${MAX_ORDER_CENTS}
       returning o.id
-    `)
+    `
+    const [, result] = (await store.batch([store.execute(lockOrder(data.id)), store.execute(save)])) as { rows: Row[] }[]
     if (result.rows.length === 0) return fail((await orderExists(data.id)) ? TOO_MUCH : GONE)
     revalidateOffice()
     return ok()
