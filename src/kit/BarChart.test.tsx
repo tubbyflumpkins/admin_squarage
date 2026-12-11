@@ -69,3 +69,12 @@ test('DisplayDemo shows a bar chart of twelve months, two series', () => {
   expect(screen.getByRole('heading', { level: 2, name: 'Bar chart' })).toBeInTheDocument()
   expect(within(screen.getByRole('figure')).getAllByRole('group')).toHaveLength(12)
 })
+
+test("a month's panel stays inside the chart: the first half's open rightward, the rest leftward", () => {
+  render(<BarChart label="Chart" series={SERIES} groups={year(() => [1, 1])} format={formatMoney} />)
+  const panelOf = (name: string) => screen.getByRole('group', { name }).querySelector('[data-values]')!.className.split(/\s+/)
+  expect(panelOf('Jan')).toContain('left-0')
+  expect(panelOf('Jun')).toContain('left-0')
+  expect(panelOf('Jul')).toContain('right-0')
+  expect(panelOf('Dec')).toContain('right-0')
+})

@@ -9,7 +9,8 @@ const LEAST_PX = 2
  * Grouped vertical bars, such as revenue beside expenses for each month. Every series shares one scale from a
  * zero baseline (the largest value of any series is the full height); there are no gridlines or axis numbers.
  * Each bar is named for a screen reader ("Revenue, Mar: $375"); a sighted person reads a group's values in a
- * small panel on hover, or on focus (each group is a tab stop). A legend names the series. Values below zero
+ * small panel on hover, or on focus (each group is a tab stop), held to the chart's own width: the first half's
+ * panels open rightward from their group, the rest leftward. A legend names the series. Values below zero
  * are drawn flat; zero everywhere draws flat bars. No hooks: a server page can render it.
  */
 export default function BarChart({
@@ -36,7 +37,7 @@ export default function BarChart({
         ))}
       </ul>
       <div className="flex">
-        {groups.map((group) => (
+        {groups.map((group, index) => (
           <div
             key={group.label}
             role="group"
@@ -64,7 +65,7 @@ export default function BarChart({
             <div
               aria-hidden="true"
               data-values=""
-              className="pointer-events-none invisible absolute left-1/2 top-2 z-10 flex -translate-x-1/2 flex-col gap-0.5 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-3 py-2 text-[13px] text-squarage-black shadow-[0_4px_12px_rgba(51,51,51,0.08)] group-hover:visible group-focus-visible:visible"
+              className={`pointer-events-none invisible absolute top-2 z-10 flex flex-col ${index < groups.length / 2 ? 'left-0' : 'right-0'} gap-0.5 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-3 py-2 text-[13px] text-squarage-black shadow-[0_4px_12px_rgba(51,51,51,0.08)] group-hover:visible group-focus-visible:visible`}
             >
               <span className="font-medium">{group.label}</span>
               {series.map((s, i) => (
