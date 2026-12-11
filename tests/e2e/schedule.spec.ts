@@ -40,7 +40,7 @@ const taskAct = (page: Page, baseURL: string | undefined, name: string, input: u
 
 /** A group of the Schedule's list, and a line's row in it. */
 const group = (page: Page, label: 'To make' | 'Delivered') => page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: label, exact: true }) })
-const stateOf = (item: string) => `State of ${item}`
+const stateOf = (item: string, order: { number: number }) => `State of ${item}, order ${order.number}`
 
 test('a line and its build task follow each other: ticked on Home it is Ready on the Schedule, set back to Building its task is open again, Delivered finishes it, and the order reads Delivered once every line is', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
@@ -74,15 +74,15 @@ test('a line and its build task follow each other: ticked on Home it is Ready on
   const toMake = group(page, 'To make')
   const chuckRow = toMake.getByRole('row').filter({ hasText: CHUCK })
   const chairsRow = toMake.getByRole('row').filter({ hasText: `4 × ${CHAIRS}` })
-  await expect(chuckRow.getByLabel(stateOf(CHUCK))).toHaveValue('ready')
+  await expect(chuckRow.getByLabel(stateOf(CHUCK, order), { exact: true })).toHaveValue('ready')
   await expect(chuckRow.getByRole('link', { name: customer, exact: true })).toHaveAttribute('href', `/orders/${order.id}`)
   await expect(chuckRow).toContainText(formatDay(paidDay, today))
   await expect(chuckRow.getByText(formatDay(dueDay, today), { exact: true })).not.toHaveClass(/text-squarage-red/)
-  await expect(chairsRow.getByLabel(stateOf(`4 × ${CHAIRS}`))).toHaveValue('to_build')
+  await expect(chairsRow.getByLabel(stateOf(`4 × ${CHAIRS}`, order), { exact: true })).toHaveValue('to_build')
   await expect(chairsRow.getByText(formatDay(dueDay, today), { exact: true })).toHaveClass(/text-squarage-red/)
 
   // Set back to Building: the same task is open again, in the to-do list
-  await chuckRow.getByLabel(stateOf(CHUCK)).selectOption('building')
+  await chuckRow.getByLabel(stateOf(CHUCK, order), { exact: true }).selectOption('building')
   await expect.poll(async () => (await linesOf(order.id))[0]).toMatchObject({ state: 'building', task: chuckTask, done: false })
   await page.goto('/')
   await expect(page.getByRole('checkbox', { name: CHUCK_TASK })).toBeVisible()
@@ -90,7 +90,7 @@ test('a line and its build task follow each other: ticked on Home it is Ready on
 
   // Delivered: the task is finished again, and the line moves to Delivered
   await page.goto('/orders/schedule')
-  await chuckRow.getByLabel(stateOf(CHUCK)).selectOption('delivered')
+  await chuckRow.getByLabel(stateOf(CHUCK, order), { exact: true }).selectOption('delivered')
   const delivered = group(page, 'Delivered')
   await expect(delivered.getByRole('row').filter({ hasText: CHUCK })).toHaveCount(1)
   await expect(toMake.getByRole('row').filter({ hasText: CHUCK })).toHaveCount(0)
@@ -99,7 +99,7 @@ test('a line and its build task follow each other: ticked on Home it is Ready on
   expect(await tasksIn(order.projectId)).toHaveLength(2)
 
   // The other line delivered too: the order reads Delivered, on its page and on the list
-  await chairsRow.getByLabel(stateOf(`4 × ${CHAIRS}`)).selectOption('delivered')
+  await chairsRow.getByLabel(stateOf(`4 × ${CHAIRS}`, order), { exact: true }).selectOption('delivered')
   await expect(delivered.getByRole('row').filter({ hasText: `4 × ${CHAIRS}` })).toHaveCount(1)
   expect((await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['delivered', true], ['delivered', true]])
   await delivered.getByRole('row').filter({ hasText: CHUCK }).getByRole('link', { name: customer, exact: true }).click()
@@ -156,11 +156,13 @@ test('the Schedule lists the lines of paid orders by due day, then order number;
   // From stock: a quiet pill, and only Ready or Delivered to pick
   const stockRow = toMake.getByRole('row').filter({ hasText: later.customer }).filter({ hasText: CHAIRS })
   await expect(stockRow.getByText('From stock', { exact: true })).toBeVisible()
-  await expect(stockRow.getByLabel(stateOf(`4 × ${CHAIRS}`))).toHaveValue('ready')
-  expect(await stockRow.getByLabel(stateOf(`4 × ${CHAIRS}`)).locator('option').allTextContents()).toEqual(['Ready', 'Delivered'])
+  await expect(stockRow.getByLabel(stateOf(`4 × ${CHAIRS}`, later.order), { exact: true })).toHaveValue('ready')
+  expect(await stockRow.getByLabel(stateOf(`4 × ${CHAIRS}`, later.order), { exact: true }).locator('option').allTextContents()).toEqual(['Ready', 'Delivered'])
   const otherRow = toMake.getByRole('row').filter({ hasText: later.customer }).filter({ hasText: CHUCK })
   await expect(otherRow.getByText('From stock', { exact: true })).toHaveCount(0)
-  expect(await otherRow.getByLabel(stateOf(CHUCK)).locator('option').allTextContents()).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
+  expect(await otherRow.getByLabel(stateOf(CHUCK, later.order), { exact: true }).locator('option').allTextContents()).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
+  // The same item on several orders here: each select is named for its own order, so no two share a name
+  for (const each of [sooner, later, tied]) await expect(page.getByLabel(stateOf(CHUCK, each.order), { exact: true })).toHaveCount(1)
 
   // Called straight: each refusal in its own words, and nothing moves
   for (const state of ['to_build', 'building']) expect(await orderAct(page, baseURL, 'setItemState', { id: later.chairs, state })).toContain('This item is from stock.')
@@ -200,6 +202,41 @@ test('set back to build, a line whose task was finished gets that task reopened 
   expect((await linesOf(order.id))[1]).toMatchObject({ state: 'building', title: CHAIRS_TASK, due: dueDay, done: false })
   expect(await tasksIn(order.projectId)).toHaveLength(2)
   expectSettled(await storedOrder(order.id))
+})
+
+// While a build task is finished, the order's due day and the line's title and quantity can change, and a finished
+// task keeps its own. Reopened from either side, it takes both as they are now, in the reopen itself.
+for (const side of ['the Schedule', 'the to-do list'] as const) {
+  test(`reopened from ${side}, a build task is titled for its line and due on the order's day as they are now, not as when it was finished`, async ({ page, context, baseURL }) => {
+    await context.addCookies([await sessionCookie(admin, baseURL)])
+    const { order, chairs, chairsTask, dueDay } = await paidOrder(`Schedule reopened from ${side}`)
+    const later = addDays(dueDay, 9)
+    const CHAIRS_NOW = `${CHAIRS}, oak`
+
+    // Finished, then the day moved and the line renamed and recounted: the finished task keeps what it had
+    expect(await orderAct(page, baseURL, 'setItemState', { id: chairs, state: 'ready' })).toContain('"ok":true')
+    expect(await orderAct(page, baseURL, 'setOrderDueDay', { id: order.id, dueDay: later })).toContain('"ok":true')
+    expect(await orderAct(page, baseURL, 'updateOrderItem', { id: chairs, title: CHAIRS_NOW, collection: '', quantity: 6, unitCents: 20_000, fromStock: false })).toContain('"ok":true')
+    expect((await linesOf(order.id))[1]).toMatchObject({ state: 'ready', task: chairsTask, done: true, title: CHAIRS_TASK, due: dueDay })
+
+    if (side === 'the Schedule') expect(await orderAct(page, baseURL, 'setItemState', { id: chairs, state: 'building' })).toContain('"ok":true')
+    else expect(await taskAct(page, baseURL, 'reopenTask', { id: chairsTask })).toContain('"ok":true')
+
+    // The same task, open, naming what the line is now and due when the order is now
+    expect((await linesOf(order.id))[1]).toMatchObject({ state: 'building', task: chairsTask, done: false, title: `Build 6 × ${CHAIRS_NOW}`, due: later })
+    expect(await tasksIn(order.projectId)).toHaveLength(2)
+    expectSettled(await storedOrder(order.id))
+  })
+}
+
+test('a task no line points at is reopened with the title and day it had', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const plain = crypto.randomUUID()
+  const title = `${PREFIX}send the invoice`
+  const due = addDays(todayInStudio(), 3)
+  await database()`insert into tasks (id, title, due_day, completed_at) values (${plain}, ${title}, ${due}, now())`
+  expect(await taskAct(page, baseURL, 'reopenTask', { id: plain })).toContain('"ok":true')
+  expect(await database()`select title, due_day::text as due, completed_at is not null as done from tasks where id = ${plain}`).toEqual([{ title, due, done: false }])
 })
 
 test('a finished build task is not reopened once its line is from stock or its order is cancelled, nor an open one ticked on a cancelled order: each says why and nothing changes', async ({ page, context, baseURL }) => {
@@ -355,7 +392,7 @@ test("a task no line points at takes no order's lock: with an order's row held, 
   // a plain to-do in the same order's project: no line points at it
   const plain = crypto.randomUUID()
   await database()`insert into tasks (id, title, project_id) values (${plain}, ${`${PREFIX}send the invoice`}, ${order.projectId})`
-  const letGo = await holdOrder(order.id)
+  const { letGo } = await holdOrder(order.id)
   try {
     expect(await taskAct(page, baseURL, 'completeTask', { id: plain })).toContain('"ok":true')
     expect((await database()`select completed_at is not null as done from tasks where id = ${plain}`)[0].done).toBe(true)
