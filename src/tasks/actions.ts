@@ -4,10 +4,12 @@ import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
-import { orderItems, projects, tasks, users } from '@/db/schema'
+import { orderItems, orders, projects, tasks, users } from '@/db/schema'
 import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { NOT_ALLOWED, mayWriteInProject } from '@/orders/projectAccess'
+import { buildTaskProblem } from '@/orders/rules'
+import { lockOrderOfTask } from '@/orders/statements'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { TASK_NOTES_MAX, TASK_TITLE_MAX } from './limits'
@@ -137,6 +139,13 @@ export async function updateTask(input: unknown): Promise<ActionResult> {
  * without it. A completion that finds the row changed under it reads it again. No copy is made while an
  * open one this task made already exists (it was kept, edited, when the task was reopened), so completing
  * it again never leaves two.
+ *
+ * An order's build task (a line points at it) takes its line with it, in the same statement: a line still to
+ * build or being built becomes ready (stateAfterTask in the orders' rules, in SQL: change both together). The
+ * statement runs in one transaction behind the order's lock (lockOrderOfTask), taken first as every order
+ * write takes it, so it never lands between two statements of one. A build task of an order not paid or
+ * cancelled is not ticked: said from the read, and held in the write's own WHERE. A task no line points at
+ * finds no order to lock and is completed exactly as before.
  */
 export async function completeTask(input: unknown): Promise<ActionResult> {
   try {
@@ -145,8 +154,20 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
     const store = database()
     for (let attempt = 0; attempt < 3; attempt++) {
       const [task] = await store
-        .select({ dueDay: tasks.dueDay, repeat: tasks.repeat, repeatAnchorDay: tasks.repeatAnchorDay, completedAt: tasks.completedAt, projectId: tasks.projectId })
+        .select({
+          dueDay: tasks.dueDay,
+          repeat: tasks.repeat,
+          repeatAnchorDay: tasks.repeatAnchorDay,
+          completedAt: tasks.completedAt,
+          projectId: tasks.projectId,
+          buildItemId: orderItems.id,
+          fromStock: orderItems.fromStock,
+          orderPaidDay: orders.paidDay,
+          orderCancelledAt: orders.cancelledAt,
+        })
         .from(tasks)
+        .leftJoin(orderItems, eq(orderItems.taskId, tasks.id))
+        .leftJoin(orders, eq(orders.id, orderItems.orderId))
         .where(eq(tasks.id, taskId))
         .limit(1)
       if (!task) return fail('That task is gone.')
@@ -155,16 +176,24 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
         revalidateOffice()
         return ok()
       }
+      if (task.buildItemId != null) {
+        const problem = buildTaskProblem({ paid: task.orderPaidDay != null, cancelled: task.orderCancelledAt != null, fromStock: task.fromStock === true }, 'completed')
+        if (problem) return fail(problem)
+      }
       const repeats = task.repeat !== null && task.dueDay !== null
       const anchor = task.repeatAnchorDay ?? (task.dueDay ? anchorDayOf(task.dueDay) : null)
       const next = repeats ? nextDueDay(task.dueDay!, task.repeat!, anchor!) : null
-      const result = await store.execute<{ project_id: string | null; next_id: string | null }>(sql`
+      const complete = sql`
         with done as (
           update tasks set completed_at = now(), updated_at = now()
           where id = ${taskId} and completed_at is null
             and due_day is not distinct from ${task.dueDay}::date
             and repeat is not distinct from ${task.repeat}::varchar
             and repeat_anchor_day is not distinct from ${task.repeatAnchorDay}::smallint
+            and not exists (
+              select 1 from order_items line join orders o on o.id = line.order_id
+              where line.task_id = tasks.id and (o.paid_day is null or o.cancelled_at is not null)
+            )
           returning id, title, owner_id, notes, project_id, repeat
         ), next as (
           insert into tasks (id, title, owner_id, due_day, notes, project_id, repeat, repeat_anchor_day, repeat_of_id)
@@ -172,9 +201,16 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
           from done where ${next}::date is not null
             and not exists (select 1 from tasks open_copy where open_copy.repeat_of_id = done.id and open_copy.completed_at is null)
           returning id
+        ), moved as (
+          update order_items it set state = 'ready', updated_at = now()
+          from done
+          where it.task_id = done.id and it.state in ('to_build', 'building')
+          returning it.id
         )
         select done.project_id, (select id from next) as next_id from done
-      `)
+      `
+      // One transaction: the order locked when a line points at the task (no row, and no lock, otherwise), then the write
+      const [, result] = (await store.batch([store.execute(lockOrderOfTask(taskId)), store.execute(complete)])) as { rows: Record<string, unknown>[] }[]
       const [completed] = result.rows
       if (completed) {
         revalidateOffice()
@@ -190,23 +226,53 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
 /**
  * Un-checks a task. The successor its completion made is deleted in the same statement, if it is still open
  * and nobody has edited it (`updated_at = created_at`); otherwise it stays.
+ *
+ * An order's build task takes its line with it, in the same statement: whatever state the line was in, it is
+ * being built again (stateAfterTask in the orders' rules, in SQL: change both together). As a tick does, it
+ * runs in one transaction behind the order's lock. A finished build task stays finished when its order is
+ * cancelled or not paid, or its line is from stock: there it would be an open build task the order's rule
+ * (planBuildTasks) says must not exist. That check is in the write's own WHERE, on the rows as they are behind
+ * the lock, and the same statement hands back what it found, so the refusal is worded from what the write saw,
+ * never from a read taken before it. Nothing is read first: a task no line points at costs no extra query.
  */
 export async function reopenTask(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('home')
     const { id: taskId } = byId.parse(input)
-    await database().execute(sql`
-      with reopened as (
+    const store = database()
+    const reopen = sql`
+      with build as (
+        select it.from_stock, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled
+        from order_items it join orders o on o.id = it.order_id
+        where it.task_id = ${taskId}
+      ), reopened as (
         update tasks set completed_at = null, updated_at = now()
         where id = ${taskId} and completed_at is not null
+          and not exists (select 1 from build where build.from_stock or not build.paid or build.cancelled)
         returning id, project_id
       ), dropped as (
         delete from tasks where repeat_of_id in (select id from reopened) and completed_at is null and updated_at = created_at
         returning id
+      ), moved as (
+        update order_items it set state = 'building', updated_at = now()
+        from reopened
+        where it.task_id = reopened.id and it.state <> 'building'
+        returning it.id
       )
-      select project_id from reopened
-    `)
+      select (select count(*)::int from reopened) as reopened,
+        (select t.completed_at is not null from tasks t where t.id = ${taskId}) as finished,
+        build.from_stock, build.paid, build.cancelled
+      from (select 1) one left join build on true
+    `
+    // One transaction: the order locked when a line points at the task (no row, and no lock, otherwise), then the write
+    const [, result] = (await store.batch([store.execute(lockOrderOfTask(taskId)), store.execute(reopen)])) as { rows: Record<string, unknown>[] }[]
     revalidateOffice()
+    const [answer] = result.rows
+    // A finished build task the write left finished: it says why. (`paid` is null for a task no line points at.)
+    if (answer && Number(answer.reopened) === 0 && answer.finished === true && answer.paid != null) {
+      const problem = buildTaskProblem({ paid: answer.paid === true, cancelled: answer.cancelled === true, fromStock: answer.from_stock === true }, 'reopened')
+      if (problem) return fail(problem)
+    }
     return ok()
   } catch (error) {
     return failureOf(error)

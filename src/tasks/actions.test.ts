@@ -75,6 +75,14 @@ vi.mock('@/db', () => {
 const WRITES = ['insert', 'update', 'delete', 'execute']
 const writes = () => fake.calls.filter((c) => WRITES.includes(c.chain[0]))
 const executed = () => fake.calls.filter((c) => c.chain[0] === 'execute').map((c) => new PgDialect().sqlToQuery(c.args[0][0] as SQL))
+/** How many transactions were handed over. */
+const transactions = () => fake.calls.filter((c) => c.chain[0] === 'batch').length
+// The first statement of a tick or a reopen: the order whose line points at the task, locked. No line, no row, no lock
+const LOCK = 'select o.id from orders o where o.id = (select line.order_id from order_items line where line.task_id = $1) for update'
+/** A tick's or a reopen's transaction as the database answers it: the lock's rows (none for a plain task), then the write's. */
+const answered = (rows: Record<string, unknown>[], locked: Record<string, unknown>[] = []) => [{ rows: locked }, { rows }]
+/** What a reopen's statement answers for a task no line points at. */
+const plain = { finished: true, from_stock: null, paid: null, cancelled: null }
 // The statement on one line, without the spaces inside its brackets
 const flat = (text: string) => text.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')').trim()
 
@@ -189,11 +197,13 @@ test('completing a completed task makes no successor and returns ok', async () =
   expect(writes()).toEqual([])
 })
 
-test('completing a repeating task is one statement: the guarded update, and the insert only from the row it returned', async () => {
-  fake.results = [[{ ...task, repeatAnchorDay: 31, completedAt: null }], { rows: [{ project_id: null, next_id: 'n1' }] }]
+test('completing a repeating task is one transaction of two statements: the lock, then the guarded update with the insert only from the row it returned', async () => {
+  fake.results = [[{ ...task, repeatAnchorDay: 31, completedAt: null }], answered([{ project_id: null, next_id: 'n1' }])]
   expect((await completeTask({ id: 't1' })).ok).toBe(true)
-  const [statement, ...more] = executed()
+  expect(transactions()).toBe(1)
+  const [lock, statement, ...more] = executed()
   expect(more).toEqual([])
+  expect({ text: flat(lock.sql), params: lock.params }).toEqual({ text: LOCK, params: ['t1'] })
   const text = flat(statement.sql)
   expect(text).toMatch(/^with done as \(update tasks set completed_at = now\(\), updated_at = now\(\) where id = \$1 and completed_at is null and /)
   expect(text).toContain('returning')
@@ -207,17 +217,20 @@ test('completing a repeating task is one statement: the guarded update, and the 
 test('a completion that loses the race makes no successor: it reads the task again, finds it done and returns ok', async () => {
   fake.results = [
     [{ ...task, repeatAnchorDay: 31, completedAt: null }],
-    { rows: [] },
+    answered([]),
     [{ ...task, repeatAnchorDay: 31, completedAt: new Date() }],
   ]
   expect(await completeTask({ id: 't1' })).toEqual({ ok: true, data: undefined })
-  expect(executed()).toHaveLength(1)
+  expect(transactions()).toBe(1)
 })
 
-test('reopening deletes the successor it made only if still open and unedited, in the same statement', async () => {
-  fake.results = [{ rows: [{ project_id: null }] }]
+test('reopening deletes the successor it made only if still open and unedited, in the same statement; nothing is read first', async () => {
+  fake.results = [answered([{ reopened: 1, ...plain }])]
   expect((await reopenTask({ id: 't1' })).ok).toBe(true)
-  const [statement] = executed()
+  expect(fake.calls.map((c) => c.chain[0])).toEqual(['execute', 'execute', 'batch'])
+  const [lock, statement, ...more] = executed()
+  expect(more).toEqual([])
+  expect({ text: flat(lock.sql), params: lock.params }).toEqual({ text: LOCK, params: ['t1'] })
   const text = flat(statement.sql)
   expect(text).toContain('update tasks set completed_at = null')
   expect(text).toMatch(/delete from tasks where repeat_of_id in \(select id from reopened\) and completed_at is null and updated_at = created_at/)
@@ -272,7 +285,11 @@ test("a creator may tick off and reopen a task in an order's project: the tick a
   vi.mocked(mayWriteInProject).mockClear()
   access.orderProjects = new Set(['p-order'])
   vi.mocked(requireSectionForAction).mockResolvedValue(creator)
-  fake.results = [[{ dueDay: null, repeat: null, repeatAnchorDay: null, completedAt: null, projectId: 'p-order' }], { rows: [{ project_id: 'p-order', next_id: null }] }]
+  fake.results = [
+    [{ dueDay: null, repeat: null, repeatAnchorDay: null, completedAt: null, projectId: 'p-order' }],
+    answered([{ project_id: 'p-order', next_id: null }]),
+    answered([{ reopened: 1, ...plain }]),
+  ]
   expect((await completeTask({ id: 't1' })).ok).toBe(true)
   expect((await reopenTask({ id: 't1' })).ok).toBe(true)
   expect(orderProjectAccess).not.toHaveBeenCalled()
@@ -342,4 +359,82 @@ test("a build task keeps its project and stays without a repeat, whatever a save
   expect((await updateTask({ ...task, projectId: null, repeat: null })).ok).toBe(true)
   const second = fake.calls.filter((c) => c.chain[0] === 'update')[1]
   expect(second.args[second.chain.indexOf('set')][0]).toMatchObject({ projectId: 'p-order', repeat: null })
+})
+
+// A build task and its line follow each other. Ticked or reopened from the to-do list, the line's state moves
+// in the same statement (stateAfterTask), behind the order's lock, taken first as the order side takes it
+
+const openBuild = { ...build, completedAt: null, fromStock: false, orderPaidDay: '2026-12-05', orderCancelledAt: null }
+
+test("ticking a build task makes its line ready in the same statement, behind the order's lock; a ready or delivered line stays", async () => {
+  fake.results = [[openBuild], answered([{ project_id: 'p-order', next_id: null }], [{ id: 'o1' }])]
+  expect(await completeTask({ id: 't1' })).toEqual({ ok: true, data: undefined })
+  expect(transactions()).toBe(1)
+  const [lock, statement, ...more] = executed()
+  expect(more).toEqual([])
+  expect({ text: flat(lock.sql), params: lock.params }).toEqual({ text: LOCK, params: ['t1'] })
+  const text = flat(statement.sql)
+  expect(text).toContain("moved as (update order_items it set state = 'ready', updated_at = now() from done where it.task_id = done.id and it.state in ('to_build', 'building') returning it.id)")
+  // the write itself takes no build task of an order not paid or cancelled, whatever was read before it
+  expect(text).toContain('and not exists (select 1 from order_items line join orders o on o.id = line.order_id where line.task_id = tasks.id and (o.paid_day is null or o.cancelled_at is not null))')
+})
+
+test('the tick is the same transaction for a plain task and a build task: only the read tells them apart', async () => {
+  const sent: unknown[] = []
+  for (const stored of [{ ...openBuild, projectId: null, buildItemId: null, fromStock: null, orderPaidDay: null }, openBuild]) {
+    fake.calls = []
+    fake.results = [[stored], answered([{ project_id: null, next_id: null }])]
+    expect((await completeTask({ id: 't1' })).ok).toBe(true)
+    sent.push(executed().map((query) => flat(query.sql)))
+  }
+  expect(sent[1]).toEqual(sent[0])
+})
+
+test.each([
+  ['cancelled', { orderCancelledAt: new Date() }, 'This order is cancelled.'],
+  ['not paid', { orderPaidDay: null }, 'This order is not paid yet.'],
+])("a build task of an order %s is not ticked: it says why, and nothing is written", async (_, order, message) => {
+  fake.results = [[{ ...openBuild, ...order }]]
+  expect(await completeTask({ id: 't1' })).toEqual({ ok: false, message })
+  expect(writes()).toEqual([])
+  expect(transactions()).toBe(0)
+})
+
+test('an order cancelled while its build task was being ticked: the write takes nothing, and the task is read again to say why', async () => {
+  fake.results = [[openBuild], answered([], [{ id: 'o1' }]), [{ ...openBuild, orderCancelledAt: new Date() }]]
+  expect(await completeTask({ id: 't1' })).toEqual({ ok: false, message: 'This order is cancelled.' })
+  expect(transactions()).toBe(1)
+})
+
+test("reopening a build task makes its line building again in the same statement, behind the order's lock", async () => {
+  fake.results = [answered([{ reopened: 1, finished: true, from_stock: false, paid: true, cancelled: false }], [{ id: 'o1' }])]
+  expect(await reopenTask({ id: 't1' })).toEqual({ ok: true, data: undefined })
+  expect(transactions()).toBe(1)
+  const [lock, statement] = executed()
+  expect({ text: flat(lock.sql), params: lock.params }).toEqual({ text: LOCK, params: ['t1'] })
+  const text = flat(statement.sql)
+  expect(text).toContain("moved as (update order_items it set state = 'building', updated_at = now() from reopened where it.task_id = reopened.id and it.state <> 'building' returning it.id)")
+  // the write itself leaves a finished build task finished on a line from stock, or an order not paid or cancelled
+  expect(text).toMatch(/update tasks set completed_at = null, updated_at = now\(\) where id = \$\d+ and completed_at is not null and not exists \(select 1 from build where build\.from_stock or not build\.paid or build\.cancelled\)/)
+  expect(text).toContain('with build as (select it.from_stock, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled from order_items it join orders o on o.id = it.order_id where it.task_id = $1)')
+})
+
+test.each([
+  ['its order is cancelled', { from_stock: false, paid: true, cancelled: true }, 'This order is cancelled.'],
+  ['its order is cancelled and its line from stock', { from_stock: true, paid: true, cancelled: true }, 'This order is cancelled.'],
+  ['its order is not paid', { from_stock: false, paid: false, cancelled: false }, 'This order is not paid yet.'],
+  ['its line is from stock', { from_stock: true, paid: true, cancelled: false }, 'This item is from stock. It has no build task.'],
+])('a finished build task is not reopened when %s: the statement took nothing and says why', async (_, facts, message) => {
+  fake.results = [answered([{ reopened: 0, finished: true, ...facts }], [{ id: 'o1' }])]
+  expect(await reopenTask({ id: 't1' })).toEqual({ ok: false, message })
+})
+
+test('reopening a task already open, or one that is gone, is still ok, a build task or not', async () => {
+  fake.results = [answered([{ reopened: 0, ...plain, finished: false }])]
+  expect(await reopenTask({ id: 't1' })).toEqual({ ok: true, data: undefined })
+  fake.results = [answered([{ reopened: 0, ...plain, finished: null }])]
+  expect(await reopenTask({ id: 'gone' })).toEqual({ ok: true, data: undefined })
+  // an open build task on a cancelled order (the reconcile removes those) is not a refusal: nothing was asked of it
+  fake.results = [answered([{ reopened: 0, finished: false, from_stock: false, paid: true, cancelled: true }], [{ id: 'o1' }])]
+  expect(await reopenTask({ id: 't1' })).toEqual({ ok: true, data: undefined })
 })
