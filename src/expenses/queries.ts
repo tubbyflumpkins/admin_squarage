@@ -2,8 +2,9 @@ import 'server-only'
 import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { expenseCategories, expensePaidBy, expenses } from '@/db/schema'
+import type { Day } from '@/kit/days'
 import { dayOfStoredDate } from './dates'
-import type { ExpenseRow } from './expense'
+import { spendOf, type ExpenseRow } from './expense'
 import type { ExpenseFilter } from './filter'
 
 function database() {
@@ -35,6 +36,11 @@ export async function listExpenses(filter: ExpenseFilter): Promise<ExpenseRow[]>
     .where(and(...where))
     .orderBy(sql`${expenses.date} desc nulls last`, desc(expenses.createdAt), expenses.id)
   return rows.map(({ date, ...row }) => ({ ...row, day: dayOfStoredDate(date) }))
+}
+
+/** A year's money out, as positive amounts on their days (`spendOf` on that year's rows): Numbers' expenses. */
+export async function listSpend(year: number): Promise<{ day: Day; cents: number }[]> {
+  return spendOf(await listExpenses({ year, month: null, category: null, paidBy: null }))
 }
 
 /** Every year an expense is on, newest first. */

@@ -45,3 +45,11 @@ export function summarize(rows: readonly ExpenseRow[]): ExpenseSummary {
   }
   return { spentCents, inCents, top }
 }
+
+/**
+ * The money out among these rows, as positive amounts on their days: what Numbers draws beside revenue. The
+ * direction is `directionOf`'s; a row with no day belongs to no month and is left out.
+ */
+export function spendOf(rows: readonly ExpenseRow[]): { day: Day; cents: number }[] {
+  return rows.flatMap((row) => (row.day !== null && directionOf(row.costCents) === 'out' ? [{ day: row.day, cents: 0 - row.costCents }] : [])) // 0 - 0 is 0, never -0
+}

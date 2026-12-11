@@ -4,7 +4,8 @@ import { db } from '@/db'
 import { orderItems, orders, tasks } from '@/db/schema'
 import type { Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
-import { totalsOf } from './money'
+import { lineCents, totalsOf } from './money'
+import type { PaidLine } from './numbers'
 import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
 import { orderStatus } from './rules'
 
@@ -192,4 +193,36 @@ export async function listSchedule(): Promise<{ toMake: ScheduleRow[]; delivered
 /** The first `limit` lines of the Schedule still to build or being built: Home's To build card. */
 export async function listToBuild(limit: number): Promise<ScheduleRow[]> {
   return scheduleLines(inArray(orderItems.state, ['to_build', 'building']), BY_DUE, limit)
+}
+
+/** Paid and not cancelled: the orders Numbers counts. */
+const COUNTED = () => and(isNotNull(orders.paidDay), isNull(orders.cancelledAt))
+
+/**
+ * Every line of a paid order that is not cancelled, for Numbers: its order's paid day, its collection, where the
+ * order came from, and its total (quantity times price each; shipping and tax are not revenue).
+ */
+export async function listPaidLines(): Promise<PaidLine[]> {
+  const rows = await database()
+    .select({
+      paidDay: orders.paidDay,
+      collection: orderItems.collection,
+      channel: orders.channel,
+      quantity: orderItems.quantity,
+      unitCents: orderItems.unitCents,
+      orderId: orders.id,
+    })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(COUNTED())
+  return rows.flatMap(({ paidDay, quantity, unitCents, ...row }) => (paidDay === null ? [] : [{ ...row, paidDay, cents: lineCents({ quantity, unitCents }) }]))
+}
+
+/** Every year a paid order that is not cancelled was paid in, newest first. */
+export async function orderYears(): Promise<number[]> {
+  const rows = await database()
+    .selectDistinct({ year: sql<number>`extract(year from ${orders.paidDay})::int` })
+    .from(orders)
+    .where(COUNTED())
+  return rows.map((r) => Number(r.year)).sort((a, b) => b - a)
 }

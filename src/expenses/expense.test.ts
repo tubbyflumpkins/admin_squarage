@@ -1,4 +1,4 @@
-import { directionOf, signedCents, summarize, type ExpenseRow } from './expense'
+import { directionOf, signedCents, spendOf, summarize, type ExpenseRow } from './expense'
 
 const row = (costCents: number, category = 'Materials'): ExpenseRow => ({ id: String(Math.random()), day: '2026-03-05', name: 'x', vendor: '', category, paidBy: 'Squarage', costCents })
 
@@ -24,4 +24,9 @@ test('with no money out there is no top category', () => {
 
 test('a tie for the top category goes to the first by name', () => {
   expect(summarize([row(-100, 'Workshop'), row(-100, 'Admin')]).top).toEqual({ category: 'Admin', cents: 100 })
+})
+
+test('spend is money out alone, as a positive amount on its day; an expense with no day is on no month', () => {
+  const rows = [row(-1000), row(2500), { ...row(-300), day: null }, { ...row(-75), day: '2026-04-01' }, row(0)]
+  expect(spendOf(rows)).toEqual([{ day: '2026-03-05', cents: 1000 }, { day: '2026-04-01', cents: 75 }, { day: '2026-03-05', cents: 0 }])
 })

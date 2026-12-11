@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { getBuildOrder, listSchedule, listToBuild } from './queries'
+import { getBuildOrder, listPaidLines, listSchedule, listToBuild, orderYears } from './queries'
 
 // A stand-in database: each select answers the next queued rows (the order's, then its lines'), and records
 // what it was asked to match
@@ -15,7 +15,7 @@ vi.mock('@/db', () => {
     chain.then = (resolve: (rows: unknown[]) => unknown) => resolve(fake.results.shift() ?? [])
     return chain
   }
-  return { db: { select } }
+  return { db: { select, selectDistinct: select } }
 })
 
 const where = (at: number) => new PgDialect().sqlToQuery(fake.wheres[at] as SQL)
@@ -87,4 +87,24 @@ test('to build: the first few lines of the schedule still to build or being buil
 test('a line whose order has no paid day or due day is left out, should one ever be read', async () => {
   fake.results = [[{ ...scheduled, dueDay: null }, scheduled], []]
   expect((await listSchedule()).toMake).toEqual([scheduled])
+})
+
+// Numbers: the lines of paid orders that are not cancelled
+
+test('paid lines: every line of a paid order that is not cancelled, its total quantity times price each, shipping and tax left out', async () => {
+  fake.results = [[
+    { paidDay: '2026-12-05', collection: 'Warped', channel: 'Website', quantity: 4, unitCents: 20000, orderId: 'o1' },
+    { paidDay: '2026-12-05', collection: '', channel: 'Website', quantity: 1, unitCents: 45000, orderId: 'o1' },
+  ]]
+  expect(await listPaidLines()).toEqual([
+    { paidDay: '2026-12-05', collection: 'Warped', channel: 'Website', cents: 80000, orderId: 'o1' },
+    { paidDay: '2026-12-05', collection: '', channel: 'Website', cents: 45000, orderId: 'o1' },
+  ])
+  expect(where(0)).toMatchObject({ sql: '("orders"."paid_day" is not null and "orders"."cancelled_at" is null)', params: [] })
+})
+
+test('order years: the years a paid order that is not cancelled was paid in, newest first', async () => {
+  fake.results = [[{ year: 2025 }, { year: 2026 }]]
+  expect(await orderYears()).toEqual([2026, 2025])
+  expect(where(0)).toMatchObject({ sql: '("orders"."paid_day" is not null and "orders"."cancelled_at" is null)', params: [] })
 })
