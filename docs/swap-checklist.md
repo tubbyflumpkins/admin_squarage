@@ -27,6 +27,7 @@ Steps 2 to 4 here are the nine numbered steps of the carry-over skill (`.claude/
 1. Tag `main` (the tag `admin-v1` already marks the old admin; add a dated tag if `main` has moved since).
 2. The three labels and the Neon snapshot of production (a branch with no compute, named for the date): **the skill's steps 1 and 2**.
 3. `migrate` against production, a dry run, its list read to Dylan, then the apply on his go: **the skill's step 3**.
+   - **From here on, never run `npm run db:push` in `~/code/admin_squarage`, also after a rollback. It would offer to drop the new tables and everything in them.**
 4. The three carry-overs against production (to-dos, events, then sales with `scripts/carry-over-sales.ts`), the dry runs, the labels compared, the totals read to Dylan, the applies on his go, then the checks: **the skill's steps 4 to 9**. The sales go in before any order is made by hand, so the old sales take the first order numbers.
 5. Merge `rebuild` into `main` and push. Vercel deploys production.
 6. Check, signed in as Dylan on `admin.squarage.com`: Home shows his to-dos, the calendar shows his events, Orders shows the carried sales, Expenses shows the books. Then the website's welcome popup: one real sign-up from `www.squarage.com` returns a code.
@@ -37,6 +38,7 @@ Steps 2 to 4 here are the nine numbered steps of the carry-over skill (`.claude/
 - **The site:** Vercel's rollback to the previous production deployment, then revert the merge on `main`. The old admin runs on the same database because every change was additive.
 - **The carried rows:** the statements under "Undoing a carry-over" in the carry-over skill. They delete only rows that carry a legacy id.
 - **The new tables:** left in place. They are empty of anything the old admin reads. Dropping them, like dropping the old tables later, happens only on Dylan's explicit word.
+- **From here on, never run `npm run db:push` in `~/code/admin_squarage`, also after a rollback. It would offer to drop the new tables and everything in them.**
 
 ## After
 

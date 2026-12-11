@@ -61,7 +61,7 @@ Written for an operator in a shell with no terminal to type into. Run each comma
 
    `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id>)" npm run migrate -- --apply --host <label>`
 
-   Its `Database:` line must name the same label and say `APPLY`, then comes `Applied: <file>` for each pending file. Each file is one transaction. If one fails it leaves nothing, nothing after it is applied, and the run says so: stop and tell the owner. Then run the dry run once more: it must say `Pending: none`.
+   Its `Database:` line must name the same label and say `APPLY`, then comes `Applied: <file>` for each pending file. Each file is one transaction. If one fails it leaves nothing, nothing after it is applied, and the run says so: stop and tell the owner. Then run the dry run once more: it must say `Pending: none`. From here on, never run `npm run db:push` in `~/code/admin_squarage`, also after a rollback. It would offer to drop the new tables and everything in them.
 4. **Production dry run**, all three scripts. These take the **pooled** connection (`--pooled`), as the app does: the scripts read and write over HTTP and hold no session.
 
    `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-todos.ts --production`
