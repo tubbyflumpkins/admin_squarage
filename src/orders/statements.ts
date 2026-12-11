@@ -29,6 +29,13 @@ export function lockOrderOfTask(taskId: string): SQL {
   return sql`select o.id from orders o where o.id = (select line.order_id from order_items line where line.task_id = ${taskId}) for update`
 }
 
+/**
+ * An order's project's name from its row, aliased `alias`: "Order 23 · Sarah K." (orderLabel, in SQL: change
+ * both together). The one copy: createOrder and saveOrderDetails name the project with it, and so does the
+ * sales carry-over (scripts/carryOverDatabase.ts).
+ */
+export const projectNameOf = (alias: 'o' | 'saved') => sql.raw(`'Order ' || ${alias}.number || ' · ' || ${alias}.customer_name`)
+
 /** buildTaskTitle, in SQL, from the line aliased `line`: change both together. */
 export const buildTitleOf = (line: 'it' | 'saved') =>
   sql.raw(`case when ${line}.quantity = 1 then 'Build ' || ${line}.title else 'Build ' || ${line}.quantity || ' × ' || ${line}.title end`)

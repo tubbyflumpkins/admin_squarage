@@ -3,12 +3,9 @@ import { asc, eq } from 'drizzle-orm'
 import { roleOf, type Role } from '@/auth/roles'
 import { db } from '@/db'
 import { settings, users } from '@/db/schema'
+import { BUILD_OWNER_KEY, LEAD_TIME_KEY, leadTimeDaysOf } from './values'
 
-const DEFAULT_LEAD_TIME_DAYS = 30
-/** The settings row the lead time is stored in; saveLeadTime writes the same key. */
-export const LEAD_TIME_KEY = 'lead_time_days'
-/** The settings row that names who an order's build tasks go to; saveBuildOwner writes the same key. */
-export const BUILD_OWNER_KEY = 'build_owner_id'
+export { BUILD_OWNER_KEY, LEAD_TIME_KEY } from './values'
 
 /** A person who can sign in, as Settings lists them. Never their password hash. */
 export interface UserSummary {
@@ -41,9 +38,7 @@ export async function listUsers(): Promise<UserSummary[]> {
 export async function getLeadTimeDays(): Promise<number> {
   if (!db) throw new Error('No database: the settings cannot be read.')
   const [row] = await db.select({ value: settings.value }).from(settings).where(eq(settings.key, LEAD_TIME_KEY)).limit(1)
-  const value = row?.value.trim() ?? ''
-  const days = /^\d{1,3}$/.test(value) ? Number(value) : 0
-  return days >= 1 && days <= 365 ? days : DEFAULT_LEAD_TIME_DAYS
+  return leadTimeDaysOf(row?.value)
 }
 
 /**

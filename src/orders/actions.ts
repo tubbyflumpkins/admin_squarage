@@ -14,7 +14,7 @@ import { MAX_ORDER_CENTS } from './money'
 import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
 import { getBuildOrder, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
-import { addLine, cancelOrderRow, linesOf, orderWrite, payOrder, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
+import { addLine, cancelOrderRow, linesOf, orderWrite, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
 
 // Every action here is the orders section's (admin only). An order owns its project from the moment it is
 // made: the project's name is always `Order <number> · <customer name>`, written here in SQL because the
@@ -95,9 +95,6 @@ function database() {
   if (!db) throw new Error('No database: the order cannot be saved.')
   return db
 }
-
-/** An order's project's name from its row, aliased `alias`: "Order 23 · Sarah K." (orderLabel, in SQL). */
-const projectNameOf = (alias: 'o' | 'saved') => sql.raw(`'Order ' || ${alias}.number || ' · ' || ${alias}.customer_name`)
 
 type Row = Record<string, unknown>
 
