@@ -28,7 +28,7 @@ import { addLine, cancelOrderRow, linesOf, orderWrite, payOrder, projectNameOf, 
 
 const TOO_MUCH = 'That is more than an order can hold.'
 const GONE = 'That order is gone.'
-const LINE_GONE = 'That line is gone.'
+const ITEM_GONE = 'That item is gone.'
 const PAID = 'A paid order cannot be deleted. Cancel it instead.'
 const CHECK = 'Check the marked fields.'
 const ALREADY_PAID = 'This order is already paid.'
@@ -219,11 +219,11 @@ export async function updateOrderItem(input: unknown): Promise<ActionResult> {
     const data = updateItemSchema.parse(input)
     // Only for the order's id, to lock it: a line never moves to another order
     const order = await getBuildOrder({ itemId: data.id })
-    if (!order) return fail(LINE_GONE)
+    if (!order) return fail(ITEM_GONE)
     const saved = await writeOrder(order.id, saveLine(data))
     if (saved.length === 0) {
       const [line] = await database().select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.id, data.id)).limit(1)
-      return fail(line ? TOO_MUCH : LINE_GONE)
+      return fail(line ? TOO_MUCH : ITEM_GONE)
     }
     return ok()
   } catch (error) {
@@ -347,7 +347,7 @@ export async function setOrderDueDay(input: unknown): Promise<ActionResult> {
 /** Why this line cannot be set to this state, or null when it can: its order paid and not cancelled, and the state one the line takes. */
 function stateRefusal(order: BuildOrder | null, itemId: string, state: ItemState): string | null {
   const item = order?.items.find((line) => line.id === itemId)
-  if (!order || !item) return LINE_GONE
+  if (!order || !item) return ITEM_GONE
   if (order.cancelled) return CANCELLED
   if (order.paidDay === null) return NOT_PAID
   return stateProblem(item, state)
@@ -367,7 +367,7 @@ export async function setItemState(input: unknown): Promise<ActionResult> {
     // Only to word a refusal and to find the order to lock: a line never moves to another order
     const order = await getBuildOrder({ itemId: data.id })
     const refused = stateRefusal(order, data.id, data.state)
-    if (!order || refused) return fail(refused ?? LINE_GONE)
+    if (!order || refused) return fail(refused ?? ITEM_GONE)
     const [answer] = await writeOrder(order.id, setLineState(data.id, data.state))
     // Not moved: the order or the line changed after it was read. It is read again to say how
     if (Number(answer?.moved) !== 1) return fail(stateRefusal(await getBuildOrder({ itemId: data.id }), data.id, data.state) ?? SAVE_FAILED)

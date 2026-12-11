@@ -21,31 +21,25 @@ export function useGuardedClose(onClose: () => void): { guard: CloseGuard; reque
 /**
  * The form's half: while `changed`, a close (from the dialog, or the form's own Cancel through `requestClose`)
  * does not close. `asking` turns on, and the form shows "You have unsaved changes." with Discard (its
- * `onClose`) and Save in place of its buttons. `onAsk` runs as it asks (to put an armed Delete back);
- * `stopAsking` is for any change to a field; once nothing differs from what the form opened with, the question
- * goes by itself. With nothing changed a close closes at once.
+ * `onClose`) and Save in place of its buttons. `stopAsking` is for any change to a field; once nothing differs
+ * from what the form opened with, the question goes by itself. With nothing changed a close closes at once.
  * The task, event, note and expense dialogs use it.
  */
 export function useCloseGuard({
   guard,
   changed,
   onClose,
-  onAsk,
 }: {
   guard: CloseGuard
   changed: boolean
   onClose: () => void
-  onAsk?: () => void
 }): { asking: boolean; stopAsking: () => void; requestClose: () => void } {
   const [asking, setAsking] = useState(false)
   // Back to what it opened with (a field typed back, a picker put back): nothing is unsaved, so the question goes
   if (asking && !changed) setAsking(false)
-  const ask = useRef(onAsk)
-  ask.current = onAsk
   useEffect(() => {
     guard.current = () => {
       if (!changed) return false
-      ask.current?.()
       setAsking(true)
       return true
     }

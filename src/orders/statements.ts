@@ -161,7 +161,9 @@ export function setLineState(itemId: string, state: ItemState): SQL {
   const tick =
     taskAfterState(state) === 'done'
       ? sql`update tasks t set completed_at = now(), updated_at = now() from moved where t.id = moved.task_id and t.completed_at is null returning t.id`
-      : sql`update tasks t set completed_at = null, title = moved.title, due_day = moved.due_day, updated_at = now() from moved where t.id = moved.task_id and t.completed_at is not null returning t.id`
+      : sql`
+          update tasks t set completed_at = null, title = moved.title, due_day = moved.due_day, updated_at = now()
+          from moved where t.id = moved.task_id and t.completed_at is not null returning t.id`
   return sql`
     with moved as (
       update order_items it set state = ${state}, updated_at = now()

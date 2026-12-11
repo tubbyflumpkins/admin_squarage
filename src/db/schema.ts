@@ -592,7 +592,8 @@ export const adminMigrations = pgTable('admin_migrations', {
 // The rebuild's tables (stage 3, orders and schedule). Created by migrations/0002_orders.sql, declared here
 // by the same names, as the stage 2 tables above are.
 
-// A session signed in before valid_after is refused; a password change sets it, signing the user out elsewhere.
+// Marks a user whose password has changed since proofs began; a token with no proof is then refused. Nothing
+// compares the time.
 export const sessionCutoffs = pgTable('session_cutoffs', {
   userId: varchar('user_id', { length: 255 }).primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   validAfter: timestamp('valid_after', { withTimezone: true }).notNull(),

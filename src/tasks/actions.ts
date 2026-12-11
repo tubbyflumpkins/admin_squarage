@@ -177,7 +177,10 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
         return ok()
       }
       if (task.buildItemId != null) {
-        const problem = buildTaskProblem({ paid: task.orderPaidDay != null, cancelled: task.orderCancelledAt != null, fromStock: task.fromStock === true }, 'completed')
+        const problem = buildTaskProblem(
+          { paid: task.orderPaidDay != null, cancelled: task.orderCancelledAt != null, fromStock: task.fromStock === true },
+          'completed',
+        )
         if (problem) return fail(problem)
       }
       const repeats = task.repeat !== null && task.dueDay !== null
@@ -231,11 +234,12 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
  * being built again (stateAfterTask in the orders' rules, in SQL: change both together). As a tick does, it
  * runs in one transaction behind the order's lock. The reopened build task takes its line's title and its
  * order's due day as they are now (both can change while it is finished, and a finished task keeps its own),
- * as a line save and a due day change do to an open one. A task no line points at keeps its title and day. A finished build task stays finished when its order is
- * cancelled or not paid, or its line is from stock: there it would be an open build task the order's rule
- * (planBuildTasks) says must not exist. That check is in the write's own WHERE, on the rows as they are behind
- * the lock, and the same statement hands back what it found, so the refusal is worded from what the write saw,
- * never from a read taken before it. Nothing is read first: a task no line points at costs no extra query.
+ * as a line save and a due day change do to an open one. A task no line points at keeps its title and day. A
+ * finished build task stays finished when its order is cancelled or not paid, or its line is from stock: there
+ * it would be an open build task the order's rule (planBuildTasks) says must not exist. That check is in the
+ * write's own WHERE, on the rows as they are behind the lock, and the same statement hands back what it found,
+ * so the refusal is worded from what the write saw, never from a read taken before it. Nothing is read first: a
+ * task no line points at costs no extra query.
  */
 export async function reopenTask(input: unknown): Promise<ActionResult> {
   try {

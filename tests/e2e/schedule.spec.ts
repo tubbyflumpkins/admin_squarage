@@ -168,7 +168,7 @@ test('the Schedule lists the lines of paid orders by due day, then order number;
   for (const state of ['to_build', 'building']) expect(await orderAct(page, baseURL, 'setItemState', { id: later.chairs, state })).toContain('This item is from stock.')
   expect(await orderAct(page, baseURL, 'setItemState', { id: unpaidLine, state: 'ready' })).toContain('This order is not paid yet.')
   expect(await orderAct(page, baseURL, 'setItemState', { id: cancelled.chuck, state: 'ready' })).toContain('This order is cancelled.')
-  expect(await orderAct(page, baseURL, 'setItemState', { id: crypto.randomUUID(), state: 'ready' })).toContain('That line is gone.')
+  expect(await orderAct(page, baseURL, 'setItemState', { id: crypto.randomUUID(), state: 'ready' })).toContain('That item is gone.')
   expect((await linesOf(later.order.id))[1]).toMatchObject({ state: 'ready', from_stock: true, task: null })
   expect((await linesOf(unpaid.id))[0]).toMatchObject({ state: 'to_build', task: null })
   expect((await linesOf(cancelled.order.id))[0]).toMatchObject({ state: 'to_build', task: null })

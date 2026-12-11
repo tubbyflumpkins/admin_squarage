@@ -242,7 +242,17 @@ test('a carried open order and a carried fulfilled order are unchanged by an ord
   expect(await tasksOf(pair.project)).toEqual([])
 })
 
+/** How many orders carry a legacy sale id that is not this spec's: the undo statements would take those too. */
+async function carriedByOthers(): Promise<number> {
+  const [row] = await database()`select count(*)::int as n from orders where legacy_sale_id is not null and left(legacy_sale_id, ${E2E_SALE.length}) <> ${E2E_SALE}`
+  return Number(row.n)
+}
+
 test("the runbook's undo statements take out everything carried from a sale, and nothing made in the app", async () => {
+  // First, before anything is made: the undo takes every order with a legacy sale id, so the tests' database
+  // must hold none but this spec's own (ids starting "e2e-sale-"). Were there one, the test stops here and the
+  // statements are never run
+  expect(await carriedByOthers()).toBe(0)
   await seed()
   await putSetting('build_owner_id', admin.id)
   expect((await apply()).code).toBe(0)
@@ -252,11 +262,12 @@ test("the runbook's undo statements take out everything carried from a sale, and
   await database()`insert into tasks (id, title, project_id) values (${crypto.randomUUID()}, ${`${ORDERS}kept to-do`}, ${byHand.projectId})`
 
   // The statements as the carry-over skill gives them: the block that hangs from legacy_sale_id, run together in its order.
-  // On the tests' database the only rows with a legacy_sale_id are this spec's
+  // On the tests' database the only rows with a legacy_sale_id are this spec's: checked above, and again here
   const skill = readFileSync('.claude/skills/carry-over/SKILL.md', 'utf8')
   const block = [...skill.matchAll(/```sql\n([\s\S]*?)```/g)].map((match) => match[1]).find((sql) => sql.includes('legacy_sale_id'))
   const statements = (block ?? '').split(';').map((one) => one.trim()).filter(Boolean)
   expect(statements.map((one) => one.split(/\s+/).slice(0, 3).join(' '))).toEqual(['delete from tasks', 'delete from order_items', 'with gone as'])
+  expect(await carriedByOthers()).toBe(0)
   const sql = database()
   await sql.transaction(statements.map((one) => sql.query(one)))
 

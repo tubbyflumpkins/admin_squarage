@@ -277,10 +277,10 @@ test('a changed line that would pass the most an order holds is refused; one gon
   fake.results = [answers([]), [{ id: 'i1' }]]
   expect(await updateOrderItem({ ...item, quantity: 999, unitCents: 999_999 })).toEqual({ ok: false, message: TOO_MUCH })
   fake.results = [answers([]), []]
-  expect(await updateOrderItem(item)).toEqual({ ok: false, message: 'That line is gone.' })
+  expect(await updateOrderItem(item)).toEqual({ ok: false, message: 'That item is gone.' })
   stored(null)
   fake.calls = []
-  expect(await updateOrderItem(item)).toEqual({ ok: false, message: 'That line is gone.' })
+  expect(await updateOrderItem(item)).toEqual({ ok: false, message: 'That item is gone.' })
   expect(fake.calls).toEqual([])
 })
 
@@ -632,10 +632,10 @@ describe('setItemState', () => {
   })
 
   test.each([
-    ['gone', null, 'That line is gone.'],
+    ['gone', null, 'That item is gone.'],
     ['on a cancelled order', paid({ cancelled: true }), 'This order is cancelled.'],
     ['on an order not paid', unpaid(), 'This order is not paid yet.'],
-    ['no longer on the order', paid({ items: [line({ id: 'i2' })] }), 'That line is gone.'],
+    ['no longer on the order', paid({ items: [line({ id: 'i2' })] }), 'That item is gone.'],
   ])('a line %s is refused, and nothing is written', async (_, order, message) => {
     stored(order)
     expect(await setItemState({ id: 'i1', state: 'ready' })).toEqual({ ok: false, message })
@@ -655,7 +655,7 @@ describe('setItemState', () => {
     ['cancelled', paid({ cancelled: true }), 'This order is cancelled.'],
     ['marked not paid', unpaid(), 'This order is not paid yet.'],
     ['turned From stock', paid({ items: [line({ fromStock: true, state: 'ready' })] }), 'This item is from stock.'],
-    ['removed', null, 'That line is gone.'],
+    ['removed', null, 'That item is gone.'],
   ])('%s in the meantime: the write itself takes nothing, and the order is read again to say why', async (_, now, message) => {
     stored(paid(), now)
     fake.results = [answers([{ moved: 0 }])]
