@@ -53,7 +53,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
       </PageHeader>
       <div className="mb-6 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-start gap-6">
         <CustomerCard customer={order} />
-        <ItemsCard orderId={order.id} items={order.items} />
+        <ItemsCard orderId={order.id} items={order.items} paid={order.paidDay !== null} cancelled={order.cancelled} />
         <MoneyCard order={order} today={today} />
       </div>
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">

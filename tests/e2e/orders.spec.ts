@@ -363,8 +363,11 @@ test('not paid after all asks first: Keep as paid changes nothing, and only the 
   expect(await paidOf(order.id)).toEqual(paid)
   expect(await tasksIn(order.projectId)).toHaveLength(2)
 
+  // A paid order's items say where each stands
   await page.goto(`/orders/${order.id}`)
   await expect(page.getByText('To make', { exact: true })).toBeVisible()
+  const items = card(page, 'Items')
+  await expect(items.getByRole('columnheader', { name: 'State' })).toBeVisible()
 
   // The menu item only asks: a dialog says what would go, and nothing has changed
   await page.getByRole('button', { name: 'Order actions' }).click()
@@ -390,6 +393,8 @@ test('not paid after all asks first: Keep as paid changes nothing, and only the 
   await expect(page.getByText('Unpaid', { exact: true })).toBeVisible()
   expect(await paidOf(order.id)).toEqual({ paid: null, via: null, due: null, cancelled: false })
   expect(await tasksIn(order.projectId)).toEqual([])
+  // Not paid, its items have no state to show
+  await expect(items.getByRole('columnheader', { name: 'State' })).toHaveCount(0)
   expect(errors).toEqual([])
 })
 

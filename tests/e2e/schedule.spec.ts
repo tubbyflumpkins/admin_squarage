@@ -104,7 +104,9 @@ test('a line and its build task follow each other: ticked on Home it is Ready on
   expect((await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['delivered', true], ['delivered', true]])
   await delivered.getByRole('row').filter({ hasText: CHUCK }).getByRole('link', { name: customer, exact: true }).click()
   await expect(page).toHaveURL(`${baseURL}/orders/${order.id}`)
-  await expect(page.getByText('Delivered', { exact: true })).toBeVisible()
+  // The order's own pill, in the page's header: each line in the Items card says Delivered too
+  await expect(page.locator('header', { has: page.getByRole('heading', { level: 1 }) }).getByText('Delivered', { exact: true })).toBeVisible()
+  await expect(card(page, 'Items').getByText('Delivered', { exact: true })).toHaveCount(2)
   await page.goto('/orders')
   await expect(page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: 'Delivered' }) }).getByRole('row').filter({ hasText: customer })).toHaveCount(1)
   expect(errors).toEqual([])
@@ -343,6 +345,45 @@ test('set from the Schedule, a line and its build task end as taskAfterState and
   }
   // the table reached each half of the rule: tasks reopened, tasks finished, and lines with none given one
   expect([reopened > 0, finished > 0, made > 0]).toEqual([true, true, true])
+})
+
+test('on the order page a paid order\'s items say where each stands, and a line delivered by mistake is set back to Ready in its dialog', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const { order, chuck, chuckTask } = await paidOrder('State on the order', { ownerId: admin.id })
+  // Delivered, as the Schedule sets it: its build task is finished with it
+  expect(await orderAct(page, baseURL, 'setItemState', { id: chuck, state: 'delivered' })).toContain('"ok":true')
+  expect((await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['delivered', true], ['to_build', false]])
+
+  // The Items card says where each line stands
+  await page.goto(`/orders/${order.id}`)
+  const items = card(page, 'Items')
+  await expect(items.getByRole('columnheader', { name: 'State' })).toBeVisible()
+  const chuckRow = items.getByRole('row').filter({ hasText: CHUCK })
+  await expect(chuckRow.getByText('Delivered', { exact: true })).toBeVisible()
+  await expect(items.getByRole('row').filter({ hasText: CHAIRS }).getByText('To build', { exact: true })).toBeVisible()
+
+  // Its dialog has the state. Set back to Ready it saves as it is picked, and the dialog stays
+  await items.getByRole('button', { name: new RegExp(`^${CHUCK}`) }).click()
+  const line = page.getByRole('dialog', { name: CHUCK })
+  await expect(line.getByLabel('State')).toHaveValue('delivered')
+  await line.getByLabel('State').selectOption({ label: 'Ready' })
+  await expect.poll(async () => (await linesOf(order.id))[0].state).toBe('ready')
+  await expect(line).toBeVisible()
+  await expect(line.getByLabel('State')).toHaveValue('ready')
+  await expect(line.getByLabel('State')).toBeEnabled()
+
+  // Closed without a question (nothing of the form changed): the card says Ready, the build task stays
+  // finished, as from the Schedule, and the other line is as it was
+  await line.getByRole('button', { name: 'Cancel' }).click()
+  await expect(line).toBeHidden()
+  await expect(chuckRow.getByText('Ready', { exact: true })).toBeVisible()
+  expect(await linesOf(order.id)).toMatchObject([
+    { state: 'ready', task: chuckTask, title: CHUCK_TASK, done: true },
+    { state: 'to_build', title: CHAIRS_TASK, done: false },
+  ])
+  expect(await tasksIn(order.projectId)).toHaveLength(2)
+  expect(errors).toEqual([])
 })
 
 // The order's lock, shown holding. Two writes fired at once do not force one to land between the other's

@@ -14,16 +14,22 @@ import { addOrderItem } from './actions'
 import ItemDialog from './ItemDialog'
 import { lineCents } from './money'
 import type { OrderItem } from './order'
+import { STATE_LABELS } from './rules'
 
 const money = (cents: number) => formatMoney(cents, { cents: 'auto' })
 
 /**
- * The order's lines: what, collection, how many, price each and the line's total. A row opens the line in a
- * dialog. Under the list, one line to add another: the item, its price, and Enter (a real form, for the
- * MoneyField). Added, the line clears and is ready for the next.
+ * The order's lines: what, collection, how many, price each and the line's total. On a paid order that is not
+ * cancelled each also says where it stands (to build, building, ready, delivered); only such an order's lines
+ * have a state anyone sets. A row opens the line in a dialog, where that state is set. Under the list, one line
+ * to add another: the item, its price, and Enter (a real form, for the MoneyField). Added, the line clears and
+ * is ready for the next.
  */
-export default function ItemsCard({ orderId, items }: { orderId: string; items: OrderItem[] }) {
+export default function ItemsCard({ orderId, items, paid, cancelled }: { orderId: string; items: OrderItem[]; paid: boolean; cancelled: boolean }) {
   const [selected, setSelected] = useState<OrderItem | null>(null)
+  const hasStates = paid && !cancelled
+  // The line as the page has it now: the dialog keeps the row it opened with, but a state set shows as stored
+  const stored = selected ? (items.find((row) => row.id === selected.id) ?? selected) : null
   const [title, setTitle] = useState('')
   const [unitCents, setUnitCents] = useState<number | null>(null)
   const form = useRef<HTMLFormElement>(null)
@@ -47,6 +53,7 @@ export default function ItemsCard({ orderId, items }: { orderId: string; items: 
           columns={[
             { key: 'title', width: '1fr', header: 'Item', render: (row) => row.title },
             { key: 'collection', header: 'Collection', render: (row) => <Text as="span" size="sm" tone="muted">{row.collection}</Text> },
+            ...(hasStates ? [{ key: 'state', header: 'State', render: (row: OrderItem) => <Text as="span" size="sm">{STATE_LABELS[row.state]}</Text> }] : []),
             { key: 'quantity', header: 'Qty', align: 'right', render: (row) => <Text as="span" size="sm" numeric>{row.quantity}</Text> },
             { key: 'each', header: 'Each', align: 'right', render: (row) => <Text as="span" size="sm" tone="muted" numeric>{money(row.unitCents)}</Text> },
             { key: 'total', header: 'Total', align: 'right', render: (row) => <Text as="span" size="sm" numeric>{money(lineCents(row))}</Text> },
@@ -67,7 +74,7 @@ export default function ItemsCard({ orderId, items }: { orderId: string; items: 
         </form>
         {add.message && !add.fields.title && !add.fields.unitCents && <Notice tone="danger">{add.message}</Notice>}
       </div>
-      <ItemDialog item={selected} onClose={() => setSelected(null)} />
+      <ItemDialog item={selected} stored={hasStates ? stored : null} onClose={() => setSelected(null)} />
     </Card>
   )
 }

@@ -158,7 +158,7 @@ test('a cancelled order can be neither marked paid nor given another due day', (
 
 test('a line is added with its item and price, then the line clears', async () => {
   vi.mocked(addOrderItem).mockResolvedValue({ ok: true, data: { id: 'new' } })
-  render(<ItemsCard orderId="o1" items={[]} />)
+  render(<ItemsCard orderId="o1" items={[]} paid={false} cancelled={false} />)
   await userEvent.type(screen.getByLabelText('Item'), 'Green')
   await userEvent.type(screen.getByLabelText('Price'), '60.50{Enter}')
   expect(addOrderItem).toHaveBeenCalledWith({ orderId: 'o1', title: 'Green', unitCents: 6_050 })
@@ -167,7 +167,7 @@ test('a line is added with its item and price, then the line clears', async () =
 
 test('a line opens in its dialog, with quantity, price, collection and from stock to change', async () => {
   vi.mocked(updateOrderItem).mockResolvedValue({ ok: true, data: undefined })
-  render(<ItemsCard orderId="o1" items={[item()]} />)
+  render(<ItemsCard orderId="o1" items={[item()]} paid={false} cancelled={false} />)
   expect(screen.getByText('$900')).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
   const dialog = screen.getByRole('dialog', { name: 'Chuck' })
@@ -277,9 +277,91 @@ test('a cancelled order that was never paid can still be deleted; one that was p
 })
 
 test('the line dialog says what From stock means for the build task', async () => {
-  render(<ItemsCard orderId="o1" items={[item()]} />)
+  render(<ItemsCard orderId="o1" items={[item()]} paid={false} cancelled={false} />)
   await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
   expect(within(screen.getByRole('dialog', { name: 'Chuck' })).getByText('An item from stock needs no build task.')).toBeInTheDocument()
+})
+
+// A line's state on the order's page: seen in the Items card, set in the line's dialog, on a paid order that is not cancelled
+
+const headers = () => screen.getAllByRole('columnheader').map((h) => h.textContent)
+const stateField = () => within(screen.getByRole('dialog')).queryByLabelText('State')
+
+test('a paid order\'s items say where each stands; an order not paid, or cancelled, has no State column', () => {
+  const lines = [item({ state: 'delivered' }), item({ id: 'i2', title: 'Green', state: 'building' })]
+  const { rerender } = render(<ItemsCard orderId="o1" items={lines} paid cancelled={false} />)
+  expect(headers()).toEqual(['Item', 'Collection', 'State', 'Qty', 'Each', 'Total'])
+  expect(within(screen.getByRole('button', { name: /Chuck/ }).closest('[role="row"]') as HTMLElement).getByText('Delivered')).toBeInTheDocument()
+  expect(within(screen.getByRole('button', { name: /Green/ }).closest('[role="row"]') as HTMLElement).getByText('Building')).toBeInTheDocument()
+  rerender(<ItemsCard orderId="o1" items={lines} paid={false} cancelled={false} />)
+  expect(headers()).toEqual(['Item', 'Collection', 'Qty', 'Each', 'Total'])
+  expect(screen.queryByText('Delivered')).toBeNull()
+  rerender(<ItemsCard orderId="o1" items={lines} paid cancelled />)
+  expect(headers()).toEqual(['Item', 'Collection', 'Qty', 'Each', 'Total'])
+})
+
+test('the line dialog of a paid order has the state, which saves as it is picked, through setItemState and never with the line', async () => {
+  let answer: (result: { ok: true; data: undefined }) => void = () => {}
+  vi.mocked(setItemState).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  const { rerender } = render(<ItemsCard orderId="o1" items={[item({ state: 'delivered' })]} paid cancelled={false} />)
+  await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
+  const dialog = screen.getByRole('dialog', { name: 'Chuck' })
+  const select = within(dialog).getByLabelText('State')
+  expect(select).toHaveValue('delivered')
+  expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
+  expect(within(dialog).getByText('The state saves as you pick it.')).toBeInTheDocument()
+  await userEvent.selectOptions(select, 'Ready')
+  expect(setItemState).toHaveBeenCalledWith({ id: 'i1', state: 'ready' })
+  expect(updateOrderItem).not.toHaveBeenCalled()
+  // The pick shows while it saves, and the dialog stays
+  expect(select).toHaveValue('ready')
+  await act(async () => answer({ ok: true, data: undefined }))
+  expect(select).toHaveValue('ready')
+  // Once the page's rows come back, it shows what is stored
+  rerender(<ItemsCard orderId="o1" items={[item({ state: 'building' })]} paid cancelled={false} />)
+  await waitFor(() => expect(within(dialog).getByLabelText('State')).toHaveValue('building'))
+  // Save still saves the line alone
+  vi.mocked(updateOrderItem).mockResolvedValue({ ok: true, data: undefined })
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(updateOrderItem).toHaveBeenCalledWith({ id: 'i1', title: 'Chuck', collection: 'Tiled', quantity: 2, unitCents: 45_000, fromStock: false })
+  expect(setItemState).toHaveBeenCalledTimes(1)
+})
+
+test('a refused state says why in the dialog, and goes back to what it was', async () => {
+  vi.mocked(setItemState).mockResolvedValue({ ok: false, message: 'This order is cancelled.' })
+  render(<ItemsCard orderId="o1" items={[item({ state: 'delivered' })]} paid cancelled={false} />)
+  await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
+  const dialog = screen.getByRole('dialog', { name: 'Chuck' })
+  await userEvent.selectOptions(within(dialog).getByLabelText('State'), 'Ready')
+  expect(await within(dialog).findByText('This order is cancelled.')).toBeInTheDocument()
+  expect(within(dialog).getByLabelText('State')).toHaveValue('delivered')
+})
+
+test('a line from stock is only ever ready or delivered in its dialog too', async () => {
+  render(<ItemsCard orderId="o1" items={[item({ fromStock: true, state: 'ready' })]} paid cancelled={false} />)
+  await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
+  expect(within(stateField() as HTMLElement).getAllByRole('option').map((o) => o.textContent)).toEqual(['Ready', 'Delivered'])
+})
+
+test('a state picked is not an unsaved change: the dialog closes without asking', async () => {
+  vi.mocked(setItemState).mockResolvedValue({ ok: true, data: undefined })
+  render(<ItemsCard orderId="o1" items={[item()]} paid cancelled={false} />)
+  await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
+  const dialog = screen.getByRole('dialog', { name: 'Chuck' })
+  await userEvent.selectOptions(within(dialog).getByLabelText('State'), 'Building')
+  await waitFor(() => expect(setItemState).toHaveBeenCalledWith({ id: 'i1', state: 'building' }))
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test.each([
+  ['not paid', false, false],
+  ['cancelled', true, true],
+])('the line dialog of an order %s has no state to set', async (_, paid, cancelled) => {
+  render(<ItemsCard orderId="o1" items={[item()]} paid={paid} cancelled={cancelled} />)
+  await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
+  expect(screen.getByRole('dialog', { name: 'Chuck' })).toBeInTheDocument()
+  expect(stateField()).toBeNull()
 })
 
 // The Schedule
