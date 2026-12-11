@@ -14,7 +14,7 @@ import type { ScheduleRow } from './queries'
 import { STATE_LABELS, isOverdue, statesFor } from './rules'
 
 /** A state picked in a row: shown while its save runs, and after it until the page's rows come back. */
-type Pick = { state: ItemState; busy: boolean; toMake: readonly ScheduleRow[]; delivered: readonly ScheduleRow[] }
+type Picked = { state: ItemState; busy: boolean; toMake: readonly ScheduleRow[]; delivered: readonly ScheduleRow[] }
 
 /**
  * The Schedule: every line that has to be made, then the ones delivered lately. A row says whose it is (and
@@ -24,7 +24,7 @@ type Pick = { state: ItemState; busy: boolean; toMake: readonly ScheduleRow[]; d
  */
 export default function ScheduleList({ toMake, delivered, today }: { toMake: readonly ScheduleRow[]; delivered: readonly ScheduleRow[]; today: Day }) {
   const toast = useToast()
-  const [picks, setPicks] = useState<ReadonlyMap<string, Pick>>(new Map())
+  const [picks, setPicks] = useState<ReadonlyMap<string, Picked>>(new Map())
 
   /** What the row shows: the pick while it saves and until fresh rows arrive, then whatever is stored. */
   function stateOf(row: ScheduleRow): ItemState {
@@ -32,25 +32,28 @@ export default function ScheduleList({ toMake, delivered, today }: { toMake: rea
     return pick && (pick.busy || (pick.toMake === toMake && pick.delivered === delivered)) ? pick.state : row.state
   }
 
-  function setPick(itemId: string, pick: Pick | null) {
+  /**
+   * Puts `to` where the row's pick is (or takes the pick away, for null), but only while the row still holds
+   * `from`: a row picked again while its first save runs belongs to the later pick, and the first save's answer
+   * must not take it. `from` null starts a pick, whatever the row held.
+   */
+  function setPick(itemId: string, from: Picked | null, to: Picked | null) {
     setPicks((now) => {
+      if (from && now.get(itemId) !== from) return now
       const next = new Map(now)
-      if (pick) next.set(itemId, pick)
+      if (to) next.set(itemId, to)
       else next.delete(itemId)
       return next
     })
   }
 
   async function choose(row: ScheduleRow, state: ItemState) {
-    const pick = { state, toMake, delivered }
-    setPick(row.itemId, { ...pick, busy: true })
+    const picked: Picked = { state, busy: true, toMake, delivered }
+    setPick(row.itemId, null, picked)
     // callAction, not useAction: two rows can be set in quick succession
     const result = await callAction(setItemState, { id: row.itemId, state })
-    if (result.ok) setPick(row.itemId, { ...pick, busy: false })
-    else {
-      setPick(row.itemId, null)
-      toast.show(result.message, 'danger')
-    }
+    setPick(row.itemId, picked, result.ok ? { ...picked, busy: false } : null)
+    if (!result.ok) toast.show(result.message, 'danger')
   }
 
   return (
@@ -88,7 +91,7 @@ export default function ScheduleList({ toMake, delivered, today }: { toMake: rea
       trailing={(row) => (
         <div className="w-36">
           <Select
-            label={`State of ${itemLabel(row)}`}
+            label={`State of ${itemLabel(row)}, order ${row.orderNumber}`}
             hideLabel
             hideEmpty
             compact

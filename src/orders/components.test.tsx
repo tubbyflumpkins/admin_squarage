@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import { addOrderItem, cancelOrder, deleteOrder, markOrderPaid, markOrderUnpaid, saveOrderDetails, setItemState, setOrderDueDay, updateOrderItem } from './actions'
@@ -274,14 +274,14 @@ test('the schedule groups To make and Delivered; a row says whose, what and how 
   expect(within(row).getByText('Jan 4, 2027')).toBeInTheDocument()
   expect(within(row).queryByText('From stock')).toBeNull()
   expect(within(rowOf('Ana R.')).getByText('Chuck')).toBeInTheDocument()
-  expect(within(rowOf('Tom B.')).getByLabelText('State of Green')).toHaveValue('delivered')
+  expect(within(rowOf('Tom B.')).getByLabelText('State of Green, order 23')).toHaveValue('delivered')
 })
 
 test('a line from stock wears a quiet From stock pill, and is only ever ready or delivered', () => {
   render(schedule([scheduled({ fromStock: true, state: 'ready' })]))
   const row = rowOf('Sarah K.')
   expect(within(row).getByText('From stock')).toBeInTheDocument()
-  expect(within(within(row).getByLabelText('State of 4 × Mateo chair')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Ready', 'Delivered'])
+  expect(within(within(row).getByLabelText('State of 4 × Mateo chair, order 23')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Ready', 'Delivered'])
 })
 
 test('the due day is in the overdue colour only when it is past and the line is not ready yet', () => {
@@ -299,7 +299,7 @@ test('the state is a select in the row that saves as it is picked, and shows the
   let answer: (result: { ok: true; data: undefined }) => void = () => {}
   vi.mocked(setItemState).mockReturnValue(new Promise((resolve) => (answer = resolve)))
   render(schedule([scheduled()]))
-  const select = screen.getByLabelText('State of 4 × Mateo chair')
+  const select = screen.getByLabelText('State of 4 × Mateo chair, order 23')
   expect(select).toHaveValue('to_build')
   expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
   await userEvent.selectOptions(select, 'Ready')
@@ -313,19 +313,44 @@ test('the state is a select in the row that saves as it is picked, and shows the
 test('once the rows come back, the row shows what is stored, not what was picked', async () => {
   vi.mocked(setItemState).mockResolvedValue({ ok: true, data: undefined })
   const { rerender } = render(schedule([scheduled()]))
-  await userEvent.selectOptions(screen.getByLabelText('State of 4 × Mateo chair'), 'Ready')
+  await userEvent.selectOptions(screen.getByLabelText('State of 4 × Mateo chair, order 23'), 'Ready')
   // the write landed, and someone else has since set it building: the fresh rows say so
   rerender(schedule([scheduled({ state: 'building' })]))
-  await waitFor(() => expect(screen.getByLabelText('State of 4 × Mateo chair')).toHaveValue('building'))
+  await waitFor(() => expect(screen.getByLabelText('State of 4 × Mateo chair, order 23')).toHaveValue('building'))
 })
 
 test('a refused state goes back to what it was, and says why', async () => {
   vi.mocked(setItemState).mockResolvedValue({ ok: false, message: 'This order is cancelled.' })
   render(schedule([scheduled()]))
-  const select = screen.getByLabelText('State of 4 × Mateo chair')
+  const select = screen.getByLabelText('State of 4 × Mateo chair, order 23')
   await userEvent.selectOptions(select, 'Building')
   expect(await screen.findByText('This order is cancelled.')).toBeInTheDocument()
   expect(select).toHaveValue('to_build')
+})
+
+// Two saves of one row in flight: the row shows the later pick until that one answers, whatever the earlier one says
+test.each([
+  ['saved', { ok: true, data: undefined } as const, null],
+  ['refused', { ok: false, message: 'That did not save. Try again.' } as const, 'That did not save. Try again.'],
+])('picked twice quickly, the row keeps the second pick when the first is %s', async (_, first, said) => {
+  const answers: ((result: { ok: true; data: undefined } | { ok: false; message: string }) => void)[] = []
+  vi.mocked(setItemState).mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+  render(schedule([scheduled()]))
+  const select = screen.getByLabelText('State of 4 × Mateo chair, order 23')
+  await userEvent.selectOptions(select, 'Building')
+  await userEvent.selectOptions(select, 'Ready')
+  expect(select).toHaveValue('ready')
+  await act(async () => answers[0](first))
+  if (said) expect(await screen.findByText(said)).toBeInTheDocument()
+  expect(select).toHaveValue('ready')
+  await act(async () => answers[1]({ ok: true, data: undefined }))
+  expect(select).toHaveValue('ready')
+})
+
+test('the same item on two orders: each state select is named for its own order', () => {
+  render(schedule([scheduled({ title: 'Chuck', quantity: 1 }), scheduled({ itemId: 'i2', orderId: 'o2', orderNumber: 24, customerName: 'Ana R.', title: 'Chuck', quantity: 1, state: 'building' })]))
+  expect(screen.getByLabelText('State of Chuck, order 23')).toHaveValue('to_build')
+  expect(screen.getByLabelText('State of Chuck, order 24')).toHaveValue('building')
 })
 
 test('an empty schedule says so', () => {
