@@ -5,13 +5,15 @@ description: Use when changing Home (its cards or layout), the quick links, or t
 
 # Home
 
-The first page everyone sees. The old admin's home was a wall of unrelated cards that each styled themselves; this one is four calm cards assembled from tools that already exist, so a change on a tool's page shows here too. Admin and creator see the same four.
+The first page everyone sees. The old admin's home was a wall of unrelated cards that each styled themselves; this one is a few calm cards assembled from tools that already exist, so a change on a tool's page shows here too. Everyone sees four (My to-do, This week, Quick links, Notes). Someone who can see orders sees a fifth, To build.
 
 ## Files
 
 ```
 src/app/(office)/page.tsx  requireSection('home'), every read at once (Promise.all), then PageHeader and the cards
 src/home/ThisWeekCard.tsx  today to Sunday: events and tasks due, by day (no hooks; the page renders it)
+src/home/ToBuildCard.tsx   the next lines to build: item, customer, due (no hooks; read only)
+src/orders/queries.ts      listToBuild(limit): the first lines of the Schedule still to build or being built
 src/links/queries.ts       listQuickLinks(): every link, in order (order_index, then created_at, id)
 src/links/actions.ts       addLink, updateLink, removeLink, moveLink (section home)
 src/links/LinksCard.tsx    each link's LinkIcon and name (new tab); row menu Edit, Move up, Move down, Remove (asks first); Add link
@@ -25,8 +27,10 @@ tests/e2e/home.spec.ts
 
 ## Layout
 
-- One `PageHeader` ("Home"), then a three-column grid: My to-do spans two, and the third stacks This week, Quick links, Notes. Stage 3's order cards are not drawn yet; they go in this grid.
+- One `PageHeader` ("Home"), then a three-column grid: My to-do spans two, and the third stacks This week, To build (for someone who can see orders), Quick links, Notes. Sales this month comes with the orders' Numbers; it goes in this grid.
 - My to-do is the same `TaskList` as `/tasks` with `dense`, `showProject`, `showOwner` on Everyone, grouped; `QuickAdd` above it owns a new task to you on Mine, to nobody on Everyone. Its title links to `/tasks` (`?who=everyone` kept) and reads "Everyone's to-do" on Everyone. `WhoSwitch` sits in the card's action and writes `/?who=everyone`.
+- **To build** is `listToBuild(5)`: the next five lines of paid orders still to build or being built, by due day, then order number (the Schedule's order). A row is the item ("4 × Mateo chair"), the customer and the due day, in the to-do list's overdue colour once that day is past (`isOverdue`); it opens its order, and the card's title opens the Schedule. Read only: a state is set on the Schedule. Empty: "Nothing to build."
+- **Only for someone who can see orders, and the page asks first.** `page.tsx` checks `canSee(user.role, 'orders')` before it calls `listToBuild`, so a creator's Home runs no order query at all and draws no card. Keep the check ahead of the read: a card hidden only when drawn would still have read the orders.
 - This week is `listCalendarItems(today, endOfWeek(today), user.role)`: today to Sunday, never the week's past days. A day with nothing is not drawn (the List drops empty groups). A task due is quiet. An event's row opens it on the calendar's week; a task's opens its day's week. Empty: "Nothing on the calendar this week."
 
 ## Quick links

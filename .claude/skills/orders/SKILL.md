@@ -1,11 +1,11 @@
 ---
 name: orders
-description: Use when changing orders (the list, an order's page, its customer, lines or money), marking one paid or not, its due day, cancelling it, its build tasks, an order's project, how an order is made or deleted, or anything that shows an order's label to someone else
+description: Use when changing orders (the list, an order's page, its customer, lines or money), marking one paid or not, its due day, cancelling it, its build tasks, the Schedule or a line's state, an order's project, how an order is made or deleted, or anything that shows an order's label to someone else
 ---
 
 # Orders
 
-One list for every sale, whatever its source (`manual` now; `legacy`, `stripe` and `custom_link` later in stage 3 and stage 5). Admins only: the pages call `requireSection('orders')` (a creator lands on Home), every action `requireSectionForAction('orders')`. An order is paid by hand here (Stripe pays it in stage 5). The Schedule and Numbers come later in stage 3; their tabs are empty pages until then.
+One list for every sale, whatever its source (`manual` now; `legacy`, `stripe` and `custom_link` later in stage 3 and stage 5). Admins only: the pages call `requireSection('orders')` (a creator lands on Home), every action `requireSectionForAction('orders')`. An order is paid by hand here (Stripe pays it in stage 5). The Schedule tab lists every line to make with its state. Numbers comes later in stage 3; its tab is an empty page until then.
 
 ## What an order is
 
@@ -16,24 +16,31 @@ A number (the database's), a customer (name, email, delivery, address, where it 
 ```
 src/orders/order.ts        Order, OrderItem, OrderSummary, OrderStatus; the source, delivery, paid-via and item-state lists
                            (mirroring the schema's; a test holds them equal); COLLECTIONS, CHANNELS, DELIVERY_LABELS;
-                           orderLabel, itemsLine (pure, client-safe)
+                           orderLabel, itemLabel ("4 × Mateo chair"), itemsLine (pure, client-safe)
 src/orders/money.ts        MAX_ORDER_CENTS, lineCents, totalsOf (pure)
 src/orders/rules.ts        orderStatus, dueDayFor, listDayOf, groupOrders, STATUS_LABELS, STATUS_TONES; HAND_PAID_VIAS,
-                           PAID_VIA_LABELS, paidLine, unpayProblem, dueDayProblem, stateAfterStock (pure)
+                           PAID_VIA_LABELS, paidLine, unpayProblem, dueDayProblem, stateAfterStock; STATE_LABELS,
+                           stateAfterTask, taskAfterState, statesFor, stateProblem, buildTaskProblem, isOverdue (pure)
 src/orders/buildTasks.ts   planBuildTasks: which lines get a build task and which lose one; buildTaskTitle (pure)
 src/orders/statements.ts   the SQL of every write that can change the build tasks: orderWrite (lockOrder, the write,
-                           reconcileBuildTasks), payOrder, unpayOrder, cancelOrderRow, setDueDay, addLine, saveLine, removeLine
+                           reconcileBuildTasks), payOrder, unpayOrder, cancelOrderRow, setDueDay, addLine, saveLine, removeLine,
+                           setLineState; lockOrderOfTask (the same lock, found from a task: the tasks' actions take it)
 src/orders/queries.ts      listOrders (OrderSummary, in no order: groupOrders sorts), getOrder (null if none),
-                           getBuildOrder (by order or by line: what an action reads to word a refusal)
+                           getBuildOrder (by order or by line: what an action reads to word a refusal),
+                           listSchedule (ScheduleRow: toMake, delivered), listToBuild(limit)
 src/orders/actions.ts      createOrder, saveOrderDetails, saveOrderMoney, addOrderItem, updateOrderItem, removeOrderItem,
-                           markOrderPaid, markOrderUnpaid, setOrderDueDay, cancelOrder, deleteOrder
+                           markOrderPaid, markOrderUnpaid, setOrderDueDay, cancelOrder, deleteOrder, setItemState
 src/orders/projectAccess.ts orderProjectAccess: the one check the project and task actions make for an order's project
 src/orders/OrdersHeader.tsx the three pages' header (New order) and tabs: Orders, Schedule, Numbers
 src/orders/NewOrderButton.tsx the primary button: the customer's name, then on to the order
 src/orders/OrderList.tsx   the List, grouped; a row opens the order
+src/orders/ScheduleList.tsx the Schedule's List: To make and Delivered, the state a Select in the row
+src/home/ToBuildCard.tsx   Home's card: the next lines to build (the home skill)
 src/orders/CustomerCard.tsx, ItemsCard.tsx, ItemDialog.tsx, MoneyCard.tsx, PaidDialog.tsx, OrderActions.tsx   the order page's parts
 src/app/(office)/orders/page.tsx, [id]/page.tsx, schedule/page.tsx, numbers/page.tsx
-tests/e2e/orders.spec.ts
+tests/e2e/orders.ts        what the two specs share: the prefix, the clean-up (ownRows), makeOrder, callAction, send,
+                           storedOrder, expectSettled, holdOrder, whileOrderLocked
+tests/e2e/orders.spec.ts, schedule.spec.ts
 ```
 
 ## Rules
@@ -58,18 +65,33 @@ tests/e2e/orders.spec.ts
 - **The reconcile is `planBuildTasks` in SQL, from the rows as they are**: every open build task goes whose line is from stock or whose order is unpaid or cancelled; every line to make with no task is pointed at a new task (its id made in SQL), and the task is inserted only from a row that claim took, titled from the line as stored then (`buildTaskTitle` in SQL), due on the order's day, owned by the build owner the action read. Run again it changes nothing. The spec feeds every line shape on an order unpaid, paid and cancelled through it on the tests' database and compares with `planBuildTasks`, titles included: change the rule in both and that test says so.
 - **Nothing read before the transaction decides what it writes.** The Neon HTTP driver has no interactive transactions, so an action's read (`getBuildOrder`) can be stale by the time its batch runs. It only words a refusal and finds a line's order. Never plan a write from it, and never add a writer that skips `orderWrite`: a stale plan that plans too little leaves a paid line with no build task, which the Schedule would not show.
 - **`payOrder` is one statement** that takes the order only `where paid_day is null and cancelled_at is null` and it has a line; a from-stock line becomes ready only `from` the row it returned. A second call takes no row (the spec sends two at once, through the action and as the bare transaction). `writeOrder` refreshes the pages as soon as the transaction commits, so no answer after it can leave a paid order on a stale page.
-- **From stock**: turned on, a `to_build` or `building` line becomes `ready` and its open build task goes; turned off, a `ready` line goes back to `to_build` and gets a new one, unless its build task is finished (then it stays ready). The rule is `stateAfterStock`, written again in SQL in `saveLine` from the stored row: change both together. Paying makes a from-stock line `ready` too. Nothing else changes a line's state yet (the Schedule will).
+- **From stock**: turned on, a `to_build` or `building` line becomes `ready` and its open build task goes; turned off, a `ready` line goes back to `to_build` and gets a new one, unless its build task is finished (then it stays ready). The rule is `stateAfterStock`, written again in SQL in `saveLine` from the stored row: change both together. Paying makes a from-stock line `ready` too. The Schedule and a build task's tick change a line's state as well (the next section).
 - **A line on a paid order**: added, it gets its build task in the same transaction; its title or quantity changed, its open build task is retitled in the same statement, decided from the stored row (a title typed on the task is overwritten); removed, its open task goes with it. A paid order keeps at least one line ("A paid order keeps at least one item.", checked in the delete itself).
 - **Not paid after all** (`markOrderUnpaid`, in the menu): clears the paid day, how and the due day and removes the build tasks, only while nothing has started: every line is `to_build` (or `ready` from stock) and no build task is finished. Otherwise "Work has started. Cancel the order instead." (`unpayProblem`, and the same rule in the write's `WHERE`: change both together.)
 - **The due day** (`setOrderDueDay`, changed in place on the Money card) is a paid order's only, and never before the day it was paid ("The due day cannot be before the day it was paid.", `dueDayProblem` and the write's `WHERE`). Every open build task moves to it in the same statement; a finished one keeps its day.
 - **Cancel** (`cancelOrder`, in the menu, said twice: "Cancel for good?") is final, paid or not. Open build tasks go, finished ones stay. A cancelled order refuses paying, unpaying and the due day; its menu has only Delete, and only if it was never paid.
-- **From the task side** (the tasks skill): a build task cannot be deleted, and keeps its project and no repeat whatever a save sends.
+- **From the task side** (the tasks skill): a build task cannot be deleted, and keeps its project and no repeat whatever a save sends. Ticking or reopening it moves its line (the next section).
+
+## The Schedule, and a line's state
+
+- **`/orders/schedule`** (`ScheduleList`, a client component, fed by `listSchedule`): one `List`, groups To make and Delivered, of the lines of paid orders that are not cancelled. To make is every line not delivered, by due day, then order number, then its place on the order. A line from stock is there too (it still has to be delivered), with a quiet From stock pill. Delivered is the 30 delivered lines most recently paid. A row: the customer (opens the order), the item (`itemLabel`), bought on, due on, and the state as a kit `Select` in `trailing` that saves as it is picked (`callAction`; a failure is a toast and the pick goes back). The row shows the pick until fresh rows arrive, then what is stored. Empty: "Nothing to make."
+- **Overdue** is `isOverdue`: the due day is past and the line is still to build or being built. It is drawn with `Text`'s `danger` tone, the colour of the to-do list's Overdue group. Home's To build card uses the same rule.
+- **States**: `to_build`, `building`, `ready`, `delivered` (`STATE_LABELS`). A line from stock is only ready or delivered (`statesFor`; `stateProblem` says "This item is from stock."). It has no build task.
+- **A line's state and its build task follow each other, whichever side is clicked.** Two rules in `rules.ts`, each written again in SQL where the two are saved together: change both together (`schedule.spec.ts` holds every state against both on the tests' database).
+  - `taskAfterState`: the Schedule sets a state (`setItemState`, `setLineState` in `statements.ts`). Ready or delivered finishes the line's open build task. To build or building reopens its finished one. A line with no task just changes state.
+  - `stateAfterTask`: the to-do list ticks or reopens the task (`completeTask`, `reopenTask` in the tasks' actions). Ticked, a line to build or being built becomes ready; a ready or delivered one stays. Reopened, the line is building, whatever it was.
+- **`setItemState({ id, state })`** is an `orderWrite` like every other: the lock, its guarded statement, the reconcile. Only on a paid order that is not cancelled ("This order is not paid yet.", "This order is cancelled.", "That line is gone."), held in the write's own `WHERE` too. The task follows in the same statement, so the reconcile after it finds the line has its task: a line set back to build whose task was finished gets that task reopened, never a second. A line with no task that now has to be made (delivered from stock, From stock turned off, then set to Building) gets one from the reconcile.
+- **A reopened build task keeps the title and due day it had.** Neither side brings them back in step with the line or the order's due day (a finished task keeps its day when the due day moves).
+- **The task side takes the order's lock too** (`lockOrderOfTask`). `completeTask` and `reopenTask` are each one transaction: the lock, then their one statement. The lock statement finds the order through the line that points at the task, so a task no line points at locks nothing. Both sides lock in the same order, the order's row first and then lines and tasks, and neither holds a line or a task while it waits for the order. So two writers on one order wait their turn and cannot deadlock. The task side runs no reconcile: its own `WHERE` keeps the rule (the next line), which leaves a reconcile nothing to do.
+- **What the task side refuses** (`buildTaskProblem`, and the write's own `WHERE`): a build task of a cancelled order is neither ticked nor reopened ("This order is cancelled."), nor one of an order not paid ("This order is not paid yet."). A finished build task whose line is from stock is not reopened ("This item is from stock. It has no build task."). Each would leave an open build task `planBuildTasks` says must not exist. `completeTask` says it from its read; `reopenTask` reads nothing first and words it from what its own statement found behind the lock.
+- **A role without `orders` may tick a build task** given to them, and the line's state follows. That is intended. They still see nothing of the order, and `setItemState` is not theirs.
 
 ## Traps
 
 - `orders.project_id` has no delete action: an order must be deleted before its project. Tests clean up with `deleteOrdersNamed` (`tests/e2e/database.ts`), which does both in one statement.
 - Client code imports `order.ts`, `money.ts` and `rules.ts`, never the schema, and `queries.ts` only with `import type`.
 - The spec calls actions as the creator the way the page does: a POST with `Next-Action`, the id read from the run's build manifest (`.next-e2e/server/server-reference-manifest.json`, by file, named relative to `src/`, and export name).
-- The e2e spec's customers are named `E2E orders: …`. It sets two settings (`lead_time_days`, `build_owner_id`) straight in the tests' database and puts both back after every test as it found them (the row removed if there was none).
-- The task actions do not take the order's lock yet (the Schedule's task). Finishing or reopening a build task can land between two statements of an order's transaction, and reopening a finished one after its order was cancelled or its line turned From stock leaves it open. A task-side write that touches a build task or its line must lock the order first, and in the same order as here (the order, then its lines and tasks), then run the reconcile.
+- Both specs' customers are named `E2E orders: …` (they run one after another, and share `tests/e2e/orders.ts`). `ownRows()` at the top of each cleans up after every test. The orders spec sets two settings (`lead_time_days`, `build_owner_id`) straight in the tests' database and puts both back after every test as it found them (the row removed if there was none).
+- **A new writer of `order_items`, or of a build task's tick, takes the order's lock first** (`lockOrder`, or `lockOrderOfTask` from a task's id), in one transaction with its write, and locks nothing before it. `updateTask` and `deleteTask` write the task's row alone, in one statement, and take no lock.
+- **Two writes fired at once do not prove the lock.** Nothing forces one to land between the other's statements, so those tests pass with the lock taken out. The held-lock tests in `schedule.spec.ts` are the ones that fail without it: `whileOrderLocked` (`tests/e2e/orders.ts`) holds the order's row on a session of the test's own, waits until the database shows a statement waiting on a lock, and checks the write has not landed. Give such a test a `test.setTimeout` longer than that wait. `ownRows` closes a session a cut-off test left open, so the clean-up never waits on it.
 - The spec's bare-transaction tests import `statements.ts`: keep it free of `server-only` and the database.

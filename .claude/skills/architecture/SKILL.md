@@ -36,7 +36,7 @@ src/projects/                              projects, their links and notes, the 
 src/calendar/                              events, repeats (occurrences.ts), CalendarView, EventDialog (the calendar skill)
 src/links/                                 the studio's quick links and LinksCard (the home skill)
 src/notes/                                 a person's notes and NotesCard (the home skill)
-src/home/                                  Home's This week card (the home skill)
+src/home/                                  Home's This week and To build cards (the home skill)
 src/expenses/                              expenses, their sign, the list, the dialog, the filter (the expenses skill)
 src/carryover/                             the pure mappers from old to-dos and events (the carry-over skill)
 src/types/next-auth.d.ts                   the session and token types
@@ -61,6 +61,7 @@ scripts/build-check.ts                     npm run build:check: the build into .
 tests/e2e/session.ts, *.spec.ts            Playwright: a minted session, the specs
 tests/e2e/users.ts                         Playwright's global setup: refuses while the tests' database has migrations pending; the E2E users the minted sessions name, deleted after the run
 tests/e2e/database.ts                      e2eDatabaseAddress, e2eDatabase (the tests' own database, through e2eDatabaseUrl), deleteTasksTitled, deleteProjectsNamed, deleteEventsTitled, deleteQuickLinksNamed, deleteNotesTitled, deleteExpensesNamed (by prefix), deleteE2EUserEmailed: a spec's own rows out
+tests/e2e/orders.ts                        what the orders and schedule specs share: their prefix and clean-up, an order made in the database, an action called as the page calls it, a transaction sent bare, an order's row held locked (the orders skill)
 scripts/e2eDatabase.ts                     e2eDatabaseUrl: the tests' own database, only if E2E_ALLOWED_DB_HOST names it exactly and it is not the copy
 scripts/e2e-server.ts                      npm run e2e's server: a production build into .next-e2e, next start on 127.0.0.1:3101, the folder removed after
 migrations/NNNN_words.sql                  the database changes, hand-written, applied once each in name order

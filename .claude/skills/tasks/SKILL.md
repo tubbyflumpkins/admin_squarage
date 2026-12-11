@@ -36,7 +36,7 @@ tests/e2e/tasks.spec.ts
 ## Rules
 
 - **A task in an order's project** (the orders skill): `listOpenTasks` and `listDoneTasks` take the `viewer`'s role and, for one that cannot see orders, blank such a task's notes in the read itself. That role may tick it and reopen it, nothing else: `addTask` into the project, and `updateTask` or `deleteTask` on a task in it (or moved into it), say "Not allowed.".
-- **A build task** is the task an order's line points at (`order_items.task_id`); `TaskRow.buildItemId` names the line, null for every other task. The order makes it, retitles it, moves its due day and removes it (the orders skill). From here: `deleteTask` refuses it ("This is an order's build task. Mark the item From stock on the order.", and the delete's own `WHERE` checks no line points at it); `updateTask` saves its title, owner, due day and notes but keeps its project and repeat as stored, whatever is sent; ticking and reopening work as for any task. `TaskDialog` says "Build task for <order label>" and shows no Repeat, Project or Delete.
+- **A build task** is the task an order's line points at (`order_items.task_id`); `TaskRow.buildItemId` names the line, null for every other task. The order makes it, retitles it, moves its due day and removes it (the orders skill). From here: `deleteTask` refuses it ("This is an order's build task. Mark the item From stock on the order.", and the delete's own `WHERE` checks no line points at it); `updateTask` saves its title, owner, due day and notes but keeps its project and repeat as stored, whatever is sent. Ticking or reopening it moves its line's state in the same statement (below). `TaskDialog` says "Build task for <order label>" and shows no Repeat, Project or Delete.
 
 - `/tasks` and `/tasks/done` use section `home`, as do all five actions; they are not in the bar (Home links them). Mine is the default, Everyone is `?who=everyone`; on Mine the one-line add owns the task to you, on Everyone to nobody. `/tasks/done?project=<id>` narrows Done to one project.
 - Every action that writes calls `revalidateOffice()` (`src/lib/revalidate.ts`: every office page, the one it was called from refreshed). That refresh is what brings a successor onto the page.
@@ -46,7 +46,7 @@ tests/e2e/tasks.spec.ts
 - The dialog: While anything differs from what it opened with, closing (Escape, the backdrop, the close button, Cancel) does not close: it says "You have unsaved changes." and offers Discard and Save (`useCloseGuard`, `src/lib/useCloseGuard.ts`). Nothing changed, it closes at once.
 - A checked row leaves at once and comes back with a danger toast if the action fails.
 
-## Completing and reopening: one statement each
+## Completing and reopening: one statement each, behind the order's lock
 
 The Neon HTTP driver (`src/db/index.ts`) has no interactive transactions (`db.transaction` throws on it), and one SQL statement is atomic. So:
 
@@ -54,6 +54,9 @@ The Neon HTTP driver (`src/db/index.ts`) has no interactive transactions (`db.tr
 - The successor copies title, owner, notes, project, repeat and anchor; `repeat_of_id` is the completed task. `created_at = updated_at` on it (both `now()` of one statement); `updateTask` sets `updated_at = now()`, so any save marks it edited.
 - `reopenTask` is one statement too: it clears `completed_at` and deletes the successor that row made only if it is still open and unedited (`updated_at = created_at`).
 - Never split these into separate queries, and never compute the next day in SQL: keep `nextDueDay` the only rule.
+- **Each is sent as one transaction of two statements: the order's lock, then the statement above.** The lock (`lockOrderOfTask`, in the orders' `statements.ts`) takes the row of the order whose line points at the task, the same lock every order write takes first. A task no line points at finds no order: no row, no lock, and the statement runs exactly as it did alone. Never put a statement before the lock, and never lock a task or a line first: the order side locks the order, then lines and tasks, and two writers that agree on that cannot deadlock.
+- **A build task takes its line with it** (the orders skill has the rule, `stateAfterTask`): ticked, a line still to build or being built becomes ready; reopened, the line is building again. Both are a CTE of the same statement, so the task and the line never disagree.
+- **What is refused for a build task** (`buildTaskProblem` in the orders' rules, and the write's own `WHERE`): ticking or reopening one whose order is cancelled ("This order is cancelled.") or not paid ("This order is not paid yet."), and reopening a finished one whose line is from stock ("This item is from stock. It has no build task."). `completeTask` reads the order with the task (one read, two left joins) and says it before writing. `reopenTask` still reads nothing first: its statement hands back what it found behind the lock, and the refusal is worded from that. Reopening a task already open, or gone, is ok as before.
 
 ## Traps
 
