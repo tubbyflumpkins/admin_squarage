@@ -46,7 +46,11 @@ Written for an operator in a shell with no terminal to type into. Run each comma
 
 1. **Record the three labels**, before anything else:
    - **The copy's**: the label in the first line of a plain run with nothing in the environment, `npx tsx scripts/carry-over-todos.ts | head -1`. That line must say `from .env.local (the copy)`.
-   - **Production's expected label**: `npx neonctl branches list --project-id <project id>` gives the production branch's id. `npx neonctl api /projects/<project id>/endpoints | grep -E '"(host|branch_id)"'` lists each compute's host and branch. Take the host whose `branch_id` is that id. Its first label, before the first dot, is production's label.
+   - **Production's expected label**: `npx neonctl branches list --project-id <project id>` gives the production branch's id (`br-...`). Then this prints, for each compute, a `host` line with only the first label of its host and under it the `branch_id` line of its branch, and nothing else:
+
+     `npx neonctl api /projects/<project id>/endpoints | sed -nE 's/^ *"(host|branch_id)": "([^."]+).*$/\1 \2/p'`
+
+     Find the `branch_id` line with production's branch id. The `host` line just above it is production's label. Never run that `api` command without the `sed`: its full answer holds every host whole.
    - **If production's expected label equals the copy's, stop.** Something is wrong with the notes.
 2. **Snapshot.** Create a Neon branch of production just before the run, with no compute and no credentials printed. Without `--no-secrets` this command prints a connection string:
 
