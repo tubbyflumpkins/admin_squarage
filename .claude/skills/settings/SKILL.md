@@ -11,7 +11,8 @@ description: Use when changing Settings (who can sign in, roles, a reset passwor
 
 ```
 src/settings/users.ts          roleChangeProblem, passwordProblem, MIN_PASSWORD_LENGTH, MAX_PASSWORD_BYTES (pure)
-src/settings/queries.ts        listUsers (named columns, never the hash), getLeadTimeDays, LEAD_TIME_KEY, getBuildOwnerId, BUILD_OWNER_KEY
+src/settings/values.ts         LEAD_TIME_KEY, BUILD_OWNER_KEY, leadTimeDaysOf (pure: the pages' reads and the sales carry-over share them)
+src/settings/queries.ts        listUsers (named columns, never the hash), getLeadTimeDays, getBuildOwnerId (the keys re-exported)
 src/settings/roleStatement.ts  roleUpdate: the one SQL statement that changes a role (see below)
 src/settings/passwordStatement.ts  passwordUpdate: the one statement that sets a hash and the cutoff row
 src/auth/cutoff.ts             passwordProof, sessionStillValid: a session's proof of its password, and the rule

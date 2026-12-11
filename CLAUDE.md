@@ -66,4 +66,4 @@ The routes, roles, guards and the shape of an action are in the `architecture` s
 - `.claude/skills/orders`: orders, their lines and money, the Schedule, Numbers, the project an order owns
 - `.claude/skills/settings`: users, roles, passwords, the lead time, who build tasks go to
 - `.claude/skills/email-capture`: the website's public endpoint
-- `.claude/skills/carry-over`: old to-dos and events, copied at the swap
+- `.claude/skills/carry-over`: old to-dos, events and sales, copied at the swap

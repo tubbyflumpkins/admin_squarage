@@ -5,7 +5,7 @@ description: Use when changing orders (the list, an order's page, its customer, 
 
 # Orders
 
-One list for every sale, whatever its source (`manual` now; `legacy`, `stripe` and `custom_link` later in stage 3 and stage 5). Admins only: the pages call `requireSection('orders')` (a creator lands on Home), every action `requireSectionForAction('orders')`. An order is paid by hand here (Stripe pays it in stage 5). The Schedule tab lists every line to make with its state. The Numbers tab sums what was sold, beside the expenses.
+One list for every sale, whatever its source (`manual`, typed in here; `legacy`, an old sale carried over by `scripts/carry-over-sales.ts` (the `carry-over` skill); `stripe` and `custom_link` in stage 5). Admins only: the pages call `requireSection('orders')` (a creator lands on Home), every action `requireSectionForAction('orders')`. An order is paid by hand here (Stripe pays it in stage 5). The Schedule tab lists every line to make with its state. The Numbers tab sums what was sold, beside the expenses.
 
 ## What an order is
 
@@ -24,7 +24,8 @@ src/orders/rules.ts        orderStatus, dueDayFor, listDayOf, groupOrders, STATU
 src/orders/buildTasks.ts   planBuildTasks: which lines get a build task and which lose one; buildTaskTitle (pure)
 src/orders/statements.ts   the SQL of every write that can change the build tasks: orderWrite (lockOrder, the write,
                            reconcileBuildTasks), payOrder, unpayOrder, cancelOrderRow, setDueDay, addLine, saveLine, removeLine,
-                           setLineState; lockOrderOfTask (the same lock, found from a task: the tasks' actions take it)
+                           setLineState; lockOrderOfTask (the same lock, found from a task: the tasks' actions take it);
+                           projectNameOf (the project's name in SQL: the actions' and the sales carry-over's one copy)
 src/orders/queries.ts      listOrders (OrderSummary, in no order: groupOrders sorts), getOrder (null if none),
                            getBuildOrder (by order or by line: what an action reads to word a refusal),
                            listSchedule (ScheduleRow: toMake, delivered), listToBuild(limit), listPaidLines, orderYears
@@ -48,7 +49,7 @@ tests/e2e/orders.spec.ts, schedule.spec.ts, numbers.spec.ts
 
 ## Rules
 
-- **The number is the database's** (`orders.number`, an identity): never insert it. `createOrder` writes the project with an empty placeholder name, the order, then the project's name from the order's row, in one `db.batch` (the Neon HTTP driver's `sql.transaction`), so the placeholder is never seen. The name is written in SQL (`'Order ' || number || ' · ' || customer_name`, in `createOrder` and `saveOrderDetails` through `projectNameOf`), the same as `orderLabel` in TypeScript: change both together (the browser spec compares them, and its own `makeOrder` names the project with `orderLabel`).
+- **The number is the database's** (`orders.number`, an identity): never insert it. `createOrder` writes the project with an empty placeholder name, the order, then the project's name from the order's row, in one `db.batch` (the Neon HTTP driver's `sql.transaction`), so the placeholder is never seen. The name is written in SQL (`'Order ' || number || ' · ' || customer_name`, in `createOrder`, `saveOrderDetails` and the sales carry-over through `projectNameOf`, which lives in `statements.ts`), the same as `orderLabel` in TypeScript: change both together (the browser spec compares them, and its own `makeOrder` names the project with `orderLabel`).
 - **The project is the order's.** Its name is always `orderLabel(number, customerName)`: `saveOrderDetails` rewrites it in the same statement as the customer's name. `listProjects` and `listProjectNames` leave it out (it is on no list and in no picker). `getProject` carries `orderId`; `/projects/<its id>` redirects to the order for someone who can see orders and is not found for anyone else. `renameProject`, `setProjectDone` and `deleteProject` refuse it for everyone ("This belongs to an order."). Its notes and links, and `addTask` into it (or `updateTask` moving a task into it), are refused for a role that cannot see orders ("Not allowed."), and so is saving or deleting a task already in it: of a build task given to them, they tick it and reopen it, nothing else. All of these ask `orderProjectAccess(projectId, role)`, once; it is read before the write, which holds because a project never becomes or stops being an order's.
 - **What a creator sees of an order**: of a task in its project, the title, the label as plain text, the owner, the due day and the tick; of an event in it, the title and the time. Nothing else. The whole rule is `src/orders/projectAccess.ts`:
   - reads: `hiddenInOrderProject(column, projectIdColumn, role)` blanks a typed column in the read itself for a role that cannot see orders. `listOpenTasks`/`listDoneTasks` (notes) and `listEvents`/`getEvent` (notes, location) take the viewer's role, required, so no page can forget it. `TaskRow.orderId` and `EventRow.orderId` name the order.
@@ -92,7 +93,7 @@ tests/e2e/orders.spec.ts, schedule.spec.ts, numbers.spec.ts
 
 ## Numbers
 
-- **`/orders/numbers`** reads only. **Revenue** is the lines of orders that are paid and not cancelled, quantity times price each, shipping and tax left out, counted in the month of the order's paid day (`listPaidLines`, `numbersFor`). The old sales tracker's Analysis tab counted the same, and its real month totals are `numbers.test.ts`' fixture (2025: Jan $1,335 … Dec $550; 2026: Dec $2,050): keep them passing when the carry-over lands.
+- **`/orders/numbers`** reads only. **Revenue** is the lines of orders that are paid and not cancelled, quantity times price each, shipping and tax left out, counted in the month of the order's paid day (`listPaidLines`, `numbersFor`). The old sales tracker's Analysis tab counted the same, and its real month totals are `numbers.test.ts`' fixture (2025: Jan $1,335 … Dec $550; 2026: Dec $2,050). The carried sales give exactly those: the carry-over script sums its own revenue lines with `numbersFor`, and the copy read back through `listPaidLines` matched month for month ($9,270 in all, the cancelled sale left out).
 - **Expenses** beside it are money out alone, as a positive amount, on the expense's stored day: `listSpend(year)` in the expenses' queries, which is `spendOf` on `listExpenses`' rows, so the day (`dayOfStoredDate`) and the sign (`directionOf`) are the expenses' own rules, never written again. An expense with no day is in no month.
 - **The year** is in the address (`?year=2025`, kit `Tabs`). The years are those of a paid, uncancelled order (`orderYears`), of an expense (`expenseYears`), and the studio's current year, newest first (`yearsFor`). Anything else asked for, a year not in that list included, is the newest (`pickYear`); nothing from the query string is ever drawn.
 - The page: four `Stat`s (Revenue, Expenses, Orders: distinct orders, Average order: revenue over orders, rounded, $0 with none), the kit `BarChart` (Revenue green beside Expenses neutral, one scale), then By collection and By where it came from (`List`s of name, orders, revenue, largest first; an empty name is "Not set"; an order with lines in two collections counts once in each).
@@ -101,6 +102,7 @@ tests/e2e/orders.spec.ts, schedule.spec.ts, numbers.spec.ts
 
 ## Traps
 
+- **A carried order (`source` `legacy`) is an ordinary order**: no `paid_via` (how it was paid is not known, so the Money card says only the day), no email or address, and rows that were already what `planBuildTasks` wants when they were written. A line only ever points at a task made together with it, there too. Each line keeps the old sale's id in `legacy_sale_id`; nothing in the app reads it.
 - `orders.project_id` has no delete action: an order must be deleted before its project. Tests clean up with `deleteOrdersNamed` (`tests/e2e/database.ts`), which does both in one statement.
 - Client code imports `order.ts`, `money.ts` and `rules.ts`, never the schema, and `queries.ts` only with `import type`.
 - The spec calls actions as the creator the way the page does: a POST with `Next-Action`, the id read from the run's build manifest (`.next-e2e/server/server-reference-manifest.json`, by file, named relative to `src/`, and export name).
