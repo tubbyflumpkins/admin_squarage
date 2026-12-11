@@ -30,7 +30,9 @@ The first line of every run says three things: the database's label, where its c
 
 **A sale's line** is one order-to-be: its first sale's id; `carry`, `skip` with its reason, or `already carried`; where it stands (delivered, to make, cancelled); its day; each item and its amount (a second item under its own sale's id); and for an open one its build tasks, who they go to and when they are due. **Never the customer's name**, the notes or a subtask's text. The sales' totals are several lines: sales and orders; of what is to add, the lines, where the orders stand and the build tasks; then the revenue by month for every year and in all. That revenue is `numbersFor` (the Numbers page's own sum) over the lines about to be written, so it is what Numbers will show.
 
-**`--owner "<a user's name>"`** is the sales script's alone. Build tasks go to whoever Settings names (Settings, "Build tasks go to"). While it names nobody and an open sale is still to carry, every run, dry or not, stops and asks for `--owner`. The name is matched like a to-do's owner: without case, to the first word of one user's name. No match, or two, stops the run before anything is written. An apply stores that person as the setting too. Once Settings names someone, `--owner` is not used, and the totals say so.
+**`--owner "<first name>"`** is the sales script's alone. Build tasks go to whoever Settings names (Settings, "Build tasks go to"). While it names nobody and an open sale is still to carry, every run, dry or not, stops and asks for `--owner`. Give a first name only: it is matched like a to-do's owner, without case, to the first word of one user's name, so a full name matches nobody. No match, or two, stops the run before anything is written. An apply stores that person as the setting too. Once Settings names someone, `--owner` is not used, and the totals say so.
+
+A dry run's last line says how to write: `Add --apply --host <label> to write`, and it repeats `--production` and `--owner` when the run had them, so the apply is the dry run's command plus `--apply --host <label>`.
 
 `--production` goes on **every** production command. With it, a run whose connection came from `.env.local` is refused before anything is read. A run from the command's environment without `--production` prints a caution line.
 
@@ -57,9 +59,9 @@ Written for an operator in a shell with no terminal to type into. Run each comma
 
    `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-events.ts --production`
 
-   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-sales.ts --production`
+   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-sales.ts --production --owner "<first name>"`
 
-   Each first line must say `from this command's environment` and `Dry run`. If the sales run stops asking for `--owner`, nobody is picked in Settings: ask the owner who builds, then add `--owner "<that person's first name>"` to this command and to the sales apply in step 6.
+   Each first line must say `from this command's environment` and `Dry run`. `<first name>` is the first name of whoever builds: ask the owner before this step. Production's Settings names nobody until the sales apply stores that person, so without `--owner` the sales run stops before it prints a plan.
 4. **Compare the labels.** Stop unless the label all three runs printed **equals production's expected label** and **differs from the copy's**.
 5. **Read it to the owner.** Give the printed label, all three scripts' totals (for sales: the orders, where they stand, the build tasks with who they go to and their due day, and the revenue by month), and any skipped rows or form-limit notes. Wait for the owner's go. Nothing is applied without it.
 6. **Apply**, each with the label from step 4 as `<label>`:
@@ -68,9 +70,9 @@ Written for an operator in a shell with no terminal to type into. Run each comma
 
    `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-events.ts --apply --production --host <label>`
 
-   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-sales.ts --apply --production --host <label>`
+   `DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/carry-over-sales.ts --apply --production --host <label> --owner "<first name>"`
 
-   The sales apply takes the same `--owner` its approved dry run had, if it had one. Run the sales last, and before anyone makes an order by hand: order numbers are the database's and go up in the order rows are written, so the old sales take the next numbers, in day order. Each first line must say `APPLY`. A wrong or missing `--host` is refused before anything is read. Each run's inserts are one transaction: all land, or none do.
+   The sales apply takes the same `--owner` its approved dry run had. Run the sales last, and before anyone makes an order by hand: order numbers are the database's and go up in the order rows are written, so the old sales take the next numbers, in day order. Each first line must say `APPLY`. A wrong or missing `--host` is refused before anything is read. Each run's inserts are one transaction: all land, or none do.
 7. **Compare** each apply's "Added N" with the "to add" number of the dry run the owner approved. If they differ, something changed in between: tell the owner before going on.
 8. **Production dry run again**, all three scripts, with the commands of step 3. Each must say "Dry run: nothing left to add", and its already-carried count must be the approved dry run's already-carried count plus the apply's "Added N".
 

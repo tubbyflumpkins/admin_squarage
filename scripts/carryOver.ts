@@ -144,8 +144,8 @@ function salesTotals(source: SaleSource, lines: PlanLine<NewLegacyOrder>[], note
  * subtask's text. A group whose first sale is already an order is left alone.
  *
  * Build tasks go to whoever Settings names. When it names nobody and an open sale is still to carry, `owner`
- * (the `--owner` name) must match one user by first name, as the to-do carry-over matches owners; no match, or
- * two, throws before anything is written.
+ * (the `--owner` name) must be one user's first name, matched as the to-do carry-over matches owners (a full
+ * name matches nobody); no match, or two, throws before anything is written.
  */
 export function planSales(source: SaleSource, owner: string | null): Plan<NewLegacyOrder> {
   const groups = groupSales(source.sales).map((group) => {
@@ -156,9 +156,13 @@ export function planSales(source: SaleSource, owner: string | null): Plan<NewLeg
   let buildOwnerId = source.buildOwnerId
   const notes: string[] = []
   if (openLeft && buildOwnerId === null) {
-    if (owner === null) throw new RunnerError('An open sale needs a build task, and Settings names nobody for them. Add --owner "<a user\'s name>". Nothing written.')
+    if (owner === null) throw new RunnerError('An open sale needs a build task, and Settings names nobody for them. Add --owner "<first name>". Nothing written.')
     const match = ownerOf(owner, source.users)
-    if (match.ownerId === null) throw new RunnerError(`--owner "${owner}" matches ${match.ownerNote ? 'two or more people' : 'nobody'}. Nothing written.`)
+    if (match.ownerId === null) {
+      // Matched to the first word of a user's name only: a full name is nobody's, so the words say what to give
+      const whose = match.ownerNote ? 'is the first name of two or more people' : "is nobody's first name. Give a first name only"
+      throw new RunnerError(`--owner "${owner}" ${whose}. Nothing written.`)
+    }
     buildOwnerId = match.ownerId
   } else if (owner !== null) {
     notes.push(openLeft ? '--owner is not used: Settings already names who build tasks go to.' : '--owner is not used: no open sale is left to carry.')
@@ -232,7 +236,7 @@ export async function runCarryOver<Row>(noun: Noun, script: string, args: readon
   const ownerAt = noun === 'sales' ? args.indexOf('--owner') : -1
   const owner = ownerAt >= 0 ? args[ownerAt + 1] : null
   if (unknown.length > 0 || owner === undefined || owner?.startsWith('--') || owner?.trim() === '') {
-    throw new RunnerError(`Usage: npx tsx scripts/${script} [--production] [--apply --host <label>]${noun === 'sales' ? ' [--owner "<a user\'s name>"]' : ''}`)
+    throw new RunnerError(`Usage: npx tsx scripts/${script} [--production] [--apply --host <label>]${noun === 'sales' ? ' [--owner "<first name>"]' : ''}`)
   }
   // Before anything is read: a production run must not have fallen back to the copy
   if (production && deps.source === '.env.local') {
@@ -252,7 +256,10 @@ export async function runCarryOver<Row>(noun: Noun, script: string, args: readon
   for (const line of planned.totals ?? [totals(noun, lines)]) deps.log(line)
   const rows = lines.flatMap((l) => (l.row ? [l.row] : []))
   if (!apply) {
-    deps.log(rows.length > 0 ? `Dry run: would add ${rows.length}. Add --apply --host ${deps.hostLabel} to write.` : 'Dry run: nothing left to add.')
+    // The hint repeats the flags this run was given: the apply it describes is then the whole command, not one that stops again
+    const given = [production ? '--production' : '', owner ? `--owner "${owner}"` : ''].filter(Boolean).join(' ')
+    const hint = `Add --apply --host ${deps.hostLabel} to write${given ? `, and keep ${given}` : ''}.`
+    deps.log(rows.length > 0 ? `Dry run: would add ${rows.length}. ${hint}` : 'Dry run: nothing left to add.')
     return 0
   }
   if (rows.length === 0) {

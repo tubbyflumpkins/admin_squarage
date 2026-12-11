@@ -274,9 +274,11 @@ test('planSales: build tasks go to whoever Settings names; --owner is then not u
 
 test('planSales: with nobody named in Settings and an open sale to carry, --owner is needed and names one person by first name', () => {
   expect(() => planSales(source({ buildOwnerId: null }), null)).toThrow(RunnerError)
-  expect(() => planSales(source({ buildOwnerId: null }), null)).toThrow(/Settings names nobody.*--owner/)
-  expect(() => planSales(source({ buildOwnerId: null }), 'Mateo')).toThrow(/--owner "Mateo" matches nobody\. Nothing written\./)
-  expect(() => planSales(source({ buildOwnerId: null, users: [...users, { id: 'u-d2', name: 'Dylan Two' }] }), 'dylan')).toThrow(/--owner "dylan" matches two or more people\. Nothing written\./)
+  expect(() => planSales(source({ buildOwnerId: null }), null)).toThrow(/Settings names nobody for them\. Add --owner "<first name>"\. Nothing written\./)
+  expect(() => planSales(source({ buildOwnerId: null }), 'Mateo')).toThrow(/--owner "Mateo" is nobody's first name\. Give a first name only\. Nothing written\./)
+  // The match is the first word of a user's name, so a full name is nobody's: the words say what to give instead
+  expect(() => planSales(source({ buildOwnerId: null, users: [{ id: 'u-ada', name: 'Ada Invented' }] }), 'Ada Invented')).toThrow(/--owner "Ada Invented" is nobody's first name\. Give a first name only\./)
+  expect(() => planSales(source({ buildOwnerId: null, users: [...users, { id: 'u-d2', name: 'Dylan Two' }] }), 'dylan')).toThrow(/--owner "dylan" is the first name of two or more people\. Nothing written\./)
 
   const { lines } = planSales(source({ buildOwnerId: null }), ' thomas ')
   expect(rowsOf(lines).flatMap((row) => row.tasks.filter((t) => t.itemId !== null).map((t) => t.ownerId))).toEqual(['u-thomas', 'u-thomas'])
@@ -300,9 +302,29 @@ test('sales: a dry run prints the plan and its own totals, hands --owner to the 
   expect(text()).toMatch(/^s4  carry {12}to make {4}2026-12-05  Speakers \$750  1 build task for Dylan, due 2027-01-04/m)
   expect(text()).toMatch(/^6 sales in 5 orders: 4 to add, 0 already carried, 1 skipped\.$/m)
   expect(text()).toMatch(/^Revenue, every year: \$2,050\./m)
-  expect(text()).toMatch(/Dry run: would add 4\. Add --apply --host ep-copy-123 to write\.$/)
+  expect(text()).toMatch(/Dry run: would add 4\. Add --apply --host ep-copy-123 to write, and keep --owner "Dylan"\.$/)
   expect(text()).not.toMatch(/Private/)
   expect(d.insertAll).not.toHaveBeenCalled()
+})
+
+test('a dry run\'s closing hint repeats the flags the run was given, so the apply it describes is the whole command', async () => {
+  const plan = vi.fn(async ({ owner }: { owner: string | null }) => planSales(source({ buildOwnerId: null }), owner))
+  const sales = deps<NewLegacyOrder>([], { source: 'environment', plan })
+  expect(await runCarryOver('sales', 'carry-over-sales.ts', ['--production', '--owner', 'Dylan'], sales.d)).toBe(0)
+  expect(sales.out.at(-1)).toBe('Dry run: would add 4. Add --apply --host ep-copy-123 to write, and keep --production --owner "Dylan".')
+
+  const owner = deps<NewLegacyOrder>([], { plan })
+  await runCarryOver('sales', 'carry-over-sales.ts', ['--owner', 'thomas'], owner.d)
+  expect(owner.out.at(-1)).toBe('Dry run: would add 4. Add --apply --host ep-copy-123 to write, and keep --owner "thomas".')
+
+  const todo = deps(planTodos({ todos, subtasks: new Map(), users, carried: new Set() }), { source: 'environment' })
+  await runCarryOver('to-dos', 'carry-over-todos.ts', ['--production'], todo.d)
+  expect(todo.out.at(-1)).toBe('Dry run: would add 3. Add --apply --host ep-copy-123 to write, and keep --production.')
+
+  // Given no flag, it names none
+  const plain = deps(planTodos({ todos, subtasks: new Map(), users, carried: new Set() }))
+  await runCarryOver('to-dos', 'carry-over-todos.ts', [], plain.d)
+  expect(plain.out.at(-1)).toBe('Dry run: would add 3. Add --apply --host ep-copy-123 to write.')
 })
 
 test('sales: --apply hands every order to add to one batch, in the order they will be numbered', async () => {
@@ -325,7 +347,7 @@ test('--owner is the sales script\'s alone, and needs a name', async () => {
   expect(todo.d.plan).not.toHaveBeenCalled()
   for (const args of [['--owner'], ['--owner', '--apply', '--host', 'ep-copy-123']]) {
     const { d } = deps<NewLegacyOrder>([])
-    await expect(runCarryOver('sales', 'carry-over-sales.ts', args, d)).rejects.toThrow(/Usage: npx tsx scripts\/carry-over-sales\.ts \[--production\] \[--apply --host <label>\] \[--owner "<a user's name>"\]/)
+    await expect(runCarryOver('sales', 'carry-over-sales.ts', args, d)).rejects.toThrow(/Usage: npx tsx scripts\/carry-over-sales\.ts \[--production\] \[--apply --host <label>\] \[--owner "<first name>"\]$/)
     expect(d.plan).not.toHaveBeenCalled()
     expect(d.insertAll).not.toHaveBeenCalled()
   }

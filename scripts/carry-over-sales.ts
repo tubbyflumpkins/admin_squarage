@@ -4,7 +4,7 @@
  *
  *   npx tsx scripts/carry-over-sales.ts                           dry run: every order-to-be's line, then the totals
  *   npx tsx scripts/carry-over-sales.ts --apply --host <label>    write, naming the label the dry run printed
- *   ... --owner "<a user's name>"                               who build tasks go to, needed only while Settings names nobody
+ *   ... --owner "<first name>"                                  who build tasks go to, by first name only; needed only while Settings names nobody
  *   ... --production                                            production: refused unless DATABASE_URL came from the command's environment
  *
  * The old tables are only read. Running twice adds nothing. No line names a customer. The `carry-over` skill

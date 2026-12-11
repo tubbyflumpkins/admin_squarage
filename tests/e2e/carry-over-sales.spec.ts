@@ -194,7 +194,7 @@ test('with nobody picked for build tasks an open sale needs --owner, and a name 
   await putSetting('build_owner_id', null)
   await expect(apply()).rejects.toThrow(/Settings names nobody for them\. Add --owner/)
   // The run's two users are "E2E Admin" and "E2E Creator": one first word, two people
-  await expect(apply(['--owner', 'E2E'])).rejects.toThrow(/--owner "E2E" matches two or more people\. Nothing written\./)
+  await expect(apply(['--owner', 'E2E'])).rejects.toThrow(/--owner "E2E" is the first name of two or more people\. Nothing written\./)
   expect(await counts()).toEqual(NOTHING)
   expect(await readSetting('build_owner_id')).toBeNull()
 
