@@ -1,11 +1,11 @@
 ---
 name: orders
-description: Use when changing orders (the list, an order's page, its customer, lines or money), marking one paid or not, its due day, cancelling it, its build tasks, the Schedule or a line's state, an order's project, how an order is made or deleted, or anything that shows an order's label to someone else
+description: Use when changing orders (the list, an order's page, its customer, lines or money), marking one paid or not, its due day, cancelling it, its build tasks, the Schedule or a line's state, Numbers (revenue, the Sales this month card), an order's project, how an order is made or deleted, or anything that shows an order's label to someone else
 ---
 
 # Orders
 
-One list for every sale, whatever its source (`manual` now; `legacy`, `stripe` and `custom_link` later in stage 3 and stage 5). Admins only: the pages call `requireSection('orders')` (a creator lands on Home), every action `requireSectionForAction('orders')`. An order is paid by hand here (Stripe pays it in stage 5). The Schedule tab lists every line to make with its state. Numbers comes later in stage 3; its tab is an empty page until then.
+One list for every sale, whatever its source (`manual` now; `legacy`, `stripe` and `custom_link` later in stage 3 and stage 5). Admins only: the pages call `requireSection('orders')` (a creator lands on Home), every action `requireSectionForAction('orders')`. An order is paid by hand here (Stripe pays it in stage 5). The Schedule tab lists every line to make with its state. The Numbers tab sums what was sold, beside the expenses.
 
 ## What an order is
 
@@ -27,7 +27,8 @@ src/orders/statements.ts   the SQL of every write that can change the build task
                            setLineState; lockOrderOfTask (the same lock, found from a task: the tasks' actions take it)
 src/orders/queries.ts      listOrders (OrderSummary, in no order: groupOrders sorts), getOrder (null if none),
                            getBuildOrder (by order or by line: what an action reads to word a refusal),
-                           listSchedule (ScheduleRow: toMake, delivered), listToBuild(limit)
+                           listSchedule (ScheduleRow: toMake, delivered), listToBuild(limit), listPaidLines, orderYears
+src/orders/numbers.ts      PaidLine, Spend, numbersFor, monthSales, yearsFor, pickYear (pure, client-safe)
 src/orders/actions.ts      createOrder, saveOrderDetails, saveOrderMoney, addOrderItem, updateOrderItem, removeOrderItem,
                            markOrderPaid, markOrderUnpaid, setOrderDueDay, cancelOrder, deleteOrder, setItemState
 src/orders/projectAccess.ts orderProjectAccess: the one check the project and task actions make for an order's project
@@ -35,12 +36,14 @@ src/orders/OrdersHeader.tsx the three pages' header (New order) and tabs: Orders
 src/orders/NewOrderButton.tsx the primary button: the customer's name, then on to the order
 src/orders/OrderList.tsx   the List, grouped; a row opens the order
 src/orders/ScheduleList.tsx the Schedule's List: To make and Delivered, the state a Select in the row
+src/orders/NumbersView.tsx the Numbers tab: the year Tabs, four Stats, the BarChart, two Lists (no hooks)
 src/home/ToBuildCard.tsx   Home's card: the next lines to build (the home skill)
+src/home/SalesMonthCard.tsx Home's card: this month's revenue and orders (the home skill)
 src/orders/CustomerCard.tsx, ItemsCard.tsx, ItemDialog.tsx, MoneyCard.tsx, PaidDialog.tsx, OrderActions.tsx   the order page's parts
-src/app/(office)/orders/page.tsx, [id]/page.tsx, schedule/page.tsx, numbers/page.tsx
+src/app/(office)/orders/page.tsx, [id]/page.tsx, schedule/page.tsx, numbers/page.tsx (+ page.test.tsx)
 tests/e2e/orders.ts        what the two specs share: the prefix, the clean-up (ownRows), makeOrder, callAction, send,
                            storedOrder, expectSettled, holdOrder, whileOrderLocked
-tests/e2e/orders.spec.ts, schedule.spec.ts
+tests/e2e/orders.spec.ts, schedule.spec.ts, numbers.spec.ts
 ```
 
 ## Rules
@@ -86,6 +89,15 @@ tests/e2e/orders.spec.ts, schedule.spec.ts
 - **The task side takes the order's lock too** (`lockOrderOfTask`). `completeTask` and `reopenTask` are each one transaction: the lock, then their one statement. The lock statement finds the order through the line that points at the task, so a task no line points at locks nothing. Both sides lock in the same order, the order's row first and then lines and tasks, and neither holds a line or a task while it waits for the order. So two writers on one order wait their turn and cannot deadlock. The task side runs no reconcile: its own `WHERE` keeps the rule (the next line), which leaves a reconcile nothing to do.
 - **What the task side refuses** (`buildTaskProblem`, and the write's own `WHERE`): a build task of a cancelled order is neither ticked nor reopened ("This order is cancelled."), nor one of an order not paid ("This order is not paid yet."). A finished build task whose line is from stock is not reopened ("This item is from stock. It has no build task."). Each would leave an open build task `planBuildTasks` says must not exist. `completeTask` says it from its read; `reopenTask` reads nothing first and words it from what its own statement found behind the lock.
 - **A role without `orders` may tick a build task** given to them, and the line's state follows. That is intended. They still see nothing of the order, and `setItemState` is not theirs.
+
+## Numbers
+
+- **`/orders/numbers`** reads only. **Revenue** is the lines of orders that are paid and not cancelled, quantity times price each, shipping and tax left out, counted in the month of the order's paid day (`listPaidLines`, `numbersFor`). The old sales tracker's Analysis tab counted the same, and its real month totals are `numbers.test.ts`' fixture (2025: Jan $1,335 … Dec $550; 2026: Dec $2,050): keep them passing when the carry-over lands.
+- **Expenses** beside it are money out alone, as a positive amount, on the expense's stored day: `listSpend(year)` in the expenses' queries, which is `spendOf` on `listExpenses`' rows, so the day (`dayOfStoredDate`) and the sign (`directionOf`) are the expenses' own rules, never written again. An expense with no day is in no month.
+- **The year** is in the address (`?year=2025`, kit `Tabs`). The years are those of a paid, uncancelled order (`orderYears`), of an expense (`expenseYears`), and the studio's current year, newest first (`yearsFor`). Anything else asked for, a year not in that list included, is the newest (`pickYear`); nothing from the query string is ever drawn.
+- The page: four `Stat`s (Revenue, Expenses, Orders: distinct orders, Average order: revenue over orders, rounded, $0 with none), the kit `BarChart` (Revenue green beside Expenses neutral, one scale), then By collection and By where it came from (`List`s of name, orders, revenue, largest first; an empty name is "Not set"; an order with lines in two collections counts once in each).
+- **Home's Sales this month** is `monthSales(listPaidLines(), today)`: the studio's current month's revenue and orders (the home skill).
+- `numbers.spec.ts` pays an `E2E orders: ` order today for $1,234 and cancels it, reading Revenue, this month's bar and Home's card before and after: it checks the difference, since the tests' database holds other rows.
 
 ## Traps
 

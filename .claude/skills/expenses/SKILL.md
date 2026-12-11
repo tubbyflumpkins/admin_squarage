@@ -11,9 +11,9 @@ Thomas's and Dylan's record of money out and money in. Admins only: the page cal
 
 ```
 src/expenses/dates.ts          dayOfStoredDate, storedDateOfDay (pure)
-src/expenses/expense.ts        ExpenseRow, directionOf, signedCents, summarize (pure, client-safe)
+src/expenses/expense.ts        ExpenseRow, directionOf, signedCents, summarize, spendOf (pure, client-safe)
 src/expenses/filter.ts         ExpenseFilter, readFilter, filterHref: the filter in the address (pure)
-src/expenses/queries.ts        listExpenses(filter), expenseYears, listExpenseCategories, listPaidBy
+src/expenses/queries.ts        listExpenses(filter), listSpend(year), expenseYears, listExpenseCategories, listPaidBy
 src/expenses/actions.ts        saveExpense, deleteExpense, addExpenseCategory, addPaidBy (section expenses)
 src/expenses/ExpenseList.tsx   the List; a row opens the dialog; its menu's Delete asks first in a small dialog
 src/expenses/ExpenseDialog.tsx the form (formOf): name, vendor, category, paid by, Money out or in, date, amount; guarded by useCloseGuard
@@ -43,6 +43,8 @@ tests/e2e/add-expenses.spec.ts no browser: the script's own --apply on the copy,
 ## The figures
 
 `summarize(rows)` works on the very rows the list shows (the page calls it on `listExpenses`' result; never a second query): **Spent** is money out as a positive amount (the old admin's "Total Spend"), **Money in** its sum, **Top category** the category with the most money out and that sum (money in never counts; a tie goes to the first by name; with no money out it reads "None", "No money out": the app writes an empty value in words, as "No date" and "Nobody"). For All years on the copy, Spent is $6,290.44, the sum of the 67 negative rows.
+
+**Numbers** (the orders skill) draws a year's money out beside revenue: `listSpend(year)` is `spendOf` on `listExpenses`' rows for that year, money out only (`directionOf`), as positive amounts on their days; a row with no day is in no month. Change the sign or the day rule here and Numbers follows.
 
 ## Days
 
