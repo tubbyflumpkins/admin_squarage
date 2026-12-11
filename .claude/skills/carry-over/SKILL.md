@@ -87,6 +87,12 @@ Written for an operator in a shell with no terminal to type into. Run each comma
 
 **If an apply fails.** It prints `The batch failed`, sometimes with a code, then two lines. They mean the batch is one transaction, so most likely nothing was added; but if the database committed and its answer was lost, all of it was. What to do: run the step 4 dry run. Its `already carried` count shows what landed. If rows are still to add, run the step 7 apply again; it adds only what is missing.
 
+**Order numbers after a failed apply or an undo.** An order's number is the database's own count (an identity), and a number once taken is never given back. A sales batch that fails still burns the numbers it reached, so the first carried order may not be number 1. An undo gives none back either: sales carried again take the numbers after the highest one ever given. The owner has two options, and the first only while `orders` holds no row at all (`select count(*) from orders` is 0):
+- start the numbers again, with `alter table orders alter column number restart with 1`, run where the undo's statements are run, then carry the sales. Never while `orders` holds a row: the next order would take a number already given and fail.
+- leave the gap. Nothing depends on the numbers starting at 1.
+
+On production the other choice is the snapshot restore of step 2, which rolls back every table, labs' included, and is only for a disaster.
+
 **The rehearsal** (the checklist's "Before the day") is steps 1 and 3 to 9 on a throwaway branch of production, its name in place of `<production branch>`. Create it as in step 2, under another name and without `--no-compute` (the runs need a compute); keep `--no-secrets`. Its expected label is its own: found as in step 1, and different from both the copy's and production's. Afterwards: `npx neonctl branches delete <its name> --project-id <project id>`.
 
 ### The old admin until the swap
@@ -138,7 +144,7 @@ with gone as (delete from orders where legacy_sale_id is not null returning proj
 delete from projects where id in (select project_id from gone);
 ```
 
-What the sales' undo loses: everything done to a carried order in the new app since (a line's state, a build task ticked, a to-do, a link or notes added to its project, the customer's details, a due day moved). An event put in such a project stays, in no project. It never touches an order made in the new app. Two things it does not put back: the build owner an apply stored with `--owner` stays in Settings, and **order numbers are never reused**, so sales carried again take new numbers after the highest one ever given. The spec runs these three statements, read out of this file, on the tests' database.
+What the sales' undo loses: everything done to a carried order in the new app since (a line's state, a build task ticked, a to-do, a link or notes added to its project, the customer's details, a due day moved). An event put in such a project stays, in no project. It never touches an order made in the new app. Two things it does not put back: the build owner an apply stored with `--owner` stays in Settings, and **order numbers are never reused**, so sales carried again take new numbers after the highest one ever given ("Order numbers after a failed apply or an undo", above, has the owner's two options). The spec runs these three statements, read out of this file, on the tests' database.
 
 What it loses: every edit and completion made to a carried task or event in the new app since the carry-over (a title, owner, day, notes, a project given, a completion or a reopening). It never touches rows created fresh in the new app.
 
