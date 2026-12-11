@@ -47,8 +47,11 @@ function instant(value: string | null): string | null {
   return Number.isNaN(at.getTime()) ? null : at.toISOString()
 }
 
-/** The owner text against the first word of each user's name, without case. "All", blank or no match is nobody. */
-function ownerOf(owner: string, users: readonly Person[]): { ownerId: string | null; ownerNote?: string } {
+/**
+ * The owner text against the first word of each user's name, without case. "All", blank or no match is nobody.
+ * The sales carry-over matches `--owner` with it too.
+ */
+export function ownerOf(owner: string, users: readonly Person[]): { ownerId: string | null; ownerNote?: string } {
   const wanted = owner.trim().toLowerCase()
   if (wanted === '' || wanted === 'all') return { ownerId: null }
   const matches = users.filter((u) => (u.name.trim().split(/\s+/)[0] ?? '').toLowerCase() === wanted)
@@ -56,8 +59,8 @@ function ownerOf(owner: string, users: readonly Person[]): { ownerId: string | n
   return { ownerId: matches[0]?.id ?? null }
 }
 
-/** The notes, then a blank line and one line per subtask: `[x] text` or `[ ] text`. */
-function notesOf(notes: string | null, subtasks: readonly OldSubtask[]): string {
+/** The notes, then a blank line and one line per subtask: `[x] text` or `[ ] text`. A sale's notes are folded the same way. */
+export function notesOf(notes: string | null, subtasks: readonly OldSubtask[]): string {
   const own = (notes ?? '').trimEnd()
   // A subtask with no text says nothing: it is left out, never folded as a bare box
   const lines = subtasks
