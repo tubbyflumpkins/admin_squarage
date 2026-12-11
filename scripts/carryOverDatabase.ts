@@ -130,11 +130,11 @@ function connect(url: string | undefined) {
 /** The to-do script's database dependencies for a connection string. */
 export function todoDeps(url: string | undefined): Pick<CarryOverDeps<NewTask>, 'hostLabel' | 'plan' | 'insertAll'> {
   const database = connect(url)
-  return { hostLabel: databaseLabel(url), plan: () => planTodosFrom(database()), insertAll: (rows) => insertTasks(database(), rows) }
+  return { hostLabel: databaseLabel(url), plan: async () => ({ lines: await planTodosFrom(database()) }), insertAll: (rows) => insertTasks(database(), rows) }
 }
 
 /** The event script's database dependencies for a connection string. */
 export function eventDeps(url: string | undefined): Pick<CarryOverDeps<NewEvent>, 'hostLabel' | 'plan' | 'insertAll'> {
   const database = connect(url)
-  return { hostLabel: databaseLabel(url), plan: () => planEventsFrom(database()), insertAll: (rows) => insertEvents(database(), rows) }
+  return { hostLabel: databaseLabel(url), plan: async () => ({ lines: await planEventsFrom(database()) }), insertAll: (rows) => insertEvents(database(), rows) }
 }
