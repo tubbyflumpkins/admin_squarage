@@ -100,15 +100,29 @@ type Row = Record<string, unknown>
 
 /**
  * One transaction on one order: its row locked, this write, then its build tasks reconciled, owned by whoever
- * build tasks go to now. Hands back the write's rows. Whatever the write took, the transaction has committed by
- * then, so the caller refreshes the pages before it answers.
+ * build tasks go to now. Hands back the write's rows. The pages are refreshed whatever the batch's promise
+ * does: whatever the write took, the transaction has committed by the time it answers, and when its answer is
+ * lost (the promise rejects) it may have committed all the same.
  */
 async function writeOrder(orderId: string, write: SQL): Promise<Row[]> {
   const store = database()
   const [lock, ...rest] = orderWrite(orderId, write, await getBuildOwnerId())
-  const [, answer] = (await store.batch([store.execute(lock), ...rest.map((statement) => store.execute(statement))])) as { rows: Row[] }[]
+  try {
+    const [, answer] = (await store.batch([store.execute(lock), ...rest.map((statement) => store.execute(statement))])) as { rows: Row[] }[]
+    return answer.rows
+  } finally {
+    revalidateOffice()
+  }
+}
+
+/**
+ * An answer worded from the read alone, with nothing written: the page that asked is showing something that is
+ * no longer so (a second tab still offering Mark paid on a paid order), so the pages are refreshed before it is
+ * told. Hands the answer back.
+ */
+function fromRead<Answer extends ActionResult<unknown>>(answer: Answer): Answer {
   revalidateOffice()
-  return answer.rows
+  return answer
 }
 
 /** Whether the order is still there: what a write that changed nothing tells apart (gone, or too much). */
@@ -278,7 +292,7 @@ export async function markOrderPaid(input: unknown): Promise<ActionResult> {
     const data = paidSchema.parse(input)
     const order = await getBuildOrder({ orderId: data.id })
     const problem = payProblem(order)
-    if (!order || problem) return fail(problem ?? GONE)
+    if (!order || problem) return fromRead(fail(problem ?? GONE))
     const dueDay = dueDayFor(data.paidDay, await getLeadTimeDays())
     const [answer] = await writeOrder(order.id, payOrder({ id: order.id, paidDay: data.paidDay, paidVia: data.paidVia, dueDay }))
     // Not paid by this call: the order changed after it was read. It is read again to say how
@@ -307,8 +321,8 @@ export async function markOrderUnpaid(input: unknown): Promise<ActionResult> {
     const data = byId.parse(input)
     const order = await getBuildOrder({ orderId: data.id })
     const problem = unpayRefusal(order)
-    if (!order || problem) return fail(problem ?? GONE)
-    if (order.paidDay === null) return ok()
+    if (!order || problem) return fromRead(fail(problem ?? GONE))
+    if (order.paidDay === null) return fromRead(ok())
     const unpaid = await writeOrder(order.id, unpayOrder(order.id))
     if (unpaid.length === 0) {
       const now = await getBuildOrder({ orderId: data.id })
@@ -341,7 +355,7 @@ export async function setOrderDueDay(input: unknown): Promise<ActionResult> {
     await requireSectionForAction('orders')
     const data = dueSchema.parse(input)
     const refused = dueRefusal(await getBuildOrder({ orderId: data.id }), data.dueDay)
-    if (refused) return refused
+    if (refused) return fromRead(refused)
     const [answer] = await writeOrder(data.id, setDueDay(data.id, data.dueDay))
     // Not saved: the order changed after it was read. It is read again to say how
     if (Number(answer?.saved) !== 1) return dueRefusal(await getBuildOrder({ orderId: data.id }), data.dueDay) ?? fail(SAVE_FAILED)
@@ -374,7 +388,7 @@ export async function setItemState(input: unknown): Promise<ActionResult> {
     // Only to word a refusal and to find the order to lock: a line never moves to another order
     const order = await getBuildOrder({ itemId: data.id })
     const refused = stateRefusal(order, data.id, data.state)
-    if (!order || refused) return fail(refused ?? ITEM_GONE)
+    if (!order || refused) return fromRead(fail(refused ?? ITEM_GONE))
     const [answer] = await writeOrder(order.id, setLineState(data.id, data.state))
     // Not moved: the order or the line changed after it was read. It is read again to say how
     if (Number(answer?.moved) !== 1) return fail(stateRefusal(await getBuildOrder({ itemId: data.id }), data.id, data.state) ?? SAVE_FAILED)

@@ -694,6 +694,86 @@ describe('setItemState', () => {
   })
 })
 
+// A refusal worded from the read: the page that asked shows something that is no longer so (a second tab still
+// offering Mark paid), so the pages are refreshed before it is told
+describe('a refusal from the read refreshes the pages, though nothing is written', () => {
+  test.each([
+    ['an order already paid', paid(), 'This order is already paid.'],
+    ['a cancelled order', unpaid({ cancelled: true }), 'This order is cancelled.'],
+    ['an order that is gone', null, 'That order is gone.'],
+    ['an order with no lines', unpaid({ items: [] }), 'Add an item first.'],
+  ])('markOrderPaid, %s', async (_, order, message) => {
+    stored(order)
+    expect(await markOrderPaid(pay)).toEqual({ ok: false, message })
+    expect(fake.calls).toEqual([])
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    ['work started', paid({ items: [line({ state: 'building', taskId: 't1', taskOpen: true })] }), { ok: false, message: 'Work has started. Cancel the order instead.' }],
+    ['a cancelled order', paid({ cancelled: true }), { ok: false, message: 'This order is cancelled.' }],
+    ['an order that is gone', null, { ok: false, message: 'That order is gone.' }],
+    // Not a refusal, but as stale: the page still offered Not paid after all
+    ['an order not paid already', unpaid(), { ok: true, data: undefined }],
+  ])('markOrderUnpaid, %s', async (_, order, answer) => {
+    stored(order)
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual(answer)
+    expect(fake.calls).toEqual([])
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    ['an order not paid', unpaid(), { ok: false, message: 'This order is not paid yet.' }],
+    ['a cancelled order', paid({ cancelled: true }), { ok: false, message: 'This order is cancelled.' }],
+    ['an order that is gone', null, { ok: false, message: 'That order is gone.' }],
+    ['a paid day after the day asked', paid({ paidDay: '2027-03-01' }), { ok: false, message: CHECK, fields: { dueDay: 'The due day cannot be before the day it was paid.' } }],
+  ])('setOrderDueDay, %s', async (_, order, answer) => {
+    stored(order)
+    expect(await setOrderDueDay({ id: 'o1', dueDay: '2027-02-01' })).toEqual(answer)
+    expect(fake.calls).toEqual([])
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    ['a line that is gone', null, 'ready', 'That item is gone.'],
+    ['a line no longer on the order', paid({ items: [line({ id: 'i2' })] }), 'ready', 'That item is gone.'],
+    ['a cancelled order', paid({ cancelled: true }), 'ready', 'This order is cancelled.'],
+    ['an order not paid', unpaid(), 'ready', 'This order is not paid yet.'],
+    ['a line from stock set to build', paid({ items: [line({ fromStock: true, state: 'ready' })] }), 'to_build', 'This item is from stock.'],
+  ])('setItemState, %s', async (_, order, state, message) => {
+    stored(order)
+    expect(await setItemState({ id: 'i1', state })).toEqual({ ok: false, message })
+    expect(fake.calls).toEqual([])
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test('a field that fails its check is not one: nothing was read, so nothing is refreshed', async () => {
+    expect((await markOrderPaid({ ...pay, paidVia: null })).ok).toBe(false)
+    expect((await setOrderDueDay({ id: 'o1', dueDay: 'next week' })).ok).toBe(false)
+    expect((await setItemState({ id: 'i1', state: 'done' })).ok).toBe(false)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+test('an order write whose answer is lost still refreshes the pages: the transaction may have committed', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  for (const act of [
+    () => markOrderPaid(pay),
+    () => addOrderItem({ orderId: 'o1', title: 'Chuck', unitCents: 100 }),
+    () => cancelOrder({ id: 'o1' }),
+  ]) {
+    again()
+    stored(unpaid())
+    // The batch's promise rejects: the connection dropped after the statements were handed over
+    const lost = Promise.reject(new Error('the answer was lost'))
+    lost.catch(() => {})
+    fake.results = [lost]
+    expect(await act()).toEqual({ ok: false, message: SAVE_FAILED })
+    expect(transactions()).toBe(1)
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  }
+})
+
 test('every order write refreshes the pages once its transaction has committed, whatever it then answers', async () => {
   // the write took nothing, and the read that would say why fails: the answer is a failure, the pages are fresh
   vi.spyOn(console, 'error').mockImplementation(() => {})
