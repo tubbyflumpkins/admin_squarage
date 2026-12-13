@@ -9,6 +9,7 @@ import { failureOf, refusedBy } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { tagsOf } from './catalog'
+import { getDesign } from './queries'
 import { HANDLE_MAX, OPTION_TEXT_MAX, firstFreeHandle, handleProblem, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
 import { deleteVariant, insertVariant, lockProduct, lockProductOfVariant, moveVariantRow, updateVariant, writeOptionNames } from './statements'
 
@@ -28,7 +29,8 @@ const handle = (max: number) =>
       if (problem) ctx.addIssue({ code: 'custom', message: problem })
     })
 
-const createSchema = z.object({ title: title(200), collectionId: id.nullable() })
+const createSchema = z.object({ title: title(200), collectionId: id.nullable(), designId: id.nullable().optional() })
+const designSchema = z.object({ id, designId: id.nullable() })
 const detailsSchema = z.object({
   id,
   title: title(200),
@@ -84,6 +86,7 @@ const WOULD_BE_ALIKE = 'Two of them would be the same. Remove one first.'
 const OPTIONS_CHANGED = 'The options have changed. Close this and look again.'
 const FILL_NEEDED = 'Say what it is for the ones you have.'
 const SAVE_FAILED = 'That did not save. Try again.'
+const DESIGN_GONE = 'That design is no longer in labs.'
 
 const PRODUCT_HANDLE = 'catalog_products_handle_unique'
 const COLLECTION_HANDLE = 'catalog_collections_handle_unique'
@@ -99,15 +102,27 @@ function database() {
 }
 
 /**
- * A new product: its title, its collection or none, switched off the website, and its one variant at $0, in one
- * transaction. The handle is made from the title (`product` for a title of only symbols), with the first free
- * number appended while it is taken. Two people adding the same name at once both read it free; the unique index
- * refuses the second, which reads again and takes the next number. Answers the new product's id.
+ * Whether labs has this design, a preset in the manifest or a saved design not deleted. Read first: it lives in
+ * labs' own table (or labs' code) and no foreign key can hold it, so it may vanish later all the same, which the
+ * Design card shows.
+ */
+async function labsHas(designId: string): Promise<boolean> {
+  return (await getDesign(designId)) !== null
+}
+
+/**
+ * A new product: its title, its collection or none, its labs design or none (checked first), switched off the
+ * website, and its one variant at $0, in one transaction. The handle is made from the title (`product` for a
+ * title of only symbols), with the first free number appended while it is taken. Two people adding the same
+ * name at once both read it free; the unique index refuses the second, which reads again and takes the next
+ * number. Answers the new product's id.
  */
 export async function createProduct(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
     await requireSectionForAction('products')
     const data = createSchema.parse(input)
+    const designId = data.designId ?? null
+    if (designId !== null && !(await labsHas(designId))) return fail(DESIGN_GONE)
     const store = database()
     const base = slugOf(data.title) || 'product'
     // Every handle a number could make from this base starts with its first 190 characters
@@ -125,6 +140,7 @@ export async function createProduct(input: unknown): Promise<ActionResult<{ id: 
             handle: firstFreeHandle(base, new Set(rows.map((row) => row.handle))),
             title: data.title,
             collectionId: data.collectionId,
+            designId,
             position: sql`(select coalesce(max(position), -1) + 1 from catalog_products)`,
           }),
           store.insert(catalogVariants).values({ id: crypto.randomUUID(), productId, position: 0, priceCents: 0 }),
@@ -184,6 +200,25 @@ export async function setOnWebsite(input: unknown): Promise<ActionResult> {
     const [saved] = await database()
       .update(catalogProducts)
       .set({ onWebsite: data.onWebsite, updatedAt: sql`now()` })
+      .where(eq(catalogProducts.id, data.id))
+      .returning({ id: catalogProducts.id })
+    if (!saved) return fail(GONE)
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** The labs design a product is made from, or none (null). One labs does not have is refused. */
+export async function setProductDesign(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = designSchema.parse(input)
+    if (data.designId !== null && !(await labsHas(data.designId))) return fail(DESIGN_GONE)
+    const [saved] = await database()
+      .update(catalogProducts)
+      .set({ designId: data.designId, updatedAt: sql`now()` })
       .where(eq(catalogProducts.id, data.id))
       .returning({ id: catalogProducts.id })
     if (!saved) return fail(GONE)

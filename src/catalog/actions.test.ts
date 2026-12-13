@@ -3,8 +3,9 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { requireSectionForAction, AccessError } from '@/auth/access'
 import {
   addVariant, createProduct, deleteCollection, deleteProduct, moveCollection, moveVariant, removeVariant, saveCollection, saveOptionNames, saveProductDetails,
-  saveVariant, setOnWebsite,
+  saveVariant, setOnWebsite, setProductDesign,
 } from './actions'
+import { getDesign } from './queries'
 
 vi.mock('@/auth/access', () => {
   class AccessError extends Error {
@@ -15,6 +16,8 @@ vi.mock('@/auth/access', () => {
   return { AccessError, requireSectionForAction: vi.fn() }
 })
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+// Whether labs still has a design is read by getDesign (its own tests are in queries.test.ts)
+vi.mock('./queries', () => ({ getDesign: vi.fn() }))
 
 // A stand-in database: every query is recorded as the chain of calls that built it, and each one awaited takes
 // the next queued result (an empty list when none is queued); a queued Error is thrown instead.
@@ -87,6 +90,7 @@ beforeEach(() => {
   fake.results = []
   fake.calls = []
   vi.mocked(requireSectionForAction).mockResolvedValue(admin)
+  vi.mocked(getDesign).mockReset()
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -105,10 +109,12 @@ test('a refused session returns ok: false and touches nothing, from every action
     saveVariant({ id: 'v1', values: ['Black'], priceCents: 100, weightLb: null, forSale: true }),
     moveVariant({ id: 'v1', direction: 'up' }),
     removeVariant({ id: 'v1' }),
+    setProductDesign({ id: 'p1', designId: 'preset-console' }),
   ])
   for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
   expect(fake.calls).toEqual([])
-  expect(vi.mocked(requireSectionForAction).mock.calls).toEqual(Array(12).fill(['products']))
+  expect(getDesign).not.toHaveBeenCalled()
+  expect(vi.mocked(requireSectionForAction).mock.calls).toEqual(Array(13).fill(['products']))
 })
 
 describe('createProduct', () => {
@@ -166,6 +172,63 @@ describe('createProduct', () => {
       message: 'Check the marked fields.',
       fields: { collectionId: 'That collection is gone.' },
     })
+  })
+})
+
+describe('createProduct with a labs design', () => {
+  const preset = { id: 'preset-console', kind: 'preset' as const, name: 'Console', collection: 'warped', variant: 'console', thumbUrl: '/presets/preset-console.svg' }
+
+  test('a design labs has is checked, then stored on the product', async () => {
+    vi.mocked(getDesign).mockResolvedValue(preset)
+    fake.results = [[], [[], []]]
+    expect((await createProduct({ title: 'Console', collectionId: null, designId: 'preset-console' })).ok).toBe(true)
+    expect(vi.mocked(getDesign).mock.calls).toEqual([['preset-console']])
+    expect(given(inserts()[0])).toMatchObject({ title: 'Console', designId: 'preset-console' })
+  })
+
+  test('none given, or null, stores none and reads nothing of labs', async () => {
+    fake.results = [[], [[], []], [], [[], []]]
+    expect((await createProduct({ title: 'Chuck', collectionId: null })).ok).toBe(true)
+    expect((await createProduct({ title: 'Chuck', collectionId: null, designId: null })).ok).toBe(true)
+    expect(inserts().filter((c) => 'handle' in given(c)).map((c) => given(c).designId)).toEqual([null, null])
+    expect(getDesign).not.toHaveBeenCalled()
+  })
+
+  test('a design labs no longer has is refused before anything is written', async () => {
+    vi.mocked(getDesign).mockResolvedValue(null)
+    expect(await createProduct({ title: 'Chuck', collectionId: null, designId: 'design-gone' })).toEqual({ ok: false, message: 'That design is no longer in labs.' })
+    expect(fake.calls).toEqual([])
+  })
+})
+
+describe('setProductDesign', () => {
+  test('a design labs has is checked, then written to the product alone', async () => {
+    vi.mocked(getDesign).mockResolvedValue({ id: 'design-17', kind: 'saved', name: 'Invented', collection: 'pose', variant: 'chair', thumbUrl: '/products/designs/design-17/thumb' })
+    fake.results = [[{ id: 'p1' }]]
+    expect(await setProductDesign({ id: 'p1', designId: 'design-17' })).toEqual({ ok: true, data: undefined })
+    expect(vi.mocked(getDesign).mock.calls).toEqual([['design-17']])
+    expect(kinds()).toEqual(['update'])
+    expect(Object.keys(given(fake.calls[0])).sort()).toEqual(['designId', 'updatedAt'])
+    expect(given(fake.calls[0]).designId).toBe('design-17')
+  })
+
+  test('null is no design, with no read of labs', async () => {
+    fake.results = [[{ id: 'p1' }]]
+    expect((await setProductDesign({ id: 'p1', designId: null })).ok).toBe(true)
+    expect(given(fake.calls[0]).designId).toBeNull()
+    expect(getDesign).not.toHaveBeenCalled()
+  })
+
+  test('an id labs does not know is refused and nothing is written', async () => {
+    vi.mocked(getDesign).mockResolvedValue(null)
+    expect(await setProductDesign({ id: 'p1', designId: 'preset-not-there' })).toEqual({ ok: false, message: 'That design is no longer in labs.' })
+    expect(fake.calls).toEqual([])
+  })
+
+  test('a product that is gone says so; a missing design id is refused by the schema', async () => {
+    fake.results = [[]]
+    expect(await setProductDesign({ id: 'p1', designId: null })).toEqual({ ok: false, message: 'That product is gone.' })
+    expect((await setProductDesign({ id: 'p1' })).ok).toBe(false)
   })
 })
 
