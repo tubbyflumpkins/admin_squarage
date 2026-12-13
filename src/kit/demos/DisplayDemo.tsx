@@ -7,12 +7,14 @@ import EmptyState from '../EmptyState'
 import Facts from '../Facts'
 import IconButton from '../IconButton'
 import LinkIcon from '../LinkIcon'
+import MediaCard from '../MediaCard'
 import { shortMonth } from '../days'
 import { formatMoney } from '../money'
 import Loading from '../Loading'
 import Logo from '../Logo'
 import Notice from '../Notice'
 import PersonChip from '../PersonChip'
+import Photo from '../Photo'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
 import Stat from '../Stat'
@@ -112,6 +114,54 @@ export default function DisplayDemo() {
             </Row>
           </div>
         </Card>
+      </Part>
+
+      <Part name="Photo">
+        <Card>
+          <div className="grid grid-cols-5 items-start gap-4">
+            <div className="flex flex-col gap-2">
+              <Photo src="/images/kit/chair.svg" alt="A chair, cropped to a square" />
+              <Text size="sm" tone="muted">Square, cover</Text>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Photo src="/images/kit/chair.svg" alt="A chair, portrait" ratio="portrait" />
+              <Text size="sm" tone="muted">Portrait</Text>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Photo src="/images/kit/shelf.svg" alt="A shelf drawing, fitted whole" ratio="wide" fit="contain" />
+              <Text size="sm" tone="muted">Wide, contain</Text>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Photo src={null} alt="No photo yet" />
+              <Text size="sm" tone="muted">No photo: a quiet box</Text>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Photo src="/images/kit/missing.png" alt="A photo that fails to load" />
+              <Text size="sm" tone="muted">Fails to load: the same box</Text>
+            </div>
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Media card">
+        {/* The Products grid: four across, each card a link to the product */}
+        <div className="grid grid-cols-4 items-start gap-4">
+          <MediaCard href="/kit" photo={{ src: '/images/kit/chair.svg', alt: 'The Mateo chair in green' }} title="Mateo chair" meta="$450 · 3 colours" />
+          <MediaCard
+            href="/kit"
+            photo={{ src: '/images/kit/chair.svg', alt: 'The Mateo stool in green' }}
+            title="Mateo stool"
+            meta="$380"
+            pill={<Pill>Off the website</Pill>}
+          />
+          <MediaCard href="/kit" photo={{ src: null, alt: 'The Holly table' }} title="Holly table" meta="$1,850" />
+          <MediaCard
+            href="/kit"
+            photo={{ src: '/images/kit/missing.png', alt: 'The Warped shelf' }}
+            title="Warped shelf, tall, in white oak with the long legs"
+            meta="From $2,400 · 3 sizes"
+          />
+        </div>
       </Part>
 
       <Part name="Button">
