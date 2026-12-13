@@ -1,0 +1,258 @@
+[
+  {
+    "id": "preset-full-standard",
+    "name": "Tall Standard",
+    "collection": "warped",
+    "variant": "standard",
+    "shelfType": "flat",
+    "thumb": true
+  },
+  {
+    "id": "preset-wall-mounted-standard",
+    "name": "Short Standard",
+    "collection": "warped",
+    "variant": "standard",
+    "shelfType": "flat",
+    "thumb": true
+  },
+  {
+    "id": "preset-full-corner",
+    "name": "Tall Corner",
+    "collection": "warped",
+    "variant": "corner",
+    "shelfType": "corner",
+    "thumb": true
+  },
+  {
+    "id": "preset-wall-mounted-corner",
+    "name": "Short Corner",
+    "collection": "warped",
+    "variant": "corner",
+    "shelfType": "corner",
+    "thumb": true
+  },
+  {
+    "id": "preset-console",
+    "name": "Console",
+    "collection": "warped",
+    "variant": "console",
+    "shelfType": "flat",
+    "thumb": true
+  },
+  {
+    "id": "preset-hanger",
+    "name": "Three Hook Rack",
+    "collection": "warped",
+    "variant": "hanger",
+    "shelfType": "hanger",
+    "thumb": true
+  },
+  {
+    "id": "preset-tv-wall",
+    "name": "TV Wall",
+    "collection": "warped",
+    "variant": "tvWall",
+    "shelfType": "flat",
+    "thumb": true
+  },
+  {
+    "id": "preset-the-mateo",
+    "name": "Dîner",
+    "collection": "pose",
+    "variant": "chair",
+    "shelfType": "chair",
+    "thumb": true
+  },
+  {
+    "id": "preset-the-mateo-pose",
+    "name": "Posé",
+    "collection": "pose",
+    "variant": "chair",
+    "shelfType": "chair",
+    "thumb": true
+  },
+  {
+    "id": "preset-the-mateo-tabouret",
+    "name": "Tabouret",
+    "collection": "pose",
+    "variant": "chair",
+    "shelfType": "chair",
+    "thumb": true
+  },
+  {
+    "id": "preset-chuck",
+    "name": "Chuck",
+    "collection": "tiled",
+    "variant": "chuck",
+    "shelfType": "tiled",
+    "thumb": true
+  },
+  {
+    "id": "preset-tile-box",
+    "name": "Tile Box",
+    "collection": "tiled",
+    "variant": "box",
+    "shelfType": "tiled",
+    "thumb": false
+  },
+  {
+    "id": "preset-miter-box",
+    "name": "Miter Box",
+    "collection": "tiled",
+    "variant": "miter",
+    "shelfType": "tiled",
+    "thumb": false
+  },
+  {
+    "id": "preset-tile-cube-1",
+    "name": "Tile Cube 1×1",
+    "collection": "tiled",
+    "variant": "cube",
+    "shelfType": "tiled",
+    "thumb": true
+  },
+  {
+    "id": "preset-tile-cube-2",
+    "name": "Tile Cube 2×2",
+    "collection": "tiled",
+    "variant": "cube",
+    "shelfType": "tiled",
+    "thumb": true
+  },
+  {
+    "id": "preset-tile-cube-3",
+    "name": "Tile Cube 3×3",
+    "collection": "tiled",
+    "variant": "cube",
+    "shelfType": "tiled",
+    "thumb": true
+  },
+  {
+    "id": "preset-socket-mortise-lap-tester",
+    "name": "Socket Mortise Lap Tester",
+    "collection": "tiled",
+    "variant": "tester",
+    "shelfType": "tiled",
+    "thumb": true
+  },
+  {
+    "id": "preset-saturn",
+    "name": "Saturn",
+    "collection": "lighting",
+    "variant": "saturn",
+    "shelfType": "saturn",
+    "thumb": true
+  },
+  {
+    "id": "preset-saturn-v2-10",
+    "name": "Saturn V2 · 10″",
+    "collection": "lighting",
+    "variant": "saturnV2",
+    "shelfType": "saturn",
+    "thumb": true
+  },
+  {
+    "id": "preset-saturn-v2-8",
+    "name": "Saturn V2 · 8″",
+    "collection": "lighting",
+    "variant": "saturnV2",
+    "shelfType": "saturn",
+    "thumb": true
+  },
+  {
+    "id": "preset-saturn-v3-10",
+    "name": "Saturn V3 · 10″",
+    "collection": "lighting",
+    "variant": "saturnV3",
+    "shelfType": "saturn",
+    "thumb": true
+  },
+  {
+    "id": "preset-saturn-v3-8",
+    "name": "Saturn V3 · 8″",
+    "collection": "lighting",
+    "variant": "saturnV3",
+    "shelfType": "saturn",
+    "thumb": true
+  },
+  {
+    "id": "preset-saturn-v3-floor",
+    "name": "Saturn V3 · Floor 36″",
+    "collection": "lighting",
+    "variant": "saturnV3",
+    "shelfType": "saturn",
+    "thumb": true
+  },
+  {
+    "id": "preset-pen",
+    "name": "Pen",
+    "collection": "lighting",
+    "variant": "pen",
+    "shelfType": "saturn",
+    "thumb": true
+  },
+  {
+    "id": "preset-pen-t12",
+    "name": "Pen · T12",
+    "collection": "lighting",
+    "variant": "pen",
+    "shelfType": "saturn",
+    "thumb": true
+  },
+  {
+    "id": "preset-pen-pill",
+    "name": "Pen · Pill",
+    "collection": "lighting",
+    "variant": "pen",
+    "shelfType": "saturn",
+    "thumb": true
+  },
+  {
+    "id": "preset-blobbed-panel",
+    "name": "Blob Test · 12″",
+    "collection": "blobbed",
+    "variant": "panel",
+    "shelfType": "blobbed",
+    "thumb": true
+  },
+  {
+    "id": "preset-blobbed-speaker",
+    "name": "C-Note Speaker",
+    "collection": "blobbed",
+    "variant": "speaker",
+    "shelfType": "blobbed",
+    "thumb": true
+  },
+  {
+    "id": "preset-blobbed-speaker-diagonal",
+    "name": "C-Note Speaker Diagonal",
+    "collection": "blobbed",
+    "variant": "speaker",
+    "shelfType": "blobbed",
+    "thumb": true
+  },
+  {
+    "id": "preset-blobbed-speaker-no-guide",
+    "name": "C-Note Speaker, No Guide",
+    "collection": "blobbed",
+    "variant": "speaker",
+    "shelfType": "blobbed",
+    "thumb": true
+  },
+  {
+    "id": "preset-blobbed-nameplate",
+    "name": "Nameplate · 10″",
+    "collection": "blobbed",
+    "variant": "nameplate",
+    "shelfType": "blobbed",
+    "thumb": true
+  },
+  {
+    "id": "preset-blobbed-engraving-tester",
+    "name": "Engraving Tester · 4″",
+    "collection": "blobbed",
+    "variant": "engravingTester",
+    "shelfType": "blobbed",
+    "thumb": true
+  }
+]

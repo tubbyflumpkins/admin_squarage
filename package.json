@@ -13,7 +13,8 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "check": "npm run typecheck && npm run lint && npm run test && tsx scripts/verify-kit-rule.ts && tsx scripts/verify-guards.ts",
-    "migrate": "tsx scripts/migrate.ts"
+    "migrate": "tsx scripts/migrate.ts",
+    "labs:presets": "tsx --tsconfig ../labs/tsconfig.json scripts/labs-presets.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.0.2",
