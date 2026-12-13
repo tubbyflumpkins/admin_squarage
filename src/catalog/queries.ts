@@ -47,7 +47,8 @@ export async function listProducts({ collectionId }: { collectionId?: string } =
     store
       .select({ productId: catalogPhotos.productId, url: catalogPhotos.url, alt: catalogPhotos.alt, position: catalogPhotos.position, isDimensions: catalogPhotos.isDimensions })
       .from(catalogPhotos)
-      .where(inArray(catalogPhotos.productId, ids)),
+      .where(inArray(catalogPhotos.productId, ids))
+      .orderBy(asc(catalogPhotos.position), asc(catalogPhotos.id)),
   ])
   return rows.map((row) => {
     const prices = variants.filter((variant) => variant.productId === row.id).map((variant) => variant.priceCents)
