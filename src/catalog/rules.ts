@@ -118,10 +118,16 @@ export function valuesProblem(names: readonly string[], values: readonly string[
 /**
  * What saving these option names over the stored ones does to the variants. The same count is renames: no
  * value changes. One more is a name added at the end: every variant gets a value for it. One fewer is the place
- * whose name is gone, the others exactly as they were: every variant loses that value. Anything else is refused.
+ * whose name is gone, the others exactly as they were: every variant loses that value. A stored name moved to
+ * another place is refused (the values would stay put under the other name), and so is anything else.
  */
 export type OptionChange = { kind: 'rename' } | { kind: 'add' } | { kind: 'remove'; at: number } | { kind: 'refused'; message: string }
 export function optionChange(stored: readonly string[], names: readonly string[]): OptionChange {
+  // A stored name at another place would leave each variant's values where they were, now read under the other
+  // name: reordering by the back door. A removal never does it (the names left are the stored ones, exactly)
+  if (names.length >= stored.length && names.some((name, at) => stored.some((was, i) => i !== at && keyOf(was) === keyOf(name)))) {
+    return { kind: 'refused', message: 'Options cannot swap places. Rename them one at a time.' }
+  }
   if (names.length === stored.length) return { kind: 'rename' }
   if (names.length === stored.length + 1) return { kind: 'add' }
   if (names.length > stored.length) return { kind: 'refused', message: 'Add one option at a time.' }

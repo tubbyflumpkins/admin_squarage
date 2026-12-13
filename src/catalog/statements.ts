@@ -122,7 +122,7 @@ export function moveVariantRow(variantId: string, direction: 'up' | 'down'): SQL
  * every variant loses the value in that place, only while no two variants would then be the same. Renamed: no
  * variant changes. Answers `saved`: 1 when it took.
  */
-export function writeOptionNames(write: { productId: string; stored: readonly string[]; names: readonly string[]; change: OptionChange; fill: string | null }): SQL {
+export function writeOptionNames(write: { productId: string; stored: readonly string[]; names: readonly string[]; change: Exclude<OptionChange, { kind: 'refused' }>; fill: string | null }): SQL {
   const { productId, change } = write
   const alikeAfter =
     change.kind === 'remove'

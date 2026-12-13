@@ -137,6 +137,25 @@ describe('optionChange', () => {
     expect(optionChange(['Color', 'Size'], ['Size'])).toEqual({ kind: 'remove', at: 0 })
     expect(optionChange(['Color', 'Size'], ['Color'])).toEqual({ kind: 'remove', at: 1 })
   })
+  test('a stored name moved to another place is refused, whatever the count: values stay in their places', () => {
+    const SWAP = { kind: 'refused', message: 'Options cannot swap places. Rename them one at a time.' }
+    expect(optionChange(['Color', 'Size'], ['Size', 'Color'])).toEqual(SWAP)
+    expect(optionChange(['Color', 'Size'], ['size', 'COLOR'])).toEqual(SWAP)
+    expect(optionChange(['Color', 'Size'], ['Size', 'Finish'])).toEqual(SWAP)
+    // added: not "rename Color to Size, add Color"
+    expect(optionChange(['Color'], ['Size', 'Color'])).toEqual(SWAP)
+    expect(optionChange(['Color'], ['Colour', 'color'])).toEqual(SWAP)
+  })
+  test('renamed in place to new words, or in case only, is a rename; a rename with an add keeps each place', () => {
+    expect(optionChange(['Color', 'Size'], ['Finish', 'Width'])).toEqual({ kind: 'rename' })
+    expect(optionChange(['color'], ['Color'])).toEqual({ kind: 'rename' })
+    expect(optionChange(['Color', 'size'], ['Color', 'Size'])).toEqual({ kind: 'rename' })
+    expect(optionChange(['Color'], ['Colour', 'Size'])).toEqual({ kind: 'add' })
+  })
+  test('removed: the place that went, the one left keeps its name and values (it moves up with them)', () => {
+    expect(optionChange(['Color', 'Size'], ['Size'])).toEqual({ kind: 'remove', at: 0 })
+    expect(optionChange(['Color', 'Size'], ['size'])).toEqual({ kind: 'refused', message: 'Remove an option on its own, then rename.' })
+  })
   test('anything else is refused, with what to do instead', () => {
     expect(optionChange([], ['Color', 'Size'])).toEqual({ kind: 'refused', message: 'Add one option at a time.' })
     expect(optionChange(['Color', 'Size'], ['Colour'])).toEqual({ kind: 'refused', message: 'Remove an option on its own, then rename.' })

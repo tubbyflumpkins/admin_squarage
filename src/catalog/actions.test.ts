@@ -477,6 +477,14 @@ describe('saveOptionNames', () => {
     expect(await saveOptionNames({ id: 'p1', names: ['Colour'] })).toEqual({ ok: false, message: 'Remove an option on its own, then rename.' })
   })
 
+  test('names swapped are refused before anything is written: values would change meaning', async () => {
+    fake.results = [[{ optionNames: ['Color', 'Size'] }]]
+    expect(await saveOptionNames({ id: 'p1', names: ['Size', 'Color'] })).toEqual({ ok: false, message: 'Options cannot swap places. Rename them one at a time.' })
+    fake.results = [[{ optionNames: ['Color'] }]]
+    expect(await saveOptionNames({ id: 'p1', names: ['Size', 'Color'], fill: 'Large' })).toEqual({ ok: false, message: 'Options cannot swap places. Rename them one at a time.' })
+    expect(kinds()).toEqual(['select', 'select'])
+  })
+
   test('a product that is gone says so', async () => {
     expect(await saveOptionNames({ id: 'p1', names: ['Color'], fill: 'x' })).toEqual({ ok: false, message: 'That product is gone.' })
   })
