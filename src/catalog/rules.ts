@@ -45,6 +45,14 @@ export function numberedHandle(base: string, n: number): string {
   return `${cut(base, HANDLE_MAX - suffix.length)}${suffix}`
 }
 
+/** The first of `base`, `base-2`, `base-3`, … that is not in `taken`. */
+export function firstFreeHandle(base: string, taken: ReadonlySet<string>): string {
+  for (let n = 1; ; n++) {
+    const handle = numberedHandle(base, n)
+    if (!taken.has(handle)) return handle
+  }
+}
+
 /** A variant's name from its option values: `Green / Large`, or `Default` for a product with no options. */
 export function variantTitle(values: readonly string[]): string {
   return values.length === 0 ? 'Default' : values.join(' / ')

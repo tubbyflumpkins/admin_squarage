@@ -1,4 +1,4 @@
-import { HANDLE_MAX, handleProblem, numberedHandle, priceLine, slugOf, variantTitle } from './rules'
+import { HANDLE_MAX, firstFreeHandle, handleProblem, numberedHandle, priceLine, slugOf, variantTitle } from './rules'
 
 test.each([
   ['The Short Corner', 'the-short-corner'],
@@ -45,6 +45,13 @@ test('numberedHandle: the first is the handle itself, then -2, -3; a long one is
   const cut = numberedHandle(`${'a'.repeat(198)}-b`, 2)
   expect(cut.length).toBeLessThanOrEqual(HANDLE_MAX)
   expect(handleProblem(cut)).toBeNull()
+})
+
+test('firstFreeHandle: the base while it is free, else the first number not taken', () => {
+  expect(firstFreeHandle('the-chuck', new Set())).toBe('the-chuck')
+  expect(firstFreeHandle('the-chuck', new Set(['the-chuck']))).toBe('the-chuck-2')
+  expect(firstFreeHandle('the-chuck', new Set(['the-chuck', 'the-chuck-2', 'the-chuck-4']))).toBe('the-chuck-3')
+  expect(firstFreeHandle('the-chuck', new Set(['the-chuck-2']))).toBe('the-chuck')
 })
 
 test('variantTitle joins the values, Default for none', () => {
