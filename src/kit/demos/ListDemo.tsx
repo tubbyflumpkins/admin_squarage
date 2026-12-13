@@ -7,6 +7,7 @@ import LinkTiles, { type LinkTile } from '../LinkTiles'
 import List, { type ListColumn, type ListGroup } from '../List'
 import Menu from '../Menu'
 import PersonChip from '../PersonChip'
+import PickGrid from '../PickGrid'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
 import Text from '../Text'
@@ -154,6 +155,41 @@ const orderColumns: ListColumn<Order>[] = [
 const fixedTotalColumns: ListColumn<Order>[] = orderColumns.map((c) => (c.key === 'total' ? { ...c, width: '120px' } : c))
 
 // Link tiles, as Home's quick links: stored site icons, one with none (its letter) and one refused address
+type Design = { id: string; name: string; size: string; drawing: string | null }
+
+const designs: Design[] = [
+  { id: 'd1', name: 'Tall shelf', size: '36 by 72 in', drawing: '/images/kit/shelf.svg' },
+  { id: 'd2', name: 'Dining table', size: '72 by 30 in', drawing: '/images/kit/table.svg' },
+  { id: 'd3', name: 'Bar stool', size: '14 by 30 in', drawing: '/images/kit/stool.svg' },
+  { id: 'd4', name: 'Low shelf', size: '48 by 24 in', drawing: '/images/kit/shelf.svg' },
+  { id: 'd5', name: 'Side table', size: '18 by 22 in', drawing: '/images/kit/table.svg' },
+  { id: 'd6', name: 'No drawing yet', size: '20 by 20 in', drawing: null },
+  { id: 'd7', name: 'Counter stool', size: '14 by 26 in', drawing: '/images/kit/stool.svg' },
+]
+
+/** Labs designs to pick from, the picked one held here as a page would hold it. */
+function DesignPicker() {
+  const [picked, setPicked] = useState<Design | null>(null)
+  return (
+    <div className="flex flex-col gap-4">
+      <PickGrid
+        label="Labs designs"
+        items={designs}
+        itemKey={(d) => d.id}
+        photoOf={(d) => d.drawing}
+        titleOf={(d) => d.name}
+        metaOf={(d) => d.size}
+        selected={picked?.id ?? null}
+        onSelect={setPicked}
+        empty={{ title: 'No designs yet.' }}
+      />
+      <Text size="sm" tone="muted">
+        {picked ? `Picked: ${picked.name}` : 'Nothing picked yet.'}
+      </Text>
+    </div>
+  )
+}
+
 const demoTiles: LinkTile[] = [
   ['Squarage.com', 'squarage.com'],
   ['Labs', 'labs.squarage.com'],
@@ -177,7 +213,7 @@ demoTiles.push(
 const longTitle =
   'Measure the stairwell, the landing and the turn at the top before the client signs off on the walnut bookcase, because the last one we built for that building had to come apart at the top to fit through'
 
-/** The List in each variant: the to-do list grouped, orders with a header, the Home card, empty, link tiles, and a very long title. */
+/** The List in each variant: the to-do list grouped, orders with a header, the Home card, empty, link tiles, a pick grid, and a very long title. */
 export default function ListDemo() {
   return (
     <div className="flex flex-col gap-12">
@@ -237,6 +273,20 @@ export default function ListDemo() {
               <LinkTiles tiles={demoTiles} empty={{ title: 'No links yet.' }} />
             </Card>
           </div>
+        </div>
+      </Part>
+
+      <Part name="Pick grid">
+        {/* As in a dialog: a few across, the arrows move between tiles, a click or Enter picks */}
+        <div className="max-w-3xl">
+          <Card>
+            <DesignPicker />
+          </Card>
+        </div>
+        <div className="max-w-3xl">
+          <Card>
+            <PickGrid label="Products" items={[]} itemKey={(d: Design) => d.id} photoOf={(d) => d.drawing} titleOf={(d) => d.name} selected={null} onSelect={() => {}} empty={{ title: 'No products yet.', hint: 'Add one on the Products page.' }} />
+          </Card>
         </div>
       </Part>
 
