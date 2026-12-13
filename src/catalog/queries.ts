@@ -1,8 +1,10 @@
 import 'server-only'
-import { asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '@/db'
-import { catalogCollections, catalogPhotos, catalogProducts, catalogVariants } from '@/db/schema'
+import { catalogCollections, catalogPhotos, catalogProducts, catalogVariants, labsDesigns } from '@/db/schema'
 import { leadPhotoOf, type Collection, type Product, type ProductSummary } from './catalog'
+import { designKind, presetRef, savedThumbUrl, type DesignRef } from './designs'
+import { PRESETS } from './presets'
 
 function database() {
   if (!db) throw new Error('No database: the catalog cannot be read.')
@@ -72,6 +74,7 @@ export async function getProduct(id: string): Promise<Product | null> {
         collectionId: catalogProducts.collectionId,
         collectionTitle: catalogCollections.title,
         optionNames: catalogProducts.optionNames,
+        designId: catalogProducts.designId,
         onWebsite: catalogProducts.onWebsite,
       })
       .from(catalogProducts)
@@ -104,4 +107,48 @@ export async function getProduct(id: string): Promise<Product | null> {
   ])
   if (!product) return null
   return { ...product, variants, photos }
+}
+
+// Labs' designs. Labs owns `labs_designs` and this app only reads it. A saved design's drawing can be hundreds of
+// kilobytes, so no list ever selects `svg_preview`: each is served on its own by the thumb route.
+
+/** What a saved design is, without its drawing. */
+const designFields = { id: labsDesigns.id, name: labsDesigns.name, collection: labsDesigns.collection, variant: labsDesigns.variant }
+
+function savedRef(row: { id: string; name: string; collection: string; variant: string | null }): DesignRef {
+  return { ...row, kind: 'saved', thumbUrl: savedThumbUrl(row.id) }
+}
+
+/** Every design a product can be made from: labs' presets in labs' order, then the saved designs not deleted, newest first. */
+export async function listDesigns(): Promise<DesignRef[]> {
+  const rows = await database().select(designFields).from(labsDesigns).where(isNull(labsDesigns.deletedAt)).orderBy(desc(labsDesigns.createdAt), desc(labsDesigns.id))
+  return [...PRESETS.map(presetRef), ...rows.map(savedRef)]
+}
+
+/**
+ * One design by id, or null: a preset no longer in the manifest, or a saved design that is gone or deleted. A
+ * preset is found without a read. Throws with no database for a saved one.
+ */
+export async function getDesign(id: string): Promise<DesignRef | null> {
+  if (designKind(id) === 'preset') {
+    const preset = PRESETS.find((p) => p.id === id)
+    return preset ? presetRef(preset) : null
+  }
+  const [row] = await database()
+    .select(designFields)
+    .from(labsDesigns)
+    .where(and(eq(labsDesigns.id, id), isNull(labsDesigns.deletedAt)))
+    .limit(1)
+  return row ? savedRef(row) : null
+}
+
+/** A saved design's drawing (an SVG document as labs stored it), or null: none, blank, deleted, or a preset's id. */
+export async function getSavedDesignThumb(id: string): Promise<string | null> {
+  if (designKind(id) === 'preset') return null
+  const [row] = await database()
+    .select({ svg: labsDesigns.svgPreview })
+    .from(labsDesigns)
+    .where(and(eq(labsDesigns.id, id), isNull(labsDesigns.deletedAt)))
+    .limit(1)
+  return row?.svg ? row.svg : null
 }

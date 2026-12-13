@@ -36,6 +36,8 @@ export type Product = {
   collectionId: string | null
   collectionTitle: string | null
   optionNames: string[]
+  /** The labs design it is made from (a preset's id or a saved design's), or null. */
+  designId: string | null
   onWebsite: boolean
   variants: Variant[]
   photos: ProductPhoto[]
