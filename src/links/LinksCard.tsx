@@ -69,8 +69,8 @@ function ConfirmRemove({ link, onClose, guard }: { link: QuickLink; onClose: () 
 
 /**
  * The studio's quick links, as a card: a grid of tiles, each its site's icon, opening in a new tab (the name is
- * its tooltip). Add one from the card's button; edit, move earlier or later, or remove one from its tile's menu. Remove asks first, since the list is everyone's, in one
- * order; a failed move shows as a toast.
+ * its tooltip). Add one from the card's button; edit, move earlier or later, or remove one from its tile's
+ * menu. Remove asks first, since the list is everyone's, in one order; a failed move shows as a toast.
  */
 export default function LinksCard({ links }: { links: QuickLink[] }) {
   const toast = useToast()

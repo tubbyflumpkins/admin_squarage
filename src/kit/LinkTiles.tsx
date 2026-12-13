@@ -25,10 +25,11 @@ const tileLook = 'flex size-12 items-center justify-center rounded-xl bg-squarag
 /**
  * Links as a grid of square tiles, like the pinned tabs of Arc or Zen: each a soft rounded tile with the site's
  * icon in its middle and no words. The name is the tile's accessible name, and a small tooltip under it on hover
- * or keyboard focus. A tile opens its address in a new tab (`rel="noopener noreferrer"`); the address goes
- * through `safeHttpUrl` here, so one that is not http or https draws the tile with no link. With `menu`, a
- * small round button sits on the tile's top right corner: it shows on hover and while focus is in the tile, and
- * is always in the Tab order, after the tile. The grid wraps, fixed 48px tiles spread evenly across the width.
+ * or keyboard focus, lined up with the tile's right edge and cut short at 12rem. A tile opens its address in a
+ * new tab (`rel="noopener noreferrer"`); the address goes through `safeHttpUrl` here, so one that is not http or
+ * https draws the tile with no link. With `menu`, a small round 24px button sits on the tile's top right corner:
+ * it shows on hover and while focus is in the tile, and is always in the Tab order, after the tile. The grid
+ * wraps, fixed 48px tiles spread evenly across the width.
  */
 export default function LinkTiles({ tiles, empty }: { tiles: readonly LinkTile[]; empty: { title: string; hint?: string } }) {
   const hintId = useId()
@@ -60,20 +61,21 @@ export default function LinkTiles({ tiles, empty }: { tiles: readonly LinkTile[]
                   {icon}
                 </a>
               )}
-              {/* Not drawn until wanted, so a long name never widens the page */}
+              {/* Not drawn until wanted, held to the tile's right edge and growing leftward (as the menu opens), at most
+                  12rem with an ellipsis: a long name on the last tile of a row never reaches past the page's edge */}
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute top-full left-1/2 z-10 mt-1.5 hidden -translate-x-1/2 rounded-lg border border-gray-200 bg-white px-2 py-1 text-[12px] whitespace-nowrap font-medium text-squarage-black shadow-[0_4px_12px_rgba(51,51,51,0.08)] peer-hover/tile:block peer-focus-visible/tile:block"
+                className="pointer-events-none absolute top-full right-0 z-10 mt-1.5 hidden max-w-48 min-w-12 truncate rounded-lg border border-gray-200 bg-white px-2 py-1 text-center text-[12px] font-medium text-squarage-black shadow-[0_4px_12px_rgba(51,51,51,0.08)] peer-hover/tile:block peer-focus-visible/tile:block"
               >
                 {tile.name}
               </span>
               {tile.menu && (
-                <div className="absolute -top-1.5 -right-1.5 opacity-0 transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 has-[[aria-expanded=true]]:opacity-100">
+                <div className="absolute -top-2 -right-2 opacity-0 transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 has-[[aria-expanded=true]]:opacity-100">
                   <Menu
                     label={tile.menu.label}
                     items={tile.menu.items}
                     trigger={
-                      <span className="flex size-5 items-center justify-center rounded-full border border-gray-200 bg-white text-squarage-black/60 hover:text-squarage-black [&>svg]:size-3.5">
+                      <span className="flex size-6 items-center justify-center rounded-full border border-gray-200 bg-white text-squarage-black/60 hover:text-squarage-black [&>svg]:size-3.5">
                         <Icon icon="more" />
                       </span>
                     }

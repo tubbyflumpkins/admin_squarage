@@ -179,6 +179,54 @@ test('a link is added as a tile with its site icon, edited, moved earlier, and r
   expect(errors).toEqual([])
 })
 
+/** Adds a spec link last, straight in the tests' database, with no icon (so no outside service is asked). */
+async function addSpecLink(name: string) {
+  await database()`
+    insert into quick_links (id, name, url, favicon_url, order_index, created_at, updated_at)
+    values (${randomUUID()}, ${name}, 'https://example.com/e2e', null, (select coalesce(max(order_index), -1) + 1 from quick_links), now(), now())
+  `
+}
+
+for (const width of [1440, 1024]) {
+  test(`at ${width} wide, a long name's tooltip on the last tile of a row never widens the page, on hover or focus`, async ({ page, baseURL }) => {
+    await signIn(page, admin, baseURL)
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/')
+    const links = card(page, 'Quick links')
+    // Fill the row with spec links so the long one is the last tile of a row
+    const tiles = links.getByRole('listitem')
+    await expect(tiles.first()).toBeVisible()
+    const tops = await tiles.evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().top)))
+    const columns = tops.filter((top) => top === tops[0]).length
+    const fillers = (columns - ((tops.length + 1) % columns)) % columns
+    for (let i = 0; i < fillers; i++) await addSpecLink(`${PREFIX}filler ${i}`)
+    const name = `${PREFIX}${'a long quick link name '.repeat(3)}`.slice(0, 60)
+    expect(name).toHaveLength(60)
+    await addSpecLink(name)
+    await page.reload()
+
+    const tile = links.getByRole('link', { name, exact: true })
+    await expect(tile).toBeVisible()
+    const rights = await tiles.evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().right)))
+    expect(Math.round((await tile.boundingBox())!.x + 48)).toBe(Math.max(...rights))
+    const tooltip = links.getByText(name, { exact: true })
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth)
+
+    await tile.hover()
+    await expect(tooltip).toBeVisible()
+    expect(await fits()).toBe(true)
+
+    // By keyboard: back from the tile's own menu button
+    await page.mouse.move(0, 0)
+    await expect(tooltip).toBeHidden()
+    await links.getByRole('button', { name: `Link actions: ${name}` }).focus()
+    await page.keyboard.press('Shift+Tab')
+    await expect(tile).toBeFocused()
+    await expect(tooltip).toBeVisible()
+    expect(await fits()).toBe(true)
+  })
+}
+
 test('a note is written, read back after a reload, and deleted', async ({ page, baseURL }) => {
   await signIn(page, creator, baseURL)
   const errors = errorsOf(page)

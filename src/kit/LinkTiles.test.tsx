@@ -30,7 +30,7 @@ test('a tile shows no visible words: its name is a tooltip hidden from a screen 
   render(<LinkTiles tiles={tiles} empty={{ title: 'No links yet.' }} />)
   const tooltip = screen.getByText('Shopify')
   expect(tooltip).toHaveAttribute('aria-hidden', 'true')
-  expect(tooltip.className.split(/\s+/)).toEqual(expect.arrayContaining(['hidden', 'pointer-events-none', 'peer-hover/tile:block', 'peer-focus-visible/tile:block']))
+  expect(tooltip.className.split(/\s+/)).toEqual(expect.arrayContaining(['hidden', 'pointer-events-none', 'peer-hover/tile:block', 'peer-focus-visible/tile:block', 'right-0', 'max-w-48', 'truncate']))
 })
 
 test('the icon is 24px; with none, the first letter at the same size', () => {
