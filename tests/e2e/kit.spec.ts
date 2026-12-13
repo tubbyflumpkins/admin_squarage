@@ -225,3 +225,82 @@ test('the bar chart: twelve months of two bars fit the page at desktop width, an
   await expect(panel(march)).toBeVisible()
   await expect(panel(march)).toContainText('Expenses$612')
 })
+
+test('photos: a loaded one fills its box, a missing or failed one is the quiet box, and a media card is one link', async ({ page }) => {
+  await openKit(page)
+  const photos = part(page, 'Photo')
+  await photos.scrollIntoViewIfNeeded()
+  // The failed address leaves its img; the three that load stay, each drawn
+  await expect(photos.locator('img')).toHaveCount(3)
+  for (const img of await photos.locator('img').all()) {
+    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true)
+  }
+  for (const name of ['No photo yet', 'A photo that fails to load']) {
+    const box = photos.getByRole('img', { name })
+    await expect(box).toBeVisible()
+    expect(await box.evaluate((el) => el.tagName)).toBe('SPAN')
+  }
+  // the portrait box is 4:5
+  const portrait = (await photos.getByRole('img', { name: 'A chair, portrait' }).boundingBox())!
+  expect(portrait.height / portrait.width).toBeCloseTo(1.25, 1)
+
+  const cards = part(page, 'Media card')
+  await expect(cards.getByRole('link')).toHaveCount(4)
+  const stool = cards.getByRole('link', { name: 'Mateo stool', exact: true })
+  await expect(stool).toHaveAccessibleDescription('$380')
+  await expect(stool.getByText('Off the website')).toBeVisible()
+  await expect(cards.getByRole('link', { name: 'Holly table', exact: true }).locator('img')).toHaveCount(0)
+})
+
+test('a pick grid: a click picks, the arrows move between tiles and rows, Space and Enter pick, Tab reaches every tile', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openKit(page)
+  const demo = part(page, 'Pick grid')
+  const grid = demo.getByRole('group', { name: 'Labs designs' })
+  await grid.scrollIntoViewIfNeeded()
+  const tiles = grid.getByRole('button')
+  await expect(tiles).toHaveCount(7)
+  await tiles.nth(2).click()
+  await expect(tiles.nth(2)).toHaveAttribute('aria-pressed', 'true')
+  await expect(demo.getByText('Picked: Bar stool')).toBeVisible()
+
+  // Rows as drawn: the tile under the second is the first of the next row's tiles nearest across
+  const rects = await tiles.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ top: r.top, mid: r.left + r.width / 2 })))
+  const secondRow = rects.filter((r) => r.top > rects[0].top + 1)
+  expect(secondRow.length).toBeGreaterThan(0)
+  const below = rects.indexOf(secondRow.reduce((best, r) => (Math.abs(r.mid - rects[1].mid) < Math.abs(best.mid - rects[1].mid) ? r : best)))
+
+  await tiles.nth(1).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(tiles.nth(2)).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await expect(tiles.nth(1)).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(tiles.nth(below)).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(tiles.nth(1)).toBeFocused()
+  // moving never picks
+  await expect(tiles.nth(2)).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('Space')
+  await expect(tiles.nth(1)).toHaveAttribute('aria-pressed', 'true')
+  await expect(tiles.nth(2)).toHaveAttribute('aria-pressed', 'false')
+  await page.keyboard.press('Tab')
+  await expect(tiles.nth(2)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(demo.getByText('Picked: Bar stool')).toBeVisible()
+
+  await expect(demo.getByText('No products yet.')).toBeVisible()
+})
+
+test('a file picker opens the browser picker, hands over the files, and takes the same file twice', async ({ page }) => {
+  await openKit(page)
+  const demo = part(page, 'File picker')
+  const file = { name: 'shelf.png', mimeType: 'image/png', buffer: Buffer.from('not really a png') }
+  for (const pick of [1, 2]) {
+    const chooser = page.waitForEvent('filechooser')
+    await demo.getByRole('button', { name: 'Add photos' }).click()
+    await (await chooser).setFiles(file)
+    await expect(demo.getByText(`Pick ${pick}: shelf.png`)).toBeVisible()
+  }
+  await expect(demo.getByRole('button', { name: 'Add a drawing' })).toBeDisabled()
+})
