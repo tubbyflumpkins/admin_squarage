@@ -111,11 +111,15 @@ test('a blank name returns fields.name', async () => {
   expect(fake.calls).toEqual([])
 })
 
-test('a creator may add a link: a new id, the address made safe, no icon, placed last', async () => {
-  const result = await addLink({ name: ' Drive ', url: 'drive.google.com/x' })
+test("a creator may add a link: a new id, the address made safe, its site's icon, placed last", async () => {
+  const result = await addLink({ name: ' Drive ', url: 'drive.google.com/x?usp=sharing' })
   expect(result).toEqual({ ok: true, data: undefined })
   const row = written()
-  expect(row).toMatchObject({ name: 'Drive', url: 'https://drive.google.com/x', faviconUrl: null })
+  expect(row).toMatchObject({
+    name: 'Drive',
+    url: 'https://drive.google.com/x?usp=sharing',
+    faviconUrl: 'https://www.google.com/s2/favicons?domain=drive.google.com&sz=64',
+  })
   expect(row.id).toMatch(/^[0-9a-f-]{36}$/)
   // One more than the highest order, worked out in the same statement
   expect(new PgDialect().sqlToQuery(row.orderIndex as SQL).sql).toMatch(/coalesce\(max\(order_index\), -1\) \+ 1/)
@@ -161,10 +165,10 @@ test('a creator may edit a link; the stored icon stays while the address keeps i
   expect(written()).not.toHaveProperty('faviconUrl')
 })
 
-test('an edit that moves a link to another site drops the old site icon', async () => {
+test("an edit that moves a link to another site stores the new site's icon in place of the old one", async () => {
   fake.results = [[{ url: 'https://shopify.com/admin' }], [{ id: 'a' }]]
-  expect((await updateLink({ id: 'a', name: 'Shop', url: 'https://example.com' })).ok).toBe(true)
-  expect(written()).toMatchObject({ url: 'https://example.com/', faviconUrl: null })
+  expect((await updateLink({ id: 'a', name: 'Shop', url: 'https://example.com/store?ref=1' })).ok).toBe(true)
+  expect(written()).toMatchObject({ url: 'https://example.com/store?ref=1', faviconUrl: 'https://www.google.com/s2/favicons?domain=example.com&sz=64' })
 })
 
 test('a stored address without a scheme still counts as its site, so the icon stays', async () => {

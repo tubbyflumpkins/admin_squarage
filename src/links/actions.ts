@@ -9,6 +9,7 @@ import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { safeHttpUrl } from '@/lib/url'
+import { siteIconFor } from './siteIcon'
 
 // The quick_links table is the old admin's, still live on it: rows are written the way it writes them
 // (order_index 0, 1, 2... in the list's order; timestamps without a zone, set from here), so it keeps reading them.
@@ -49,7 +50,7 @@ function siteOf(address: string): string | null {
   }
 }
 
-/** A new link, last in the list. It stores no icon: the card shows its first letter. */
+/** A new link, last in the list, with its site's icon address (`siteIconFor`), as the old admin stored one. */
 export async function addLink(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('home')
@@ -61,7 +62,7 @@ export async function addLink(input: unknown): Promise<ActionResult> {
         id: crypto.randomUUID(),
         name: data.name,
         url: data.url,
-        faviconUrl: null,
+        faviconUrl: siteIconFor(data.url),
         orderIndex: sql`(select coalesce(max(order_index), -1) + 1 from quick_links)`,
         createdAt: now,
         updatedAt: now,
@@ -73,7 +74,10 @@ export async function addLink(input: unknown): Promise<ActionResult> {
   }
 }
 
-/** A link's name and address. A stored icon stays while the address keeps its site; a new site drops it. */
+/**
+ * A link's name and address. A stored icon stays while the address keeps its site; on another site the new
+ * site's icon address takes its place.
+ */
 export async function updateLink(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('home')
@@ -85,7 +89,7 @@ export async function updateLink(input: unknown): Promise<ActionResult> {
     const sameSite = siteOf(safeHttpUrl(current.url) ?? current.url) === siteOf(data.url)
     const [saved] = await store
       .update(quickLinks)
-      .set({ name: data.name, url: data.url, ...(sameSite ? {} : { faviconUrl: null }), updatedAt: new Date() })
+      .set({ name: data.name, url: data.url, ...(sameSite ? {} : { faviconUrl: siteIconFor(data.url) }), updatedAt: new Date() })
       .where(eq(quickLinks.id, data.id))
       .returning({ id: quickLinks.id })
     if (!saved) return fail(GONE)
