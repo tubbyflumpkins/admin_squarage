@@ -12,9 +12,9 @@ import { tagsOf } from './catalog'
 import { HANDLE_MAX, OPTION_TEXT_MAX, firstFreeHandle, handleProblem, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
 import { deleteVariant, insertVariant, lockProduct, lockProductOfVariant, moveVariantRow, updateVariant, writeOptionNames } from './statements'
 
-// The catalog's writes: products, their options and variants, and collections. Admins only (section products). A handle that is taken and a
-// collection that is not there (or still has products) are told by the database's own refusal, never by a read
-// first: the read could be stale by the time the write lands.
+// The catalog's writes: products, their options and variants, and collections. Admins only (section products).
+// A handle that is taken and a collection that is not there (or still has products) are told by the database's
+// own refusal, never by a read first: the read could be stale by the time the write lands.
 
 const id = z.string().min(1).max(255)
 const title = (max: number) => z.string().trim().min(1, 'Give it a name.').max(max, `Keep the name under ${max} characters.`)
