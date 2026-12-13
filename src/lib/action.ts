@@ -27,6 +27,20 @@ export function failureOf(error: unknown): ActionResult<never> {
 }
 
 const POSTGRES_CODE = /^[0-9A-Z]{5}$/
+
+/**
+ * Whether the database refused a write with this Postgres code on this constraint: read on the error or on
+ * what it wraps (drizzle wraps the driver's error as its cause). The first Postgres code found decides. An
+ * action catches a refusal it can word (`refusedBy(error, '23505', 'things_handle_unique')`) and throws on
+ * anything else, to failureOf.
+ */
+export function refusedBy(error: unknown, code: string, constraint: string): boolean {
+  for (let at: unknown = error, depth = 0; at && typeof at === 'object' && depth < 4; at = (at as { cause?: unknown }).cause, depth++) {
+    const found = at as { code?: unknown; constraint?: unknown }
+    if (typeof found.code === 'string' && POSTGRES_CODE.test(found.code)) return found.code === code && found.constraint === constraint
+  }
+  return false
+}
 const IDENTIFIER = /^\w{1,63}$/
 // A frame: "    at saveTask (<any path>/src/tasks/actions.ts:42:7)" or "    at <any path>/src/x.ts:1:2". Its
 // function, if named, and its place from src/ on. A frame from node_modules is not ours, even under a src/

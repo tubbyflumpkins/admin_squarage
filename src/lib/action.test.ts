@@ -1,7 +1,7 @@
 import { notFound, redirect } from 'next/navigation'
 import { z } from 'zod'
 import { AccessError } from '@/auth/access'
-import { failureLine, failureOf } from './action'
+import { failureLine, failureOf, refusedBy } from './action'
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
 vi.mock('@/auth/options', () => ({ authOptions: {} }))
@@ -134,5 +134,31 @@ describe('failureLine', () => {
   test('a constraint that is not a plain name is left out', () => {
     const error = Object.assign(new Error('x'), { code: '23514', constraint: 'a typed (value)' })
     expect(failureLine(error)).toBe('Action failed: Error (Postgres 23514)')
+  })
+})
+
+describe('refusedBy', () => {
+  const driverError = (code: string, constraint?: string) => Object.assign(new Error('duplicate key value violates unique constraint'), { code, constraint })
+  const wrapped = (cause: unknown) => Object.assign(new Error('Failed query'), { name: 'DrizzleQueryError', cause })
+
+  test('the code and constraint on the error itself, or on the driver error drizzle wraps', () => {
+    expect(refusedBy(driverError('23505', 'things_handle_unique'), '23505', 'things_handle_unique')).toBe(true)
+    expect(refusedBy(wrapped(driverError('23505', 'things_handle_unique')), '23505', 'things_handle_unique')).toBe(true)
+    expect(refusedBy(wrapped(wrapped(driverError('23503', 'things_owner_fk'))), '23503', 'things_owner_fk')).toBe(true)
+  })
+
+  test('another code or another constraint is not this refusal', () => {
+    expect(refusedBy(wrapped(driverError('23505', 'things_handle_unique')), '23503', 'things_handle_unique')).toBe(false)
+    expect(refusedBy(wrapped(driverError('23505', 'others_handle_unique')), '23505', 'things_handle_unique')).toBe(false)
+    expect(refusedBy(wrapped(driverError('23505')), '23505', 'things_handle_unique')).toBe(false)
+  })
+
+  test('the first Postgres code found decides; anything that is not a database error is not a refusal', () => {
+    // a wrapper carrying a code of its own is read first
+    expect(refusedBy(Object.assign(wrapped(driverError('23505', 'x')), { code: '40001' }), '23505', 'x')).toBe(false)
+    expect(refusedBy(new Error('no code'), '23505', 'x')).toBe(false)
+    expect(refusedBy(Object.assign(new Error('node'), { code: 'ECONNRESET' }), '23505', 'x')).toBe(false)
+    expect(refusedBy('a string', '23505', 'x')).toBe(false)
+    expect(refusedBy(null, '23505', 'x')).toBe(false)
   })
 })

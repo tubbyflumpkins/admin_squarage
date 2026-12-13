@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
 import { catalogCollections, catalogProducts, catalogVariants } from '@/db/schema'
-import { failureOf } from '@/lib/action'
+import { failureOf, refusedBy } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { tagsOf } from './catalog'
@@ -66,18 +66,6 @@ const HANDLE_TRIES = 5
 function database() {
   if (!db) throw new Error('No database: the catalog cannot be saved.')
   return db
-}
-
-/**
- * Whether the database refused the write with this Postgres code on this constraint, on the error or on what
- * it wraps (drizzle wraps the driver's error as its cause).
- */
-function refusedBy(error: unknown, code: '23505' | '23503', constraint: string): boolean {
-  for (let at: unknown = error, depth = 0; at && typeof at === 'object' && depth < 4; at = (at as { cause?: unknown }).cause, depth++) {
-    const found = at as { code?: unknown; constraint?: unknown }
-    if (typeof found.code === 'string' && /^[0-9A-Z]{5}$/.test(found.code)) return found.code === code && found.constraint === constraint
-  }
-  return false
 }
 
 /**
