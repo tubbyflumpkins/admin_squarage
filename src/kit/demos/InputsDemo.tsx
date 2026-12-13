@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react'
 import Card from '../Card'
 import CheckCircle from '../CheckCircle'
 import DateField from '../DateField'
+import FilePicker from '../FilePicker'
 import type { Day } from '../days'
 import MoneyField from '../MoneyField'
 import NumberField from '../NumberField'
@@ -100,6 +101,19 @@ function LiveSegmented({ compact = false }: { compact?: boolean }) {
 function LiveToggle({ label, initial, disabled }: { label: string; initial: boolean; disabled?: boolean }) {
   const [checked, setChecked] = useState(initial)
   return <Toggle label={label} checked={checked} onChange={setChecked} disabled={disabled} />
+}
+
+/** A picker that lists what it was handed, and counts the picks, so a second pick of the same file shows. */
+function LiveFiles() {
+  const [picks, setPicks] = useState<{ count: number; names: string[] }>({ count: 0, names: [] })
+  return (
+    <div className="flex items-center gap-4">
+      <FilePicker label="Add photos" accept="image/*" multiple onFiles={(files) => setPicks((p) => ({ count: p.count + 1, names: files.map((f) => f.name) }))} />
+      <Text size="sm" tone="muted">
+        {picks.count === 0 ? 'Nothing picked yet.' : `Pick ${picks.count}: ${picks.names.join(', ')}`}
+      </Text>
+    </div>
+  )
 }
 
 function LiveCheck({ label, initial, disabled }: { label: string; initial: boolean; disabled?: boolean }) {
@@ -228,6 +242,17 @@ export default function InputsDemo() {
             <LiveToggle label="Taking orders" initial />
             <LiveToggle label="Locked" initial disabled />
             <LiveToggle label="Locked off" initial={false} disabled />
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="File picker">
+        <Card>
+          <div className="flex flex-col gap-4">
+            <LiveFiles />
+            <div>
+              <FilePicker label="Add a drawing" accept="image/png" disabled onFiles={() => {}} />
+            </div>
           </div>
         </Card>
       </Part>
