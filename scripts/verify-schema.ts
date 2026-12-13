@@ -40,6 +40,10 @@ async function main(): Promise<number> {
     session_cutoffs: schema.sessionCutoffs,
     orders: schema.orders,
     order_items: schema.orderItems,
+    catalog_collections: schema.catalogCollections,
+    catalog_products: schema.catalogProducts,
+    catalog_variants: schema.catalogVariants,
+    catalog_photos: schema.catalogPhotos,
   }
   let failed = 0
   for (const [name, table] of Object.entries(tables)) {

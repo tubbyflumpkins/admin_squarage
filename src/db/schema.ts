@@ -645,6 +645,9 @@ export const orderItems = pgTable('order_items', {
   state: varchar('state', { length: 20, enum: ITEM_STATES }).notNull().default('to_build'),
   taskId: varchar('task_id', { length: 255 }).unique().references(() => tasks.id, { onDelete: 'set null' }),
   legacySaleId: varchar('legacy_sale_id', { length: 255 }).unique(), // the old sales row it was carried over from
+  // the catalog entry a line was picked from (stage 4); the line keeps its own title, collection and price
+  productId: varchar('product_id', { length: 255 }).references(() => catalogProducts.id, { onDelete: 'set null' }),
+  variantId: varchar('variant_id', { length: 255 }).references(() => catalogVariants.id, { onDelete: 'set null' }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [
@@ -652,6 +655,77 @@ export const orderItems = pgTable('order_items', {
   check('order_items_quantity_check', sql`${table.quantity} >= 1 and ${table.quantity} <= 999`),
   check('order_items_unit_cents_check', sql`${table.unitCents} >= 0 and ${table.unitCents} <= 999999999`),
   check('order_items_state_check', sql`${table.state} in ('to_build', 'building', 'ready', 'delivered')`),
+])
+
+// The rebuild's tables (stage 4, products). Created by migrations/0003_catalog.sql, declared here by the same
+// names. catalog_*, so they never meet the old tracker's products and collections above.
+export const catalogCollections = pgTable('catalog_collections', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  handle: varchar('handle', { length: 100 }).notNull().unique(),
+  title: varchar('title', { length: 100 }).notNull(),
+  position: integer('position').notNull().default(0),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+})
+
+export const catalogProducts = pgTable('catalog_products', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  handle: varchar('handle', { length: 200 }).notNull().unique(),
+  title: varchar('title', { length: 200 }).notNull(),
+  description: text('description').notNull().default(''),
+  sizeText: text('size_text').notNull().default(''),
+  productType: varchar('product_type', { length: 100 }).notNull().default(''),
+  tags: jsonb('tags').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  // no onDelete: a collection in use cannot be deleted
+  collectionId: varchar('collection_id', { length: 255 }).references(() => catalogCollections.id),
+  optionNames: jsonb('option_names').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  // a labs preset id or a labs_designs id; no foreign key
+  designId: varchar('design_id', { length: 255 }),
+  onWebsite: boolean('on_website').notNull().default(false),
+  position: integer('position').notNull().default(0),
+  shopifyId: varchar('shopify_id', { length: 255 }).unique(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+})
+
+export const catalogVariants = pgTable('catalog_variants', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  productId: varchar('product_id', { length: 255 }).notNull().references(() => catalogProducts.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull().default(0),
+  optionValues: jsonb('option_values').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  priceCents: integer('price_cents').notNull(),
+  weightLb: integer('weight_lb'),
+  forSale: boolean('for_sale').notNull().default(true),
+  shopifyId: varchar('shopify_id', { length: 255 }).unique(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  index('catalog_variants_product_id_idx').on(table.productId),
+  check('catalog_variants_price_cents_check', sql`${table.priceCents} >= 0 and ${table.priceCents} <= 999999999`),
+  check('catalog_variants_weight_lb_check', sql`${table.weightLb} is null or ${table.weightLb} >= 0`),
+])
+
+export const catalogPhotos = pgTable('catalog_photos', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  productId: varchar('product_id', { length: 255 }).notNull().references(() => catalogProducts.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull().default(0),
+  url: text('url').notNull(),
+  pathname: text('pathname').notNull(),
+  alt: text('alt').notNull().default(''),
+  width: integer('width').notNull(),
+  height: integer('height').notNull(),
+  contentType: varchar('content_type', { length: 100 }).notNull(),
+  bytes: integer('bytes').notNull(),
+  isDimensions: boolean('is_dimensions').notNull().default(false),
+  variantId: varchar('variant_id', { length: 255 }).references(() => catalogVariants.id, { onDelete: 'set null' }),
+  shopifyId: varchar('shopify_id', { length: 255 }).unique(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  index('catalog_photos_product_id_idx').on(table.productId),
+  check('catalog_photos_width_check', sql`${table.width} > 0`),
+  check('catalog_photos_height_check', sql`${table.height} > 0`),
+  check('catalog_photos_bytes_check', sql`${table.bytes} >= 0`),
 ])
 
 // Type exports for new email tables
