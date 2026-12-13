@@ -1,4 +1,7 @@
-import { HANDLE_MAX, firstFreeHandle, handleProblem, numberedHandle, priceLine, slugOf, variantTitle } from './rules'
+import {
+  HANDLE_MAX, MAX_OPTIONS, OPTION_TEXT_MAX, firstFreeHandle, foldCase, handleProblem, numberedHandle, optionChange, optionNamesProblem, priceLine, sameValues, slugOf,
+  valuesProblem, variantTitle, weightText,
+} from './rules'
 
 test.each([
   ['The Short Corner', 'the-short-corner'],
@@ -67,4 +70,76 @@ test('priceLine: one price, or the lowest to the highest', () => {
   expect(priceLine([0])).toBe('$0')
   expect(priceLine([1999])).toBe('$19.99')
   expect(priceLine([])).toBe('')
+})
+
+test('MAX_OPTIONS is two', () => expect(MAX_OPTIONS).toBe(2))
+
+test.each([
+  [[], null],
+  [['Color'], null],
+  [['Color', 'Size'], null],
+  [['Color', 'Size', 'Finish'], 'Two options at most.'],
+  [['Color', '  '], 'Give each option a name.'],
+  [[''], 'Give each option a name.'],
+  [['Color', ' color '], 'Two options cannot share a name.'],
+  [['x'.repeat(OPTION_TEXT_MAX + 1)], `Keep each name under ${OPTION_TEXT_MAX} characters.`],
+] as [string[], string | null][])('optionNamesProblem(%j) is %j', (names, problem) => {
+  expect(optionNamesProblem(names)).toBe(problem)
+})
+
+test.each([
+  [[], [], null],
+  [['Color'], ['Natural'], null],
+  [['Color', 'Size'], ['Natural', 'Large'], null],
+  [['Color'], [], 'Give it one value for each option.'],
+  [['Color'], ['Natural', 'Large'], 'Give it one value for each option.'],
+  [['Color', 'Size'], ['Natural', ' '], 'Give each option a value.'],
+  [['Color'], ['x'.repeat(OPTION_TEXT_MAX + 1)], `Keep each value under ${OPTION_TEXT_MAX} characters.`],
+] as [string[], string[], string | null][])('valuesProblem(%j, %j) is %j', (names, values, problem) => {
+  expect(valuesProblem(names, values)).toBe(problem)
+})
+
+test('sameValues: the same values in the same places, trimmed and without case', () => {
+  expect(sameValues([], [])).toBe(true)
+  expect(sameValues(['Natural'], ['natural'])).toBe(true)
+  expect(sameValues([' Natural\t', 'LARGE'], ['natural', 'Large '])).toBe(true)
+  expect(sameValues(['Crème'], ['CRÈME'])).toBe(true)
+  expect(sameValues(['Natural'], ['Natural', 'Large'])).toBe(false)
+  expect(sameValues(['Natural', 'Large'], ['Large', 'Natural'])).toBe(false)
+  expect(sameValues(['Natural'], ['Black'])).toBe(false)
+  expect(sameValues(['Nat ural'], ['Natural'])).toBe(false)
+})
+
+test('foldCase lowers each letter on its own, as the database does: no final sigma, a dotted capital I is a plain i', () => {
+  expect(foldCase('ΣΑΣ')).toBe('σασ')
+  expect(foldCase('İ')).toBe('i')
+  expect(foldCase('Été')).toBe('été')
+})
+
+test('weightText: 12 lb, or nothing', () => {
+  expect(weightText(12)).toBe('12 lb')
+  expect(weightText(0)).toBe('0 lb')
+  expect(weightText(null)).toBe('')
+})
+
+describe('optionChange', () => {
+  test('the same names, or the same count: renames, no value changes', () => {
+    expect(optionChange(['Color'], ['Color'])).toEqual({ kind: 'rename' })
+    expect(optionChange(['Color', 'Size'], ['Colour', 'Size'])).toEqual({ kind: 'rename' })
+    expect(optionChange([], [])).toEqual({ kind: 'rename' })
+  })
+  test('one more: a name added at the end', () => {
+    expect(optionChange([], ['Color'])).toEqual({ kind: 'add' })
+    expect(optionChange(['Color'], ['Color', 'Size'])).toEqual({ kind: 'add' })
+  })
+  test('one fewer: the place whose name is gone, the others as they were', () => {
+    expect(optionChange(['Color'], [])).toEqual({ kind: 'remove', at: 0 })
+    expect(optionChange(['Color', 'Size'], ['Size'])).toEqual({ kind: 'remove', at: 0 })
+    expect(optionChange(['Color', 'Size'], ['Color'])).toEqual({ kind: 'remove', at: 1 })
+  })
+  test('anything else is refused, with what to do instead', () => {
+    expect(optionChange([], ['Color', 'Size'])).toEqual({ kind: 'refused', message: 'Add one option at a time.' })
+    expect(optionChange(['Color', 'Size'], ['Colour'])).toEqual({ kind: 'refused', message: 'Remove an option on its own, then rename.' })
+    expect(optionChange(['Color', 'Size'], [])).toEqual({ kind: 'refused', message: 'Remove one option at a time.' })
+  })
 })

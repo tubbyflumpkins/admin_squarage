@@ -65,3 +65,75 @@ export function priceLine(prices: readonly number[]): string {
   const high = Math.max(...prices)
   return low === high ? formatMoney(low) : `${formatMoney(low)} to ${formatMoney(high)}`
 }
+
+/** The most option names a product has: Color, or Color and Size. */
+export const MAX_OPTIONS = 2
+
+/** The longest an option's name or value may be. */
+export const OPTION_TEXT_MAX = 100
+
+/**
+ * The characters JavaScript's `trim` takes off either end. The database trims the same ones (statements.ts
+ * builds its pattern from this), so the two compare values alike.
+ */
+export const TRIMMED = '\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF'
+
+/**
+ * Lower case as the database's `lower` gives it (its builtin C.UTF-8): each letter on its own, so no final
+ * sigma, and a dotted capital I is a plain i. Plain `toLowerCase` differs from it there.
+ */
+export function foldCase(text: string): string {
+  return Array.from(text, (letter) => (letter === 'İ' ? 'i' : letter.toLowerCase())).join('')
+}
+
+/** One value as two are compared: trimmed and without case. */
+const keyOf = (value: string) => foldCase(value.trim())
+
+/**
+ * Whether two variants' option values are the same: the same number, each the same in its place, trimmed and
+ * without case. The database compares them by the same rule (`sameValuesSql` in statements.ts; the browser spec
+ * holds the two equal): change both together.
+ */
+export function sameValues(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, at) => keyOf(value) === keyOf(b[at]))
+}
+
+/** What is wrong with a product's option names, or null: two at most, none blank, no two alike without case. */
+export function optionNamesProblem(names: readonly string[]): string | null {
+  if (names.length > MAX_OPTIONS) return 'Two options at most.'
+  if (names.some((name) => name.trim() === '')) return 'Give each option a name.'
+  if (names.some((name) => name.length > OPTION_TEXT_MAX)) return `Keep each name under ${OPTION_TEXT_MAX} characters.`
+  if (new Set(names.map(keyOf)).size < names.length) return 'Two options cannot share a name.'
+  return null
+}
+
+/** What is wrong with a variant's values for these option names, or null: one value for each name, none blank. */
+export function valuesProblem(names: readonly string[], values: readonly string[]): string | null {
+  if (values.length !== names.length) return 'Give it one value for each option.'
+  if (values.some((value) => value.trim() === '')) return 'Give each option a value.'
+  if (values.some((value) => value.length > OPTION_TEXT_MAX)) return `Keep each value under ${OPTION_TEXT_MAX} characters.`
+  return null
+}
+
+/**
+ * What saving these option names over the stored ones does to the variants. The same count is renames: no
+ * value changes. One more is a name added at the end: every variant gets a value for it. One fewer is the place
+ * whose name is gone, the others exactly as they were: every variant loses that value. Anything else is refused.
+ */
+export type OptionChange = { kind: 'rename' } | { kind: 'add' } | { kind: 'remove'; at: number } | { kind: 'refused'; message: string }
+export function optionChange(stored: readonly string[], names: readonly string[]): OptionChange {
+  if (names.length === stored.length) return { kind: 'rename' }
+  if (names.length === stored.length + 1) return { kind: 'add' }
+  if (names.length > stored.length) return { kind: 'refused', message: 'Add one option at a time.' }
+  if (names.length < stored.length - 1) return { kind: 'refused', message: 'Remove one option at a time.' }
+  for (let at = 0; at < stored.length; at++) {
+    const kept = stored.filter((_, i) => i !== at)
+    if (kept.every((name, i) => name === names[i])) return { kind: 'remove', at }
+  }
+  return { kind: 'refused', message: 'Remove an option on its own, then rename.' }
+}
+
+/** A variant's shipping weight as a row shows it: `12 lb`, or nothing. */
+export function weightText(lb: number | null): string {
+  return lb === null ? '' : `${lb} lb`
+}
