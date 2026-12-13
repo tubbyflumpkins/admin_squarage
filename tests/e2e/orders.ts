@@ -41,7 +41,7 @@ export function ownRows() {
     for (const key of SETTINGS) settingsBefore[key] = await readSetting(key)
   })
   test.afterEach(async () => {
-    await letGoOfOrders()
+    await letGoOfHeldRows()
     await cleanUp()
     for (const key of SETTINGS) await putSetting(key, settingsBefore[key])
   })
@@ -215,10 +215,11 @@ export async function addShapedLines(order: { id: string; projectId: string }, s
   )
 }
 
-// Sessions holding an order's row (holdOrder). A test that is cut off by its time limit never reaches its
-// finally, and a row still held would make the clean-up after it wait: so ownRows closes any left open first.
+// Sessions holding a row locked (holdRow: an order's, or a catalog product's). A test that is cut off by its time
+// limit never reaches its finally, and a row still held would make the clean-up after it wait: so ownRows (and
+// the catalog spec's clean-up) close any left open first, through letGoOfHeldRows.
 const holders = new Set<Client>()
-async function letGoOfOrders() {
+export async function letGoOfHeldRows() {
   for (const holder of [...holders]) {
     holders.delete(holder)
     // closing the session ends its transaction, and with it the lock
@@ -226,20 +227,23 @@ async function letGoOfOrders() {
   }
 }
 
+/** The tables whose row a write locks first: an order (orderWrite), a catalog product (the catalog's statements). */
+export type HeldTable = 'orders' | 'catalog_products'
+
 /**
- * Locks the order's row in a transaction on a session of the test's own (the Neon driver's Client over a
- * WebSocket: the HTTP client cannot hold a transaction open). Hands back what lets it go (letting go twice is
- * fine) and the database's own number for the backend that holds the row, read inside the transaction, so a
- * waiter can be told to be waiting on this holder and nobody else.
+ * Locks the row in a transaction on a session of the test's own (the Neon driver's Client over a WebSocket: the
+ * HTTP client cannot hold a transaction open). Hands back what lets it go (letting go twice is fine) and the
+ * database's own number for the backend that holds the row, read inside the transaction, so a waiter can be
+ * told to be waiting on this holder and nobody else.
  */
-export async function holdOrder(orderId: string): Promise<{ letGo: () => Promise<void>; pid: number }> {
+export async function holdRow(table: HeldTable, id: string): Promise<{ letGo: () => Promise<void>; pid: number }> {
   const holder = new Client({ connectionString: e2eDatabaseAddress() })
   holder.on('error', () => {}) // a dropped socket shows up as the failed query below
   await holder.connect()
   holders.add(holder)
   await holder.query('begin')
-  const held = await holder.query('select pg_backend_pid() as pid from orders where id = $1 for update', [orderId])
-  expect(held.rows, 'the order to hold').toHaveLength(1)
+  const held = await holder.query(`select pg_backend_pid() as pid from ${table} where id = $1 for update`, [id])
+  expect(held.rows, 'the row to hold').toHaveLength(1)
   const letGo = async () => {
     if (!holders.delete(holder)) return
     await holder.query('commit').catch(() => {})
@@ -248,25 +252,47 @@ export async function holdOrder(orderId: string): Promise<{ letGo: () => Promise
   return { letGo, pid: Number(held.rows[0].pid) }
 }
 
+/** Locks the order's row (holdRow). */
+export const holdOrder = (orderId: string) => holdRow('orders', orderId)
+
 /**
- * Runs `write` while the order's row is held locked (holdOrder). It waits until the database shows a backend
+ * Runs `write` while the row is held locked (holdRow). It waits until the database shows `waiters` backends
  * blocked by the holder itself (pg_blocking_pids names the holder's backend: not any statement waiting on any
  * lock), hands that moment to `whileHeld` (the write has not landed: say so), then lets the row go and hands
- * back what the write answered. A write that never waits, because it takes no lock on the order, is never
+ * back what the write answered. A write that never waits, because it takes no lock on the row, is never
  * blocked by the holder, and the poll fails: that is the test. Give the test more than the poll's 20 seconds
- * (test.setTimeout), so the poll is what reports.
+ * (test.setTimeout), so the poll is what reports. With `waiters` 2 and two writes in `write`, both are stopped
+ * at the row before either runs: let go, they run one after the other, in whichever order the database picks.
  */
-export async function whileOrderLocked<T>(orderId: string, write: () => Promise<T>, whileHeld: (settled: () => boolean) => Promise<void>): Promise<T> {
-  const { letGo, pid: holder } = await holdOrder(orderId)
+export async function whileRowLocked<T>(
+  table: HeldTable,
+  id: string,
+  write: () => Promise<T>,
+  whileHeld: (settled: () => boolean) => Promise<void>,
+  waiters = 1,
+): Promise<T> {
+  const { letGo, pid: holder } = await holdRow(table, id)
   try {
     let settled = false
     const pending = write().then(
       (value) => ((settled = true), { value }),
       (error: unknown) => ((settled = true), { error }),
     )
-    // A backend waiting on a lock the holder's backend has: the write, stopped at this order's row
-    const waiting = async () => Number((await database()`select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and ${holder}::int = any(pg_blocking_pids(pid))`)[0].waiting)
-    await expect.poll(waiting, { message: "a write waiting on the order's lock", timeout: 20_000 }).toBeGreaterThan(0)
+    // Backends waiting on a lock the holder's backend has: the writes, stopped at this row. A second writer
+    // queues behind the first one waiting (Postgres hands the row's tuple lock to the first in line), so it is
+    // counted when it waits on a backend that itself waits on the holder
+    const waiting = async () =>
+      Number(
+        (
+          await database()`
+            select count(*)::int as waiting from pg_stat_activity a
+            where a.wait_event_type = 'Lock' and (
+              ${holder}::int = any(pg_blocking_pids(a.pid))
+              or exists (select 1 from unnest(pg_blocking_pids(a.pid)) as b(pid) where ${holder}::int = any(pg_blocking_pids(b.pid)))
+            )`
+        )[0].waiting,
+      )
+    await expect.poll(waiting, { message: `${waiters} write(s) waiting on the row's lock`, timeout: 20_000 }).toBeGreaterThanOrEqual(waiters)
     await whileHeld(() => settled)
     await letGo()
     const outcome = await pending
@@ -275,4 +301,9 @@ export async function whileOrderLocked<T>(orderId: string, write: () => Promise<
   } finally {
     await letGo()
   }
+}
+
+/** Runs `write` while the order's row is held locked (whileRowLocked). */
+export function whileOrderLocked<T>(orderId: string, write: () => Promise<T>, whileHeld: (settled: () => boolean) => Promise<void>): Promise<T> {
+  return whileRowLocked('orders', orderId, write, whileHeld)
 }
