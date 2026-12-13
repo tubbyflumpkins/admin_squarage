@@ -4,13 +4,10 @@ import { useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
-import LinkIcon from '@/kit/LinkIcon'
-import List from '@/kit/List'
-import Menu from '@/kit/Menu'
+import LinkTiles from '@/kit/LinkTiles'
 import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
-import TextLink from '@/kit/TextLink'
 import { useToast } from '@/kit/Toast'
 import { callAction, useAction } from '@/lib/useAction'
 import { useGuardedClose, useHoldOpen, type CloseGuard } from '@/lib/useCloseGuard'
@@ -71,8 +68,8 @@ function ConfirmRemove({ link, onClose, guard }: { link: QuickLink; onClose: () 
 }
 
 /**
- * The studio's quick links, as a card: each its icon and name, opening in a new tab. Add one from the card's
- * button; edit, move or remove one from its row's menu. Remove asks first, since the list is everyone's, in one
+ * The studio's quick links, as a card: a grid of tiles, each its site's icon, opening in a new tab (the name is
+ * its tooltip). Add one from the card's button; edit, move earlier or later, or remove one from its tile's menu. Remove asks first, since the list is everyone's, in one
  * order; a failed move shows as a toast.
  */
 export default function LinksCard({ links }: { links: QuickLink[] }) {
@@ -100,37 +97,22 @@ export default function LinksCard({ links }: { links: QuickLink[] }) {
         </Button>
       }
     >
-      <List
-        columns={[
-          {
-            key: 'name',
-            render: (link) => (
-              <Text as="span" size="sm">
-                <TextLink href={link.url} tone="default" external>
-                  {link.name}
-                </TextLink>
-              </Text>
-            ),
+      <LinkTiles
+        tiles={links.map((link, at) => ({
+          key: link.id,
+          name: link.name,
+          href: link.url,
+          icon: link.faviconUrl,
+          menu: {
+            label: `Link actions: ${link.name}`,
+            items: [
+              { label: 'Edit', onSelect: () => setEditing(link) },
+              ...(at > 0 ? [{ label: 'Move earlier', onSelect: () => void move(link.id, 'up') }] : []),
+              ...(at < links.length - 1 ? [{ label: 'Move later', onSelect: () => void move(link.id, 'down') }] : []),
+              { label: 'Remove', onSelect: () => setRemoving(link), tone: 'danger' as const },
+            ],
           },
-        ]}
-        rows={links}
-        rowKey={(link) => link.id}
-        leading={(link) => <LinkIcon src={link.faviconUrl} name={link.name} />}
-        trailing={(link) => {
-          const at = links.indexOf(link)
-          return (
-            <Menu
-              label={`Link actions: ${link.name}`}
-              items={[
-                { label: 'Edit', onSelect: () => setEditing(link) },
-                ...(at > 0 ? [{ label: 'Move up', onSelect: () => void move(link.id, 'up') }] : []),
-                ...(at < links.length - 1 ? [{ label: 'Move down', onSelect: () => void move(link.id, 'down') }] : []),
-                { label: 'Remove', onSelect: () => setRemoving(link), tone: 'danger' as const },
-              ]}
-            />
-          )
-        }}
-        dense
+        }))}
         empty={{ title: 'No links yet.' }}
       />
       <Dialog open={editing !== null} onClose={close} title={editing === 'new' ? 'New link' : 'Link'}>

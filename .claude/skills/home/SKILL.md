@@ -18,11 +18,12 @@ src/orders/queries.ts      listToBuild(limit): the first lines of the Schedule s
 src/orders/numbers.ts      monthSales(lines, today): a month's revenue and distinct orders (the orders skill's Numbers)
 src/links/queries.ts       listQuickLinks(): every link, in order (order_index, then created_at, id)
 src/links/actions.ts       addLink, updateLink, removeLink, moveLink (section home)
-src/links/LinksCard.tsx    each link's LinkIcon and name (new tab); row menu Edit, Move up, Move down, Remove (asks first); Add link
+src/links/LinksCard.tsx    a grid of LinkTiles, each its site's icon (name on hover, new tab); tile menu Edit, Move earlier, Move later, Remove (asks first); Add link
+src/links/siteIcon.ts      siteIconFor(url): the icon address stored for a link's site
 src/notes/queries.ts       listNotes(userId): the person's own notes and the ownerless ones, newest edit first
 src/notes/actions.ts       addNote, saveNote, deleteNote (section home)
 src/notes/NotesCard.tsx    titles; a row opens a Dialog (title, body, Save, Delete); New note
-src/kit/LinkIcon.tsx       the 16px site icon, or the first letter (the kit skill)
+src/kit/LinkTiles.tsx      the tiles, their tooltip and corner menu; LinkIcon the site icon or first letter (the kit skill)
 src/tasks/WhoSwitch.tsx    Mine or Everyone in the address, shared with /tasks
 tests/e2e/home.spec.ts
 ```
@@ -40,8 +41,9 @@ tests/e2e/home.spec.ts
 
 - The table is the old admin's, still live on the same database until the swap. Rows are written its way: `order_index` counts 0, 1, 2 in the list's order; timestamps are set from here (`timestamp` without a zone). New ids are `crypto.randomUUID()` (the old admin's were `ql_<time>_<random>`; both are opaque strings to either app).
 - `addLink` puts the link last (`max(order_index) + 1` in the insert) and stores its site's icon address, as the old admin did: `siteIconFor(url)` (`src/links/siteIcon.ts`, pure) is `https://www.google.com/s2/favicons?domain=<hostname>&sz=64`, the hostname only, null for an address that does not parse. `updateLink` keeps the stored icon while the address stays on the same site (the stored address read through `safeHttpUrl`, so an old one without a scheme still has a site), and stores the new site's icon address for another site. A tile shows nothing but its icon, so every new link needs one. Addresses go through `safeHttpUrl`; anything else is `fields.url`.
-- `moveLink` trades places with the neighbour in one statement that writes only the rows whose number changes; only the moved link gets a new `updated_at`. At either end it does nothing (the menu leaves out Move up on the first and Move down on the last).
-- The row menu's Remove asks first, in a small dialog ("Remove this link?", Cancel or Remove), as an expense row's Delete does: the list is everyone's. The dialog waits for the action and shows a failure in it; a failed move shows as a toast.
+- `moveLink` trades places with the neighbour in one statement that writes only the rows whose number changes; only the moved link gets a new `updated_at`. At either end it does nothing (the tile menu leaves out Move earlier on the first and Move later on the last; earlier is `up`, later `down`).
+- The card is a grid of tiles (`LinkTiles`), like Arc's pinned tabs, in the stored order: the owner wanted thumbnails, not a list of names. The name shows only as the tile's tooltip and accessible name. Edit, Move and Remove are in the small menu on the tile's corner.
+- The tile menu's Remove asks first, in a small dialog ("Remove this link?", Cancel or Remove), as an expense row's Delete does: the list is everyone's. The dialog waits for the action and shows a failure in it; a failed move shows as a toast.
 - `removeLink` deletes and closes the gap in one statement (the links after it move up one, as the old admin does). One already gone is ok. So add, move up and remove leave every other link exactly as it was.
 - The icon is `LinkIcon`: a stored `favicon_url` is drawn only if it is http or https, with no referrer, and a failed image falls back to the letter. Real stored icons on other sites can answer 404 (labs' does); that is the site's, not the page's.
 

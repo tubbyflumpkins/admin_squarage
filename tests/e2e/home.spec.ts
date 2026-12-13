@@ -107,8 +107,13 @@ test('This week shows an event today, under Today, opening it on the calendar', 
   await expect(row.getByRole('link', { name: title })).toHaveAttribute('href', `/calendar?view=week&day=${today}&event=${id}`)
 })
 
-test('a link is added, moved up, and removed; the real links keep their order', async ({ page, baseURL }) => {
+/** A one-pixel PNG: the favicon service's answer in the browser tests, which never call an outside service. */
+const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64')
+const iconFor = (site: string) => `https://www.google.com/s2/favicons?domain=${site}&sz=64`
+
+test('a link is added as a tile with its site icon, edited, moved earlier, and removed; the real links keep their order', async ({ page, baseURL }) => {
   await signIn(page, admin, baseURL)
+  await page.route('https://www.google.com/s2/favicons**', (route) => route.fulfill({ contentType: 'image/png', body: PIXEL }))
   const errors = errorsOf(page)
   const name = `${PREFIX}link`
   const before = await realLinkOrder()
@@ -121,31 +126,54 @@ test('a link is added, moved up, and removed; the real links keep their order', 
   await dialog.getByLabel('Address').fill('javascript:alert(1)')
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(dialog.getByText('Use a web address that starts with http or https.')).toBeVisible()
-  await dialog.getByLabel('Address').fill('example.com/e2e')
+  await dialog.getByLabel('Address').fill('example.com/e2e?from=home')
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(dialog).toBeHidden()
 
-  // Last, opening its address in a new tab, with its first letter for an icon
-  const names = () => links.getByRole('row').evaluateAll((rows) => rows.map((row) => row.textContent ?? ''))
-  const link = links.getByRole('link', { name: new RegExp(`^${name}`) })
-  await expect(link).toHaveAttribute('href', 'https://example.com/e2e')
-  await expect(link).toHaveAttribute('target', '_blank')
-  expect((await names()).at(-1)).toContain(name)
+  // Last, a tile named by the link's name with no words on it, opening its address in a new tab, its site's icon in it
+  const names = () => links.getByRole('link').evaluateAll((tiles) => tiles.map((tile) => tile.getAttribute('aria-label') ?? ''))
+  const tile = links.getByRole('link', { name, exact: true })
+  await expect(tile).toHaveAttribute('href', 'https://example.com/e2e?from=home')
+  await expect(tile).toHaveAttribute('target', '_blank')
+  await expect(tile).toHaveAttribute('rel', 'noopener noreferrer')
+  await expect(tile).toHaveText('')
+  await expect(tile.locator('img')).toHaveAttribute('src', iconFor('example.com'))
+  expect((await names()).at(-1)).toBe(name)
+  const storedIcon = async () => (await database()`select favicon_url from quick_links where name = ${name}`)[0]?.favicon_url
+  expect(await storedIcon()).toBe(iconFor('example.com'))
+
+  // Its name shows as a tooltip on hover
+  const tooltip = links.getByText(name, { exact: true })
+  await expect(tooltip).toBeHidden()
+  await tile.hover()
+  await expect(tooltip).toBeVisible()
+
+  // Edited onto another site, it takes that site's icon
+  await links.getByRole('button', { name: `Link actions: ${name}` }).click()
+  await page.getByRole('menuitem', { name: 'Edit' }).click()
+  const edit = page.getByRole('dialog', { name: 'Link' })
+  await edit.getByLabel('Address').fill('https://example.org/e2e')
+  await edit.getByRole('button', { name: 'Save' }).click()
+  await expect(edit).toBeHidden()
+  await expect(tile).toHaveAttribute('href', 'https://example.org/e2e')
+  await expect(tile.locator('img')).toHaveAttribute('src', iconFor('example.org'))
+  expect(await storedIcon()).toBe(iconFor('example.org'))
 
   await links.getByRole('button', { name: `Link actions: ${name}` }).click()
-  await expect(page.getByRole('menuitem', { name: 'Move up' })).toBeVisible()
-  await expect(page.getByRole('menuitem', { name: 'Move down' })).toHaveCount(0)
-  await page.getByRole('menuitem', { name: 'Move up' }).click()
-  await expect.poll(async () => (await names()).at(-2)).toContain(name)
+  await expect(page.getByRole('menuitem', { name: 'Move earlier' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Move later' })).toHaveCount(0)
+  await page.getByRole('menuitem', { name: 'Move earlier' }).click()
+  await expect.poll(async () => (await names()).at(-2)).toBe(name)
 
   await links.getByRole('button', { name: `Link actions: ${name}` }).click()
+  await expect(page.getByRole('menuitem', { name: 'Move later' })).toBeVisible()
   await page.getByRole('menuitem', { name: 'Remove' }).click()
   // Remove asks first: the list is everyone's
   const confirm = page.getByRole('dialog', { name: 'Remove this link?' })
   await expect(confirm).toContainText(name)
   await confirm.getByRole('button', { name: 'Remove' }).click()
   await expect(confirm).toBeHidden()
-  await expect(links.getByRole('link', { name: new RegExp(`^${name}`) })).toHaveCount(0)
+  await expect(links.getByRole('link', { name, exact: true })).toHaveCount(0)
   await expect.poll(async () => (await database()`select count(*)::int as n from quick_links where left(name, length(${PREFIX})) = ${PREFIX}`)[0].n).toBe(0)
   expect(await realLinkOrder()).toEqual(before)
   expect(errors).toEqual([])
