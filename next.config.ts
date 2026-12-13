@@ -17,12 +17,18 @@ const SECURITY_HEADERS = [
   { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
 ]
 
+// A labs drawing (a preset's file, a saved design's route) is an SVG from labs: as an image it may run and load
+// nothing, even opened on its own. This policy replaces the one above for them (the later entry wins, and over
+// the route's own header too, so the route's value is repeated here); X-Frame-Options still refuses framing.
+const DRAWING_POLICY = { key: 'Content-Security-Policy', value: "default-src 'none'; style-src 'unsafe-inline'" }
+const DRAWINGS = ['/presets/:file*', '/products/designs/:id/thumb']
+
 const nextConfig: NextConfig = {
   // npm run build:check builds into .next-check, so it never breaks the dev server's .next
   distDir: process.env.NEXT_DIST_DIR || '.next',
   poweredByHeader: false,
   async headers() {
-    return [{ source: '/:path*', headers: SECURITY_HEADERS }]
+    return [{ source: '/:path*', headers: SECURITY_HEADERS }, ...DRAWINGS.map((source) => ({ source, headers: [DRAWING_POLICY] }))]
   },
   // The React that Next 15.5 carries drops a wake-up that lands mid-render, and a refreshed page then shows its
   // old data until the next click. The loader carries React 19.3's fix into it (scripts/reactPingBackport.cjs
