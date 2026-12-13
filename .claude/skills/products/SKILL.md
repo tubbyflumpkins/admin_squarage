@@ -1,11 +1,11 @@
 ---
 name: products
-description: Use when changing the Products page, collections, a product's page or its cards, a product's handle, details, tags or On the website switch, its option names or variants (prices, weights, for sale), or how a product is made or deleted
+description: Use when changing the Products page, collections, a product's page or its cards, a product's handle, details, tags or On the website switch, its option names or variants (prices, weights, for sale), its labs design (the presets manifest, the picker, saved designs' drawings), or how a product is made or deleted
 ---
 
 # Products
 
-The studio's catalog: what the website sells. Admins only: the pages call `requireSection('products')` (a creator lands on Home), every action `requireSectionForAction('products')`. A product has a title, a handle (its address on the website, `/products/<handle>`), a collection or none, details (description, size, type, tags), an On the website switch, named options with a variant for each combination sold (each its own price), a labs design or none, and photos. Stage 4 builds it in tasks: so far the list, collections, and a product's page with its Options and prices and Details cards. The labs design and photos are cards added later.
+The studio's catalog: what the website sells. Admins only: the pages call `requireSection('products')` (a creator lands on Home), every action `requireSectionForAction('products')`. A product has a title, a handle (its address on the website, `/products/<handle>`), a collection or none, details (description, size, type, tags), an On the website switch, named options with a variant for each combination sold (each its own price), a labs design or none, and photos. Stage 4 builds it in tasks: so far the list, collections, and a product's page with its Design, Options and prices and Details cards. Photos are a card added later.
 
 ## Files
 
@@ -19,12 +19,23 @@ src/catalog/statements.ts     the SQL of every options and variants write: lockP
                               updateVariant, deleteVariant, moveVariantRow, writeOptionNames; sameValuesSql (no server-only:
                               the browser spec sends them)
 src/catalog/queries.ts        listCollections (in order), listProducts({ collectionId? }) (each with its collection's title,
-                              lead photo, variant count and prices), getProduct(id) (variants and photos in order; null if none).
-                              Throw with no database
-src/catalog/actions.ts        createProduct, saveProductDetails, setOnWebsite, deleteProduct, saveCollection, moveCollection,
-                              deleteCollection, saveOptionNames, addVariant, saveVariant, moveVariant, removeVariant (section products)
+                              lead photo, variant count and prices), getProduct(id) (variants and photos in order; null if none);
+                              listDesigns, getDesign(id), getSavedDesignThumb(id). Throw with no database
+src/catalog/actions.ts        createProduct (designId?), saveProductDetails, setOnWebsite, setProductDesign, deleteProduct,
+                              saveCollection, moveCollection, deleteCollection, saveOptionNames, addVariant, saveVariant,
+                              moveVariant, removeVariant (section products)
+src/catalog/presets.ts        Preset, PRESETS (from presets.json), manifestOf (pure, relative imports only: the script loads it)
+src/catalog/presets.json      labs' presets, written by npm run labs:presets; never edited by hand
+src/catalog/designs.ts        DesignRef, LABS_DESIGN_URL, designKind, presetRef, savedThumbUrl, kindLabel, designMeta,
+                              designsMatching (pure, client-safe)
+src/catalog/DesignPicker.tsx  a dialog's body and buttons: search, All / Presets / Saved, a PickGrid, No design, the primary
+src/catalog/DesignCard.tsx    the Design card and its Labs design dialog (setProductDesign)
+src/app/(office)/products/designs/[id]/thumb/route.ts   a saved design's drawing (guarded, section products)
+scripts/labs-presets.ts       writes presets.json and public/presets/<id>.svg from labs' src/lib/presetDesigns.ts
+public/presets/<id>.svg       each preset's drawing, as labs gives it
 src/catalog/ProductGrid.tsx   the grid of MediaCards: lead photo, title, priceLine, "Off the website"; EmptyState (no hooks)
-src/catalog/NewProductButton.tsx  the page's primary button: a name and a collection (the tab's, to start), then its page
+src/catalog/NewProductButton.tsx  the page's primary button: a labs design or none (DesignPicker), then a name and a collection
+                              (the tab's, to start), with Back, then its page
 src/catalog/CollectionsDialog.tsx the quiet Collections button: the list, each row's menu (Rename, Move earlier, Move later,
                               Delete, asked first), the add row
 src/catalog/DetailsCard.tsx   the Details card and its Edit dialog (useCloseGuard)
@@ -61,11 +72,24 @@ tests/e2e/catalog.spec.ts
 
 ## The product's page
 
-`/products/[id]` (not found for an unknown id): `PageHeader` with the title (the collection's title the quiet line under it) and `ProductActions`, then one column of cards, `flex flex-col gap-6`: `VariantsCard`, then `DetailsCard`. A later card is one line in that column. Design and Photos come in later tasks: none is stubbed.
+`/products/[id]` (not found for an unknown id): `PageHeader` with the title (the collection's title the quiet line under it) and `ProductActions`, then one column of cards, `flex flex-col gap-6`: `DesignCard`, `VariantsCard`, then `DetailsCard`. A later card is one line in that column. Photos come in a later task: not stubbed.
+
+## The labs design
+
+A product is made from one labs design or none (`catalog_products.design_id`: a preset's id `preset-…` or a saved design's `design-…`, `designKind`; no foreign key). Labs is another app (`~/code/labs`), never changed by this project.
+
+- **Presets** are labs' built-in designs, `PRESET_DESIGNS` in labs' `src/lib/presetDesigns.ts`. A Vercel build has no labs folder, so they are a committed manifest: `npm run labs:presets` (`tsx --tsconfig ../labs/tsconfig.json scripts/labs-presets.ts`, on a machine with labs beside this repo and its `node_modules` installed) writes `src/catalog/presets.json` (each preset's `id`, `name`, `collection`, `variant` or null, `shelfType`, `thumb`; labs' order; nothing else, no `params`) and each drawing as `public/presets/<id>.svg` exactly as labs gives it (some are drawn by a getter on first read; two presets have none, `thumb: false`), removes the drawings of presets that are gone, and prints the counts (32 presets, 30 drawings, about 1.6 MB). A second run with no change in labs writes nothing. It reads labs and writes only inside this repo. Labs' file imports labs' `@/` modules, so the script runs under labs' tsconfig and uses no `@/` import of this repo; it imports labs' file by its address at run time (so this repo's typecheck never follows it) and `presets.ts` by a relative path. Run it again when labs adds or renames a preset, and commit what it writes. `presets.test.ts` holds the committed manifest: ids unique, a file for exactly the presets with `thumb: true`.
+- **Saved designs** are rows of labs' `labs_designs` (read only; `deleted_at` is a soft delete). A row's `svg_preview` runs to 300 KB, so **`listDesigns` and `getDesign` never select it**: `listDesigns` is the presets in labs' order then the rows with `deleted_at is null`, newest first; `getDesign(id)` is null for a preset no longer in the manifest (found without a read) or a row gone or deleted. **A saved design's name may be a customer's**: it is shown to admins in the picker and on the card, never in a log, a test title, an assertion message, a commit or a report.
+- **Drawings** are drawn only through the kit's `Photo` (an `<img>`, lazy), never put into a page. A preset's is `/presets/<id>.svg` (static, behind sign-in like every path); a saved one's is `GET /products/designs/<id>/thumb` (`savedThumbUrl`), guarded `requireSectionForAction('products')` (a creator 403 through `refusal`; signed out, the middleware sends to sign in): `image/svg+xml`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=3600`; 404 (`no-store`) for an unknown, deleted or drawing-less id, or a preset's. `next.config.ts` sets that same policy on both paths after the app-wide one, which would otherwise replace the route's (X-Frame-Options still refuses framing).
+- **`setProductDesign({ id, designId })`** and **`createProduct({ …, designId? })`** check the id with `getDesign` first ("That design is no longer in labs."); null is no design. The check is a read: labs' row can vanish later all the same, which the card shows.
+- **The picker** (`DesignPicker`, the body of a dialog its owner holds, `PICKER_WIDTH`): a search over names without case (`designsMatching`), a `Segmented` All / Presets / Saved, a `PickGrid` (meta `designMeta`, "Warped · Preset"), **No design** (a quiet button that clears the choice) and the primary. The server page hands it `DesignRef[]` as plain data.
+- **The card** (`DesignCard`, above Options and prices): the drawing, the labs name, Preset or Saved design, **Open labs** (`LABS_DESIGN_URL`, labs' Design page in a new tab: labs has no address for one design) with "Pick <name> in the Designs list.", and Change, which opens the picker ("Labs design": Use this design, or Use no design with none chosen). A stored id labs no longer has: "This design is no longer in labs." with Change. None: "No labs design." with Choose. The page finds the design in `listDesigns`' list (the same answer as `getDesign`, without another read).
+- **Add product** is two steps of one dialog: the picker (Next), then the name and the collection, with Back. The name starts as a preset's labs name; a saved design offers none (its name may be a customer's). A name the last design offered is replaced when another is picked; one typed over is kept.
 
 ## Traps
 
 - The browser spec's products and collections are titled `E2E catalog: …`; a collection's handle, made from its title, starts `e2e-catalog-`. The UI makes every one; `deleteProductsNamed` then `deleteCollectionsNamed` (`tests/e2e/database.ts`) remove them after each test, products first, since a collection holding one cannot go.
+- **The one write any test makes to labs' table**: the design tests invent one saved design (`insertE2EDesign`: id `design-e2e-catalog-…`, name `E2E catalog: …`, a tiny SVG) in `labs_designs` on the tests' copy only (through `e2eDatabase`, which refuses any other database), and `deleteE2EDesigns` removes it by that id prefix with the spec's clean-up. Nothing else writes that table.
 - Client code imports `catalog.ts` and `rules.ts`, and `queries.ts` only with `import type`.
 - `listProducts` reads the variants and photos of the listed products in two more queries, each in its order, and joins them in TypeScript; the catalog is small.
 - **Two writes fired at once do not prove the lock.** The spec's race tests hold the product's row on a session of their own (`whileRowLocked('catalog_products', …)` in `tests/e2e/orders.ts`) while both calls are sent, wait until the database shows both waiting, then let go. Postgres queues a second writer behind the first one waiting, not the holder, so the wait counts a backend blocked by a backend blocked by the holder too. Without the lock the removes never wait and the adds both land (an insert's foreign-key check waits on the held row only after its `not exists` was read); without the count or the `not exists`, both land. The catalog spec's clean-up lets go of any row a cut-off test left held.
