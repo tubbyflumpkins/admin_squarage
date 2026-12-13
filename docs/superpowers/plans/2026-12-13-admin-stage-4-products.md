@@ -151,13 +151,13 @@ tests/e2e/   catalog.spec.ts import-shopify.spec.ts
 
 **Interfaces:**
 - `rules.ts`: `MAX_OPTIONS = 2`; `optionNamesProblem(names: readonly string[]): string | null` (at most two, none blank, no two alike without case); `valuesProblem(names, values): string | null` (one value for each name, none blank); `sameValues(a, b): boolean` (trimmed, without case).
-- `actions.ts`: `saveOptionNames({ id, names })`, `addVariant({ productId, values, priceCents, weightLb, forSale })`, `saveVariant({ id, values, priceCents, weightLb, forSale })`, `moveVariant({ id, direction })`, `removeVariant({ id })`.
+- `actions.ts`: `saveOptionNames({ id, names, fill? })` (`fill`: the value every existing variant gets for a name being added; required then, never blank), `addVariant({ productId, values, priceCents, weightLb, forSale })`, `saveVariant({ id, values, priceCents, weightLb, forSale })`, `moveVariant({ id, direction })`, `removeVariant({ id })`.
 
 - [ ] **Step 1: The rules**, tests first.
 - [ ] **Step 2: The actions**, tests first; each check is in the write's own `WHERE`, not only in a read:
   - `addVariant` and `saveVariant` refuse values another variant of the product already has (`Another one already has these options.`), a price over the cap, a negative weight.
   - `removeVariant` refuses the last one (`A product needs at least one.`).
-  - `saveOptionNames` rewrites every variant's values in the same transaction: a name added gives each variant an empty value to fill in; a name removed drops that value, and is refused when it would leave two variants alike (`Two of them would be the same. Remove one first.`). Going to no options is refused while more than one variant exists.
+  - `saveOptionNames` rewrites every variant's values in the same transaction: a name added gives every existing variant the `fill` value (the dialog asks for it: "What is it for the ones you have?"), so no variant ever holds a blank value; a name removed drops that value, and is refused when it would leave two variants alike (`Two of them would be the same. Remove one first.`). Going to no options is refused while more than one variant exists.
   - A photo tied to a removed variant becomes tied to none (the table's own rule).
 - [ ] **Step 3: The card** "Options and prices": the option names with Edit; the variants as a `List` (its `variantTitle`, price, weight, a quiet "Not for sale" pill), a row opening `VariantDialog` (one field for each option name, `MoneyField`, `NumberField` for pounds, a For sale `Toggle`, Remove with `ConfirmButton`), a row menu to move, and **Add** (the dialog opens with the last variant's price and weight filled in).
 - [ ] **Step 4: Tests.** Browser: a product gets the option `Color`, three variants, one repriced, one removed, the last cannot be removed. Review Focus 1 on the tests' database through the actions directly: two `removeVariant` calls at once on a product with two variants leave one; two `addVariant` calls at once with the same values leave one; run each pair in both orders and together, with a held-lock or forced interleave if a plain race proves nothing (say which). Skill. Checks. Commit.
