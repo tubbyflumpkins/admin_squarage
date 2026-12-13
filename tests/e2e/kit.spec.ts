@@ -42,6 +42,20 @@ test('a row menu in a list opens whole, not clipped by its cell or covered by th
   expect(await fullyShown(panel)).toBe(true)
 })
 
+test("a link tile's menu opens whole, over the tiles after it", async ({ page }) => {
+  // The tiles' icons come from an outside service: answered here with nothing
+  await page.route('https://www.google.com/s2/favicons**', (route) => route.fulfill({ contentType: 'image/png', body: '' }))
+  await openKit(page)
+  const tile = page.getByRole('link', { name: 'Squarage.com', exact: true })
+  await tile.scrollIntoViewIfNeeded()
+  await tile.hover()
+  await page.getByRole('button', { name: 'Tile actions: Squarage.com' }).click()
+  const panel = page.getByRole('menu', { name: 'Tile actions: Squarage.com' }).locator('xpath=..')
+  await expect(panel).toBeVisible()
+  await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+  expect(await fullyShown(panel)).toBe(true)
+})
+
 test('a dialog taller than the screen keeps its buttons on screen', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   await openKit(page)

@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import Card from '../Card'
 import CheckCircle from '../CheckCircle'
+import LinkTiles, { type LinkTile } from '../LinkTiles'
 import List, { type ListColumn, type ListGroup } from '../List'
 import Menu from '../Menu'
 import PersonChip from '../PersonChip'
@@ -152,10 +153,31 @@ const orderColumns: ListColumn<Order>[] = [
 // The same orders with a fixed-width last column: its cell gets the whole 120px
 const fixedTotalColumns: ListColumn<Order>[] = orderColumns.map((c) => (c.key === 'total' ? { ...c, width: '120px' } : c))
 
+// Link tiles, as Home's quick links: stored site icons, one with none (its letter) and one refused address
+const demoTiles: LinkTile[] = [
+  ['Squarage.com', 'squarage.com'],
+  ['Labs', 'labs.squarage.com'],
+  ['Shopify', 'shopify.com'],
+  ['Stripe', 'stripe.com'],
+  ['Figma', 'figma.com'],
+  ['GitHub', 'github.com'],
+  ['Vercel', 'vercel.com'],
+].map(([name, site]) => ({
+  key: site,
+  name,
+  href: `https://${site}`,
+  icon: `https://www.google.com/s2/favicons?domain=${site}&sz=64`,
+  menu: { label: `Tile actions: ${name}`, items: [{ label: 'Edit', onSelect: () => {} }, { label: 'Move earlier', onSelect: () => {} }, { label: 'Remove', onSelect: () => {}, tone: 'danger' as const }] },
+}))
+demoTiles.push(
+  { key: 'drive', name: 'Drive', href: 'https://example.com/drive', icon: null, menu: { label: 'Tile actions: Drive', items: [{ label: 'Edit', onSelect: () => {} }] } },
+  { key: 'refused', name: 'Refused address', href: 'javascript:alert(1)', icon: null },
+)
+
 const longTitle =
   'Measure the stairwell, the landing and the turn at the top before the client signs off on the walnut bookcase, because the last one we built for that building had to come apart at the top to fit through'
 
-/** The List in each variant: the to-do list grouped, orders with a header, the Home card, empty, and a very long title. */
+/** The List in each variant: the to-do list grouped, orders with a header, the Home card, empty, link tiles, and a very long title. */
 export default function ListDemo() {
   return (
     <div className="flex flex-col gap-12">
@@ -202,6 +224,20 @@ export default function ListDemo() {
         <Card>
           <List columns={orderColumns} rows={[]} rowKey={(o) => o.id} showHeader empty={{ title: 'No orders yet', hint: 'New orders show up here.' }} />
         </Card>
+      </Part>
+
+      <Part name="Link tiles">
+        {/* Home's third column: a tile's menu opens to the left, over the column beside it */}
+        <div className="grid grid-cols-3 items-start gap-6">
+          <Card title="No links">
+            <LinkTiles tiles={[]} empty={{ title: 'No links yet.' }} />
+          </Card>
+          <div className="col-start-3">
+            <Card title="Quick links">
+              <LinkTiles tiles={demoTiles} empty={{ title: 'No links yet.' }} />
+            </Card>
+          </div>
+        </div>
       </Part>
 
       <Part name="List, a long title">

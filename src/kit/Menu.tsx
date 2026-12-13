@@ -6,7 +6,8 @@ import { Icon, iconButtonClass } from './IconButton'
 import Popover from './Popover'
 import { focusRing } from './pillClasses'
 
-type MenuItem = { label: string; href?: string; onSelect?: () => void; tone?: 'danger' }
+/** One action in a Menu. */
+export type MenuItem = { label: string; href?: string; onSelect?: () => void; tone?: 'danger' }
 
 const itemClass =
   'block w-full rounded-xl px-3 py-2 text-left text-[14px] font-medium outline-none transition-colors hover:bg-squarage-black/5 focus-visible:bg-squarage-black/5'
