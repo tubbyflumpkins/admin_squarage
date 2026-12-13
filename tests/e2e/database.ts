@@ -116,3 +116,28 @@ export async function deleteE2EUserEmailed(email: string): Promise<void> {
   }
   await e2eDatabase()`delete from users where lower(email) = ${email} and left(name, 4) = 'E2E '`
 }
+
+/**
+ * Deletes the catalog products whose title starts with `prefix`: one spec's own. Their variants and photo rows
+ * go with them (the foreign keys cascade), and an order line that pointed at one keeps its own words. The prefix
+ * must start "E2E " and should name the spec ("E2E catalog: ").
+ */
+export async function deleteProductsNamed(prefix: string): Promise<void> {
+  if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteProductsNamed needs a spec prefix starting "E2E "')
+  await e2eDatabase()`delete from catalog_products where left(title, length(${prefix})) = ${prefix}`
+}
+
+/**
+ * Deletes the catalog collections whose title starts with `prefix` or whose handle starts with `handlePrefix`:
+ * one spec's own (a collection renamed by a test keeps one or the other). A collection still holding a product
+ * is refused by the database, so delete the spec's products first (deleteProductsNamed). The prefix must start
+ * "E2E " and the handle prefix "e2e-".
+ */
+export async function deleteCollectionsNamed(prefix: string, handlePrefix: string): Promise<void> {
+  if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteCollectionsNamed needs a spec prefix starting "E2E "')
+  if (!handlePrefix.startsWith('e2e-') || handlePrefix.length <= 'e2e-'.length) throw new Error('deleteCollectionsNamed needs a handle prefix starting "e2e-"')
+  await e2eDatabase()`
+    delete from catalog_collections
+    where left(title, length(${prefix})) = ${prefix} or left(handle, length(${handlePrefix})) = ${handlePrefix}
+  `
+}
