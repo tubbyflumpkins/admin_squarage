@@ -1,6 +1,6 @@
 'use server'
 
-import { asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, ne, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
@@ -9,9 +9,10 @@ import { failureOf, refusedBy } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { tagsOf } from './catalog'
-import { HANDLE_MAX, firstFreeHandle, handleProblem, slugOf } from './rules'
+import { HANDLE_MAX, OPTION_TEXT_MAX, firstFreeHandle, handleProblem, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
+import { deleteVariant, insertVariant, lockProduct, lockProductOfVariant, moveVariantRow, updateVariant, writeOptionNames } from './statements'
 
-// The catalog's writes: products and collections. Admins only (section products). A handle that is taken and a
+// The catalog's writes: products, their options and variants, and collections. Admins only (section products). A handle that is taken and a
 // collection that is not there (or still has products) are told by the database's own refusal, never by a read
 // first: the read could be stale by the time the write lands.
 
@@ -49,11 +50,40 @@ const collectionSchema = z.object({ id: id.optional(), title: title(100), handle
 const moveSchema = z.object({ id, direction: z.enum(['up', 'down']) })
 const byId = z.object({ id })
 
+const optionText = z.string().trim().max(OPTION_TEXT_MAX, `Keep it under ${OPTION_TEXT_MAX} characters.`)
+const namesSchema = z.object({
+  id,
+  names: z
+    .array(z.string().trim())
+    .max(10)
+    .superRefine((names, ctx) => {
+      const problem = optionNamesProblem(names)
+      if (problem) ctx.addIssue({ code: 'custom', message: problem })
+    }),
+  // What every variant there is gets for a name being added; blank is none
+  fill: optionText.optional(),
+})
+const variantFields = {
+  values: z.array(optionText.min(1, 'Give each option a value.')).max(10),
+  priceCents: z.number().int().min(0, 'A price cannot be below zero.').max(999_999_999, 'That is more than a price can be.'),
+  weightLb: z.number().int().min(0, 'A weight cannot be below zero.').max(100_000, 'Keep the weight under 100,000 lb.').nullable(),
+  forSale: z.boolean(),
+}
+const addVariantSchema = z.object({ productId: id, ...variantFields })
+const saveVariantSchema = z.object({ id, ...variantFields })
+
 const CHECK = 'Check the marked fields.'
 const GONE = 'That product is gone.'
 const COLLECTION_GONE = 'That collection is gone.'
 const TAKEN = 'That address is taken.'
 const IN_USE = 'Move its products first.'
+const VARIANT_GONE = 'That one is gone.'
+const VALUES_TAKEN = 'Another one already has these options.'
+const LAST_VARIANT = 'A product needs at least one.'
+const WOULD_BE_ALIKE = 'Two of them would be the same. Remove one first.'
+const OPTIONS_CHANGED = 'The options have changed. Close this and look again.'
+const FILL_NEEDED = 'Say what it is for the ones you have.'
+const SAVE_FAILED = 'That did not save. Try again.'
 
 const PRODUCT_HANDLE = 'catalog_products_handle_unique'
 const COLLECTION_HANDLE = 'catalog_collections_handle_unique'
@@ -267,6 +297,148 @@ export async function deleteCollection(input: unknown): Promise<ActionResult> {
       throw error
     }
     if (deleted.length === 0) return fail(COLLECTION_GONE)
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+// Options and variants. Each write is one transaction (db.batch: the Neon HTTP driver's sql.transaction): the
+// product's row locked first, then the write, whose own WHERE carries its check (statements.ts). So two tabs at
+// once run one after another, and the second one's check sees what the first one left: a product keeps at
+// least one variant, and no two of its variants have the same option values. A read after a write that took
+// nothing only words the refusal, and refreshes the pages, since the one that asked is showing something stale.
+
+type Row = Record<string, unknown>
+
+/** One transaction: the product's lock, then the write. Hands back what each answered. */
+async function lockedWrite(lock: SQL, write: SQL): Promise<{ locked: boolean; rows: Row[] }> {
+  const store = database()
+  const [held, answer] = (await store.batch([store.execute(lock), store.execute(write)])) as { rows: Row[] }[]
+  return { locked: held.rows.length > 0, rows: answer.rows }
+}
+
+/** A refusal, with the pages refreshed: the one that asked is showing something that is no longer so. */
+function refused(message: string): ActionResult<never> {
+  revalidateOffice()
+  return fail(message)
+}
+
+/** Why a variant's values were not written, read after the write took nothing: the count, or another one has them. */
+async function valuesRefusal(productId: string, values: readonly string[], except?: string): Promise<ActionResult<never>> {
+  const store = database()
+  const [product] = await store.select({ optionNames: catalogProducts.optionNames }).from(catalogProducts).where(eq(catalogProducts.id, productId)).limit(1)
+  if (!product) return refused(GONE)
+  const others = await store
+    .select({ optionValues: catalogVariants.optionValues })
+    .from(catalogVariants)
+    .where(except === undefined ? eq(catalogVariants.productId, productId) : and(eq(catalogVariants.productId, productId), ne(catalogVariants.id, except)))
+  const problem = valuesProblem(product.optionNames, values)
+  if (problem) return refused(problem)
+  return refused(others.some((other) => sameValues(other.optionValues, values)) ? VALUES_TAKEN : SAVE_FAILED)
+}
+
+/**
+ * A product's option names (two at most: Color, or Color and Size), and every variant's values with them, in one
+ * statement behind the product's lock. Planned from the names as read (`optionChange`), and taken only while the
+ * stored names are still those: one more name is added at the end, and every variant gets `fill` as its value
+ * for it (required then); one fewer drops that place from every variant, refused when two would then be alike;
+ * the same count renames, and no variant changes. Going to no options is refused that way too while more than
+ * one variant exists.
+ */
+export async function saveOptionNames(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = namesSchema.parse(input)
+    const store = database()
+    const read = async () =>
+      (await store.select({ optionNames: catalogProducts.optionNames }).from(catalogProducts).where(eq(catalogProducts.id, data.id)).limit(1))[0]?.optionNames
+    const stored = await read()
+    if (!stored) return refused(GONE)
+    const change = optionChange(stored, data.names)
+    if (change.kind === 'refused') return fail(change.message)
+    const fill = data.fill === undefined || data.fill === '' ? null : data.fill
+    if (change.kind === 'add' && fill === null) return fail(CHECK, { fill: FILL_NEEDED })
+    const written = await lockedWrite(lockProduct(data.id), writeOptionNames({ productId: data.id, stored, names: data.names, change, fill }))
+    if (!written.locked) return refused(GONE)
+    if (Number(written.rows[0]?.saved) !== 1) {
+      const now = await read()
+      if (!now) return refused(GONE)
+      return refused(JSON.stringify(now) === JSON.stringify(stored) ? WOULD_BE_ALIKE : OPTIONS_CHANGED)
+    }
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * A new variant, last: one value for each option name, its price, its shipping weight or none, and for sale or
+ * not. Refused when another variant of the product has the same values (trimmed, without case). Answers its id.
+ */
+export async function addVariant(input: unknown): Promise<ActionResult<{ id: string }>> {
+  try {
+    await requireSectionForAction('products')
+    const data = addVariantSchema.parse(input)
+    const newId = crypto.randomUUID()
+    const written = await lockedWrite(lockProduct(data.productId), insertVariant({ id: newId, ...data }))
+    if (!written.locked) return refused(GONE)
+    if (written.rows.length === 0) return valuesRefusal(data.productId, data.values)
+    revalidateOffice()
+    return ok({ id: newId })
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** Everything a variant has. Refused when another variant of the product has the same values (trimmed, without case). */
+export async function saveVariant(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = saveVariantSchema.parse(input)
+    const written = await lockedWrite(lockProductOfVariant(data.id), updateVariant(data))
+    if (!written.locked) return refused(VARIANT_GONE)
+    if (written.rows.length === 0) {
+      const [variant] = await database().select({ productId: catalogVariants.productId }).from(catalogVariants).where(eq(catalogVariants.id, data.id)).limit(1)
+      if (!variant) return refused(VARIANT_GONE)
+      return valuesRefusal(variant.productId, data.values, data.id)
+    }
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** One place earlier or later among the product's variants. At either end it does nothing. */
+export async function moveVariant(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = moveSchema.parse(input)
+    const written = await lockedWrite(lockProductOfVariant(data.id), moveVariantRow(data.id, data.direction))
+    if (!written.locked) return refused(VARIANT_GONE)
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * Removes a variant, never the product's last one (counted in the delete itself). A photo tied to it is tied to
+ * none. One already gone is fine.
+ */
+export async function removeVariant(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = byId.parse(input)
+    const written = await lockedWrite(lockProductOfVariant(data.id), deleteVariant(data.id))
+    if (written.rows.length === 0 && written.locked) {
+      const [still] = await database().select({ id: catalogVariants.id }).from(catalogVariants).where(eq(catalogVariants.id, data.id)).limit(1)
+      if (still) return refused(LAST_VARIANT)
+    }
     revalidateOffice()
     return ok()
   } catch (error) {
