@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation'
 import { requireSection } from '@/auth/access'
 import DetailsCard from '@/catalog/DetailsCard'
 import ProductActions from '@/catalog/ProductActions'
+import VariantsCard from '@/catalog/VariantsCard'
 import { getProduct, listCollections } from '@/catalog/queries'
 import PageHeader from '@/kit/PageHeader'
 
@@ -23,6 +24,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
         {product.collectionTitle ?? undefined}
       </PageHeader>
       <div className="flex max-w-4xl flex-col gap-6">
+        <VariantsCard productId={product.id} optionNames={product.optionNames} variants={product.variants} />
         <DetailsCard product={product} collections={collections} />
       </div>
     </>
