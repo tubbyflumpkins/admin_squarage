@@ -43,7 +43,8 @@ src/home/SalesMonthCard.tsx Home's card: this month's revenue and orders (the ho
 src/orders/CustomerCard.tsx, ItemsCard.tsx, ItemDialog.tsx, MoneyCard.tsx, PaidDialog.tsx, OrderActions.tsx   the order page's parts
 src/app/(office)/orders/page.tsx, [id]/page.tsx, schedule/page.tsx, numbers/page.tsx (+ page.test.tsx)
 tests/e2e/orders.ts        what the two specs share: the prefix, the clean-up (ownRows), makeOrder, callAction, send,
-                           storedOrder, expectSettled, holdOrder, whileOrderLocked
+                           storedOrder, expectSettled, holdOrder, whileOrderLocked (holdRow and whileRowLocked under them,
+                           which the catalog spec uses for a product's row; letGoOfHeldRows)
 tests/e2e/orders.spec.ts, schedule.spec.ts, numbers.spec.ts
 ```
 
