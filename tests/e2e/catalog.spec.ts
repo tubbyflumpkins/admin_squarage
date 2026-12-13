@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { sql } from 'drizzle-orm'
 import { sameValues } from '@/catalog/rules'
 import { sameValuesSql } from '@/catalog/statements'
-import { deleteCollectionsNamed, deleteProductsNamed, e2eDatabase as database } from './database'
+import { E2E_DESIGN, deleteCollectionsNamed, deleteE2EDesigns, deleteProductsNamed, e2eDatabase as database, insertE2EDesign } from './database'
 import { callAction, letGoOfHeldRows, send, whileRowLocked } from './orders'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
@@ -10,6 +10,9 @@ import { admin, creator } from './users'
 // Every product this spec makes is titled "E2E catalog: …", and so is every collection, whose handle (made from
 // its title) starts "e2e-catalog-". The UI makes them all; they are deleted after each test, pass or fail, products
 // first (a collection still holding one cannot go), straight from the tests' own database.
+// One more row, and the only one any test writes to labs' own table: the design tests invent ONE saved labs
+// design in `labs_designs` on the tests' copy (insertE2EDesign: an id starting `design-e2e-catalog-`, a name
+// starting "E2E catalog: ", a tiny SVG), deleted by that id prefix after each test and before the first.
 const PREFIX = 'E2E catalog: '
 const HANDLE_PREFIX = 'e2e-catalog-'
 async function cleanUp() {
@@ -17,6 +20,7 @@ async function cleanUp() {
   await letGoOfHeldRows()
   await deleteProductsNamed(PREFIX)
   await deleteCollectionsNamed(PREFIX, HANDLE_PREFIX)
+  await deleteE2EDesigns()
 }
 
 test.beforeAll(cleanUp)
@@ -46,9 +50,12 @@ async function addCollection(page: Page, title: string) {
   await expect(dialog.getByText(title, { exact: true })).toBeVisible()
 }
 
+/** Added with no labs design: the picker first (Next with none chosen), then the name and the collection. */
 async function addProduct(page: Page, title: string, collection: string | null): Promise<string> {
   await page.getByRole('button', { name: 'Add product' }).click()
   const dialog = page.getByRole('dialog', { name: 'New product' })
+  await dialog.getByRole('button', { name: 'Next' }).click()
+  await expect(dialog.getByText('No labs design.')).toBeVisible()
   await dialog.getByLabel('Name').fill(title)
   // The tab's own collection, to start
   await expect(dialog.getByLabel('Collection').locator('option:checked')).toHaveText(collection ?? 'None')
@@ -462,4 +469,161 @@ test('an option removed while a variant is added, both held at the lock: never t
   const values = await valuesOf(id)
   for (const value of values) expect(value).toHaveLength(names.length)
   for (const [at, value] of values.entries()) for (const other of values.slice(at + 1)) expect(sameValues(value, other)).toBe(false)
+})
+
+// The labs design a product is made from
+
+/** The labs design picker in the dialog with this name: its tiles, its search and its filter. */
+function picker(page: Page, dialogName: string) {
+  const dialog = page.getByRole('dialog', { name: dialogName })
+  return {
+    dialog,
+    tile: (name: string) => dialog.getByRole('group', { name: 'Labs designs' }).getByRole('button', { name, exact: true }),
+    search: (text: string) => dialog.getByRole('textbox', { name: 'Search designs' }).fill(text),
+    show: (filter: 'All' | 'Presets' | 'Saved') => dialog.getByRole('group', { name: 'Show' }).getByRole('button', { name: filter }).click(),
+  }
+}
+
+test("an admin: a product made from a preset shows its drawing and name, then a saved design, then none; a saved design's name is never offered", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const saved = await insertE2EDesign()
+  const title = `${PREFIX}Console table`
+
+  // The picker first: searched without case, filtered by kind
+  await page.goto('/products')
+  await page.getByRole('button', { name: 'Add product' }).click()
+  const add = picker(page, 'New product')
+  await add.show('Saved')
+  await expect(add.tile(saved.name)).toBeVisible()
+  await expect(add.tile('Console')).toHaveCount(0)
+  await add.show('Presets')
+  await add.search('cONSOLE')
+  await expect(add.tile('Console')).toBeVisible()
+  await expect(add.tile(saved.name)).toHaveCount(0)
+  await add.search('no design is called this')
+  await expect(add.dialog.getByText('No designs match.')).toBeVisible()
+
+  // A preset offers its labs name; a saved design offers none; back to the preset, its name again
+  await add.search('')
+  await add.tile('Console').click()
+  await expect(add.tile('Console')).toHaveAttribute('aria-pressed', 'true')
+  await add.dialog.getByRole('button', { name: 'Next' }).click()
+  await expect(add.dialog.getByLabel('Name')).toHaveValue('Console')
+  await add.dialog.getByRole('button', { name: 'Back' }).click()
+  await add.show('Saved')
+  await add.tile(saved.name).click()
+  await add.dialog.getByRole('button', { name: 'Next' }).click()
+  await expect(add.dialog.getByLabel('Name')).toHaveValue('')
+  await add.dialog.getByRole('button', { name: 'Back' }).click()
+  await add.show('All')
+  await add.tile('Console').click()
+  await add.dialog.getByRole('button', { name: 'Next' }).click()
+  await expect(add.dialog.getByLabel('Name')).toHaveValue('Console')
+  await add.dialog.getByLabel('Name').fill(title)
+  await add.dialog.getByRole('button', { name: 'Add' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible()
+  const id = page.url().split('/').at(-1)!
+  expect(await database()`select design_id from catalog_products where id = ${id}`).toEqual([{ design_id: 'preset-console' }])
+
+  // The Design card: the drawing, the name, Preset, Open labs in a new tab with the line saying what to pick
+  const design = card(page, 'Design')
+  await expect(design.getByRole('img', { name: 'The drawing of Console' })).toHaveAttribute('src', '/presets/preset-console.svg')
+  await expect(design.getByText('Console', { exact: true })).toBeVisible()
+  await expect(design.getByText('Preset', { exact: true })).toBeVisible()
+  const labs = design.getByRole('link', { name: /Open labs/ })
+  await expect(labs).toHaveAttribute('href', 'https://labs.squarage.com/design')
+  await expect(labs).toHaveAttribute('target', '_blank')
+  await expect(design.getByText('Pick Console in the Designs list.')).toBeVisible()
+  const presetDrawing = await page.request.get('/presets/preset-console.svg')
+  expect(presetDrawing.status()).toBe(200)
+  expect(presetDrawing.headers()).toMatchObject({
+    'content-type': 'image/svg+xml',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
+    'x-frame-options': 'DENY',
+    'x-content-type-options': 'nosniff',
+  })
+  // Any other answer keeps the app's own policy
+  expect((await page.request.get('/products')).headers()['content-security-policy']).toBe("frame-ancestors 'none'")
+
+  // Changed to the saved design: its drawing from its own route, an image that runs nothing
+  await design.getByRole('button', { name: 'Change' }).click()
+  const change = picker(page, 'Labs design')
+  await expect(change.tile('Console')).toHaveAttribute('aria-pressed', 'true')
+  await change.show('Saved')
+  await change.tile(saved.name).click()
+  await change.dialog.getByRole('button', { name: 'Use this design' }).click()
+  await expect(change.dialog).toBeHidden()
+  const thumb = `/products/designs/${saved.id}/thumb`
+  await expect(design.getByRole('img', { name: `The drawing of ${saved.name}` })).toHaveAttribute('src', thumb)
+  await expect(design.getByText('Saved design', { exact: true })).toBeVisible()
+  expect(await database()`select design_id from catalog_products where id = ${id}`).toEqual([{ design_id: saved.id }])
+  const drawing = await page.request.get(thumb)
+  expect(drawing.status()).toBe(200)
+  expect(drawing.headers()).toMatchObject({
+    'content-type': 'image/svg+xml',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'cache-control': 'private, max-age=3600',
+  })
+  expect(await drawing.text()).toContain('<path d="M1 1 L9 9"')
+  expect((await page.request.get(`/products/designs/${saved.id}-not-there/thumb`)).status()).toBe(404)
+  expect((await page.request.get('/products/designs/preset-console/thumb')).status()).toBe(404)
+
+  // Changed to No design: the button says so, and the card asks to Choose
+  await design.getByRole('button', { name: 'Change' }).click()
+  await change.dialog.getByRole('button', { name: 'No design' }).click()
+  await expect(change.dialog.getByRole('group', { name: 'Labs designs' }).getByRole('button', { pressed: true })).toHaveCount(0)
+  await change.dialog.getByRole('button', { name: 'Use no design' }).click()
+  await expect(change.dialog).toBeHidden()
+  await expect(design.getByText('No labs design.')).toBeVisible()
+  await expect(design.getByRole('button', { name: 'Choose' })).toBeVisible()
+  expect(await database()`select design_id from catalog_products where id = ${id}`).toEqual([{ design_id: null }])
+  expect(errors).toEqual([])
+})
+
+test('a design labs no longer has: the card says so and offers Change; an id labs never had is refused', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto('/products')
+  const id = await addProduct(page, `${PREFIX}Orphan`, null)
+  const design = card(page, 'Design')
+  await expect(design.getByText('No labs design.')).toBeVisible()
+
+  // Stored straight in the database, as if labs had deleted it since: a saved id, then a preset id
+  for (const gone of [`${E2E_DESIGN}missing-${crypto.randomUUID().slice(0, 8)}`, 'preset-not-in-labs']) {
+    await database()`update catalog_products set design_id = ${gone} where id = ${id}`
+    await page.reload()
+    await expect(design.getByText('This design is no longer in labs.')).toBeVisible()
+    await expect(design.getByRole('img')).toHaveCount(0)
+    await expect(design.getByRole('button', { name: 'Change' })).toBeVisible()
+  }
+
+  // Change: nothing is chosen to start; a preset picked replaces it
+  await design.getByRole('button', { name: 'Change' }).click()
+  const change = picker(page, 'Labs design')
+  await expect(change.dialog.getByRole('group', { name: 'Labs designs' }).getByRole('button', { pressed: true })).toHaveCount(0)
+  await change.tile('Tall Corner').click()
+  await change.dialog.getByRole('button', { name: 'Use this design' }).click()
+  await expect(change.dialog).toBeHidden()
+  await expect(design.getByText('Pick Tall Corner in the Designs list.')).toBeVisible()
+  expect(await database()`select design_id from catalog_products where id = ${id}`).toEqual([{ design_id: 'preset-full-corner' }])
+
+  // A direct call naming a design labs does not have is refused, and the product keeps its own
+  expect(await callAction(page, baseURL, '/', 'catalog/actions.ts', 'setProductDesign', { id, designId: 'preset-not-in-labs' })).toContain('That design is no longer in labs.')
+  expect(await database()`select design_id from catalog_products where id = ${id}`).toEqual([{ design_id: 'preset-full-corner' }])
+  expect(errors).toEqual([])
+})
+
+test("a creator is refused a saved design's drawing, and nobody signed in is sent to sign in", async ({ page, context, baseURL }) => {
+  const saved = await insertE2EDesign()
+  const thumb = `/products/designs/${saved.id}/thumb`
+  const signedOut = await page.request.get(thumb, { maxRedirects: 0 })
+  expect(signedOut.status()).toBe(307)
+  expect(signedOut.headers().location).toContain('/login')
+  await context.addCookies([await sessionCookie(creator, baseURL)])
+  const refused = await page.request.get(thumb, { maxRedirects: 0 })
+  expect(refused.status()).toBe(403)
+  expect(refused.headers()['content-type']).not.toContain('svg')
 })

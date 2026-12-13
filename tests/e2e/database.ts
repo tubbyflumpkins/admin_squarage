@@ -141,3 +141,27 @@ export async function deleteCollectionsNamed(prefix: string, handlePrefix: strin
     where left(title, length(${prefix})) = ${prefix} or left(handle, length(${handlePrefix})) = ${handlePrefix}
   `
 }
+
+/** What the id of the one labs design a test invents starts with (the catalog spec's, in `labs_designs`). */
+export const E2E_DESIGN = 'design-e2e-catalog-'
+
+/**
+ * Invents a saved labs design on the tests' own database, for the catalog spec: the only write any test makes
+ * to labs' `labs_designs`, and only through e2eDatabase (which refuses any database but the tests'). Its id
+ * starts `design-e2e-catalog-`, its name `E2E catalog: `, its drawing is a tiny SVG; deleteE2EDesigns removes it.
+ */
+export async function insertE2EDesign(): Promise<{ id: string; name: string }> {
+  const tag = crypto.randomUUID().slice(0, 8)
+  const design = { id: `${E2E_DESIGN}${tag}`, name: `E2E catalog: Invented chair ${tag}` }
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M1 1 L9 9" stroke="#2C2C2C"/></svg>'
+  await e2eDatabase()`
+    insert into labs_designs (id, name, shelf_type, collection, variant, params, svg_preview)
+    values (${design.id}, ${design.name}, 'chair', 'pose', 'chair', '{}'::jsonb, ${svg})
+  `
+  return design
+}
+
+/** Deletes the catalog spec's invented labs designs (ids starting `design-e2e-catalog-`) from the tests' own database. */
+export async function deleteE2EDesigns(): Promise<void> {
+  await e2eDatabase()`delete from labs_designs where left(id, ${E2E_DESIGN.length}) = ${E2E_DESIGN}`
+}
