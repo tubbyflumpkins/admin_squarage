@@ -1,4 +1,4 @@
-import { LABS_DESIGN_URL, designKind, designsMatching, kindLabel, presetRef, savedThumbUrl, type DesignRef } from './designs'
+import { LABS_DESIGN_URL, designKind, designMeta, designsMatching, kindLabel, presetRef, savedThumbUrl, type DesignRef } from './designs'
 
 test('designKind: a preset- id is a preset, anything else a saved design', () => {
   expect(designKind('preset-console')).toBe('preset')
@@ -21,6 +21,12 @@ test("a preset's drawing is its committed file, or none; a saved one's is its ro
 test('kindLabel', () => {
   expect(kindLabel('preset')).toBe('Preset')
   expect(kindLabel('saved')).toBe('Saved design')
+})
+
+test('designMeta: the collection, then the kind', () => {
+  expect(designMeta({ kind: 'preset', collection: 'warped' })).toBe('Warped · Preset')
+  expect(designMeta({ kind: 'saved', collection: 'pose' })).toBe('Pose · Saved design')
+  expect(designMeta({ kind: 'saved', collection: '' })).toBe('Saved design')
 })
 
 test('designsMatching: the name without case, trimmed, then the kind, in their order', () => {

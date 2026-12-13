@@ -4,7 +4,7 @@ import { pickCollection, productsHref } from '@/catalog/catalog'
 import CollectionsDialog from '@/catalog/CollectionsDialog'
 import NewProductButton from '@/catalog/NewProductButton'
 import ProductGrid from '@/catalog/ProductGrid'
-import { listCollections, listProducts } from '@/catalog/queries'
+import { listCollections, listDesigns, listProducts } from '@/catalog/queries'
 import PageHeader from '@/kit/PageHeader'
 import Tabs from '@/kit/Tabs'
 
@@ -17,7 +17,7 @@ export const metadata: Metadata = { title: 'Products · Squarage Admin' }
 export default async function ProductsPage({ searchParams }: { searchParams: Promise<{ collection?: string | string[] }> }) {
   await requireSection('products')
   const asked = (await searchParams).collection
-  const collections = await listCollections()
+  const [collections, designs] = await Promise.all([listCollections(), listDesigns()])
   const collection = pickCollection(asked, collections)
   const products = await listProducts(collection ? { collectionId: collection.id } : {})
   const tabs = [{ label: 'All', href: productsHref(null) }, ...collections.map((c) => ({ label: c.title, href: productsHref(c.handle) }))]
@@ -28,7 +28,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
         actions={
           <>
             <CollectionsDialog collections={collections} />
-            <NewProductButton collections={collections} collectionId={collection?.id ?? null} />
+            <NewProductButton collections={collections} collectionId={collection?.id ?? null} designs={designs} />
           </>
         }
       />

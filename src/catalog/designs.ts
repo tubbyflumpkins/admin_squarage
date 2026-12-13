@@ -45,6 +45,12 @@ export function kindLabel(kind: DesignRef['kind']): string {
   return kind === 'preset' ? 'Preset' : 'Saved design'
 }
 
+/** A design's quiet line in the picker: its labs collection, then its kind ("Warped · Preset"). */
+export function designMeta(design: Pick<DesignRef, 'kind' | 'collection'>): string {
+  const collection = design.collection.charAt(0).toUpperCase() + design.collection.slice(1)
+  return collection === '' ? kindLabel(design.kind) : `${collection} · ${kindLabel(design.kind)}`
+}
+
 /** The designs whose name holds `search` (without case, trimmed; blank is all), of the kind asked, in their order. */
 export function designsMatching(designs: readonly DesignRef[], search: string, filter: DesignFilter): DesignRef[] {
   const words = search.trim().toLowerCase()
