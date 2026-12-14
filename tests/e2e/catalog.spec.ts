@@ -642,3 +642,132 @@ test("a creator is refused a saved design's drawing, and nobody signed in is sen
   expect(refused.status()).toBe(403)
   expect(refused.headers()['content-type']).not.toContain('svg')
 })
+
+// Photos. The tests never reach the photo store: a photo's row is put in straight, its address a picture on the
+// tests' own server and its pathname in its product's folder, as an upload would leave it. The upload itself is
+// covered by the unit tests of upload.ts and the token route. The rows go with their product in the clean-up.
+async function insertPhoto(productId: string, file: 'chair' | 'stool' | 'table', position: number, alt: string): Promise<string> {
+  const id = crypto.randomUUID()
+  await database()`insert into catalog_photos (id, product_id, position, url, pathname, alt, width, height, content_type, bytes)
+    values (${id}, ${productId}, ${position}, ${`/images/kit/${file}.svg`}, ${`catalog/${productId}/${file}.svg`}, ${alt}, 400, 500, 'image/svg+xml', 1000)`
+  return id
+}
+/** The product's photos as stored, in their order. */
+const photosOf = async (productId: string) =>
+  (await database()`select url, alt, variant_id, is_dimensions from catalog_photos where product_id = ${productId} order by position, id`).map((p) => ({
+    file: String(p.url).split('/').at(-1),
+    alt: p.alt,
+    variant: p.variant_id,
+    dimensions: p.is_dimensions,
+  }))
+/** The lead photo the Products grid shows for this product. */
+const leadOnGrid = (page: Page, productId: string) => page.locator(`a[href="/products/${productId}"] img`)
+
+test("an admin: a product's photos described, tied to an option, the dimensions drawing moved from one to another, reordered, removed; the lead photo on the grid", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto('/products')
+  const id = await addProduct(page, `${PREFIX}Photo desk`, null)
+  await page.goto('/products')
+  const other = await addProduct(page, `${PREFIX}Other desk`, null)
+  // Two options, Black and Natural, put in straight: the options card has its own test
+  await database()`update catalog_products set option_names = '["Color"]'::jsonb where id = ${id}`
+  await database()`update catalog_variants set option_values = '["Black"]'::jsonb where product_id = ${id}`
+  const [black] = await database()`select id from catalog_variants where product_id = ${id}`
+  await database()`insert into catalog_variants (id, product_id, position, option_values, price_cents) values (${crypto.randomUUID()}, ${id}, 1, '["Natural"]'::jsonb, 0)`
+  const [otherVariant] = await database()`select id from catalog_variants where product_id = ${other}`
+  const chair = await insertPhoto(id, 'chair', 0, 'E2E chair')
+  await insertPhoto(id, 'stool', 1, '')
+  await insertPhoto(id, 'table', 2, 'E2E table')
+
+  // In their order, each with its option and its alt text, or none
+  await page.goto(`/products/${id}`)
+  const photos = card(page, 'Photos')
+  const tiles = photos.getByRole('button', { name: /^(Every option|Black|Natural)$/ })
+  await expect(tiles).toHaveText(['Every optionE2E chair', 'Every optionNo alt text', 'Every optionE2E table'])
+  const dialog = page.getByRole('dialog', { name: 'Photo' })
+  const save = async () => {
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toBeHidden()
+  }
+
+  // Alt text
+  await tiles.nth(0).click()
+  await expect(dialog.getByRole('button', { name: 'Move earlier' })).toBeDisabled()
+  await dialog.getByLabel('Alt text').fill('The desk from the front')
+  await save()
+  await expect(tiles.nth(0)).toHaveText('Every optionThe desk from the front')
+
+  // Tied to one option
+  await tiles.nth(1).click()
+  await dialog.getByLabel('Belongs to').selectOption({ label: 'Black' })
+  await save()
+  await expect(tiles.nth(1)).toHaveText('BlackNo alt text')
+  expect((await photosOf(id))[1]).toEqual({ file: 'stool.svg', alt: '', variant: black.id, dimensions: false })
+
+  // The dimensions drawing belongs to every option: switched on, Belongs to goes back and waits
+  await tiles.nth(1).click()
+  await dialog.getByRole('switch', { name: 'Dimensions drawing' }).click()
+  await expect(dialog.getByLabel('Belongs to')).toBeDisabled()
+  await expect(dialog.getByLabel('Belongs to').locator('option:checked')).toHaveText('Every option')
+  await save()
+  await expect(tiles.nth(1)).toHaveText('Every optionDimensionsNo alt text')
+  expect((await photosOf(id))[1]).toEqual({ file: 'stool.svg', alt: '', variant: null, dimensions: true })
+
+  // Made the drawing on another photo, it leaves the first: one per product
+  await tiles.nth(2).click()
+  await dialog.getByRole('switch', { name: 'Dimensions drawing' }).click()
+  await save()
+  await expect(photos.getByText('Dimensions', { exact: true })).toHaveCount(1)
+  await expect(tiles.nth(2)).toHaveText('Every optionDimensionsE2E table')
+  expect((await photosOf(id)).map((p) => p.dimensions)).toEqual([false, false, true])
+
+  // A variant of another product is refused by the write itself
+  expect(await callAction(page, baseURL, `/products/${id}`, 'catalog/actions.ts', 'savePhoto', { id: chair, alt: '', variantId: otherVariant.id, isDimensions: false })).toContain('That option is gone.')
+  expect((await photosOf(id))[0]).toEqual({ file: 'chair.svg', alt: 'The desk from the front', variant: null, dimensions: false })
+
+  // Reordered: the drawing moved earlier, then the chair moved later; the dialog stays open while it moves
+  await tiles.nth(2).click()
+  await dialog.getByRole('button', { name: 'Move earlier' }).click()
+  await expect.poll(async () => (await photosOf(id)).map((p) => p.file)).toEqual(['chair.svg', 'table.svg', 'stool.svg'])
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  await tiles.nth(0).click()
+  await expect(dialog.getByRole('button', { name: 'Move earlier' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Move later' }).click()
+  await expect.poll(async () => (await photosOf(id)).map((p) => p.file)).toEqual(['table.svg', 'chair.svg', 'stool.svg'])
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(tiles).toHaveText(['Every optionDimensionsE2E table', 'Every optionThe desk from the front', 'Every optionNo alt text'])
+
+  // The lead photo on the grid is the first that is not the drawing
+  await page.goto('/products')
+  await expect(leadOnGrid(page, id)).toHaveAttribute('src', '/images/kit/chair.svg')
+  await expect(leadOnGrid(page, other)).toHaveCount(0)
+
+  // Removed, asked first: the row goes, the next one leads
+  await page.goto(`/products/${id}`)
+  await tiles.nth(1).click()
+  await dialog.getByRole('button', { name: 'Remove' }).click()
+  await dialog.getByRole('button', { name: 'Remove for good?' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(tiles).toHaveCount(2)
+  expect((await photosOf(id)).map((p) => p.file)).toEqual(['table.svg', 'stool.svg'])
+  await page.goto('/products')
+  await expect(leadOnGrid(page, id)).toHaveAttribute('src', '/images/kit/stool.svg')
+  expect(errors).toEqual([])
+})
+
+test('the upload token route: refused to a creator and to nobody signed in, and for a pathname that is not a product\'s', async ({ page, context, baseURL }) => {
+  const ask = (pathname: string) => ({ data: { type: 'blob.generate-client-token', payload: { pathname, clientPayload: null, multipart: false } }, maxRedirects: 0 })
+  expect((await page.request.post('/api/catalog/upload', ask('catalog/x/a.jpg'))).status()).toBe(401)
+  await context.addCookies([await sessionCookie(creator, baseURL)])
+  expect((await page.request.post('/api/catalog/upload', ask('catalog/x/a.jpg'))).status()).toBe(403)
+  await context.clearCookies()
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  for (const pathname of ['catalog/shopify/the-chuck/a.jpg', `catalog/${crypto.randomUUID()}/a.jpg`, 'a.jpg', 'catalog/../a.jpg']) {
+    const refused = await page.request.post('/api/catalog/upload', ask(pathname))
+    expect(refused.status()).toBe(400)
+    expect(await refused.json()).toEqual({ error: 'That upload is not allowed.' })
+  }
+})

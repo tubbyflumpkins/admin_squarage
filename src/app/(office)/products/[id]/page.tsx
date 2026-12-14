@@ -1,8 +1,10 @@
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { requireSection } from '@/auth/access'
+import { photoStoreConfigured } from '@/catalog/blob'
 import DesignCard from '@/catalog/DesignCard'
 import DetailsCard from '@/catalog/DetailsCard'
+import PhotosCard from '@/catalog/PhotosCard'
 import ProductActions from '@/catalog/ProductActions'
 import VariantsCard from '@/catalog/VariantsCard'
 import { getProduct, listCollections, listDesigns } from '@/catalog/queries'
@@ -29,6 +31,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
       <div className="flex max-w-4xl flex-col gap-6">
         <DesignCard productId={product.id} designId={product.designId} design={design} designs={designs} />
         <VariantsCard productId={product.id} optionNames={product.optionNames} variants={product.variants} />
+        <PhotosCard productId={product.id} optionNames={product.optionNames} variants={product.variants} photos={product.photos} storeConnected={photoStoreConfigured()} />
         <DetailsCard product={product} collections={collections} />
       </div>
     </>
