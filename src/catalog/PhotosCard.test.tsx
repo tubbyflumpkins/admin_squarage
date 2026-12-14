@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import type { ProductPhoto, Variant } from './catalog'
 import PhotosCard from './PhotosCard'
+import { savePhoto } from './actions'
 import { sendPhotos } from './upload'
 
 // The upload (upload.ts has its own tests) and the actions are stood in: nothing leaves the page
@@ -32,12 +33,14 @@ const jpeg = (name: string) => new File(['x'], name, { type: 'image/jpeg' })
 
 beforeEach(() => {
   vi.mocked(sendPhotos).mockReset()
+  vi.mocked(savePhoto).mockReset()
 })
 
-test('the photos in order: each its option or Every option, its alt text or none, the drawing marked Dimensions; one opens its dialog', async () => {
+test('the photos in order: each named by its alt text or its place, its option or Every option quiet under it, the drawing marked Dimensions; one opens its dialog', async () => {
   card()
-  const tiles = screen.getAllByRole('button', { name: /^(Every option|Black)$/ })
-  expect(tiles.map((tile) => tile.textContent)).toEqual(['Every optionThe chair from the front', 'BlackNo alt text', 'Every optionDimensionsIts sizes'])
+  const tiles = screen.getAllByRole('button', { name: /^(The chair from the front|Photo 2|Its sizes)$/ })
+  expect(tiles.map((tile) => tile.textContent)).toEqual(['The chair from the frontEvery option', 'Photo 2Black', 'Its sizesDimensionsEvery option'])
+  expect(tiles.map((tile) => tile.getAttribute('aria-describedby') && document.getElementById(tile.getAttribute('aria-describedby')!)?.textContent)).toEqual(['Every option', 'Black', 'Every option'])
   expect(within(tiles[2]).getByText('Dimensions')).toBeInTheDocument()
   await userEvent.click(tiles[1])
   const dialog = screen.getByRole('dialog', { name: 'Photo' })
@@ -46,19 +49,43 @@ test('the photos in order: each its option or Every option, its alt text or none
   expect(within(dialog).getByRole('switch', { name: 'Dimensions drawing' })).toHaveAttribute('aria-checked', 'false')
 })
 
+test('a product with no options: no option on any tile, no Belongs to, and a photo still tied to its one variant is saved as every option', async () => {
+  vi.mocked(savePhoto).mockResolvedValue({ ok: true, data: undefined })
+  const only: Variant[] = [{ id: 'v0', optionValues: [], priceCents: 45000, weightLb: null, forSale: true }]
+  card({ optionNames: [], variants: only, photos: [photos[0], { ...photos[1], variantId: 'v0' }] })
+  const tiles = screen.getAllByRole('button', { name: /^(The chair from the front|Photo 2)$/ })
+  expect(tiles.map((tile) => tile.textContent)).toEqual(['The chair from the front', 'Photo 2'])
+  for (const tile of tiles) expect(tile).not.toHaveAttribute('aria-describedby')
+  await userEvent.click(tiles[1])
+  const dialog = screen.getByRole('dialog', { name: 'Photo' })
+  expect(within(dialog).queryByLabelText('Belongs to')).toBeNull()
+  await userEvent.type(within(dialog).getByLabelText('Alt text'), 'The stool')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'The stool', variantId: null, isDimensions: false })
+})
+
 test('no photos: a quiet empty card with Add photos', () => {
   card({ photos: [] })
   expect(screen.getByText('No photos yet.')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Add photos' })).toBeEnabled()
 })
 
-test('no store connected: an upload tried says so quietly and sends nothing; the photos still open', async () => {
-  const { container } = card({ storeConnected: false })
-  await userEvent.upload(input(container), [jpeg('a.jpg')])
+test('no store connected: the card says so at once and Add photos is disabled; the photos still open and save', async () => {
+  vi.mocked(savePhoto).mockResolvedValue({ ok: true, data: undefined })
+  card({ storeConnected: false })
   expect(screen.getByText('Photo storage is not connected yet.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Add photos' })).toBeDisabled()
   expect(sendPhotos).not.toHaveBeenCalled()
-  await userEvent.click(screen.getAllByRole('button', { name: 'Every option' })[0])
-  expect(screen.getByRole('dialog', { name: 'Photo' })).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Photo 2' }))
+  const dialog = screen.getByRole('dialog', { name: 'Photo' })
+  await userEvent.type(within(dialog).getByLabelText('Alt text'), 'The stool')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'The stool', variantId: 'v1', isDimensions: false })
+})
+
+test('connected: no word about the store', () => {
+  card()
+  expect(screen.queryByText('Photo storage is not connected yet.')).toBeNull()
 })
 
 test('several files: sent one call for all, the line counts along, the button waits, and each that failed is named', async () => {

@@ -25,7 +25,7 @@ export type PhotoPlace = { at: number; count: number }
 
 /**
  * One photo's fields: its alt text, the option it belongs to (every option or one variant; offered once the
- * product has options) and whether it is the dimensions drawing (which belongs to every option: switched on,
+ * product has options, and with none it is saved as every option) and whether it is the dimensions drawing (which belongs to every option: switched on,
  * Belongs to goes back to every option). Move earlier and Move later act at once and keep the dialog open;
  * Remove takes two presses and removes the row only. While a field differs from what it opened with, closing
  * asks first.
@@ -48,7 +48,9 @@ function PhotoFields({ photo, place, optionNames, variants, onClose, guard }: { 
   function submit(e: FormEvent) {
     e.preventDefault()
     clearAll()
-    void save.run({ id: photo.id, alt: form.alt, variantId: form.isDimensions ? null : form.variantId, isDimensions: form.isDimensions })
+    // A product with no options has no Belongs to: its photos belong to every option, whatever a row still says
+    const variantId = form.isDimensions || optionNames.length === 0 ? null : form.variantId
+    void save.run({ id: photo.id, alt: form.alt, variantId, isDimensions: form.isDimensions })
   }
   function moveTo(direction: 'up' | 'down') {
     clearAll()

@@ -16,9 +16,9 @@ import { sendPhotos, type Failure } from './upload'
 /**
  * A product's "Photos": **Add photos** (several at once, each measured, uploaded straight to the photo store and
  * recorded, one at a time, a line counting along; a file that fails is named and the rest carry on), then the
- * photos in their order, each with the option it belongs to (or Every option), its alt text and a Dimensions
- * pill on the drawing. A photo opens its dialog. With no store connected, an upload tried says so and the rest of
- * the card works as ever.
+ * photos in their order, each named by its alt text (or `Photo <n>`), the option it belongs to (or Every option)
+ * quiet under it once the product has options, and a Dimensions pill on the drawing. A photo opens its dialog.
+ * With no store connected the card says so at once and Add photos is disabled; the photos open and save as ever.
  */
 export default function PhotosCard({
   productId,
@@ -36,18 +36,14 @@ export default function PhotosCard({
 }) {
   const [progress, setProgress] = useState<{ at: number; total: number } | null>(null)
   const [failures, setFailures] = useState<Failure[]>([])
-  const [noStore, setNoStore] = useState(false)
   const [openId, setOpenId] = useState<string | null>(null)
   const at = photos.findIndex((photo) => photo.id === openId)
   const titles = new Map(variants.map((variant) => [variant.id, variantTitle(variant.optionValues)]))
+  // With no options there is nothing a photo belongs to: no option on a tile, none in its dialog
+  const hasOptions = optionNames.length > 0
 
   async function add(files: File[]) {
     setFailures([])
-    if (!storeConnected) {
-      setNoStore(true)
-      return
-    }
-    setNoStore(false)
     setProgress({ at: 1, total: files.length })
     try {
       setFailures(await sendPhotos(productId, files, (step, total) => setProgress({ at: step, total })))
@@ -57,7 +53,7 @@ export default function PhotosCard({
   }
 
   return (
-    <Card title="Photos" action={<FilePicker label="Add photos" accept={PHOTO_TYPES.join(',')} multiple size="sm" disabled={progress !== null} onFiles={(files) => void add(files)} />}>
+    <Card title="Photos" action={<FilePicker label="Add photos" accept={PHOTO_TYPES.join(',')} multiple size="sm" disabled={!storeConnected || progress !== null} onFiles={(files) => void add(files)} />}>
       <div className="flex flex-col gap-4">
         {progress && (
           <div role="status">
@@ -66,7 +62,7 @@ export default function PhotosCard({
             </Text>
           </div>
         )}
-        {noStore && <Notice tone="neutral">Photo storage is not connected yet.</Notice>}
+        {!storeConnected && <Notice tone="neutral">Photo storage is not connected yet.</Notice>}
         {failures.length > 0 && (
           <Notice tone="danger">
             {failures.map((failure, i) => (
@@ -81,13 +77,13 @@ export default function PhotosCard({
         ) : (
           <>
             <div className="grid grid-cols-4 items-start gap-4">
-              {photos.map((photo) => (
+              {photos.map((photo, place) => (
                 <MediaCard
                   key={photo.id}
                   onSelect={() => setOpenId(photo.id)}
                   photo={{ src: photo.url, alt: '' }}
-                  title={(photo.variantId && titles.get(photo.variantId)) || 'Every option'}
-                  meta={photo.alt || 'No alt text'}
+                  title={photo.alt || `Photo ${place + 1}`}
+                  meta={hasOptions ? (photo.variantId && titles.get(photo.variantId)) || 'Every option' : undefined}
                   pill={photo.isDimensions ? <Pill>Dimensions</Pill> : undefined}
                 />
               ))}

@@ -698,11 +698,11 @@ test("an admin: a product's photos described, tied to an option, the dimensions 
   await insertPhoto(id, 'stool', 1, '')
   await insertPhoto(id, 'table', 2, 'E2E table')
 
-  // In their order, each with its option and its alt text, or none
+  // In their order, each named by its alt text or its place, its option quiet under it
   await page.goto(`/products/${id}`)
   const photos = card(page, 'Photos')
-  const tiles = photos.getByRole('button', { name: /^(Every option|Black|Natural)$/ })
-  await expect(tiles).toHaveText(['Every optionE2E chair', 'Every optionNo alt text', 'Every optionE2E table'])
+  const tiles = photos.getByRole('button', { name: /^(E2E chair|E2E table|The desk from the front|Photo \d)$/ })
+  await expect(tiles).toHaveText(['E2E chairEvery option', 'Photo 2Every option', 'E2E tableEvery option'])
   const dialog = page.getByRole('dialog', { name: 'Photo' })
   const save = async () => {
     await dialog.getByRole('button', { name: 'Save' }).click()
@@ -714,13 +714,13 @@ test("an admin: a product's photos described, tied to an option, the dimensions 
   await expect(dialog.getByRole('button', { name: 'Move earlier' })).toBeDisabled()
   await dialog.getByLabel('Alt text').fill('The desk from the front')
   await save()
-  await expect(tiles.nth(0)).toHaveText('Every optionThe desk from the front')
+  await expect(tiles.nth(0)).toHaveText('The desk from the frontEvery option')
 
   // Tied to one option
   await tiles.nth(1).click()
   await dialog.getByLabel('Belongs to').selectOption({ label: 'Black' })
   await save()
-  await expect(tiles.nth(1)).toHaveText('BlackNo alt text')
+  await expect(tiles.nth(1)).toHaveText('Photo 2Black')
   expect((await photosOf(id))[1]).toEqual({ file: 'stool.svg', alt: '', variant: black.id, dimensions: false })
 
   // The dimensions drawing belongs to every option: switched on, Belongs to goes back and waits
@@ -729,7 +729,7 @@ test("an admin: a product's photos described, tied to an option, the dimensions 
   await expect(dialog.getByLabel('Belongs to')).toBeDisabled()
   await expect(dialog.getByLabel('Belongs to').locator('option:checked')).toHaveText('Every option')
   await save()
-  await expect(tiles.nth(1)).toHaveText('Every optionDimensionsNo alt text')
+  await expect(tiles.nth(1)).toHaveText('Photo 2DimensionsEvery option')
   expect((await photosOf(id))[1]).toEqual({ file: 'stool.svg', alt: '', variant: null, dimensions: true })
 
   // Made the drawing on another photo, it leaves the first: one per product
@@ -737,7 +737,7 @@ test("an admin: a product's photos described, tied to an option, the dimensions 
   await dialog.getByRole('switch', { name: 'Dimensions drawing' }).click()
   await save()
   await expect(photos.getByText('Dimensions', { exact: true })).toHaveCount(1)
-  await expect(tiles.nth(2)).toHaveText('Every optionDimensionsE2E table')
+  await expect(tiles.nth(2)).toHaveText('E2E tableDimensionsEvery option')
   expect((await photosOf(id)).map((p) => p.dimensions)).toEqual([false, false, true])
 
   // A variant of another product is refused by the write itself
@@ -756,7 +756,7 @@ test("an admin: a product's photos described, tied to an option, the dimensions 
   await dialog.getByRole('button', { name: 'Move later' }).click()
   await expect.poll(async () => (await photosOf(id)).map((p) => p.file)).toEqual(['table.svg', 'chair.svg', 'stool.svg'])
   await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await expect(tiles).toHaveText(['Every optionDimensionsE2E table', 'Every optionThe desk from the front', 'Every optionNo alt text'])
+  await expect(tiles).toHaveText(['E2E tableDimensionsEvery option', 'The desk from the frontEvery option', 'Photo 3Every option'])
 
   // The lead photo on the grid is the first that is not the drawing
   await page.goto('/products')
