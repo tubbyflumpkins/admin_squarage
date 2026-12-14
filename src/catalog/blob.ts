@@ -58,14 +58,14 @@ function isHttps(url: string): boolean {
 }
 
 /** How long a client token is good for, from the moment it is issued. */
-const UPLOAD_TOKEN_MS = 5 * 60 * 1000
+const UPLOAD_TOKEN_MS = 15 * 60 * 1000
 
 /** What the browser's upload call sends to ask for a token (the SDK's own event), checked by the route first. */
 export type UploadAsk = { pathname: string; clientPayload: string | null; multipart: boolean }
 
 /**
  * A client token for one upload, to the pathname the route checked: JPEG, PNG or WebP, at most 25 MB, a random
- * suffix added by the store, never over a file already there, good for 5 minutes. No completion callback: it could not reach a
+ * suffix added by the store, never over a file already there, good for 15 minutes. No completion callback: it could not reach a
  * developer's machine, and the middleware refuses a request with no session; the browser records the photo
  * itself once the upload is done. Throws when the store is not connected (the route says so before asking).
  */
@@ -81,7 +81,7 @@ export async function issueUploadToken(request: Request, ask: UploadAsk): Promis
       maximumSizeInBytes: MAX_PHOTO_BYTES,
       addRandomSuffix: true,
       allowOverwrite: false,
-      // The SDK's default is an hour; one file needs minutes, and a token that leaks is good for little longer
+      // The SDK's default is an hour; 15 minutes covers a 25 MB file on a slow connection and a retry, and a token that leaks is good for little longer
       validUntil: Date.now() + UPLOAD_TOKEN_MS,
     }),
   })

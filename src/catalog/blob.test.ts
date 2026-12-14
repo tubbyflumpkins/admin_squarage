@@ -102,7 +102,7 @@ describe('issueUploadToken', () => {
   const payload = { pathname: 'catalog/p1/desk.jpg', clientPayload: null, multipart: false }
   const request = new Request('http://127.0.0.1/api/catalog/upload', { method: 'POST' })
 
-  test('a client token for that pathname only: our token, JPEG, PNG or WebP, at most 25 MB, a random suffix, never an overwrite, no callback, good for 5 minutes', async () => {
+  test('a client token for that pathname only: our token, JPEG, PNG or WebP, at most 25 MB, a random suffix, never an overwrite, no callback, good for 15 minutes', async () => {
     const issued = new Date('2026-12-14T10:00:00Z')
     vi.useFakeTimers({ now: issued })
     try {
@@ -118,8 +118,8 @@ describe('issueUploadToken', () => {
         maximumSizeInBytes: 25 * 1024 * 1024,
         addRandomSuffix: true,
         allowOverwrite: false,
-        // The SDK's default is an hour; one file needs minutes
-        validUntil: issued.getTime() + 5 * 60 * 1000,
+        // The SDK's default is an hour; one file, a slow connection's 25 MB and a retry fit in 15 minutes
+        validUntil: issued.getTime() + 15 * 60 * 1000,
       })
     } finally {
       vi.useRealTimers()
