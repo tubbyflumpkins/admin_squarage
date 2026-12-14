@@ -1,6 +1,6 @@
 ---
 name: products
-description: Use when changing the Products page, collections, a product's page or its cards, a product's handle, details, tags or On the website switch, its option names or variants (prices, weights, for sale), its labs design (the presets manifest, the picker, saved designs' drawings), its photos (the photo store, the upload token route, the Photos card, the dimensions drawing), how a product is made or deleted, or the one-time Shopify import (its commands, what it prints, running twice, its undo)
+description: Use when changing the Products page, collections, a product's page or its cards, a product's handle, details, tags or On the website switch, its option names or variants (prices, weights, for sale), its labs design (the presets manifest, the picker, saved designs' drawings), its photos (the photo store, the upload token route, the Photos card, the dimensions drawing), how a product is made or deleted, or the one-time Shopify import (its commands, what it prints, running twice, its undo, the --link preview)
 ---
 
 # Products
@@ -57,7 +57,7 @@ src/app/api/catalog/upload/route.ts   POST: the upload's client token (guarded, 
 src/catalog/PhotosCard.tsx    Photos: Add photos (FilePicker), Uploading 2 of 5, the failures, the photos as MediaCards that open
 src/catalog/PhotoDialog.tsx   a photo: Alt text, Belongs to, Dimensions drawing, Move earlier, Move later, Remove, Save
 scripts/blobImports.ts        who may import the SDK, and what (its test walks src/ and scripts/)
-src/catalog/shopifyImport.ts  the Shopify import's mapping (pure): centsOf, photoFormat, photoAddress, isDimensionsName,
+src/catalog/shopifyImport.ts  the Shopify import's mapping (pure): centsOf, photoFormat, photoAddress, linkAddress, isDimensionsName,
                               variantOfPhoto, importPath, poundsOf, onPhotoHost, SHOPIFY_PHOTO_HOST, mapShopifyCollection,
                               mapShopifyProduct
 scripts/import-shopify.ts     the import's entry: the database, the store's token, Shopify's two variables, the console
@@ -159,6 +159,16 @@ delete from catalog_collections c where c.handle in ('tiled', 'warped', 'pose') 
 ```
 
 The second statement takes those three handles even if one was made by hand before the import. **The files stay in the store**: nothing deletes from it. A later run puts the same bytes at the same addresses. What the undo loses: every change made to an imported product since (its photos' ties, a labs design, prices).
+
+### Preview with linked photos
+
+For the copy only, while there is no photo store: `--link` writes the same rows by the same plan, rules and one transaction, but leaves each photo on Shopify's CDN. No photo is fetched or put and no store is needed. A photo's `url` is its own CDN address with `width=1600` and no `format` (`linkAddress`), so the page loads a light file. Its `pathname` is the one a real run would give, and its type and size come from a HEAD of that address. The command is the dry run's, plus `--link`; the apply adds `--apply --host <label>`:
+
+`env $(grep -E '^NEXT_PUBLIC_SHOPIFY_(DOMAIN|STOREFRONT_ACCESS_TOKEN)=' ~/code/squarage/.env.local | xargs) npx tsx scripts/import-shopify.ts --link`
+
+Its second line says `Photos are linked to Shopify, not copied. This is a preview.`. With `--production` it is refused before anything is read. The copy was given its preview on 2026-12-13: 3 collections, 14 products, 84 variants, 134 photos (20.0 MB at that width).
+
+**It is undone before the real import**, with the statements under "Undo" above. A real run, dry or not, stops in its plan while any imported photo is a link: "<n> products were imported as links. Remove them first: see the undo in the products skill.". **Anything edited on a linked product is lost by that undo** (prices, ties, a labs design, alt text), so edit for real only after the real import.
 
 ## Traps
 
