@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
-import { formatMonth, shortMonth, todayInStudio } from '@/kit/days'
-import { parseMoney } from '@/kit/money'
-import { PREFIX, callAction, card, errorsOf, makeOrder, ownRows, paidOf } from './orders'
+import { formatMonth, todayInStudio } from '@/kit/days'
+import { PREFIX, callAction, card, cents, errorsOf, makeOrder, ownRows, paidOf, readNumbers } from './orders'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
@@ -10,30 +9,6 @@ import { admin, creator } from './users'
 ownRows()
 
 const AMOUNT = 123_400 // $1,234
-
-/** A money figure as the page shows it, in cents. */
-function cents(text: string | null): number {
-  const value = parseMoney((text ?? '').trim())
-  expect(value, `an amount: ${text}`).not.toBeNull()
-  return value!
-}
-
-/** This year's Revenue and Orders figures and this month's revenue bar on /orders/numbers. */
-async function readNumbers(page: Page) {
-  const today = todayInStudio()
-  const year = today.slice(0, 4)
-  await page.goto(`/orders/numbers?year=${year}`)
-  await expect(page.getByRole('navigation', { name: 'Year' }).getByRole('link', { name: year, exact: true })).toHaveAttribute('aria-current', 'page')
-  // The figures are the page's first card; a Stat is its label, then its value
-  const figures = page.locator('section').first()
-  const stat = (label: string) => figures.getByText(label, { exact: true }).locator('xpath=following-sibling::span[1]').textContent()
-  const bar = page.getByRole('figure', { name: `Revenue and expenses by month, ${year}` }).getByRole('img', { name: new RegExp(`^Revenue, ${shortMonth(Number(today.slice(5, 7)))}: `) })
-  return {
-    revenue: cents(await stat('Revenue')),
-    orders: Number(await stat('Orders')),
-    bar: cents((await bar.getAttribute('aria-label'))!.split(': ')[1]),
-  }
-}
 
 /** Home's Sales this month: the month's revenue and its note, the orders. */
 async function readHome(page: Page) {

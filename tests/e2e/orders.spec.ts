@@ -1,14 +1,14 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import type { SQL } from 'drizzle-orm'
 import { addDays, formatDay, todayInStudio } from '@/kit/days'
 import { planBuildTasks } from '@/orders/buildTasks'
 import { orderLabel } from '@/orders/order'
 import { paidLine, stateAfterStock } from '@/orders/rules'
 import { addLine, cancelOrderRow, lockOrder, orderWrite, payOrder, reconcileBuildTasks, saveLine, unpayOrder } from '@/orders/statements'
-import { e2eDatabase as database } from './database'
+import { deleteCollectionsNamed, deleteProductsNamed, e2eDatabase as database } from './database'
 import {
   CHAIRS_TASK, CHUCK_TASK, PREFIX, SHAPES, addShapedLines, addTwoLines, callAction, card, errorsOf, expectSettled, linesOf, makeOrder, ownRows,
-  paidOf, putSetting, readSetting, send, storedOrder, tasksIn, type StoredOrder,
+  paidOf, putSetting, readNumbers, readSetting, send, storedOrder, tasksIn, type StoredOrder,
 } from './orders'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
@@ -16,6 +16,17 @@ import { admin, creator } from './users'
 // The helpers, the "E2E orders: " prefix every row here starts with, and the clean-up after each test are in
 // ./orders, shared with schedule.spec.ts.
 ownRows()
+
+// The picked-line test makes a product and a collection titled "E2E catalog: …" (handle "e2e-catalog-…"), the
+// catalog spec's own prefix, straight in the tests' database. They go after each test, after the orders
+// (ownRows' clean-up runs first): products, then collections.
+const CATALOG = 'E2E catalog: '
+async function catalogCleanUp() {
+  await deleteProductsNamed(CATALOG)
+  await deleteCollectionsNamed(CATALOG, 'e2e-catalog-')
+}
+test.beforeAll(catalogCleanUp)
+test.afterEach(catalogCleanUp)
 
 test('an order: made, two lines, shipping, the total on the page and the list, the customer renamed, then deleted with its project', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
@@ -629,4 +640,99 @@ test('a finished build task reopened just before its order is cancelled goes wit
   const after = await storedOrder(order.id)
   expectSettled(after)
   expect([after.cancelled, after.tasks]).toEqual([true, 0])
+})
+
+/** The Money card's Total, as it reads. */
+const totalOf = (page: Page) => card(page, 'Money').locator('dt', { hasText: /^Total$/ }).locator('xpath=following-sibling::dd[1]')
+
+// Review focus: a line picked from a product is the order's own. Renaming, repricing and deleting the product
+// change no line, total, build task or month on Numbers; deleting it only clears the line's two pointers.
+test('a line picked from a product keeps its title, collection and price: the product renamed, repriced, then deleted changes no line, total, build task or Numbers', async ({ page, context, baseURL }) => {
+  test.setTimeout(120_000)
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const tag = crypto.randomUUID().slice(0, 8)
+  const collection = { id: crypto.randomUUID(), title: `${CATALOG}Tables ${tag}`, handle: `e2e-catalog-tables-${tag}` }
+  const product = { id: crypto.randomUUID(), title: `${CATALOG}Chuck ${tag}`, handle: `e2e-catalog-chuck-${tag}` }
+  const [yellow, green] = [crypto.randomUUID(), crypto.randomUUID()]
+  await database().transaction((tx) => [
+    tx`insert into catalog_collections (id, handle, title) values (${collection.id}, ${collection.handle}, ${collection.title})`,
+    tx`insert into catalog_products (id, handle, title, collection_id, option_names) values (${product.id}, ${product.handle}, ${product.title}, ${collection.id}, '["Color"]'::jsonb)`,
+    tx`insert into catalog_variants (id, product_id, position, option_values, price_cents, for_sale) values
+      (${yellow}, ${product.id}, 0, '["Yellow"]'::jsonb, 45000, true), (${green}, ${product.id}, 1, '["Green"]'::jsonb, 46000, false)`,
+  ])
+  const order = await makeOrder(`${PREFIX}Picked ${tag}`)
+  const picked = `${product.title}, Yellow`
+  const typed = `${PREFIX}Shelf`
+  const lines = () => database()`
+    select title, collection, quantity, unit_cents as cents, product_id as product, variant_id as variant
+    from order_items where order_id = ${order.id} order by position`
+
+  // From products: the product (off the website), then its Yellow (Green says it is not for sale)
+  await page.goto(`/orders/${order.id}`)
+  const items = card(page, 'Items')
+  await items.getByRole('button', { name: 'From products' }).click()
+  const picker = page.getByRole('dialog', { name: 'Add from products' })
+  await picker.getByLabel('Search products').fill(tag)
+  await picker.getByRole('button', { name: product.title, exact: true }).click()
+  await picker.getByRole('button', { name: 'Choose one' }).click()
+  await expect(picker.getByRole('row').filter({ hasText: 'Green' })).toContainText('Not for sale')
+  await picker.getByRole('button', { name: 'Yellow', exact: true }).click()
+  await expect(picker).toBeHidden()
+  await expect(items.getByRole('button', { name: picked, exact: true })).toBeVisible()
+
+  // And one typed by hand
+  await items.getByLabel('Item').fill(typed)
+  await items.getByLabel('Price').fill('100')
+  await items.getByLabel('Price').press('Enter')
+  await expect(items.getByRole('button', { name: typed, exact: true })).toBeVisible()
+  const added = [
+    { title: picked, collection: collection.title, quantity: 1, cents: 45000, product: product.id, variant: yellow },
+    { title: typed, collection: '', quantity: 1, cents: 10000, product: null, variant: null },
+  ]
+  expect(await lines()).toEqual(added)
+  await expect(items.getByRole('link', { name: 'Product' })).toHaveAttribute('href', `/products/${product.id}`)
+  await expect(items.getByRole('link', { name: 'Product' })).toHaveCount(1)
+
+  // Paid today: a build task for each line, and the month's revenue up by both lines
+  const before = await readNumbers(page)
+  await page.goto(`/orders/${order.id}`)
+  const money = card(page, 'Money')
+  await money.getByRole('button', { name: 'Mark paid' }).click()
+  const paying = page.getByRole('dialog', { name: 'Mark paid' })
+  await paying.getByLabel('How').selectOption({ label: 'Cash' })
+  await paying.getByRole('button', { name: 'Mark paid' }).click()
+  await expect(paying).toBeHidden()
+  await expect(totalOf(page)).toHaveText('$550.00')
+  const tasks = [`Build ${picked}`, `Build ${typed}`].sort()
+  expect((await tasksIn(order.projectId)).map((task) => task.title)).toEqual(tasks)
+  const paid = await readNumbers(page)
+  expect(paid.bar - before.bar).toBe(55000)
+  expect(paid.revenue - before.revenue).toBe(55000)
+
+  // What the order says now, checked again after each change to the product
+  async function unchanged(linked: boolean) {
+    expect(await lines()).toEqual(linked ? added : [{ ...added[0], product: null, variant: null }, added[1]])
+    expect((await tasksIn(order.projectId)).map((task) => task.title)).toEqual(tasks)
+    await page.goto(`/orders/${order.id}`)
+    await expect(totalOf(page)).toHaveText('$550.00')
+    await expect(items.getByRole('button', { name: picked, exact: true })).toBeVisible()
+    await expect(items.getByRole('link', { name: 'Product' })).toHaveCount(linked ? 1 : 0)
+    expect(await readNumbers(page)).toEqual(paid)
+  }
+  const catalog = (name: string, input: unknown) => callAction(page, baseURL, '/products', 'catalog/actions.ts', name, input)
+  const details = { id: product.id, handle: product.handle, collectionId: collection.id, description: '', sizeText: '', productType: '', tags: '' }
+  expect(await catalog('saveProductDetails', { ...details, title: `${CATALOG}Chuck renamed ${tag}` })).toContain('"ok":true')
+  await unchanged(true)
+  expect(await catalog('saveVariant', { id: yellow, values: ['Yellow'], priceCents: 99_900, weightLb: null, forSale: true })).toContain('"ok":true')
+  await unchanged(true)
+  expect(await catalog('deleteProduct', { id: product.id })).toContain('"ok":true')
+  expect(await database()`select id from catalog_products where id = ${product.id}`).toEqual([])
+  await unchanged(false)
+
+  // Its variant gone, it cannot be picked again, and nothing is added
+  const again = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'addOrderItem', { orderId: order.id, variantId: yellow })
+  expect(again).toContain('That product is gone.')
+  expect(await lines()).toHaveLength(2)
+  expect(errors).toEqual([])
 })
