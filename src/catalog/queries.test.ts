@@ -1,6 +1,6 @@
 import { PgDialect, type PgColumn } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { getDesign, getSavedDesignThumb, listDesigns, listPickable, productExists } from './queries'
+import { getDesign, getProduct, getSavedDesignThumb, listDesigns, listPickable, listProducts, productExists } from './queries'
 import { PRESETS } from './presets'
 
 // A stand-in database: each query records what it selected and its where and order, and answers the next
@@ -28,6 +28,11 @@ vi.mock('@/db', () => {
   return { db }
 })
 
+// One invented backup in the manifest: a photo the import brought in, under its pathname
+vi.mock('./photoBackup.json', () => ({
+  default: { 'catalog/shopify/the-chuck/1-front.png': { path: '/photo-backup/catalog/shopify/the-chuck/1-front.png.jpg', width: 1600, height: 2000, bytes: 150_000 } },
+}))
+
 const dialect = new PgDialect()
 const sqlOf = (part: unknown) => dialect.sqlToQuery(part as SQL).sql
 const columnsOf = (fields: Record<string, unknown>) => Object.values(fields).map((column) => (column as PgColumn).name)
@@ -36,6 +41,7 @@ beforeEach(() => {
   fake.results = []
   fake.queries = []
 })
+afterEach(() => vi.unstubAllEnvs())
 
 const savedRow = { id: 'design-1765000000000', name: 'Invented design', collection: 'pose', variant: 'chair' }
 
@@ -124,8 +130,8 @@ describe('listPickable', () => {
         { id: 'v3', productId: 'p1', optionValues: ['Green'], priceCents: 46_000, forSale: false },
       ],
       [
-        { productId: 'p1', url: 'https://x.test/d.png', alt: 'drawing', position: 0, isDimensions: true },
-        { productId: 'p1', url: 'https://x.test/1.jpg', alt: 'front', position: 1, isDimensions: false },
+        { productId: 'p1', url: 'https://x.test/d.png', pathname: 'catalog/p1/d.png', alt: 'drawing', position: 0, isDimensions: true },
+        { productId: 'p1', url: 'https://x.test/1.jpg', pathname: 'catalog/p1/1.jpg', alt: 'front', position: 1, isDimensions: false },
       ],
     ]
     expect(await listPickable()).toEqual([
@@ -142,7 +148,7 @@ describe('listPickable', () => {
     // no photo's bytes, nothing of a product but what the picker shows; every list in its order
     expect(columnsOf(fake.queries[0].fields)).toEqual(['id', 'title', 'title', 'on_website'])
     expect(columnsOf(fake.queries[1].fields)).toEqual(['id', 'product_id', 'option_values', 'price_cents', 'for_sale'])
-    expect(columnsOf(fake.queries[2].fields)).toEqual(['product_id', 'url', 'alt', 'position', 'is_dimensions'])
+    expect(columnsOf(fake.queries[2].fields)).toEqual(['product_id', 'url', 'pathname', 'alt', 'position', 'is_dimensions'])
     expect(fake.queries.map((query) => query.where)).toEqual([undefined, undefined, undefined])
     expect(fake.queries[1].orderBy!.map(sqlOf)).toEqual(['"catalog_variants"."position" asc', '"catalog_variants"."id" asc'])
   })
@@ -153,4 +159,47 @@ test('productExists: one row by id, true when there is one', async () => {
   expect(await productExists('p1')).toBe(true)
   expect(sqlOf(fake.queries[0].where)).toBe('"catalog_products"."id" = $1')
   expect(await productExists('gone')).toBe(false)
+})
+
+// The repo backup (PHOTO_BACKUP=on while the photo store is blocked): every read that hands a page a photo's
+// address gives the backup's site path for a photo the manifest has, the stored address for any other
+describe('photo addresses with the backup', () => {
+  const STORED = 'https://teststore123.public.blob.vercel-storage.com/catalog/shopify/the-chuck/1-front.png'
+  const BACKUP = '/photo-backup/catalog/shopify/the-chuck/1-front.png.jpg'
+  const OWN = 'https://teststore123.public.blob.vercel-storage.com/catalog/p1/desk-Ab12.jpg'
+  const photoRows = () => [
+    { id: 'ph1', productId: 'p1', url: STORED, pathname: 'catalog/shopify/the-chuck/1-front.png', alt: 'front', position: 0, isDimensions: false, variantId: null },
+    { id: 'ph2', productId: 'p1', url: OWN, pathname: 'catalog/p1/desk-Ab12.jpg', alt: '', position: 1, isDimensions: false, variantId: null },
+  ]
+  // getProduct selects no productId
+  const productPhotos = () => photoRows().map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'productId')))
+  const product = { id: 'p1', handle: 'the-chuck', title: 'The Chuck', description: '', sizeText: '', productType: '', tags: [], collectionId: null, collectionTitle: null, optionNames: [], designId: null, onWebsite: true }
+
+  test.each([
+    ['on', BACKUP],
+    [undefined, STORED],
+  ])('PHOTO_BACKUP %j: the lead photo on the Products grid and in the order picker is %s', async (setting, lead) => {
+    vi.stubEnv('PHOTO_BACKUP', setting)
+    fake.results = [[{ id: 'p1', handle: 'the-chuck', title: 'The Chuck', collectionTitle: null, onWebsite: true }], [{ productId: 'p1', priceCents: 1 }], photoRows()]
+    expect((await listProducts())[0].leadPhoto).toEqual({ url: lead, alt: 'front' })
+    expect(columnsOf(fake.queries[2].fields)).toContain('pathname')
+    fake.results = [[{ id: 'p1', title: 'The Chuck', collectionTitle: null, onWebsite: true }], [{ id: 'v1', productId: 'p1', optionValues: [], priceCents: 1, forSale: true }], photoRows()]
+    expect((await listPickable())[0].leadPhoto).toEqual({ url: lead, alt: 'front' })
+  })
+
+  test("on: a product's photos are the backup where there is one, the stored address where not; no pathname reaches the page", async () => {
+    vi.stubEnv('PHOTO_BACKUP', 'on')
+    fake.results = [[product], [], productPhotos()]
+    const found = await getProduct('p1')
+    expect(found!.photos).toEqual([
+      { id: 'ph1', url: BACKUP, alt: 'front', position: 0, isDimensions: false, variantId: null },
+      { id: 'ph2', url: OWN, alt: '', position: 1, isDimensions: false, variantId: null },
+    ])
+    expect(columnsOf(fake.queries[2].fields)).toEqual(['id', 'url', 'pathname', 'alt', 'position', 'is_dimensions', 'variant_id'])
+  })
+
+  test('off: exactly the stored addresses', async () => {
+    fake.results = [[product], [], productPhotos()]
+    expect((await getProduct('p1'))!.photos.map((p) => p.url)).toEqual([STORED, OWN])
+  })
 })

@@ -4,11 +4,22 @@ import { db } from '@/db'
 import { catalogCollections, catalogPhotos, catalogProducts, catalogVariants, labsDesigns } from '@/db/schema'
 import { leadPhotoOf, type Collection, type PickableProduct, type Product, type ProductSummary } from './catalog'
 import { designKind, presetRef, savedThumbUrl, type DesignRef } from './designs'
+import manifest from './photoBackup.json'
+import { displayAddress, photoBackupOn } from './photoDisplay'
 import { PRESETS } from './presets'
 
 function database() {
   if (!db) throw new Error('No database: the catalog cannot be read.')
   return db
+}
+
+/**
+ * A photo row as a page shows it: its address the one to display (the repo backup's while PHOTO_BACKUP is on and
+ * the manifest has it, else the stored one; photoDisplay.ts), its pathname dropped. Every read that hands a page a
+ * photo's address goes through here; writes never do.
+ */
+function shown<P extends { url: string; pathname: string }>({ pathname, ...photo }: P): Omit<P, 'pathname'> {
+  return { ...photo, url: displayAddress({ url: photo.url, pathname }, { backup: photoBackupOn({ PHOTO_BACKUP: process.env.PHOTO_BACKUP }) }, manifest) }
 }
 
 /** Every collection, in its order: the Products page's tabs and the pickers. Throws with no database. */
@@ -47,14 +58,14 @@ export async function listProducts({ collectionId }: { collectionId?: string } =
       .where(inArray(catalogVariants.productId, ids))
       .orderBy(asc(catalogVariants.position), asc(catalogVariants.id)),
     store
-      .select({ productId: catalogPhotos.productId, url: catalogPhotos.url, alt: catalogPhotos.alt, position: catalogPhotos.position, isDimensions: catalogPhotos.isDimensions })
+      .select({ productId: catalogPhotos.productId, url: catalogPhotos.url, pathname: catalogPhotos.pathname, alt: catalogPhotos.alt, position: catalogPhotos.position, isDimensions: catalogPhotos.isDimensions })
       .from(catalogPhotos)
       .where(inArray(catalogPhotos.productId, ids))
       .orderBy(asc(catalogPhotos.position), asc(catalogPhotos.id)),
   ])
   return rows.map((row) => {
     const prices = variants.filter((variant) => variant.productId === row.id).map((variant) => variant.priceCents)
-    return { ...row, leadPhoto: leadPhotoOf(photos.filter((photo) => photo.productId === row.id)), variantCount: prices.length, prices }
+    return { ...row, leadPhoto: leadPhotoOf(photos.filter((photo) => photo.productId === row.id).map(shown)), variantCount: prices.length, prices }
   })
 }
 
@@ -84,7 +95,7 @@ export async function listPickable(): Promise<PickableProduct[]> {
       .from(catalogVariants)
       .orderBy(asc(catalogVariants.position), asc(catalogVariants.id)),
     store
-      .select({ productId: catalogPhotos.productId, url: catalogPhotos.url, alt: catalogPhotos.alt, position: catalogPhotos.position, isDimensions: catalogPhotos.isDimensions })
+      .select({ productId: catalogPhotos.productId, url: catalogPhotos.url, pathname: catalogPhotos.pathname, alt: catalogPhotos.alt, position: catalogPhotos.position, isDimensions: catalogPhotos.isDimensions })
       .from(catalogPhotos)
       .orderBy(asc(catalogPhotos.position), asc(catalogPhotos.id)),
   ])
@@ -94,7 +105,7 @@ export async function listPickable(): Promise<PickableProduct[]> {
       .map((variant) => ({ id: variant.id, optionValues: variant.optionValues, priceCents: variant.priceCents, forSale: variant.forSale }))
     // A product with no variant (made between two reads) cannot be picked
     if (own.length === 0) return []
-    return [{ ...row, leadPhoto: leadPhotoOf(photos.filter((photo) => photo.productId === row.id)), variants: own }]
+    return [{ ...row, leadPhoto: leadPhotoOf(photos.filter((photo) => photo.productId === row.id).map(shown)), variants: own }]
   })
 }
 
@@ -142,6 +153,7 @@ export async function getProduct(id: string): Promise<Product | null> {
       .select({
         id: catalogPhotos.id,
         url: catalogPhotos.url,
+        pathname: catalogPhotos.pathname,
         alt: catalogPhotos.alt,
         position: catalogPhotos.position,
         isDimensions: catalogPhotos.isDimensions,
@@ -152,7 +164,7 @@ export async function getProduct(id: string): Promise<Product | null> {
       .orderBy(asc(catalogPhotos.position), asc(catalogPhotos.id)),
   ])
   if (!product) return null
-  return { ...product, variants, photos }
+  return { ...product, variants, photos: photos.map(shown) }
 }
 
 // Labs' designs. Labs owns `labs_designs` and this app only reads it. A saved design's drawing can be hundreds of

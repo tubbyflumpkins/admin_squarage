@@ -87,6 +87,7 @@ describe("Photo asks Next's optimizer for a photo in our store, at a size that f
   test.each([
     ['another host', 'https://cdn.shopify.com/s/files/1/holly.png?v=1&width=1600', HOST],
     ['a path on this site', '/presets/preset-warped.svg', HOST],
+    ['a repo backup of a store photo (PHOTO_BACKUP)', '/photo-backup/catalog/shopify/the-holly/1-holly.png.jpg', HOST],
     ['a host only ending like ours', `https://evil${HOST}/catalog/a.jpg`, HOST],
     ['our address with the variable unset', OURS, undefined],
     ['our address with the variable not a host', OURS, `https://${HOST}`],
