@@ -16,15 +16,20 @@ export function photoStoreToken(value: string | undefined): string | null {
   return token && READ_WRITE_TOKEN.test(token) ? token : null
 }
 
+// The import's pathnames and nothing else: catalog/shopify/<handle>/<file>, one folder, no dot folder. The one
+// overwrite never reaches a file the browser uploaded
+const IMPORT_PATH = /^catalog\/shopify\/(?!\.\.?\/)[^/]+\/(?!\.\.?$)[^/]+$/
+
 /** A year: the files never change under one address but by this import writing the same bytes again. */
 const CACHE_SECONDS = 365 * 24 * 60 * 60
 
 /**
  * Puts one photo's bytes at `pathname` in the public store, with the content type its fetch answered, no random
- * suffix and overwrite allowed. Answers the file's address and pathname; throws when the store refuses, or
- * answers for another pathname.
+ * suffix and overwrite allowed. Answers the file's address and pathname; throws for a pathname that is not
+ * `catalog/shopify/<handle>/<file>`, when the store refuses, or when it answers for another pathname.
  */
 export async function putImportPhoto(token: string, pathname: string, body: Uint8Array, contentType: string): Promise<{ url: string; pathname: string }> {
+  if (!IMPORT_PATH.test(pathname)) throw new Error(`Refused: ${pathname} is not one of the import's pathnames.`)
   const blob = await put(pathname, Buffer.from(body), {
     access: 'public',
     token,

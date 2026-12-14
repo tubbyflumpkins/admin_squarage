@@ -35,3 +35,18 @@ test('a store answering for another pathname is a failure', async () => {
   put.mockResolvedValue({ url: 'https://store.example/x', pathname: 'catalog/shopify/a/1-a-Xyz.png' } satisfies PutResult)
   await expect(putImportPhoto('vercel_blob_rw_store1_secret', 'catalog/shopify/a/1-a.png', new Uint8Array([1]), 'image/png')).rejects.toThrow('The store put it at catalog/shopify/a/1-a-Xyz.png.')
 })
+
+test.each([
+  ['outside the import', 'catalog/abc/a.png'],
+  ['the top of the store', 'a.png'],
+  ['no product folder', 'catalog/shopify/a.png'],
+  ['a folder deeper', 'catalog/shopify/a/b/1-a.png'],
+  ['a climb out', 'catalog/shopify/../1-a.png'],
+  ['a dot folder', 'catalog/shopify/./1-a.png'],
+  ['a dot file', 'catalog/shopify/a/..'],
+  ['a leading slash', '/catalog/shopify/a/1-a.png'],
+])('the one overwrite is refused at any other pathname: %s', async (_, pathname) => {
+  put.mockClear()
+  await expect(putImportPhoto('vercel_blob_rw_store1_secret', pathname, new Uint8Array([1]), 'image/png')).rejects.toThrow(`Refused: ${pathname} is not one of the import's pathnames.`)
+  expect(put).not.toHaveBeenCalled()
+})
