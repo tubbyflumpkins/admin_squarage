@@ -1,11 +1,11 @@
 import { getTableName, type Table } from 'drizzle-orm'
-import { BUILD_OWNER_KEY, getBuildOwnerId, getLeadTimeDays, listUsers } from './queries'
+import { BUILD_OWNER_KEY, getBuildOwnerId, getLeadTimeDays, getStripeSettings, listUsers } from './queries'
 
-// The settings table: the lead_time_days row, if any, or no database at all. The users table: its rows, and
+// The settings table: the rows a read finds (lead_time_days, or the Stripe switches), or no database at all. The users table: its rows, and
 // what listUsers asked for (the columns it selected, the table it read). `owners` is what the build owner's read
 // (the setting joined to the user it names) finds
 const table = vi.hoisted(() => ({
-  rows: [] as { value: string }[],
+  rows: [] as { key?: string; value: string }[],
   users: [] as Record<string, unknown>[],
   owners: [] as { id: string }[],
   selected: [] as { columns: Record<string, { name: string }>; from?: string; joined?: string }[],
@@ -129,4 +129,31 @@ test('nobody when the setting is unset or no user has that id: it is read joined
 test('the build owner with no database throws, as the lead time does', async () => {
   table.connected = false
   await expect(getBuildOwnerId()).rejects.toThrow()
+})
+
+// The Stripe switches: both read in one query, each by its own reader
+
+test('the Stripe switches unset: tax off, bank on', async () => {
+  expect(await getStripeSettings()).toEqual({ tax: false, bank: true })
+})
+
+test('the Stripe switches as stored, flipped from their defaults', async () => {
+  table.rows = [{ key: 'stripe_tax', value: 'true' }, { key: 'pay_by_bank', value: 'false' }]
+  expect(await getStripeSettings()).toEqual({ tax: true, bank: false })
+  const [query] = table.selected
+  expect(query.from).toBe('settings')
+  expect(Object.keys(query.columns).sort()).toEqual(['key', 'value'])
+})
+
+test('a Stripe switch holding junk reads as its default', async () => {
+  table.rows = [{ key: 'stripe_tax', value: 'yes' }, { key: 'pay_by_bank', value: 'no' }]
+  expect(await getStripeSettings()).toEqual({ tax: false, bank: true })
+})
+
+test('the Stripe switches with no database, or a failed read, throw', async () => {
+  table.broken = true
+  await expect(getStripeSettings()).rejects.toThrow('the query failed')
+  table.broken = false
+  table.connected = false
+  await expect(getStripeSettings()).rejects.toThrow()
 })
