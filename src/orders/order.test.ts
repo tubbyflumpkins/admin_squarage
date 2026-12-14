@@ -1,4 +1,4 @@
-import { itemLabel, itemsLine, orderLabel } from './order'
+import { collectionChoices, itemLabel, itemsLine, orderLabel } from './order'
 
 test('an order is labelled by its number and its customer', () => {
   expect(orderLabel(23, 'Sarah K.')).toBe('Order 23 · Sarah K.')
@@ -24,4 +24,11 @@ test('the states, deliveries, ways paid and sources mirror the schema', async ()
   expect([...order.DELIVERIES]).toEqual([...schema.DELIVERIES])
   expect([...order.PAID_VIAS]).toEqual([...schema.PAID_VIAS])
   expect([...order.ORDER_SOURCES]).toEqual([...schema.ORDER_SOURCES])
+})
+
+test("a line's collection is picked from the catalog's titles, then the studio's names the catalog lacks, then the stored one", () => {
+  expect(collectionChoices([], '')).toEqual(['Tiled', 'Warped', 'Posé', 'Blob', 'Lighting', 'Custom'])
+  expect(collectionChoices(['Warped', 'Mateo', 'Tiled'], '')).toEqual(['Warped', 'Mateo', 'Tiled', 'Posé', 'Blob', 'Lighting', 'Custom'])
+  expect(collectionChoices(['Warped'], 'Old shelves')).toEqual(['Warped', 'Tiled', 'Posé', 'Blob', 'Lighting', 'Custom', 'Old shelves'])
+  expect(collectionChoices(['Mateo'], 'Mateo')).toEqual(['Mateo', 'Tiled', 'Warped', 'Posé', 'Blob', 'Lighting', 'Custom'])
 })

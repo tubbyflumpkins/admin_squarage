@@ -1,4 +1,4 @@
-import { leadPhotoOf, pickCollection, productPath, productsHref, tagsOf, tagsText } from './catalog'
+import { leadPhotoOf, pickCollection, productPath, productsHref, productsMatching, tagsOf, tagsText } from './catalog'
 
 test('tagsOf: one comma-separated line, trimmed, without blanks or repeats, in the order typed', () => {
   expect(tagsOf('')).toEqual([])
@@ -41,4 +41,17 @@ test('pickCollection: the collection the address names, or null (All) for none o
 test('productsHref: the tab addresses', () => {
   expect(productsHref(null)).toBe('/products')
   expect(productsHref('tiled')).toBe('/products?collection=tiled')
+})
+
+test("productsMatching: the products whose title or collection holds the words, without case, in their order; blank is all", () => {
+  const products = [
+    { title: 'The Chuck', collectionTitle: 'Tiled' },
+    { title: 'Mateo Posé', collectionTitle: 'Mateo' },
+    { title: 'The Holly', collectionTitle: null },
+  ]
+  expect(productsMatching(products, '  ')).toEqual(products)
+  expect(productsMatching(products, 'the')).toEqual([products[0], products[2]])
+  expect(productsMatching(products, ' MATEO ')).toEqual([products[1]])
+  expect(productsMatching(products, 'tiled')).toEqual([products[0]])
+  expect(productsMatching(products, 'lamp')).toEqual([])
 })

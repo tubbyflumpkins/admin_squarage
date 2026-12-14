@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import ConfirmButton from '@/kit/ConfirmButton'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
@@ -10,11 +10,12 @@ import NumberField from '@/kit/NumberField'
 import Select from '@/kit/Select'
 import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
+import TextLink from '@/kit/TextLink'
 import Toggle from '@/kit/Toggle'
 import { useAction } from '@/lib/useAction'
-import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
+import { useCloseGuard, useGuardedClose, useHoldOpen, type CloseGuard } from '@/lib/useCloseGuard'
 import { removeOrderItem, setItemState, updateOrderItem } from './actions'
-import { COLLECTIONS, type ItemState, type OrderItem } from './order'
+import { collectionChoices, type ItemState, type OrderItem } from './order'
 import { STATE_LABELS, statesFor } from './rules'
 
 type Form = { title: string; collection: string; quantity: number | null; unitCents: number | null; fromStock: boolean }
@@ -32,9 +33,25 @@ const sameForm = (a: Form, b: Form) => (Object.keys(a) as (keyof Form)[]).every(
  * does and through the same action (setItemState), never with Save. So the order's lock, the build task and
  * the reconcile behave exactly as from the Schedule, and Save still writes the line alone. (One Save for both
  * would have to guess what the line's save does to the state: From stock moves it too.) The pick shows while it
- * saves and until the page's row comes back; refused, it goes back and the dialog says why.
+ * saves and until the page's row comes back; refused, it goes back and the dialog says why. While it saves the
+ * dialog is held open (useHoldOpen) and its other buttons wait, so a refusal is never lost with the dialog.
+ *
+ * The Collection select offers the catalog's collection titles (`collections`), then the studio's own names
+ * they lack, then the stored one (collectionChoices). A line picked from a product links to it.
  */
-function ItemForm({ item, stored, onClose, guard }: { item: OrderItem; stored: OrderItem | null; onClose: () => void; guard: CloseGuard }) {
+function ItemForm({
+  item,
+  stored,
+  collections,
+  onClose,
+  guard,
+}: {
+  item: OrderItem
+  stored: OrderItem | null
+  collections: readonly string[]
+  onClose: () => void
+  guard: CloseGuard
+}) {
   const [start] = useState<Form>(() => ({
     title: item.title,
     collection: item.collection,
@@ -47,7 +64,17 @@ function ItemForm({ item, stored, onClose, guard }: { item: OrderItem; stored: O
   const remove = useAction(removeOrderItem, { onDone: onClose })
   const move = useAction(setItemState)
   const [picked, setPicked] = useState<{ state: ItemState; over: OrderItem } | null>(null)
-  const { asking, stopAsking, requestClose } = useCloseGuard({ guard, changed: !sameForm(form, start), onClose })
+  // Two reasons not to close, asked in turn: a state pick still saving holds the dialog open; then unsaved changes ask first
+  const holding: CloseGuard = useRef(null)
+  const unsaved: CloseGuard = useRef(null)
+  useHoldOpen(holding, move.busy)
+  const { asking, stopAsking, requestClose } = useCloseGuard({ guard: unsaved, changed: !sameForm(form, start), onClose })
+  useEffect(() => {
+    guard.current = () => (holding.current?.() ?? false) || (unsaved.current?.() ?? false)
+    return () => {
+      guard.current = null
+    }
+  }, [guard])
   const set = <K extends keyof Form>(key: K) => (value: Form[K]) => {
     stopAsking()
     setForm((f) => ({ ...f, [key]: value }))
@@ -74,8 +101,8 @@ function ItemForm({ item, stored, onClose, guard }: { item: OrderItem; stored: O
   // The pick while it saves and until the page's row comes back, then whatever is stored
   const stateOf = (line: OrderItem): ItemState => (picked && (move.busy || picked.over === line) ? picked.state : line.state)
 
-  // A collection stored that the list lacks stays choosable
-  const collections = [...COLLECTIONS, ...(start.collection !== '' && !(COLLECTIONS as readonly string[]).includes(start.collection) ? [start.collection] : [])]
+  // A collection stored that neither list has stays choosable
+  const choices = collectionChoices(collections, start.collection)
   const fields = save.fields
   const failure = save.message ?? remove.message ?? move.message
   return (
@@ -86,7 +113,7 @@ function ItemForm({ item, stored, onClose, guard }: { item: OrderItem; stored: O
           label="Collection"
           name="collection"
           value={form.collection === '' ? null : form.collection}
-          options={collections.map((name) => ({ value: name, label: name }))}
+          options={choices.map((name) => ({ value: name, label: name }))}
           onChange={(value) => set('collection')(value ?? '')}
           error={fields.collection}
         />
@@ -115,25 +142,32 @@ function ItemForm({ item, stored, onClose, guard }: { item: OrderItem; stored: O
             </Text>
           </div>
         )}
+        {item.productId && (
+          <Text size="sm" tone="muted">
+            Picked from a product. <TextLink href={`/products/${item.productId}`}>Open the product</TextLink>
+          </Text>
+        )}
         {failure && <Notice tone="danger">{failure}</Notice>}
         {asking && !failure && <Notice tone="neutral">You have unsaved changes.</Notice>}
       </DialogBody>
       {asking ? (
         <DialogActions>
-          <Button onClick={onClose} disabled={save.busy}>
+          <Button onClick={onClose} disabled={save.busy || move.busy}>
             Discard
           </Button>
-          <Button variant="primary" type="submit" busy={save.busy}>
+          <Button variant="primary" type="submit" busy={save.busy} disabled={move.busy}>
             Save
           </Button>
         </DialogActions>
       ) : (
         <DialogActions>
           <div className="mr-auto">
-            <ConfirmButton label="Remove" confirmLabel="Remove for good?" onConfirm={confirmRemove} busy={remove.busy} disabled={save.busy} />
+            <ConfirmButton label="Remove" confirmLabel="Remove for good?" onConfirm={confirmRemove} busy={remove.busy} disabled={save.busy || move.busy} />
           </div>
-          <Button onClick={requestClose}>Cancel</Button>
-          <Button variant="primary" type="submit" busy={save.busy} disabled={remove.busy}>
+          <Button onClick={requestClose} disabled={move.busy}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" busy={save.busy} disabled={remove.busy || move.busy}>
             Save
           </Button>
         </DialogActions>
@@ -146,11 +180,21 @@ function ItemForm({ item, stored, onClose, guard }: { item: OrderItem; stored: O
  * The line dialog: open while `item` is set (the row as it was opened). `stored` is the same line as the page
  * has it now, or null on an order whose lines have no state to set (not paid, or cancelled).
  */
-export default function ItemDialog({ item, stored, onClose }: { item: OrderItem | null; stored: OrderItem | null; onClose: () => void }) {
+export default function ItemDialog({
+  item,
+  stored,
+  collections,
+  onClose,
+}: {
+  item: OrderItem | null
+  stored: OrderItem | null
+  collections: readonly string[]
+  onClose: () => void
+}) {
   const { guard, requestClose } = useGuardedClose(onClose)
   return (
     <Dialog open={item !== null} onClose={requestClose} title={item?.title || 'Item'} width="w-[min(92vw,560px)]">
-      {item && <ItemForm key={item.id} item={item} stored={stored} onClose={onClose} guard={guard} />}
+      {item && <ItemForm key={item.id} item={item} stored={stored} collections={collections} onClose={onClose} guard={guard} />}
     </Dialog>
   )
 }

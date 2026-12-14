@@ -2,7 +2,7 @@ import 'server-only'
 import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '@/db'
 import { catalogCollections, catalogPhotos, catalogProducts, catalogVariants, labsDesigns } from '@/db/schema'
-import { leadPhotoOf, type Collection, type Product, type ProductSummary } from './catalog'
+import { leadPhotoOf, type Collection, type PickableProduct, type Product, type ProductSummary } from './catalog'
 import { designKind, presetRef, savedThumbUrl, type DesignRef } from './designs'
 import { PRESETS } from './presets'
 
@@ -55,6 +55,46 @@ export async function listProducts({ collectionId }: { collectionId?: string } =
   return rows.map((row) => {
     const prices = variants.filter((variant) => variant.productId === row.id).map((variant) => variant.priceCents)
     return { ...row, leadPhoto: leadPhotoOf(photos.filter((photo) => photo.productId === row.id)), variantCount: prices.length, prices }
+  })
+}
+
+/**
+ * Every product with its variants, for the order page's picker: each product's title, its collection's title,
+ * whether it is on the website and its lead photo's address; each variant's values, price and whether it is for
+ * sale; all in their order. Products off the website and variants not for sale are in it: the office sells what
+ * it likes. Plain data, a few dozen rows: no photo is read. The one catalog read the orders page makes besides
+ * listCollections, and it asks for no section: the page that calls it is guarded by `orders`. Throws with no database.
+ */
+export async function listPickable(): Promise<PickableProduct[]> {
+  const store = database()
+  const [rows, variants, photos] = await Promise.all([
+    store
+      .select({ id: catalogProducts.id, title: catalogProducts.title, collectionTitle: catalogCollections.title, onWebsite: catalogProducts.onWebsite })
+      .from(catalogProducts)
+      .leftJoin(catalogCollections, eq(catalogCollections.id, catalogProducts.collectionId))
+      .orderBy(asc(catalogProducts.position), asc(catalogProducts.title), asc(catalogProducts.id)),
+    store
+      .select({
+        id: catalogVariants.id,
+        productId: catalogVariants.productId,
+        optionValues: catalogVariants.optionValues,
+        priceCents: catalogVariants.priceCents,
+        forSale: catalogVariants.forSale,
+      })
+      .from(catalogVariants)
+      .orderBy(asc(catalogVariants.position), asc(catalogVariants.id)),
+    store
+      .select({ productId: catalogPhotos.productId, url: catalogPhotos.url, alt: catalogPhotos.alt, position: catalogPhotos.position, isDimensions: catalogPhotos.isDimensions })
+      .from(catalogPhotos)
+      .orderBy(asc(catalogPhotos.position), asc(catalogPhotos.id)),
+  ])
+  return rows.flatMap((row) => {
+    const own = variants
+      .filter((variant) => variant.productId === row.id)
+      .map((variant) => ({ id: variant.id, optionValues: variant.optionValues, priceCents: variant.priceCents, forSale: variant.forSale }))
+    // A product with no variant (made between two reads) cannot be picked
+    if (own.length === 0) return []
+    return [{ ...row, leadPhoto: leadPhotoOf(photos.filter((photo) => photo.productId === row.id)), variants: own }]
   })
 }
 

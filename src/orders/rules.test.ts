@@ -6,7 +6,7 @@ import {
 import type { OrderSummary } from './order'
 
 function item(state: OrderItem['state']): OrderItem {
-  return { id: state, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false, state, taskId: null }
+  return { id: state, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false, state, taskId: null, productId: null }
 }
 
 test('the due day is the paid day plus the lead time, across month ends and a leap year', () => {

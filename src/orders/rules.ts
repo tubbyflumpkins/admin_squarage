@@ -1,6 +1,6 @@
 import { addDays, compareDays, formatDay, type Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
-import { ITEM_STATES, type ItemState, type Order, type OrderStatus, type OrderSummary, type PaidVia } from './order'
+import { ITEM_STATES, type ItemState, type Order, type OrderItem, type OrderStatus, type OrderSummary, type PaidVia } from './order'
 
 export type { OrderStatus } from './order'
 
@@ -13,7 +13,7 @@ export const STATUS_TONES: Record<OrderStatus, 'orange' | 'blue' | 'green' | 'ne
  * Cancelled first, whatever else is true; then unpaid; then delivered only when there is at least one item and
  * every item is delivered; anything else paid is still to make.
  */
-export function orderStatus(order: Pick<Order, 'cancelled' | 'paidDay' | 'items'>): OrderStatus {
+export function orderStatus(order: Pick<Order, 'cancelled' | 'paidDay'> & { items: readonly Pick<OrderItem, 'state'>[] }): OrderStatus {
   if (order.cancelled) return 'cancelled'
   if (order.paidDay === null) return 'unpaid'
   if (order.items.length > 0 && order.items.every((item) => item.state === 'delivered')) return 'delivered'

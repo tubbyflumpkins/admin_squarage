@@ -1,6 +1,6 @@
 import { PgDialect, type PgColumn } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { getDesign, getSavedDesignThumb, listDesigns } from './queries'
+import { getDesign, getSavedDesignThumb, listDesigns, listPickable } from './queries'
 import { PRESETS } from './presets'
 
 // A stand-in database: each query records what it selected and its where and order, and answers the next
@@ -16,6 +16,7 @@ vi.mock('@/db', () => {
       fake.queries.push(query)
       const chain = {
         from: () => chain,
+        leftJoin: () => chain,
         where: (where: unknown) => ((query.where = where), chain),
         orderBy: (...order: unknown[]) => ((query.orderBy = order), chain),
         limit: () => chain,
@@ -106,5 +107,43 @@ describe('getSavedDesignThumb', () => {
     expect(await getSavedDesignThumb('design-2')).toBeNull()
     expect(await getSavedDesignThumb('preset-console')).toBeNull()
     expect(fake.queries).toHaveLength(3)
+  })
+})
+
+describe('listPickable', () => {
+  test("every product with its variants in their order and its lead photo's address; off the website and not for sale included; a product with no variant left out", async () => {
+    fake.results = [
+      [
+        { id: 'p1', title: 'The Chuck', collectionTitle: 'Tiled', onWebsite: true },
+        { id: 'p2', title: 'The Holly', collectionTitle: null, onWebsite: false },
+        { id: 'p3', title: 'Half made', collectionTitle: null, onWebsite: false },
+      ],
+      [
+        { id: 'v1', productId: 'p1', optionValues: ['Yellow'], priceCents: 45_000, forSale: true },
+        { id: 'v2', productId: 'p2', optionValues: [], priceCents: 30_000, forSale: false },
+        { id: 'v3', productId: 'p1', optionValues: ['Green'], priceCents: 46_000, forSale: false },
+      ],
+      [
+        { productId: 'p1', url: 'https://x.test/d.png', alt: 'drawing', position: 0, isDimensions: true },
+        { productId: 'p1', url: 'https://x.test/1.jpg', alt: 'front', position: 1, isDimensions: false },
+      ],
+    ]
+    expect(await listPickable()).toEqual([
+      {
+        id: 'p1', title: 'The Chuck', collectionTitle: 'Tiled', onWebsite: true, leadPhoto: { url: 'https://x.test/1.jpg', alt: 'front' },
+        variants: [
+          { id: 'v1', optionValues: ['Yellow'], priceCents: 45_000, forSale: true },
+          { id: 'v3', optionValues: ['Green'], priceCents: 46_000, forSale: false },
+        ],
+      },
+      { id: 'p2', title: 'The Holly', collectionTitle: null, onWebsite: false, leadPhoto: null, variants: [{ id: 'v2', optionValues: [], priceCents: 30_000, forSale: false }] },
+    ])
+    expect(fake.queries).toHaveLength(3)
+    // no photo's bytes, nothing of a product but what the picker shows; every list in its order
+    expect(columnsOf(fake.queries[0].fields)).toEqual(['id', 'title', 'title', 'on_website'])
+    expect(columnsOf(fake.queries[1].fields)).toEqual(['id', 'product_id', 'option_values', 'price_cents', 'for_sale'])
+    expect(columnsOf(fake.queries[2].fields)).toEqual(['product_id', 'url', 'alt', 'position', 'is_dimensions'])
+    expect(fake.queries.map((query) => query.where)).toEqual([undefined, undefined, undefined])
+    expect(fake.queries[1].orderBy!.map(sqlOf)).toEqual(['"catalog_variants"."position" asc', '"catalog_variants"."id" asc'])
   })
 })

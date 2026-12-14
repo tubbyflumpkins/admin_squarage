@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { canSee, requireSection } from '@/auth/access'
+import { listCollections, listPickable } from '@/catalog/queries'
 import { formatDay, todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
 import Pill from '@/kit/Pill'
@@ -21,7 +22,9 @@ export const metadata: Metadata = { title: 'Order · Squarage Admin' }
 
 /**
  * One order: a project page with the customer, the lines and the money on top. Under them its project's
- * to-dos, links and notes (the project is the order's, and shows nowhere else).
+ * to-dos, links and notes (the project is the order's, and shows nowhere else). The Items card's picker gets the
+ * catalog as plain data (listPickable: titles, prices and photo addresses, never a photo) and the collection
+ * titles: the catalog's two reads this page makes, guarded by this page's `orders`.
  */
 export default async function OrderPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireSection('orders')
@@ -29,12 +32,14 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   const order = await getOrder(id)
   if (!order) notFound()
   const today = todayInStudio()
-  const [project, rows, doneCount, people, projects] = await Promise.all([
+  const [project, rows, doneCount, people, projects, pickable, collections] = await Promise.all([
     getProject(order.projectId),
     listOpenTasks({ viewer: user.role, projectId: order.projectId }),
     countDoneTasks(order.projectId),
     listPeople(),
     listProjectNames(),
+    listPickable(),
+    listCollections(),
   ])
   if (!project) notFound()
   const status = orderStatus(order)
@@ -53,7 +58,14 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
       </PageHeader>
       <div className="mb-6 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-start gap-6">
         <CustomerCard customer={order} />
-        <ItemsCard orderId={order.id} items={order.items} paid={order.paidDay !== null} cancelled={order.cancelled} />
+        <ItemsCard
+          orderId={order.id}
+          items={order.items}
+          paid={order.paidDay !== null}
+          cancelled={order.cancelled}
+          products={pickable}
+          collections={collections.map((collection) => collection.title)}
+        />
         <MoneyCard order={order} today={today} />
       </div>
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">

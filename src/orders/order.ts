@@ -17,7 +17,7 @@ export type OrderStatus = 'unpaid' | 'to_make' | 'delivered' | 'cancelled'
 
 export const DELIVERY_LABELS: Record<Delivery, string> = { shipping: 'Shipping', local_delivery: 'Local delivery', pickup: 'Pickup' }
 
-/** What a free-text line's collection is picked from, until stage 4's products supply it. */
+/** The studio's own collection names: offered for a line's collection after the catalog's (collectionChoices). */
 export const COLLECTIONS = ['Tiled', 'Warped', 'Posé', 'Blob', 'Lighting', 'Custom'] as const
 /** Where an order came from (the old tracker's channels, and the website). */
 export const CHANNELS = ['Flea', 'Personal', 'Outreach', 'Ads', 'Website'] as const
@@ -31,6 +31,8 @@ export type OrderItem = {
   fromStock: boolean
   state: ItemState
   taskId: string | null
+  /** The catalog product it was picked from, or null: typed by hand, or the product since deleted. */
+  productId: string | null
 }
 
 export type Order = {
@@ -64,6 +66,16 @@ export type OrderSummary = {
   placedDay: Day
   paidDay: Day | null
   dueDay: Day | null
+}
+
+/**
+ * What a line's collection is picked from: the catalog's collection titles in their order, then the names of
+ * COLLECTIONS the catalog lacks, then the line's stored one if neither has it (an old order's), never twice.
+ */
+export function collectionChoices(catalog: readonly string[], stored: string): string[] {
+  const choices: string[] = []
+  for (const name of [...catalog, ...COLLECTIONS, stored]) if (name !== '' && !choices.includes(name)) choices.push(name)
+  return choices
 }
 
 /** "Order 23 · Sarah K.": the order's title, and always its project's name. */

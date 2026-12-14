@@ -55,6 +55,7 @@ async function readOrders(orderId?: string): Promise<Order[]> {
         fromStock: orderItems.fromStock,
         state: orderItems.state,
         taskId: orderItems.taskId,
+        productId: orderItems.productId,
       })
       .from(orderItems)
       .where(orderId === undefined ? undefined : eq(orderItems.orderId, orderId))

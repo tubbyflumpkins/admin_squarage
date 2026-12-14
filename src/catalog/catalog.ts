@@ -43,6 +43,29 @@ export type Product = {
   photos: ProductPhoto[]
 }
 
+/** A variant as the order page's picker offers it: its id, its option values, its price and whether it is for sale. */
+export type PickableVariant = { id: string; optionValues: string[]; priceCents: number; forSale: boolean }
+
+/**
+ * A product as the order page's picker offers it: its title, its collection's title, its lead photo's address
+ * (never the photo itself), whether it is on the website, and its variants in their order (at least one).
+ */
+export type PickableProduct = {
+  id: string
+  title: string
+  collectionTitle: string | null
+  onWebsite: boolean
+  leadPhoto: PhotoRef | null
+  variants: PickableVariant[]
+}
+
+/** The products whose title or collection holds `search` (without case, trimmed; blank is all), in their order. */
+export function productsMatching<P extends { title: string; collectionTitle: string | null }>(products: readonly P[], search: string): P[] {
+  const words = search.trim().toLowerCase()
+  if (words === '') return [...products]
+  return products.filter((product) => product.title.toLowerCase().includes(words) || (product.collectionTitle ?? '').toLowerCase().includes(words))
+}
+
 /** A product's address on the website: `/products/the-chuck`. */
 export function productPath(handle: string): string {
   return `/products/${handle}`
