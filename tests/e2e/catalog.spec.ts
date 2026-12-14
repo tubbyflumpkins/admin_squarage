@@ -297,7 +297,7 @@ test("an admin: a product's options and prices, its variants added, repriced, mo
   const [black] = await database()`select id from catalog_variants where product_id = ${id} and option_values = '["Black"]'::jsonb`
   const photo = crypto.randomUUID()
   await database()`insert into catalog_photos (id, product_id, url, pathname, width, height, content_type, bytes, variant_id)
-    values (${photo}, ${id}, '/e2e-catalog.png', 'e2e-catalog.png', 10, 10, 'image/png', 100, ${black.id})`
+    values (${photo}, ${id}, '/images/kit/chair.svg', ${`catalog/${id}/chair.svg`}, 10, 10, 'image/svg+xml', 100, ${black.id})`
   await prices.getByRole('button', { name: 'Black', exact: true }).click()
   await variant('Black').getByRole('button', { name: 'Remove' }).click()
   await variant('Black').getByRole('button', { name: 'Remove for good?' }).click()
