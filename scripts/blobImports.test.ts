@@ -20,7 +20,7 @@ test("nothing in src/ or scripts/ deletes from the photo store: only blob.ts, up
 })
 
 test('the two files may take their own names, and nothing else', () => {
-  expect(blobImportProblems('src/catalog/blob.ts', "import { BlobNotFoundError, head } from '@vercel/blob'\nimport { handleUpload } from '@vercel/blob/client'")).toEqual([])
+  expect(blobImportProblems('src/catalog/blob.ts', "import { BlobError, BlobNotFoundError, head } from '@vercel/blob'\nimport { handleUpload } from '@vercel/blob/client'")).toEqual([])
   expect(blobImportProblems('src/catalog/upload.ts', "import { upload } from '@vercel/blob/client'")).toEqual([])
   expect(blobImportProblems('src/catalog/upload.ts', "import { upload, put } from '@vercel/blob/client'").map((p) => p.what)).toEqual(['imports put from @vercel/blob/client'])
   expect(blobImportProblems('src/catalog/upload.ts', "import { head } from '@vercel/blob'").map((p) => p.what)).toEqual(['imports @vercel/blob'])

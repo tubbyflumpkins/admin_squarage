@@ -1,10 +1,25 @@
 // The SDK is stood in: these tests never reach the store. `head` answers what a test queues; `handleUpload`
 // hands back the options it was given, so a test reads what the token would allow.
 const sdk = vi.hoisted(() => {
-  class BlobNotFoundError extends Error {}
-  return { BlobNotFoundError, head: vi.fn(), handleUpload: vi.fn() }
+  // As the SDK has them: every error of the store is a BlobError, its message prefixed; a not-found is a subclass
+  class BlobError extends Error {
+    constructor(message: string) {
+      super(`Vercel Blob: ${message}`)
+    }
+  }
+  class BlobNotFoundError extends BlobError {
+    constructor() {
+      super('The requested blob does not exist')
+    }
+  }
+  class BlobUnknownError extends BlobError {
+    constructor() {
+      super('Unknown error, please visit https://vercel.com/help.')
+    }
+  }
+  return { BlobError, BlobNotFoundError, BlobUnknownError, head: vi.fn(), handleUpload: vi.fn() }
 })
-vi.mock('@vercel/blob', () => ({ head: sdk.head, BlobNotFoundError: sdk.BlobNotFoundError }))
+vi.mock('@vercel/blob', () => ({ head: sdk.head, BlobError: sdk.BlobError, BlobNotFoundError: sdk.BlobNotFoundError }))
 vi.mock('@vercel/blob/client', () => ({ handleUpload: sdk.handleUpload }))
 
 import { MAX_PHOTO_BYTES, PHOTO_TYPES, issueUploadToken, photoStoreConfigured, storedPhoto } from './blob'
@@ -72,6 +87,23 @@ describe('storedPhoto', () => {
     expect(await storedPhoto(URL_IN_STORE)).toBeNull()
     sdk.head.mockRejectedValue(new Error('service unavailable'))
     await expect(storedPhoto(URL_IN_STORE)).rejects.toThrow('service unavailable')
+  })
+
+  test("an address the store calls malformed (any host but ours, another Blob store's too) is null: not ours", async () => {
+    sdk.head.mockRejectedValue(new sdk.BlobError('Url is malformed'))
+    expect(await storedPhoto('https://example.com/catalog/p1/desk.jpg')).toBeNull()
+  })
+
+  test("any other store error is thrown on, even one whose words are the same but not the SDK's own malformed answer", async () => {
+    sdk.head.mockRejectedValue(new sdk.BlobError('Bad request'))
+    await expect(storedPhoto(URL_IN_STORE)).rejects.toThrow('Bad request')
+    // A subclass is another answer of the store (unknown, suspended, …), whatever it says
+    const unknown = new sdk.BlobUnknownError()
+    Object.defineProperty(unknown, 'message', { value: 'Vercel Blob: Url is malformed' })
+    sdk.head.mockRejectedValue(unknown)
+    await expect(storedPhoto(URL_IN_STORE)).rejects.toBe(unknown)
+    sdk.head.mockRejectedValue(new Error('Vercel Blob: Url is malformed'))
+    await expect(storedPhoto(URL_IN_STORE)).rejects.toThrow('Url is malformed')
   })
 
   test('the store answering for another address is null: the address must be the one asked about', async () => {

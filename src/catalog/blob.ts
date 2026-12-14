@@ -1,5 +1,5 @@
 import 'server-only'
-import { BlobNotFoundError, head } from '@vercel/blob'
+import { BlobError, BlobNotFoundError, head } from '@vercel/blob'
 import { handleUpload } from '@vercel/blob/client'
 import { MAX_PHOTO_BYTES, PHOTO_TYPES } from './rules'
 
@@ -32,8 +32,9 @@ export type StoredPhoto = { url: string; pathname: string; contentType: string; 
 
 /**
  * What our store holds at this address: its pathname, type and size. Null when the store is not connected, the
- * address is not an https one, the store (asked with our token, so only our store answers) does not know it or
- * answers for another address, or the file is not JPEG, PNG or WebP. Any other failure of the store is thrown.
+ * address is not an https one, the store (asked with our token, so only our store answers) calls it malformed (any
+ * host but its own), does not know it or answers for another address, or the file is not JPEG, PNG or WebP. Any
+ * other failure of the store is thrown.
  */
 export async function storedPhoto(url: string): Promise<StoredPhoto | null> {
   const token = readWriteToken()
@@ -42,11 +43,19 @@ export async function storedPhoto(url: string): Promise<StoredPhoto | null> {
   try {
     found = await head(url, { token })
   } catch (error) {
-    if (error instanceof BlobNotFoundError) return null
+    if (error instanceof BlobNotFoundError || notOurAddress(error)) return null
     throw error
   }
   if (found.url !== url || !(PHOTO_TYPES as readonly string[]).includes(found.contentType)) return null
   return { url: found.url, pathname: found.pathname, contentType: found.contentType, bytes: found.size }
+}
+
+// What the store answers for an address on any host but its own (another Blob store's too): its `bad_request`, which
+// the SDK (2.9.0) turns into a plain BlobError with the store's words and keeps no code. So the handle is that exact
+// class, not a subclass (each of those is another answer: unknown, suspended, rate limited…), and those exact words.
+const MALFORMED = 'Vercel Blob: Url is malformed'
+function notOurAddress(error: unknown): boolean {
+  return error instanceof BlobError && Object.getPrototypeOf(error) === BlobError.prototype && error.message === MALFORMED
 }
 
 function isHttps(url: string): boolean {

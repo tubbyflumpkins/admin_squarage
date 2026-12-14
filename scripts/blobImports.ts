@@ -13,7 +13,7 @@ const PACKAGE = /^@vercel\/blob(?:\/.*)?$/
 
 /** Each file allowed to use the SDK, and exactly the names it may import from each entry. */
 const ALLOWED: Record<string, Record<string, string[]>> = {
-  'src/catalog/blob.ts': { '@vercel/blob': ['BlobNotFoundError', 'head'], '@vercel/blob/client': ['handleUpload'] },
+  'src/catalog/blob.ts': { '@vercel/blob': ['BlobError', 'BlobNotFoundError', 'head'], '@vercel/blob/client': ['handleUpload'] },
   'src/catalog/upload.ts': { '@vercel/blob/client': ['upload'] },
   'scripts/importShopifyBlob.ts': { '@vercel/blob': ['put'] },
 }
