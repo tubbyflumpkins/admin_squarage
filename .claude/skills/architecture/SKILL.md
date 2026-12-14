@@ -56,7 +56,9 @@ src/shell/nav.ts                           the bar's items by role, which one is
 src/shell/Navigation.tsx, AccountMenu.tsx  the bar and the account menu
 scripts/kitRule.ts, verify-kit-rule.ts     the kit rule and its check
 scripts/guards.ts, verify-guards.ts        every server action and route handler starts with await requireSectionForAction
-scripts/blobImports.ts                     only src/catalog/blob.ts and upload.ts use @vercel/blob, never del (its test walks src/, scripts/)
+scripts/blobImports.ts                     the three files that use @vercel/blob: src/catalog/blob.ts, src/catalog/upload.ts and
+                                           scripts/importShopifyBlob.ts (put only, the one that may overwrite, only under
+                                           catalog/shopify/); never del (its test walks src/, scripts/)
 next.config.ts                             security headers on every answer; no powered-by; distDir from NEXT_DIST_DIR (build:check); the webpack rule that sends Next's own React through the ping backport
 scripts/reactPingBackport.cjs              the webpack loader: React 19.3's fix for a ping that lands mid-render, carried into the React Next 15.5 bundles; refuseTurbopack
 scripts/reactPingMinimal.cjs               the stuck update at its smallest, on Next's own React, as shipped or through the loader (the test runs both)
