@@ -621,6 +621,17 @@ export const orders = pgTable('orders', {
   // no onDelete: a project an order points at cannot be deleted from under it
   projectId: varchar('project_id', { length: 255 }).notNull().unique().references(() => projects.id),
   legacySaleId: varchar('legacy_sale_id', { length: 255 }).unique(), // the old sales row it was carried over from
+  // Stage 5, Stripe (migrations/0004_payments.sql), all nullable: the payment link's token, the one open
+  // Checkout Session, the PaymentIntent that paid, what Stripe took and when, a bank payment clearing since,
+  // what was refunded, and the labs share the order came from
+  payToken: varchar('pay_token', { length: 64 }).unique(),
+  stripeSessionId: text('stripe_session_id'),
+  stripePaymentIntentId: text('stripe_payment_intent_id').unique(),
+  stripePaidCents: integer('stripe_paid_cents'),
+  stripePaidAt: timestamp('stripe_paid_at', { withTimezone: true }),
+  paymentPendingAt: timestamp('payment_pending_at', { withTimezone: true }),
+  refundedCents: integer('refunded_cents'),
+  shareToken: varchar('share_token', { length: 64 }).unique(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [
@@ -631,6 +642,17 @@ export const orders = pgTable('orders', {
   check('orders_paid_via_check', sql`${table.paidVia} is null or ${table.paidVia} in ('shopify', 'cash', 'transfer', 'stripe', 'other')`),
   check('orders_paid_due_check', sql`(${table.paidDay} is null) = (${table.dueDay} is null)`),
 ])
+
+// One row per Stripe event the webhook handled (stage 5), recorded in the same batch as its effect, so a
+// repeated delivery does nothing. order_id has no foreign key: an order may be deleted after its event.
+export const stripeEvents = pgTable('stripe_events', {
+  id: varchar('id', { length: 255 }).primaryKey(), // Stripe's event id
+  type: text('type').notNull(),
+  objectId: text('object_id').notNull(),
+  orderId: varchar('order_id', { length: 255 }),
+  outcome: varchar('outcome', { length: 40 }).notNull(), // one of OUTCOMES (src/payments/payment.ts); no check, so a new one needs no migration
+  createdAt: createdAt(),
+})
 
 export const ITEM_STATES = ['to_build', 'building', 'ready', 'delivered'] as const
 export const orderItems = pgTable('order_items', {
