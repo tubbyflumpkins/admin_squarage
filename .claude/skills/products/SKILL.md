@@ -143,7 +143,7 @@ On 2026-12-14 Vercel suspended the photo store (the free plan's monthly allowanc
 1. `npx vercel@latest blob list-stores --all`, run from a scratch folder (never `vercel link` here), shows the store Active.
 2. Remove `PHOTO_BACKUP` from `.env.local` and from Production and Preview in Vercel (then restart the dev server and redeploy).
 3. Look at Products: the photos load through the optimizer (`/_next/image`), Add photos is on.
-4. Optionally, in one commit, delete `public/photo-backup/` and put `{}` back in `src/catalog/photoBackup.json`.
+4. Optionally, in one commit, delete `public/photo-backup/`, put `{}` back in `src/catalog/photoBackup.json`, and delete `src/catalog/photoBackupManifest.test.ts` (it holds the committed manifest: 134 entries, each shown by `displayAddress`, each file of its size).
 
 ## The Shopify import
 
