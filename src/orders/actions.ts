@@ -179,7 +179,8 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
       )
       select project_id from saved
     `)
-    if (result.rows.length === 0) return fail(GONE)
+    // Nothing saved: the order is gone, and the page that asked still shows it
+    if (result.rows.length === 0) return fromRead(fail(GONE))
     revalidateOffice()
     return ok()
   } catch (error) {
@@ -203,9 +204,15 @@ export async function saveOrderMoney(input: unknown): Promise<ActionResult> {
       where o.id = ${data.id} and ${data.shippingCents}::bigint + ${data.taxCents}::bigint + ${linesOf()} <= ${MAX_ORDER_CENTS}
       returning o.id
     `
-    const [, result] = (await store.batch([store.execute(lockOrder(data.id)), store.execute(save)])) as { rows: Row[] }[]
+    let answers: { rows: Row[] }[]
+    try {
+      answers = (await store.batch([store.execute(lockOrder(data.id)), store.execute(save)])) as { rows: Row[] }[]
+    } finally {
+      // As writeOrder: committed by the time it answers, and perhaps committed when its answer is lost
+      revalidateOffice()
+    }
+    const [, result] = answers
     if (result.rows.length === 0) return fail((await orderExists(data.id)) ? TOO_MUCH : GONE)
-    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -255,7 +262,7 @@ export async function updateOrderItem(input: unknown): Promise<ActionResult> {
     const data = updateItemSchema.parse(input)
     // Only for the order's id, to lock it: a line never moves to another order
     const order = await getBuildOrder({ itemId: data.id })
-    if (!order) return fail(ITEM_GONE)
+    if (!order) return fromRead(fail(ITEM_GONE))
     const saved = await writeOrder(order.id, saveLine(data))
     if (saved.length === 0) {
       const [line] = await database().select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.id, data.id)).limit(1)
@@ -276,8 +283,8 @@ export async function removeOrderItem(input: unknown): Promise<ActionResult> {
     await requireSectionForAction('orders')
     const data = byId.parse(input)
     const order = await getBuildOrder({ itemId: data.id })
-    if (!order) return ok()
-    if (order.paidDay !== null && order.items.length === 1) return fail(LAST_ITEM)
+    if (!order) return fromRead(ok())
+    if (order.paidDay !== null && order.items.length === 1) return fromRead(fail(LAST_ITEM))
     const [removed] = await writeOrder(order.id, removeLine(data.id))
     // Not removed and still there: it had become the paid order's last line
     if (Number(removed?.gone) === 0 && (await getBuildOrder({ itemId: data.id }))) return fail(LAST_ITEM)
@@ -422,8 +429,8 @@ export async function cancelOrder(input: unknown): Promise<ActionResult> {
     await requireSectionForAction('orders')
     const data = byId.parse(input)
     const order = await getBuildOrder({ orderId: data.id })
-    if (!order) return fail(GONE)
-    if (order.cancelled) return ok()
+    if (!order) return fromRead(fail(GONE))
+    if (order.cancelled) return fromRead(ok())
     const cancelled = await writeOrder(order.id, cancelOrderRow(order.id))
     // Taken by nothing: cancelled by another call (fine), or deleted
     if (cancelled.length === 0 && !(await orderExists(data.id))) return fail(GONE)
@@ -444,8 +451,8 @@ export async function deleteOrder(input: unknown): Promise<ActionResult> {
     const data = byId.parse(input)
     const store = database()
     const [order] = await store.select({ projectId: orders.projectId, paidDay: orders.paidDay }).from(orders).where(eq(orders.id, data.id)).limit(1)
-    if (!order) return fail(GONE)
-    if (order.paidDay !== null) return fail(PAID)
+    if (!order) return fromRead(fail(GONE))
+    if (order.paidDay !== null) return fromRead(fail(PAID))
     const [deleted] = await store.batch([
       store.delete(orders).where(and(eq(orders.id, data.id), isNull(orders.paidDay))).returning({ id: orders.id }),
       store
@@ -454,7 +461,7 @@ export async function deleteOrder(input: unknown): Promise<ActionResult> {
     ])
     if (deleted.length === 0) {
       const [still] = await store.select({ paidDay: orders.paidDay }).from(orders).where(eq(orders.id, data.id)).limit(1)
-      return fail(still ? PAID : GONE)
+      return fromRead(fail(still ? PAID : GONE))
     }
     revalidateOffice()
     return ok()

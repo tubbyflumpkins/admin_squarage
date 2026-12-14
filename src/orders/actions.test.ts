@@ -792,6 +792,59 @@ describe('a refusal from the read refreshes the pages, though nothing is written
     expect(revalidatePath).toHaveBeenCalledTimes(1)
   })
 
+  test.each([
+    ['an order that is gone', null, { ok: false, message: 'That order is gone.' }],
+    // Not a refusal, but as stale: the page still offered Cancel order
+    ['an order already cancelled', paid({ cancelled: true }), { ok: true, data: undefined }],
+  ])('cancelOrder, %s', async (_, order, answer) => {
+    stored(order)
+    expect(await cancelOrder({ id: 'o1' })).toEqual(answer)
+    expect(fake.calls).toEqual([])
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    ['a line already gone', null, { ok: true, data: undefined }],
+    ['the last line of a paid order', paid(), { ok: false, message: 'A paid order keeps at least one item.' }],
+  ])('removeOrderItem, %s', async (_, order, answer) => {
+    stored(order)
+    expect(await removeOrderItem({ id: 'i1' })).toEqual(answer)
+    expect(fake.calls).toEqual([])
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test('updateOrderItem, a line that is gone', async () => {
+    stored(null)
+    expect(await updateOrderItem(item)).toEqual({ ok: false, message: 'That item is gone.' })
+    expect(fake.calls).toEqual([])
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    ['an order that is gone', [[]], 'That order is gone.'],
+    ['a paid order', [[{ projectId: 'p1', paidDay: '2026-12-01' }]], 'A paid order cannot be deleted. Cancel it instead.'],
+    ['an order paid while it was being deleted', [[{ projectId: 'p1', paidDay: null }], [[], []], [{ paidDay: '2026-12-10' }]], 'A paid order cannot be deleted. Cancel it instead.'],
+  ])('deleteOrder, %s', async (_, results, message) => {
+    fake.results = results
+    expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: false, message })
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test('saveOrderDetails, an order that is gone', async () => {
+    fake.results = [{ rows: [] }]
+    expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    ['too much', [answers([]), [{ id: 'o1' }]], TOO_MUCH],
+    ['an order that is gone', [answers([]), []], 'That order is gone.'],
+  ])('saveOrderMoney, %s', async (_, results, message) => {
+    fake.results = results
+    expect(await saveOrderMoney({ id: 'o1', shippingCents: 100, taxCents: 0 })).toEqual({ ok: false, message })
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
   test('a field that fails its check is not one: nothing was read, so nothing is refreshed', async () => {
     expect((await markOrderPaid({ ...pay, paidVia: null })).ok).toBe(false)
     expect((await setOrderDueDay({ id: 'o1', dueDay: 'next week' })).ok).toBe(false)
@@ -806,6 +859,7 @@ test('an order write whose answer is lost still refreshes the pages: the transac
     () => markOrderPaid(pay),
     () => addOrderItem({ orderId: 'o1', title: 'Chuck', unitCents: 100 }),
     () => cancelOrder({ id: 'o1' }),
+    () => saveOrderMoney({ id: 'o1', shippingCents: 100, taxCents: 0 }),
   ]) {
     again()
     stored(unpaid())
