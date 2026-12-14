@@ -25,7 +25,7 @@ test("a saved design's drawing as an SVG image that can run nothing, kept privat
   expect(response.status).toBe(200)
   expect(await response.text()).toBe(SVG)
   expect(response.headers.get('content-type')).toBe('image/svg+xml')
-  expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'")
+  expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
   expect(response.headers.get('x-content-type-options')).toBe('nosniff')
   expect(response.headers.get('cache-control')).toBe('private, max-age=3600')
   expect(vi.mocked(requireSectionForAction).mock.calls).toEqual([['products']])

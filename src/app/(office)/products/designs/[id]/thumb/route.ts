@@ -1,4 +1,5 @@
 import { refusal, requireSectionForAction } from '@/auth/access'
+import { DRAWING_POLICY } from '@/catalog/drawingPolicy'
 import { getSavedDesignThumb } from '@/catalog/queries'
 
 // A saved labs design's drawing, for the design picker and a product's Design card, which draw it through the
@@ -21,7 +22,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     return new Response(svg, {
       headers: {
         'Content-Type': 'image/svg+xml',
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+        'Content-Security-Policy': DRAWING_POLICY,
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'private, max-age=3600',
       },

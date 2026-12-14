@@ -554,7 +554,7 @@ test("an admin: a product made from a preset shows its drawing and name, then a 
   expect(presetDrawing.status()).toBe(200)
   expect(presetDrawing.headers()).toMatchObject({
     'content-type': 'image/svg+xml',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
     'x-frame-options': 'DENY',
     'x-content-type-options': 'nosniff',
   })
@@ -577,7 +577,7 @@ test("an admin: a product made from a preset shows its drawing and name, then a 
   expect(drawing.status()).toBe(200)
   expect(drawing.headers()).toMatchObject({
     'content-type': 'image/svg+xml',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'cache-control': 'private, max-age=3600',
