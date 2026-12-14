@@ -30,7 +30,14 @@ function photoUrl(src: string | null): string | null {
  */
 function sourcesOf(src: string, sizes: string): { sizes?: string; srcSet?: string; src: string } {
   if (!optimizable(src, photoHostOf(process.env.NEXT_PUBLIC_PHOTO_HOST))) return { src }
-  const { props } = getImageProps({ src, alt: '', fill: true, sizes })
+  let props: ReturnType<typeof getImageProps>['props']
+  try {
+    props = getImageProps({ src, alt: '', fill: true, sizes }).props
+  } catch {
+    // next/image refuses a host its config does not name (in development: a dev server that read
+    // NEXT_PUBLIC_PHOTO_HOST after next.config.ts). As it is, then: slower, never a broken page
+    return { src }
+  }
   // sizes and srcset before src, as next/image orders them: a browser that reads src first may fetch it as well
   return { sizes: props.sizes, srcSet: props.srcSet, src: props.src }
 }
