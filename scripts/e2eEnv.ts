@@ -4,4 +4,5 @@
 // browser spec can see a store photo asked of the optimizer: `.invalid` never resolves (RFC 6761), and the spec
 // answers the optimizer's address itself, so nothing is fetched from it.
 export const E2E_PHOTO_HOST = 'photos.e2e.invalid'
-export const E2E_STORE_ENV = { BLOB_READ_WRITE_TOKEN: '', NEXT_PUBLIC_PHOTO_HOST: E2E_PHOTO_HOST }
+// And the repo backup off (PHOTO_BACKUP, photoDisplay.ts), so the specs see the stored addresses they put in.
+export const E2E_STORE_ENV = { BLOB_READ_WRITE_TOKEN: '', NEXT_PUBLIC_PHOTO_HOST: E2E_PHOTO_HOST, PHOTO_BACKUP: '' }
