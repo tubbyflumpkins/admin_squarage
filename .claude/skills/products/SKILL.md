@@ -1,11 +1,11 @@
 ---
 name: products
-description: Use when changing the Products page, collections, a product's page or its cards, a product's handle, details, tags or On the website switch, its option names or variants (prices, weights, for sale), its labs design (the presets manifest, the picker, saved designs' drawings), its photos (the photo store, the upload token route, the Photos card, the dimensions drawing), or how a product is made or deleted
+description: Use when changing the Products page, collections, a product's page or its cards, a product's handle, details, tags or On the website switch, its option names or variants (prices, weights, for sale), its labs design (the presets manifest, the picker, saved designs' drawings), its photos (the photo store, the upload token route, the Photos card, the dimensions drawing), how a product is made or deleted, or the one-time Shopify import (its commands, what it prints, running twice, its undo)
 ---
 
 # Products
 
-The studio's catalog: what the website sells. Admins only: the pages call `requireSection('products')` (a creator lands on Home), every action `requireSectionForAction('products')`. A product has a title, a handle (its address on the website, `/products/<handle>`), a collection or none, details (description, size, type, tags), an On the website switch, named options with a variant for each combination sold (each its own price), a labs design or none, and photos. Stage 4 builds it in tasks: so far the list, collections, and a product's page with its Design, Options and prices, Photos and Details cards.
+The studio's catalog: what the website sells. Admins only: the pages call `requireSection('products')` (a creator lands on Home), every action `requireSectionForAction('products')`. A product has a title, a handle (its address on the website, `/products/<handle>`), a collection or none, details (description, size, type, tags), an On the website switch, named options with a variant for each combination sold (each its own price), a labs design or none, and photos. Stage 4 builds it in tasks: the list, collections, a product's page with its Design, Options and prices, Photos and Details cards, and the one-time Shopify import.
 
 ## Files
 
@@ -55,8 +55,15 @@ src/app/api/catalog/upload/route.ts   POST: the upload's client token (guarded, 
 src/catalog/PhotosCard.tsx    Photos: Add photos (FilePicker), Uploading 2 of 5, the failures, the photos as MediaCards that open
 src/catalog/PhotoDialog.tsx   a photo: Alt text, Belongs to, Dimensions drawing, Move earlier, Move later, Remove, Save
 scripts/blobImports.ts        who may import the SDK, and what (its test walks src/ and scripts/)
+src/catalog/shopifyImport.ts  the Shopify import's mapping (pure): centsOf, photoFormat, photoAddress, isDimensionsName,
+                              variantOfPhoto, importPath, poundsOf, mapShopifyProduct
+scripts/import-shopify.ts     the import's entry: the database, the store's token, Shopify's two variables, the console
+scripts/importShopify.ts      planImport, runImport(args, deps), readStorefront, headPhoto, fetchPhoto (unit-tested)
+scripts/importShopifyDatabase.ts  what is already here, and the one-transaction write
+scripts/importShopifyBlob.ts  the import's one call to the store: put, fixed pathname, overwrite allowed
 src/app/(office)/products/page.tsx, [id]/page.tsx
 tests/e2e/catalog.spec.ts
+tests/e2e/import-shopify.spec.ts   the import's write path, for real, on the tests' database
 ```
 
 ## Rules
@@ -112,6 +119,42 @@ A product's photos are files in **one public Vercel Blob store** and rows in `ca
 - **The card** (`PhotosCard`, below Options and prices): the title row's sm `FilePicker` "Add photos" (`accept` the three types, several at once, disabled while uploading), then the photos in order as `MediaCard`s with `onSelect`: the title is the variant's (`variantTitle`) or "Every option", the meta the alt text or "No alt text", a `Pill` "Dimensions" on the drawing. A quiet line says the first photo that is not the drawing leads on the Products page. None: "No photos yet.". A photo opens `PhotoDialog` ("Photo"): its picture, Move earlier and Move later (at once, the dialog stays), Alt text, Belongs to (Every option or a variant, once the product has options; disabled while it is the drawing), the Dimensions drawing `Toggle`, Remove (`ConfirmButton`), Cancel, Save. Unsaved changes ask before closing.
 - **The lead photo** on the Products grid and in the order page's picker is `leadPhotoOf` over these rows; nothing more to do when photos change.
 - `next.config.ts` needs nothing: `Photo` draws a plain `<img>` (no `images.remotePatterns`), and the app's only Content-Security-Policy is `frame-ancestors 'none'`, which blocks neither an `<img>` from the store nor the browser's upload to it. A policy added later must allow both.
+
+## The Shopify import
+
+A one-time copy of the studio's Shopify catalog (14 products, 84 variants, 134 photos, 3 collections, read 2026-12-13) into these tables, each photo copied into the photo store. Shopify is read only, through the Storefront API at the website's pinned version (`2026-01`), with the website's store and Storefront token. A dry run unless `--apply --host <label>`, on the carry-over scripts' pattern (the `carry-over` skill): the same first line, `--production` on every production run.
+
+**The store and the token are never printed, typed or copied into this repo.** They go to the script only through its environment, read from the website's `.env.local` by the shell. On the copy (this repo's `.env.local` names it), the dry run:
+
+`env $(grep -E '^NEXT_PUBLIC_SHOPIFY_(DOMAIN|STOREFRONT_ACCESS_TOKEN)=' ~/code/squarage/.env.local | xargs) npx tsx scripts/import-shopify.ts`
+
+and the apply is the same with `--apply --host <label>`, the label the dry run's first line names. On production, after the migrate and on Dylan's word, every command gets production's pooled connection the carry-over skill's way (its "The connection"), dry run first:
+
+`DATABASE_URL="$(npx neonctl connection-string <production branch> --project-id <project id> --pooled)" env $(grep -E '^NEXT_PUBLIC_SHOPIFY_(DOMAIN|STOREFRONT_ACCESS_TOKEN)=' ~/code/squarage/.env.local | xargs) npx tsx scripts/import-shopify.ts --production`
+
+then the same with `--apply --production --host <label>`. The store's token (`BLOB_READ_WRITE_TOKEN`) comes from this repo's `.env.local`. **An apply with no store connected stops at once**: "The photo store is not connected. Nothing was written."
+
+**What a run prints.** The first line: the database's label, where its connection came from, and whether it writes. Then one line a product, in the order they are placed (each collection's products in Shopify's order, the collections in theirs, then any in none): its handle, `import` or `already imported`, its option names, variants, photos, how many photos are tied to a variant, and its dimensions drawing or none. Then notes (a product in no collection or in two, a weight rounded, two drawings), then the totals: the collections with their counts, products, variants, photos, dimensions drawings; what is to add. A dry run then sends one HEAD a photo still to copy and prints `Photos to copy: 134, <bytes> (<MB>): 94 image/png, 40 image/jpeg.`, and its last line is the apply's hint. Nothing else leaves the machine on a dry run and nothing is written. A photo is named by its file name only, never its address. The copy's dry run on 2026-12-13: exactly the totals above, 155.5 MB of photos.
+
+**An apply** fetches each photo whose row is not here yet, one at a time, checks it came back in the type its name says, and puts it at its fixed pathname; any failure stops the run before a row is written (the files put so far stay, and the next run puts the same bytes at the same addresses). Then every row in one `sql.transaction`: collections (`on conflict (handle) do nothing`, an existing one by that handle is used), products (`on conflict (shopify_id)`), their variants and photos (`on conflict (shopify_id)`, each finding its product and variant by Shopify id), each new collection and product placed last. Its last line counts what was added.
+
+**Running twice.** A product whose Shopify id is here is `already imported` and left whole, even if Shopify changed it since (the catalog is the truth from the import on): nothing fetched, nothing put, nothing added, and the last line says "Nothing to add: every product is already imported. Nothing was added.". A product added in Shopify later is imported by the next run. **A handle already taken by a product made here** stops every run, before anything is fetched, with a line naming the handle: change one of the two first.
+
+**What it decides** (`shopifyImport.ts`):
+- **As Shopify has them**: titles, handles, option names and values (the chair colour `Rose` stays `Rose`), product type, tags, the plain-text description. Every product comes in On the website, with no labs design (matched by hand afterwards). `Title: Default Title` alone is no options: one variant, values `[]`.
+- **Prices** by `centsOf` from the decimal string, digit by digit (anything not `^\d+(\.\d{1,2})?$` stops the run). **Weights** in whole pounds, rounded to nearest, any not already whole noted (none on 2026-12-13). For sale is `availableForSale`. Size text is `custom.size`, else `custom.multisize`, else nothing (both: one, a new line, the other).
+- **A photo's variant** (`variantOfPhoto`): Shopify's own tie when exactly one variant points at it; otherwise the one variant whose values all appear in the file name, compared lower case with accents, spaces and punctuation dropped (`shoerack_oakmedium.png` is Oak and Medium; `Birch_2.png` is Birch); two or more, or none, is every option. A product with no options ties none. A file whose name says `dimensions` is the drawing and tied to none; with two, the last is, and the run says so. On 2026-12-13, tied: the five coloured tables 7 each but the-chuck 8 (its second blue by name), the-holly 0, the two corner shelves 15 of 16, the-bookcase 12 of 13, shoe-rack 9 of 12, wall-mounted-shelf 12 of 12, the three chairs 9 each. Two of Shopify's own ties are wrong and come in as they are: the-matis's first photo ("Main view") is tied to Black, and its `…white_blackgrout.png` (alt text "Black") to White. Fix them on the product's page.
+- **The photo's bytes** come in the format the file name says (`photoFormat`), its type and size taken from the answer actually fetched. **The CDN does not serve the named format by itself** (read 2026-12-13): a plain address, and the address the API gives when asked for the format the file already has (`url(transform: { preferredContentType: PNG })` answers it unchanged), serve JPEG (or WebP to a browser that accepts it), PNG-named or not. So `photoAddress` sets the CDN's own `format=png` / `format=jpg` on the API's address; every one of the 134 then answered in its named type. A PNG comes in at full size, so the PNGs are most of the 155.5 MB.
+- **Pathname** `catalog/shopify/<handle>/<the image's numeric id>-<file name>` (`importPath`), put with no random suffix and **overwrite allowed**: the one place anything overwrites a file in the store (`importShopifyBlob.ts`, which the import-ban test allows `put` and nothing else). Public, the fetched type, a year's cache. The upload route refuses `catalog/shopify/…`, so the browser never writes there.
+
+**Undo**, only on Dylan's word, on the branch you mean (the carry-over skill's "Undoing a carry-over" says where to run statements): the imported products (their variants and photo rows cascade; an order line pointing at one keeps its own words), then the collections it made, while empty:
+
+```sql
+delete from catalog_products where shopify_id is not null;
+delete from catalog_collections c where c.handle in ('tiled', 'warped', 'pose') and not exists (select 1 from catalog_products p where p.collection_id = c.id);
+```
+
+The second statement takes those three handles even if one was made by hand before the import. **The files stay in the store**: nothing deletes from it. A later run puts the same bytes at the same addresses. What the undo loses: every change made to an imported product since (its photos' ties, a labs design, prices).
 
 ## Traps
 
