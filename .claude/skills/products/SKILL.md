@@ -10,9 +10,9 @@ The studio's catalog: what the website sells. Admins only: the pages call `requi
 ## Files
 
 ```
-src/catalog/catalog.ts        Collection, ProductSummary, Product, Variant, ProductPhoto; productPath, tagsOf, tagsText,
-                              leadPhotoOf, pickCollection, productsHref (pure, client-safe)
-src/catalog/rules.ts          slugOf, handleProblem, numberedHandle, firstFreeHandle, variantTitle, priceLine, HANDLE_MAX;
+src/catalog/catalog.ts        Collection, ProductSummary, Product, Variant, ProductPhoto, PickableProduct, PickableVariant;
+                              productPath, tagsOf, tagsText, leadPhotoOf, pickCollection, productsHref, productsMatching (pure, client-safe)
+src/catalog/rules.ts          slugOf, handleProblem, numberedHandle, firstFreeHandle, variantTitle, lineTitle, priceLine, HANDLE_MAX;
                               MAX_OPTIONS, OPTION_TEXT_MAX, optionNamesProblem, valuesProblem, sameValues, foldCase, TRIMMED,
                               optionChange, weightText (pure)
 src/catalog/statements.ts     the SQL of every options and variants write: lockProduct, lockProductOfVariant, insertVariant,
@@ -20,7 +20,8 @@ src/catalog/statements.ts     the SQL of every options and variants write: lockP
                               the browser spec sends them)
 src/catalog/queries.ts        listCollections (in order), listProducts({ collectionId? }) (each with its collection's title,
                               lead photo, variant count and prices), getProduct(id) (variants and photos in order; null if none);
-                              listDesigns, getDesign(id), getSavedDesignThumb(id). Throw with no database
+                              listDesigns, getDesign(id), getSavedDesignThumb(id); listPickable() (the order page's picker).
+                              Throw with no database
 src/catalog/actions.ts        createProduct (designId?), saveProductDetails, setOnWebsite, setProductDesign, deleteProduct,
                               saveCollection, moveCollection, deleteCollection, saveOptionNames, addVariant, saveVariant,
                               moveVariant, removeVariant (section products)
@@ -33,6 +34,8 @@ src/catalog/DesignCard.tsx    the Design card and its Labs design dialog (setPro
 src/app/(office)/products/designs/[id]/thumb/route.ts   a saved design's drawing (guarded, section products)
 scripts/labs-presets.ts       writes presets.json and public/presets/<id>.svg from labs' src/lib/presetDesigns.ts
 public/presets/<id>.svg       each preset's drawing, as labs gives it
+src/catalog/ProductPicker.tsx a dialog's body and buttons for the order page: search, a PickGrid of products, a product's
+                              variants as a List (the orders skill)
 src/catalog/ProductGrid.tsx   the grid of MediaCards: lead photo, title, priceLine, "Off the website"; EmptyState (no hooks)
 src/catalog/NewProductButton.tsx  the page's primary button: a labs design or none (DesignPicker), then a name and a collection
                               (the tab's, to start), with Back, then its page
@@ -91,6 +94,8 @@ A product is made from one labs design or none (`catalog_products.design_id`: a 
 - The browser spec's products and collections are titled `E2E catalog: …`; a collection's handle, made from its title, starts `e2e-catalog-`. The UI makes every one; `deleteProductsNamed` then `deleteCollectionsNamed` (`tests/e2e/database.ts`) remove them after each test, products first, since a collection holding one cannot go.
 - **The one write any test makes to labs' table**: the design tests invent one saved design (`insertE2EDesign`: id `design-e2e-catalog-…`, name `E2E catalog: …`, a tiny SVG) in `labs_designs` on the tests' copy only (through `e2eDatabase`, which refuses any other database), and `deleteE2EDesigns` removes it by that id prefix with the spec's clean-up. Nothing else writes that table.
 - Client code imports `catalog.ts` and `rules.ts`, and `queries.ts` only with `import type`.
+- **`listPickable` is the one catalog read the orders page uses** (with `listCollections`): products with their variants (values, price, for sale) and the lead photo's address, off the website and not for sale included, a product with no variant left out. It asks for no section, so never call the `products` guard in it: the order page is guarded by `orders`. It reads no photo, so the order page stays quick for an order that never opens the picker.
+- **Order lines point here and keep their own words.** `order_items.product_id` and `variant_id` are set only by `addLine` from a variant (the orders skill), both from the one variant row; deleting a product sets both null, removing a variant only `variant_id`; nothing else on the order changes. `lineTitle` names the line and is written again in SQL (`lineTitleOf`, `src/orders/statements.ts`): change both together.
 - `listProducts` reads the variants and photos of the listed products in two more queries, each in its order, and joins them in TypeScript; the catalog is small.
 - **Two writes fired at once do not prove the lock.** The spec's race tests hold the product's row on a session of their own (`whileRowLocked('catalog_products', …)` in `tests/e2e/orders.ts`) while both calls are sent, wait until the database shows both waiting, then let go. Postgres queues a second writer behind the first one waiting, not the holder, so the wait counts a backend blocked by a backend blocked by the holder too. Without the lock the removes never wait and the adds both land (an insert's foreign-key check waits on the held row only after its `not exists` was read); without the count or the `not exists`, both land. The catalog spec's clean-up lets go of any row a cut-off test left held.
 - A new writer of `catalog_variants` or of `option_names` takes `lockProduct` first, in one batch with its write, and carries its check in its own `WHERE`.
