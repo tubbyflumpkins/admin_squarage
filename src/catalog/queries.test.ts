@@ -1,6 +1,6 @@
 import { PgDialect, type PgColumn } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { getDesign, getSavedDesignThumb, listDesigns, listPickable } from './queries'
+import { getDesign, getSavedDesignThumb, listDesigns, listPickable, productExists } from './queries'
 import { PRESETS } from './presets'
 
 // A stand-in database: each query records what it selected and its where and order, and answers the next
@@ -146,4 +146,11 @@ describe('listPickable', () => {
     expect(fake.queries.map((query) => query.where)).toEqual([undefined, undefined, undefined])
     expect(fake.queries[1].orderBy!.map(sqlOf)).toEqual(['"catalog_variants"."position" asc', '"catalog_variants"."id" asc'])
   })
+})
+
+test('productExists: one row by id, true when there is one', async () => {
+  fake.results = [[{ id: 'p1' }]]
+  expect(await productExists('p1')).toBe(true)
+  expect(sqlOf(fake.queries[0].where)).toBe('"catalog_products"."id" = $1')
+  expect(await productExists('gone')).toBe(false)
 })

@@ -151,3 +151,77 @@ export function writeOptionNames(write: { productId: string; stored: readonly st
     )
     select count(*)::int as saved from saved`
 }
+
+// Photos: the same shape. Every write to a product's photos is one transaction behind the product's lock, so
+// two tabs at once run one after another: at most one dimensions drawing, the order numbered once. The files
+// are in the photo store and nothing here touches them: a removed photo is a removed row.
+
+/** The product's lock, found from one of its photos (a photo never moves to another product). */
+export function lockProductOfPhoto(photoId: string): SQL {
+  return sql`select p.id from catalog_products p where p.id = (select ph.product_id from catalog_photos ph where ph.id = ${photoId}) for update`
+}
+
+export type PhotoFile = { id: string; productId: string; url: string; pathname: string; width: number; height: number; contentType: string; bytes: number }
+
+/** A new photo, last, with no alt text, tied to no variant: only while the product is there. Returns its id when added. */
+export function insertPhoto(photo: PhotoFile): SQL {
+  return sql`
+    insert into catalog_photos (id, product_id, position, url, pathname, alt, width, height, content_type, bytes)
+    select ${photo.id}, p.id, (select coalesce(max(ph.position), -1) + 1 from catalog_photos ph where ph.product_id = p.id),
+      ${photo.url}, ${photo.pathname}, ${''}, ${photo.width}, ${photo.height}, ${photo.contentType}, ${photo.bytes}
+    from catalog_products p
+    where p.id = ${photo.productId}
+    returning id`
+}
+
+/**
+ * A photo's alt text, the variant it belongs to (null: every option) and whether it is the dimensions drawing,
+ * in one statement. A variant is set only when it belongs to the photo's own product (the schema would take any
+ * variant's id), so a variant of another product, or one gone, writes nothing. Made the drawing, it is the
+ * product's only one: the others lose it in the same statement. A drawing belongs to no variant (the caller
+ * hands null). Returns its id when saved.
+ */
+export function updatePhoto(photo: { id: string; alt: string; variantId: string | null; isDimensions: boolean }): SQL {
+  return sql`
+    with ok as (
+      select ph.id, ph.product_id from catalog_photos ph
+      where ph.id = ${photo.id}
+        and (${photo.variantId}::text is null or exists (select 1 from catalog_variants v where v.id = ${photo.variantId} and v.product_id = ph.product_id))
+    ), cleared as (
+      update catalog_photos o set is_dimensions = false, updated_at = now()
+      from ok where ${photo.isDimensions}::boolean and o.product_id = ok.product_id and o.id <> ok.id and o.is_dimensions
+      returning o.id
+    )
+    update catalog_photos p set alt = ${photo.alt}, variant_id = ${photo.variantId}, is_dimensions = ${photo.isDimensions}::boolean, updated_at = now()
+    from ok where p.id = ok.id
+    returning p.id`
+}
+
+/**
+ * One place earlier (`up`) or later (`down`) among its product's photos: it trades places with its neighbour,
+ * the photos numbered 0, 1, 2… in their order as it goes (moveVariantRow's way). At either end it does nothing.
+ */
+export function movePhotoRow(photoId: string, direction: 'up' | 'down'): SQL {
+  const step = direction === 'up' ? -1 : 1
+  return sql`
+    with ordered as (
+      select o.id, o.position, (row_number() over (order by o.position, o.id))::int - 1 as at
+      from catalog_photos o
+      where o.product_id = (select product_id from catalog_photos where id = ${photoId})
+    ), me as (
+      select at from ordered where id = ${photoId}
+    ), target as (
+      select o.at from ordered o, me where o.at = me.at + ${step}::int
+    ), moved as (
+      select o.id, o.position as was, case when o.id = ${photoId} then t.at when o.at = t.at then m.at else o.at end as position
+      from ordered o, me m, target t
+    )
+    update catalog_photos v set position = moved.position, updated_at = now()
+    from moved where v.id = moved.id and moved.position <> moved.was
+    returning v.id`
+}
+
+/** Removes a photo's row. Its file stays in the store: nothing deletes from it. */
+export function deletePhoto(photoId: string): SQL {
+  return sql`delete from catalog_photos where id = ${photoId} returning id`
+}

@@ -1,5 +1,5 @@
 import {
-  HANDLE_MAX, MAX_OPTIONS, OPTION_TEXT_MAX, firstFreeHandle, foldCase, handleProblem, lineTitle, numberedHandle, optionChange, optionNamesProblem, priceLine, sameValues, slugOf,
+  HANDLE_MAX, MAX_OPTIONS, MAX_PHOTO_BYTES, PHOTO_SIDE_MAX, PHOTO_TYPES, uploadPath, OPTION_TEXT_MAX, firstFreeHandle, foldCase, handleProblem, lineTitle, numberedHandle, optionChange, optionNamesProblem, priceLine, sameValues, slugOf,
   valuesProblem, variantTitle, weightText,
 } from './rules'
 
@@ -167,4 +167,41 @@ describe('optionChange', () => {
     expect(optionChange(['Color', 'Size'], ['Colour'])).toEqual({ kind: 'refused', message: 'Remove an option on its own, then rename.' })
     expect(optionChange(['Color', 'Size'], [])).toEqual({ kind: 'refused', message: 'Remove one option at a time.' })
   })
+})
+
+describe('uploadPath', () => {
+  const P = '0b6c1a8e-1111-4222-8333-944455556666'
+
+  test.each([
+    ['IMG_2041.JPG', 'img_2041.jpg'],
+    ['Walnut desk, front.jpeg', 'walnut-desk--front.jpeg'],
+    ['Mateo Posé.png', 'mateo-pos-.png'],
+    ['../../etc/passwd', '-..-etc-passwd'],
+    ['.hidden.webp', 'hidden.webp'],
+    ['...', 'photo'],
+    ['', 'photo'],
+    ['a/b\\c.png', 'a-b-c.png'],
+  ])('%j is kept under the product as %j', (name, safe) => {
+    expect(uploadPath(P, name)).toBe(`catalog/${P}/${safe}`)
+  })
+
+  test('a long name is cut to 100 characters, keeping its extension', () => {
+    const name = uploadPath(P, `${'x'.repeat(300)}.jpeg`).split('/').at(-1)!
+    expect(name).toHaveLength(100)
+    expect(name.endsWith('xxx.jpeg')).toBe(true)
+    expect(uploadPath(P, 'y'.repeat(300)).split('/').at(-1)).toBe('y'.repeat(100))
+  })
+
+  test('a name already made safe is made the same again: the route recomputes it to compare', () => {
+    for (const name of ['IMG_2041.JPG', 'Walnut desk, front.jpeg', '.hidden.webp', '', `${'x'.repeat(300)}.jpeg`, 'a/b.png']) {
+      const once = uploadPath(P, name).split('/').at(-1)!
+      expect(uploadPath(P, once)).toBe(uploadPath(P, name))
+    }
+  })
+})
+
+test('the photo store takes JPEG, PNG and WebP, at most 25 MB, sides 1 to 20,000', () => {
+  expect(PHOTO_TYPES).toEqual(['image/jpeg', 'image/png', 'image/webp'])
+  expect(MAX_PHOTO_BYTES).toBe(25 * 1024 * 1024)
+  expect(PHOTO_SIDE_MAX).toBe(20_000)
 })

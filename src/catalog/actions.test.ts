@@ -2,9 +2,10 @@ import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { requireSectionForAction, AccessError } from '@/auth/access'
 import {
-  addVariant, createProduct, deleteCollection, deleteProduct, moveCollection, moveVariant, removeVariant, saveCollection, saveOptionNames, saveProductDetails,
+  addPhoto, addVariant, createProduct, movePhoto, removePhoto, savePhoto, deleteCollection, deleteProduct, moveCollection, moveVariant, removeVariant, saveCollection, saveOptionNames, saveProductDetails,
   saveVariant, setOnWebsite, setProductDesign,
 } from './actions'
+import { photoStoreConfigured, storedPhoto } from './blob'
 import { getDesign } from './queries'
 
 vi.mock('@/auth/access', () => {
@@ -18,6 +19,8 @@ vi.mock('@/auth/access', () => {
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 // Whether labs still has a design is read by getDesign (its own tests are in queries.test.ts)
 vi.mock('./queries', () => ({ getDesign: vi.fn() }))
+// The photo store (blob.ts has its own tests): whether it is connected, and what it holds at an address
+vi.mock('./blob', () => ({ photoStoreConfigured: vi.fn(), storedPhoto: vi.fn() }))
 
 // A stand-in database: every query is recorded as the chain of calls that built it, and each one awaited takes
 // the next queued result (an empty list when none is queued); a queued Error is thrown instead.
@@ -91,6 +94,8 @@ beforeEach(() => {
   fake.calls = []
   vi.mocked(requireSectionForAction).mockResolvedValue(admin)
   vi.mocked(getDesign).mockReset()
+  vi.mocked(photoStoreConfigured).mockReset().mockReturnValue(true)
+  vi.mocked(storedPhoto).mockReset()
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -110,11 +115,16 @@ test('a refused session returns ok: false and touches nothing, from every action
     moveVariant({ id: 'v1', direction: 'up' }),
     removeVariant({ id: 'v1' }),
     setProductDesign({ id: 'p1', designId: 'preset-console' }),
+    addPhoto({ productId: 'p1', url: 'https://s.public.blob.vercel-storage.com/catalog/p1/a.jpg', width: 10, height: 10 }),
+    savePhoto({ id: 'ph1', alt: '', variantId: null, isDimensions: false }),
+    movePhoto({ id: 'ph1', direction: 'up' }),
+    removePhoto({ id: 'ph1' }),
   ])
   for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
   expect(fake.calls).toEqual([])
   expect(getDesign).not.toHaveBeenCalled()
-  expect(vi.mocked(requireSectionForAction).mock.calls).toEqual(Array(13).fill(['products']))
+  expect(storedPhoto).not.toHaveBeenCalled()
+  expect(vi.mocked(requireSectionForAction).mock.calls).toEqual(Array(17).fill(['products']))
 })
 
 describe('createProduct', () => {
@@ -551,4 +561,148 @@ describe('saveOptionNames', () => {
   test('a product that is gone says so', async () => {
     expect(await saveOptionNames({ id: 'p1', names: ['Color'], fill: 'x' })).toEqual({ ok: false, message: 'That product is gone.' })
   })
+})
+
+// Photos. Every write is one batch behind the product's lock, as the variants' are; the file itself is in the
+// photo store, which addPhoto asks about (storedPhoto) and nothing ever deletes from.
+const LOCK_OF_PHOTO = 'select p.id from catalog_products p where p.id = (select ph.product_id from catalog_photos ph where ph.id = $1) for update'
+const IN_STORE = 'https://teststore123.public.blob.vercel-storage.com/catalog/p1/desk-Ab12Cd.jpg'
+const inStore = { url: IN_STORE, pathname: 'catalog/p1/desk-Ab12Cd.jpg', contentType: 'image/jpeg', bytes: 1_234_567 }
+/** The parameters of the batch's statement at this place. */
+const batchParams = (at: number) => dialect.sqlToQuery(fake.calls.filter((c) => c.chain[0] === 'execute')[at].args[0][0] as SQL).params
+
+describe('addPhoto', () => {
+  const photo = { productId: 'p1', url: IN_STORE, width: 4032, height: 3024 }
+
+  test("the store asked about the address, then the lock and the row, last, with what the store says and alt ''", async () => {
+    vi.mocked(storedPhoto).mockResolvedValue(inStore)
+    fake.results = [[rows({ id: 'p1' }), rows({ id: 'new' })]]
+    const result = await addPhoto(photo)
+    expect(result.ok).toBe(true)
+    expect(result.ok && result.data.id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(vi.mocked(storedPhoto).mock.calls).toEqual([[IN_STORE]])
+    const [lock, insert] = batchSql()
+    expect(lock).toBe(LOCK_PRODUCT)
+    expect(insert).toMatch(
+      /^insert into catalog_photos \(id, product_id, position, url, pathname, alt, width, height, content_type, bytes\) select \$1, p\.id, \(select coalesce\(max\(ph\.position\), -1\) \+ 1 from catalog_photos ph where ph\.product_id = p\.id\), .* from catalog_products p where p\.id = \$\d+ returning id$/,
+    )
+    expect(batchParams(1)).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/), IN_STORE, 'catalog/p1/desk-Ab12Cd.jpg', '', 4032, 3024, 'image/jpeg', 1_234_567, 'p1'])
+  })
+
+  test('the browser is trusted for the address and the size alone: the pathname, type and size are the store\'s', async () => {
+    vi.mocked(storedPhoto).mockResolvedValue(inStore)
+    fake.results = [[rows({ id: 'p1' }), rows({ id: 'new' })]]
+    expect((await addPhoto({ ...photo, pathname: 'catalog/p2/x.jpg', contentType: 'image/png', bytes: 1, alt: 'typed', isDimensions: true })).ok).toBe(true)
+    expect(batchParams(1)).toEqual([expect.any(String), IN_STORE, 'catalog/p1/desk-Ab12Cd.jpg', '', 4032, 3024, 'image/jpeg', 1_234_567, 'p1'])
+  })
+
+  test('an address the store does not know is refused, nothing written', async () => {
+    vi.mocked(storedPhoto).mockResolvedValue(null)
+    expect(await addPhoto(photo)).toEqual({ ok: false, message: 'That file is not in the photo store.' })
+    expect(fake.calls).toEqual([])
+  })
+
+  test("a file in the store under another product's folder, or outside the catalog, is refused: it cannot be recorded here", async () => {
+    for (const pathname of ['catalog/p2/desk.jpg', 'catalog/p1x/desk.jpg', 'catalog/shopify/desk.jpg', 'desk.jpg', 'catalog/p1']) {
+      vi.mocked(storedPhoto).mockResolvedValue({ ...inStore, pathname })
+      expect(await addPhoto(photo)).toEqual({ ok: false, message: 'That file is not in the photo store.' })
+    }
+    expect(fake.calls).toEqual([])
+  })
+
+  test('a width or height outside 1 to 20,000 is refused before the store is asked', async () => {
+    for (const size of [{ width: 0 }, { height: 20_001 }, { width: 1.5 }, { height: -3 }]) {
+      const result = await addPhoto({ ...photo, ...size })
+      expect(result.ok).toBe(false)
+      expect(!result.ok && result.message).toBe('Check the marked fields.')
+    }
+    expect((await addPhoto({ ...photo, width: 20_000, height: 1 })).ok).toBe(false) // the store is asked: nothing queued, so null
+    expect(vi.mocked(storedPhoto).mock.calls).toHaveLength(1)
+  })
+
+  test('a product that is gone locks nothing: That product is gone.', async () => {
+    vi.mocked(storedPhoto).mockResolvedValue(inStore)
+    fake.results = [[rows(), rows()]]
+    expect(await addPhoto(photo)).toEqual({ ok: false, message: 'That product is gone.' })
+  })
+
+  test('with no photo store connected it says so, and asks nothing', async () => {
+    vi.mocked(photoStoreConfigured).mockReturnValue(false)
+    expect(await addPhoto(photo)).toEqual({ ok: false, message: 'Photo storage is not connected yet.' })
+    expect(storedPhoto).not.toHaveBeenCalled()
+    expect(fake.calls).toEqual([])
+  })
+
+  test('the store failing to answer is the plain failure', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(storedPhoto).mockRejectedValue(new Error('service unavailable'))
+    expect(await addPhoto(photo)).toEqual({ ok: false, message: 'That did not save. Try again.' })
+  })
+})
+
+describe('savePhoto', () => {
+  const photo = { id: 'ph1', alt: '  The desk from the front ', variantId: 'v1', isDimensions: false }
+
+  test("the product's lock found from the photo, then one statement: a variant only of the photo's own product, in its WHERE", async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ id: 'ph1' })]]
+    expect(await savePhoto(photo)).toEqual({ ok: true, data: undefined })
+    const [lock, update] = batchSql()
+    expect(lock).toBe(LOCK_OF_PHOTO)
+    expect(update).toMatch(
+      /^with ok as \( select ph\.id, ph\.product_id from catalog_photos ph where ph\.id = \$\d+ and \(\$\d+::text is null or exists \(select 1 from catalog_variants v where v\.id = \$\d+ and v\.product_id = ph\.product_id\)\) \)/,
+    )
+    expect(update).toMatch(/update catalog_photos p set alt = \$\d+, variant_id = \$\d+, is_dimensions = \$\d+::boolean, updated_at = now\(\) from ok where p\.id = ok\.id returning p\.id$/)
+    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'v1', 'The desk from the front', false]))
+  })
+
+  test('the dimensions drawing: set on this one and cleared on the others of its product in the same statement, tied to no variant', async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ id: 'ph1' })]]
+    expect(await savePhoto({ ...photo, isDimensions: true })).toEqual({ ok: true, data: undefined })
+    const update = batchSql()[1]
+    expect(update).toMatch(
+      /cleared as \( update catalog_photos o set is_dimensions = false, updated_at = now\(\) from ok where \$\d+::boolean and o\.product_id = ok\.product_id and o\.id <> ok\.id and o\.is_dimensions returning o\.id \)/,
+    )
+    const params = batchParams(1)
+    expect(params).not.toContain('v1')
+    expect(params).toEqual(expect.arrayContaining([true, null]))
+  })
+
+  test('a variant of another product, or one gone: the update took nothing, That option is gone.', async () => {
+    fake.results = [[rows({ id: 'p1' }), rows()], [{ id: 'ph1' }]]
+    expect(await savePhoto(photo)).toEqual({ ok: false, message: 'That option is gone.' })
+  })
+
+  test('a photo that is gone says so', async () => {
+    fake.results = [[rows(), rows()]]
+    expect(await savePhoto(photo)).toEqual({ ok: false, message: 'That photo is gone.' })
+    fake.results = [[rows({ id: 'p1' }), rows()], []]
+    expect(await savePhoto(photo)).toEqual({ ok: false, message: 'That photo is gone.' })
+  })
+
+  test('alt text past 500 characters is marked, nothing sent', async () => {
+    expect(await savePhoto({ ...photo, alt: 'x'.repeat(501) })).toEqual({ ok: false, message: 'Check the marked fields.', fields: { alt: 'Keep the alt text under 500 characters.' } })
+    expect(fake.calls).toEqual([])
+  })
+})
+
+test('movePhoto: the lock, then the trade with its neighbour, the photos numbered again; one gone says so', async () => {
+  fake.results = [[rows({ id: 'p1' }), rows()]]
+  expect(await movePhoto({ id: 'ph1', direction: 'down' })).toEqual({ ok: true, data: undefined })
+  const [lock, move] = batchSql()
+  expect(lock).toBe(LOCK_OF_PHOTO)
+  expect(move).toMatch(/^with ordered as \( select o\.id, o\.position, .* from catalog_photos o where o\.product_id = \(select product_id from catalog_photos where id = \$\d+\) \)/)
+  expect(move).toMatch(/update catalog_photos v set position = moved\.position/)
+  fake.results = [[rows(), rows()]]
+  expect(await movePhoto({ id: 'ph1', direction: 'up' })).toEqual({ ok: false, message: 'That photo is gone.' })
+  expect((await movePhoto({ id: 'ph1', direction: 'left' })).ok).toBe(false)
+})
+
+test('removePhoto: the lock, then the row alone (never the file); one already gone is fine', async () => {
+  fake.results = [[rows({ id: 'p1' }), rows({ id: 'ph1' })]]
+  expect(await removePhoto({ id: 'ph1' })).toEqual({ ok: true, data: undefined })
+  const [lock, remove] = batchSql()
+  expect(lock).toBe(LOCK_OF_PHOTO)
+  expect(remove).toBe('delete from catalog_photos where id = $1 returning id')
+  fake.results = [[rows(), rows()]]
+  expect(await removePhoto({ id: 'ph1' })).toEqual({ ok: true, data: undefined })
 })

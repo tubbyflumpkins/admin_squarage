@@ -4,14 +4,18 @@ import { and, asc, eq, ne, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
-import { catalogCollections, catalogProducts, catalogVariants } from '@/db/schema'
+import { catalogCollections, catalogPhotos, catalogProducts, catalogVariants } from '@/db/schema'
 import { failureOf, refusedBy } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
+import { photoStoreConfigured, storedPhoto } from './blob'
 import { tagsOf } from './catalog'
 import { getDesign } from './queries'
-import { HANDLE_MAX, OPTION_TEXT_MAX, firstFreeHandle, handleProblem, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
-import { deleteVariant, insertVariant, lockProduct, lockProductOfVariant, moveVariantRow, updateVariant, writeOptionNames } from './statements'
+import { HANDLE_MAX, OPTION_TEXT_MAX, PHOTO_SIDE_MAX, firstFreeHandle, handleProblem, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
+import {
+  deletePhoto, deleteVariant, insertPhoto, insertVariant, lockProduct, lockProductOfPhoto, lockProductOfVariant, movePhotoRow, moveVariantRow, updatePhoto, updateVariant,
+  writeOptionNames,
+} from './statements'
 
 // The catalog's writes: products, their options and variants, and collections. Admins only (section products).
 // A handle that is taken and a collection that is not there (or still has products) are told by the database's
@@ -74,6 +78,19 @@ const variantFields = {
 const addVariantSchema = z.object({ productId: id, ...variantFields })
 const saveVariantSchema = z.object({ id, ...variantFields })
 
+const photoSide = z
+  .number()
+  .int('A photo is a whole number of pixels on a side.')
+  .min(1, 'A photo is at least 1 pixel on a side.')
+  .max(PHOTO_SIDE_MAX, 'A photo is at most 20,000 pixels on a side.')
+const addPhotoSchema = z.object({ productId: id, url: z.string().min(1).max(2_000), width: photoSide, height: photoSide })
+const savePhotoSchema = z.object({
+  id,
+  alt: z.string().trim().max(500, 'Keep the alt text under 500 characters.'),
+  variantId: id.nullable(),
+  isDimensions: z.boolean(),
+})
+
 const CHECK = 'Check the marked fields.'
 const GONE = 'That product is gone.'
 const COLLECTION_GONE = 'That collection is gone.'
@@ -87,6 +104,10 @@ const OPTIONS_CHANGED = 'The options have changed. Close this and look again.'
 const FILL_NEEDED = 'Say what it is for the ones you have.'
 const SAVE_FAILED = 'That did not save. Try again.'
 const DESIGN_GONE = 'That design is no longer in labs.'
+const NO_PHOTO_STORE = 'Photo storage is not connected yet.'
+const NOT_IN_STORE = 'That file is not in the photo store.'
+const PHOTO_GONE = 'That photo is gone.'
+const OPTION_GONE = 'That option is gone.'
 
 const PRODUCT_HANDLE = 'catalog_products_handle_unique'
 const COLLECTION_HANDLE = 'catalog_collections_handle_unique'
@@ -474,6 +495,86 @@ export async function removeVariant(input: unknown): Promise<ActionResult> {
       const [still] = await database().select({ id: catalogVariants.id }).from(catalogVariants).where(eq(catalogVariants.id, data.id)).limit(1)
       if (still) return refused(LAST_VARIANT)
     }
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+// Photos. The file is uploaded from the browser straight to the photo store (upload.ts, through the token
+// route); addPhoto then records it, trusting the browser for the address and the picture's size alone. Every
+// write is one transaction behind the product's lock, as the variants' are. Nothing deletes from the store.
+
+/**
+ * Records a file the browser uploaded as the product's photo, placed last, with no alt text: the store is asked
+ * about the address (with our token: only our store answers) and its pathname, type and size are the store's.
+ * The file must sit in the product's own folder, `catalog/<product id>/`, so one uploaded for another product
+ * cannot be recorded here. Answers the photo's id.
+ */
+export async function addPhoto(input: unknown): Promise<ActionResult<{ id: string }>> {
+  try {
+    await requireSectionForAction('products')
+    const data = addPhotoSchema.parse(input)
+    if (!photoStoreConfigured()) return fail(NO_PHOTO_STORE)
+    const file = await storedPhoto(data.url)
+    if (!file || !file.pathname.startsWith(`catalog/${data.productId}/`)) return fail(NOT_IN_STORE)
+    const newId = crypto.randomUUID()
+    const written = await lockedWrite(
+      lockProduct(data.productId),
+      insertPhoto({ id: newId, productId: data.productId, url: file.url, pathname: file.pathname, width: data.width, height: data.height, contentType: file.contentType, bytes: file.bytes }),
+    )
+    if (!written.locked || written.rows.length === 0) return refused(GONE)
+    revalidateOffice()
+    return ok({ id: newId })
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * A photo's alt text, the variant it belongs to (null: every option) and whether it is the product's dimensions
+ * drawing (at most one: setting it here clears it on the others in the same statement; a drawing belongs to no
+ * variant). A variant that is not the photo's product's own, or is gone, is refused: That option is gone.
+ */
+export async function savePhoto(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = savePhotoSchema.parse(input)
+    const variantId = data.isDimensions ? null : data.variantId
+    const written = await lockedWrite(lockProductOfPhoto(data.id), updatePhoto({ id: data.id, alt: data.alt, variantId, isDimensions: data.isDimensions }))
+    if (!written.locked) return refused(PHOTO_GONE)
+    if (written.rows.length === 0) {
+      const [still] = await database().select({ id: catalogPhotos.id }).from(catalogPhotos).where(eq(catalogPhotos.id, data.id)).limit(1)
+      return refused(still ? OPTION_GONE : PHOTO_GONE)
+    }
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** One place earlier or later among the product's photos. At either end it does nothing. */
+export async function movePhoto(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = moveSchema.parse(input)
+    const written = await lockedWrite(lockProductOfPhoto(data.id), movePhotoRow(data.id, data.direction))
+    if (!written.locked) return refused(PHOTO_GONE)
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** Removes a photo: its row only. The file stays in the store, where nothing is ever deleted. One already gone is fine. */
+export async function removePhoto(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = byId.parse(input)
+    await lockedWrite(lockProductOfPhoto(data.id), deletePhoto(data.id))
     revalidateOffice()
     return ok()
   } catch (error) {

@@ -152,3 +152,34 @@ export function optionChange(stored: readonly string[], names: readonly string[]
 export function weightText(lb: number | null): string {
   return lb === null ? '' : `${lb} lb`
 }
+
+// Photos. The browser uploads a file straight to the photo store (blob.ts has the server's side), so these are
+// shared: the browser checks a file before sending it, the store's token holds it to the same.
+
+/** What the photo store takes: JPEG, PNG and WebP. */
+export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const
+
+/** The largest file the photo store takes: 25 MB, a camera's photo with room to spare. */
+export const MAX_PHOTO_BYTES = 25 * 1024 * 1024
+
+/** The longest side a photo's width or height may have, in pixels. */
+export const PHOTO_SIDE_MAX = 20_000
+
+/** The longest a photo's file name may be in the store, before the store's random suffix. */
+const PHOTO_NAME_MAX = 100
+
+// An extension: a dot and a few letters or digits at the end
+const EXTENSION = /\.[a-z0-9]{1,10}$/
+
+/**
+ * Where a product's photo goes in the store: `catalog/<product id>/<the file's name, made safe>`. Made safe: lower
+ * case, letters, digits, dot, hyphen and underscore only (anything else a hyphen), no leading dot, at most 100
+ * characters with the extension kept, `photo` when nothing is left. The store adds a random suffix. Making a
+ * safe name safe again changes nothing, so the token route recomputes it to compare.
+ */
+export function uploadPath(productId: string, fileName: string): string {
+  const name = fileName.toLowerCase().replace(/[^a-z0-9._-]/g, '-').replace(/^\.+/, '')
+  const extension = EXTENSION.exec(name)?.[0] ?? ''
+  const cut = name.length > PHOTO_NAME_MAX ? name.slice(0, PHOTO_NAME_MAX - extension.length) + extension : name
+  return `catalog/${productId}/${cut === '' ? 'photo' : cut}`
+}

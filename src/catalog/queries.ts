@@ -98,6 +98,12 @@ export async function listPickable(): Promise<PickableProduct[]> {
   })
 }
 
+/** Whether there is a product with this id: the photo upload route asks before it hands out a token. Throws with no database. */
+export async function productExists(id: string): Promise<boolean> {
+  const [row] = await database().select({ id: catalogProducts.id }).from(catalogProducts).where(eq(catalogProducts.id, id)).limit(1)
+  return row !== undefined
+}
+
 /** One product with its variants and photos, each in its order; null when there is none with that id. Throws with no database. */
 export async function getProduct(id: string): Promise<Product | null> {
   const store = database()
