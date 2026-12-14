@@ -119,8 +119,9 @@ export function moveVariantRow(variantId: string, direction: 'up' | 'down'): SQL
  * The product's option names, and every variant's values with them, in one statement. It takes the product
  * only while its names are still `stored` (what the action read and planned `change` from: anything else since
  * and it writes nothing). Added (`fill` given): every variant gets `fill` as its value for the new name. Removed:
- * every variant loses the value in that place, only while no two variants would then be the same. Renamed: no
- * variant changes. Answers `saved`: 1 when it took.
+ * every variant loses the value in that place, only while no two variants would then be the same; gone to no
+ * names, the product's photos are tied to no variant too. Renamed: no variant changes. Answers `saved`: 1 when
+ * it took.
  */
 export function writeOptionNames(write: { productId: string; stored: readonly string[]; names: readonly string[]; change: Exclude<OptionChange, { kind: 'refused' }>; fill: string | null }): SQL {
   const { productId, change } = write
@@ -139,12 +140,21 @@ export function writeOptionNames(write: { productId: string; stored: readonly st
         ? sql`update catalog_variants v set option_values = v.option_values - ${change.at}::int, updated_at = now()
             from taken where v.product_id = taken.id returning v.id`
         : sql`select null::text as id where false`
+  // Gone to no options, the one variant left is "Default": a photo tied to it would show and undo nothing, so the
+  // product's photos are tied to none in the same statement
+  const untie =
+    write.names.length === 0
+      ? sql`update catalog_photos ph set variant_id = null, updated_at = now()
+          from taken where ph.product_id = taken.id and ph.variant_id is not null returning ph.id`
+      : sql`select null::text as id where false`
   return sql`
     with taken as (
       select p.id from catalog_products p
       where p.id = ${productId} and p.option_names = ${asJson(write.stored)} ${alikeAfter}
     ), rewritten as (
       ${rewrite}
+    ), untied as (
+      ${untie}
     ), saved as (
       update catalog_products c set option_names = ${asJson(write.names)}, updated_at = now()
       from taken where c.id = taken.id returning c.id

@@ -486,6 +486,24 @@ test('an option removed while a variant is added, both held at the lock: never t
   for (const [at, value] of values.entries()) for (const other of values.slice(at + 1)) expect(sameValues(value, other)).toBe(false)
 })
 
+test("the last option removed: the product's photos tied to its one variant are tied to none, in the same write; another product's stay", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const { id, variantIds } = await makeProduct('last option and a photo', ['Color'], [['Walnut']])
+  const other = await makeProduct('another with a photo', ['Color'], [['Walnut']])
+  const tie = async (productId: string, variantId: string) => {
+    const photo = crypto.randomUUID()
+    await database()`insert into catalog_photos (id, product_id, url, pathname, width, height, content_type, bytes, variant_id)
+      values (${photo}, ${productId}, '/images/kit/chair.svg', ${`catalog/${productId}/chair.svg`}, 10, 10, 'image/svg+xml', 100, ${variantId})`
+    return photo
+  }
+  const ours = await tie(id, variantIds[0])
+  const theirs = await tie(other.id, other.variantIds[0])
+  expect(await act(page, baseURL, 'saveOptionNames', { id, names: [] })).toContain(OK)
+  expect(await valuesOf(id)).toEqual([[]])
+  expect(await database()`select variant_id from catalog_photos where id = ${ours}`).toEqual([{ variant_id: null }])
+  expect(await database()`select variant_id from catalog_photos where id = ${theirs}`).toEqual([{ variant_id: other.variantIds[0] }])
+})
+
 // The labs design a product is made from
 
 /** The labs design picker in the dialog with this name: its tiles, its search and its filter. */
