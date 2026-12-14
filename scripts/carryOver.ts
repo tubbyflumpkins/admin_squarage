@@ -97,9 +97,12 @@ function itemsOf(group: readonly OldSale[]): string {
     .join(' + ')
 }
 
-/** Where an order to write stands, by the orders' own rule. */
+/** Where an order to write stands, by the orders' own rule. A carried sale never met Stripe. */
 function standingOf(row: NewLegacyOrder): OrderStatus {
-  return orderStatus({ cancelled: row.order.cancelledAt !== null, paidDay: row.order.paidDay, items: row.items })
+  return orderStatus({
+    cancelled: row.order.cancelledAt !== null, paidDay: row.order.paidDay, paidVia: row.order.paidVia, items: row.items,
+    paymentPendingAt: null, stripePaidCents: null, refundedCents: null,
+  })
 }
 
 /** The sales' totals: sales and orders, then of what is to add its lines, where they stand, its build tasks, and its revenue by month. */

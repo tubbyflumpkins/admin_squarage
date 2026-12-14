@@ -1,3 +1,5 @@
+import type { PaidVia } from './order'
+
 // An order's money, in integer cents. Pure and client-safe. Amounts here are never negative.
 
 /** The most an order's total can be: $9,999,999.99, the most one line's price can be. */
@@ -16,4 +18,14 @@ export function totalsOf(order: {
 }): { subtotalCents: number; shippingCents: number; taxCents: number; totalCents: number } {
   const subtotalCents = order.items.reduce((sum, item) => sum + lineCents(item), 0)
   return { subtotalCents, shippingCents: order.shippingCents, taxCents: order.taxCents, totalCents: subtotalCents + order.shippingCents + order.taxCents }
+}
+
+/**
+ * What the studio keeps of an order: its total less what Stripe refunded, never below 0. Only a refund of the
+ * payment that paid the order counts (paid via Stripe): a stray Stripe payment on an order paid another way was
+ * never its revenue, so refunding it takes nothing off.
+ */
+export function revenueCents(order: Parameters<typeof totalsOf>[0] & { paidVia: PaidVia | null; refundedCents: number | null }): number {
+  const refunded = order.paidVia === 'stripe' ? (order.refundedCents ?? 0) : 0
+  return Math.max(0, totalsOf(order).totalCents - refunded)
 }

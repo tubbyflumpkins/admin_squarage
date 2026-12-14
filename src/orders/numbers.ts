@@ -1,8 +1,12 @@
 import type { Day } from '@/kit/days'
+import { lineCents, revenueCents } from './money'
+import type { Order, OrderItem } from './order'
+import { orderStatus } from './rules'
 
 // The Numbers tab's sums, pure and client-safe. Revenue is the lines of paid orders that are not cancelled
-// (quantity times price each; shipping and tax left out), counted in the month of the order's paid day.
-// Spend is each expense that is money out, as a positive amount, in the month of its day.
+// (quantity times price each; shipping and tax left out), less what Stripe refunded, counted in the month of the
+// order's paid day; an order clearing or refunded in full adds nothing (countedLines). Spend is each expense
+// that is money out, as a positive amount, in the month of its day.
 
 /** One line of a paid, uncancelled order: the day its order was paid, its collection, where the order came from, its total. */
 export type PaidLine = { paidDay: Day; collection: string; channel: string; cents: number; orderId: string }
@@ -20,6 +24,45 @@ export type Numbers = {
   expenseCents: number
   orders: number
   averageCents: number
+}
+
+/** What countedLines reads of an order. */
+export type CountedOrder = Pick<Order, 'id' | 'channel' | 'paidDay' | 'paidVia' | 'cancelled' | 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents'> & {
+  items: readonly Pick<OrderItem, 'collection' | 'quantity' | 'unitCents' | 'state'>[]
+}
+
+/**
+ * What one order adds to Numbers, a PaidLine per line. Only an order to make or delivered counts: unpaid,
+ * clearing, refunded in full and cancelled add nothing. Its lines add up to revenueCents of the lines alone
+ * (shipping and tax are not revenue, so a refund comes off the lines), shared among them by their size, to the
+ * cent: each line its rounded-down share, the cents left over to the largest remainders, the first line first.
+ */
+export function countedLines(order: CountedOrder): PaidLine[] {
+  const status = orderStatus(order)
+  if (status !== 'to_make' && status !== 'delivered') return []
+  const paidDay = order.paidDay
+  if (paidDay === null) return []
+  const cents = order.items.map(lineCents)
+  const subtotal = cents.reduce((sum, c) => sum + c, 0)
+  const kept = revenueCents({ items: order.items, shippingCents: 0, taxCents: 0, paidVia: order.paidVia, refundedCents: order.refundedCents })
+  const shares = kept === subtotal ? cents : shareOut(cents, subtotal, kept)
+  return order.items.map((item, i) => ({ paidDay, collection: item.collection, channel: order.channel, cents: shares[i], orderId: order.id }))
+}
+
+/** `kept` (at most `whole`, the sum of `parts`) shared among the parts by their size, adding up to it exactly. */
+function shareOut(parts: readonly number[], whole: number, kept: number): number[] {
+  if (whole === 0) return parts.map(() => 0)
+  // bigint: a part times kept can pass 2^53
+  const exact = parts.map((part) => BigInt(part) * BigInt(kept))
+  const shares = exact.map((x) => Number(x / BigInt(whole)))
+  let left = kept - shares.reduce((sum, s) => sum + s, 0)
+  const byRemainder = exact.map((x, i) => ({ i, rest: x % BigInt(whole) })).sort((a, b) => (a.rest === b.rest ? a.i - b.i : a.rest > b.rest ? -1 : 1))
+  for (const { i } of byRemainder) {
+    if (left === 0) break
+    shares[i] += 1
+    left -= 1
+  }
+  return shares
 }
 
 /** What an empty collection or channel is called. */

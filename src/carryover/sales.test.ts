@@ -53,7 +53,7 @@ test('fulfilled: paid on the typed day with no way named, due a lead time later,
   expect(made.order).toMatchObject({ placedDay: '2025-07-11', paidDay: '2025-07-11', paidVia: null, dueDay: '2025-08-10', cancelledAt: null })
   expect(made.items.map((i) => [i.state, i.taskId])).toEqual([['delivered', null]])
   expect(made.tasks).toEqual([])
-  expect(orderStatus({ cancelled: false, paidDay: made.order.paidDay, items: made.items })).toBe('delivered')
+  expect(orderStatus({ ...made.order, cancelled: false, paymentPendingAt: null, stripePaidCents: null, refundedCents: null, items: made.items })).toBe('delivered')
   expect(order(mapSaleGroup([sale], { ...opts, leadDays: 7 })).order.dueDay).toBe('2025-07-18')
 })
 

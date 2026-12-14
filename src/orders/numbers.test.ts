@@ -1,4 +1,4 @@
-import { monthSales, numbersFor, pickYear, yearsFor, type PaidLine, type Spend } from './numbers'
+import { countedLines, monthSales, numbersFor, pickYear, yearsFor, type CountedOrder, type PaidLine, type Spend } from './numbers'
 
 // The carried sales' shape, amounts only: the old tracker's Analysis tab's real month totals for 2025 and 2026
 let next = 0
@@ -116,4 +116,59 @@ test.each([
   ['', 2026],
 ])('the year asked for, %j, is read only when it is in the list', (asked, year) => {
   expect(pickYear(asked, [2026, 2025])).toBe(year)
+})
+
+// What one order adds to Numbers: its lines, after a Stripe refund, and nothing while a bank payment clears
+
+const counted = {
+  id: 'r1',
+  channel: 'Website',
+  paidDay: '2026-12-05',
+  paidVia: 'stripe',
+  cancelled: false,
+  paymentPendingAt: null,
+  stripePaidCents: 108_000,
+  refundedCents: null,
+  items: [
+    { collection: 'Warped', quantity: 1, unitCents: 60_000, state: 'to_build' },
+    { collection: 'Posé', quantity: 1, unitCents: 40_000, state: 'to_build' },
+  ],
+} as const satisfies CountedOrder
+
+test('a paid order adds each line, shipping and tax left out, as before', () => {
+  expect(countedLines({ ...counted, paidVia: 'cash', stripePaidCents: null })).toEqual([
+    { paidDay: '2026-12-05', collection: 'Warped', channel: 'Website', cents: 60_000, orderId: 'r1' },
+    { paidDay: '2026-12-05', collection: 'Posé', channel: 'Website', cents: 40_000, orderId: 'r1' },
+  ])
+  expect(countedLines(counted).map((l) => l.cents)).toEqual([60_000, 40_000])
+})
+
+test('a part refund comes off the lines, shared by their size, to the cent', () => {
+  expect(countedLines({ ...counted, refundedCents: 10_000 }).map((l) => l.cents)).toEqual([54_000, 36_000])
+  const odd = countedLines({ ...counted, refundedCents: 1 }).map((l) => l.cents)
+  expect(odd.reduce((a, b) => a + b, 0)).toBe(99_999)
+  expect(numbersFor(2026, countedLines({ ...counted, refundedCents: 10_000 }), []).revenueCents).toBe(90_000)
+})
+
+test('a refund larger than the lines leaves them at nothing, still one order', () => {
+  const lines = countedLines({ ...counted, refundedCents: 105_000 })
+  expect(lines.map((l) => l.cents)).toEqual([0, 0])
+  expect(numbersFor(2026, lines, []).orders).toBe(1)
+})
+
+test('an order refunded in full adds nothing, not even an order', () => {
+  expect(countedLines({ ...counted, refundedCents: 108_000 })).toEqual([])
+  expect(numbersFor(2026, countedLines({ ...counted, refundedCents: 108_000 }), [])).toMatchObject({ revenueCents: 0, orders: 0 })
+})
+
+test('a clearing order adds nothing, nor does an unpaid or a cancelled one', () => {
+  const clearing = { ...counted, paidDay: null, paidVia: null, stripePaidCents: null, paymentPendingAt: new Date('2026-12-04T12:00:00Z') }
+  expect(countedLines(clearing)).toEqual([])
+  expect(countedLines({ ...clearing, paymentPendingAt: null })).toEqual([])
+  expect(countedLines({ ...counted, cancelled: true })).toEqual([])
+})
+
+test('lines of nothing stay nothing after a refund', () => {
+  const free = { ...counted, items: [{ collection: 'Warped', quantity: 1, unitCents: 0, state: 'to_build' }] } as const
+  expect(countedLines({ ...free, refundedCents: 500 }).map((l) => l.cents)).toEqual([0])
 })

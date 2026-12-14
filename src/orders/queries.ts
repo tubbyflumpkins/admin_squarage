@@ -4,8 +4,8 @@ import { db } from '@/db'
 import { orderItems, orders, tasks } from '@/db/schema'
 import type { Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
-import { lineCents, totalsOf } from './money'
-import type { PaidLine } from './numbers'
+import { totalsOf } from './money'
+import { countedLines, type CountedOrder, type PaidLine } from './numbers'
 import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
 import { orderStatus } from './rules'
 
@@ -41,6 +41,10 @@ async function readOrders(orderId?: string): Promise<Order[]> {
         dueDay: orders.dueDay,
         cancelledAt: orders.cancelledAt,
         projectId: orders.projectId,
+        paymentPendingAt: orders.paymentPendingAt,
+        stripePaidCents: orders.stripePaidCents,
+        stripePaidAt: orders.stripePaidAt,
+        refundedCents: orders.refundedCents,
       })
       .from(orders)
       .where(orderId === undefined ? undefined : eq(orders.id, orderId)),
@@ -201,7 +205,8 @@ const COUNTED = () => and(isNotNull(orders.paidDay), isNull(orders.cancelledAt))
 
 /**
  * Every line of a paid order that is not cancelled, for Numbers: its order's paid day, its collection, where the
- * order came from, and its total (quantity times price each; shipping and tax are not revenue).
+ * order came from, and its total (quantity times price each; shipping and tax are not revenue), less its share
+ * of what Stripe refunded. An order refunded in full adds no line (countedLines decides, per order).
  */
 export async function listPaidLines(): Promise<PaidLine[]> {
   const rows = await database()
@@ -211,12 +216,24 @@ export async function listPaidLines(): Promise<PaidLine[]> {
       channel: orders.channel,
       quantity: orderItems.quantity,
       unitCents: orderItems.unitCents,
+      state: orderItems.state,
       orderId: orders.id,
+      paidVia: orders.paidVia,
+      paymentPendingAt: orders.paymentPendingAt,
+      stripePaidCents: orders.stripePaidCents,
+      refundedCents: orders.refundedCents,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .where(COUNTED())
-  return rows.flatMap(({ paidDay, quantity, unitCents, ...row }) => (paidDay === null ? [] : [{ ...row, paidDay, cents: lineCents({ quantity, unitCents }) }]))
+  const byOrder = new Map<string, CountedOrder & { items: CountedOrder['items'][number][] }>()
+  for (const { collection, quantity, unitCents, state, orderId, ...order } of rows) {
+    // the read leaves cancelled orders out
+    const counted = byOrder.get(orderId) ?? { ...order, id: orderId, cancelled: false, items: [] }
+    counted.items.push({ collection, quantity, unitCents, state })
+    byOrder.set(orderId, counted)
+  }
+  return [...byOrder.values()].flatMap(countedLines)
 }
 
 /** Every year a paid order that is not cancelled was paid in, newest first. */

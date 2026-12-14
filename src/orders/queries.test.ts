@@ -103,6 +103,21 @@ test('paid lines: every line of a paid order that is not cancelled, its total qu
   expect(where(0)).toMatchObject({ sql: '("orders"."paid_day" is not null and "orders"."cancelled_at" is null)', params: [] })
 })
 
+test('paid lines after Stripe: a part refund comes off its order\'s lines, an order refunded in full is left out', async () => {
+  const stripe = { paidDay: '2026-12-05', channel: 'Website', paidVia: 'stripe', paymentPendingAt: null, state: 'to_build' }
+  fake.results = [[
+    { ...stripe, collection: 'Warped', quantity: 1, unitCents: 60000, orderId: 'o1', stripePaidCents: 100000, refundedCents: 10000 },
+    { ...stripe, collection: 'Posé', quantity: 1, unitCents: 40000, orderId: 'o1', stripePaidCents: 100000, refundedCents: 10000 },
+    { ...stripe, collection: 'Tiled', quantity: 1, unitCents: 50000, orderId: 'o2', stripePaidCents: 50000, refundedCents: 50000 },
+    { ...stripe, collection: 'Tiled', quantity: 2, unitCents: 1000, orderId: 'o3', stripePaidCents: 2000, refundedCents: null },
+  ]]
+  expect(await listPaidLines()).toEqual([
+    { paidDay: '2026-12-05', collection: 'Warped', channel: 'Website', cents: 54000, orderId: 'o1' },
+    { paidDay: '2026-12-05', collection: 'Posé', channel: 'Website', cents: 36000, orderId: 'o1' },
+    { paidDay: '2026-12-05', collection: 'Tiled', channel: 'Website', cents: 2000, orderId: 'o3' },
+  ])
+})
+
 test('order years: the years a paid order that is not cancelled was paid in, newest first', async () => {
   fake.results = [[{ year: 2025 }, { year: 2026 }]]
   expect(await orderYears()).toEqual([2026, 2025])

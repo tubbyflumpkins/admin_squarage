@@ -12,8 +12,8 @@ export type OrderSource = (typeof ORDER_SOURCES)[number]
 export type Delivery = (typeof DELIVERIES)[number]
 export type PaidVia = (typeof PAID_VIAS)[number]
 export type ItemState = (typeof ITEM_STATES)[number]
-/** Where an order stands (rules.ts works it out). */
-export type OrderStatus = 'unpaid' | 'to_make' | 'delivered' | 'cancelled'
+/** Where an order stands (rules.ts works it out). `clearing`: a bank payment on its way; `refunded`: Stripe gave it all back. */
+export type OrderStatus = 'unpaid' | 'clearing' | 'to_make' | 'delivered' | 'refunded' | 'cancelled'
 
 export const DELIVERY_LABELS: Record<Delivery, string> = { shipping: 'Shipping', local_delivery: 'Local delivery', pickup: 'Pickup' }
 
@@ -53,6 +53,14 @@ export type Order = {
   cancelled: boolean
   projectId: string
   items: OrderItem[]
+  // Stripe (stage 5), null until Stripe touches the order
+  /** Since when a bank payment has been clearing; null when none is. */
+  paymentPendingAt: Date | null
+  /** What Stripe took, and when: on an order Stripe paid, or a stray payment on one paid another way. */
+  stripePaidCents: number | null
+  stripePaidAt: Date | null
+  /** What Stripe has refunded of what it took. */
+  refundedCents: number | null
 }
 
 /** One order as the list shows it. */

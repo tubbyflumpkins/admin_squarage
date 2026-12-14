@@ -1,6 +1,6 @@
 import type { OrderItem } from './order'
 import {
-  HAND_PAID_VIAS, PAID_VIA_LABELS, STATE_LABELS, buildTaskProblem, dueDayFor, dueDayProblem, groupOrders, isOverdue, orderStatus, paidLine,
+  HAND_PAID_VIAS, PAID_VIA_LABELS, STATE_LABELS, STATUS_LABELS, STATUS_TONES, buildTaskProblem, dueDayFor, dueDayProblem, groupOrders, isOverdue, orderStatus, paidLine,
   stateAfterStock, stateAfterTask, stateProblem, statesFor, taskAfterState, unpayProblem, type OrderStatus,
 } from './rules'
 import type { OrderSummary } from './order'
@@ -9,32 +9,80 @@ function item(state: OrderItem['state']): OrderItem {
   return { id: state, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false, state, taskId: null, productId: null }
 }
 
+/** An order Stripe has not touched: no bank payment clearing, nothing taken, nothing refunded. */
+const UNTOUCHED = { paidVia: null, paymentPendingAt: null, stripePaidCents: null, refundedCents: null } as const
+
 test('the due day is the paid day plus the lead time, across month ends and a leap year', () => {
   expect(dueDayFor('2025-01-31', 30)).toBe('2025-03-02')
   expect(dueDayFor('2028-01-31', 30)).toBe('2028-03-01')
 })
 
 test('an order not paid is unpaid', () => {
-  expect(orderStatus({ cancelled: false, paidDay: null, items: [item('to_build')] })).toBe('unpaid')
-  expect(orderStatus({ cancelled: false, paidDay: null, items: [] })).toBe('unpaid')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: false, paidDay: null, items: [item('to_build')] })).toBe('unpaid')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: false, paidDay: null, items: [] })).toBe('unpaid')
 })
 
 test('a paid order with no items is to make', () => {
-  expect(orderStatus({ cancelled: false, paidDay: '2026-12-01', items: [] })).toBe('to_make')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: false, paidDay: '2026-12-01', items: [] })).toBe('to_make')
 })
 
 test('a paid order with one item of two delivered is to make', () => {
-  expect(orderStatus({ cancelled: false, paidDay: '2026-12-01', items: [item('delivered'), item('ready')] })).toBe('to_make')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: false, paidDay: '2026-12-01', items: [item('delivered'), item('ready')] })).toBe('to_make')
 })
 
 test('a paid order with every item delivered is delivered', () => {
-  expect(orderStatus({ cancelled: false, paidDay: '2026-12-01', items: [item('delivered'), item('delivered')] })).toBe('delivered')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: false, paidDay: '2026-12-01', items: [item('delivered'), item('delivered')] })).toBe('delivered')
 })
 
 test('cancelled wins over everything', () => {
-  expect(orderStatus({ cancelled: true, paidDay: null, items: [] })).toBe('cancelled')
-  expect(orderStatus({ cancelled: true, paidDay: '2026-12-01', items: [item('delivered')] })).toBe('cancelled')
-  expect(orderStatus({ cancelled: true, paidDay: '2026-12-01', items: [item('to_build')] })).toBe('cancelled')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: true, paidDay: null, items: [] })).toBe('cancelled')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: true, paidDay: '2026-12-01', items: [item('delivered')] })).toBe('cancelled')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: true, paidDay: '2026-12-01', items: [item('to_build')] })).toBe('cancelled')
+})
+
+// Stripe's two states: a bank payment clearing, and a Stripe payment refunded
+
+const byStripe = { ...UNTOUCHED, cancelled: false, paidDay: '2026-12-01', paidVia: 'stripe', items: [item('to_build')] } as const
+
+test('refunded: paid by Stripe and refunded all it took, or more', () => {
+  expect(orderStatus({ ...byStripe, stripePaidCents: 45_000, refundedCents: 45_000 })).toBe('refunded')
+  expect(orderStatus({ ...byStripe, stripePaidCents: 45_000, refundedCents: 45_001 })).toBe('refunded')
+  expect(orderStatus({ ...byStripe, items: [item('delivered')], stripePaidCents: 45_000, refundedCents: 45_000 })).toBe('refunded')
+})
+
+test('a part refund leaves the order where it was', () => {
+  expect(orderStatus({ ...byStripe, stripePaidCents: 45_000, refundedCents: 44_999 })).toBe('to_make')
+  expect(orderStatus({ ...byStripe, items: [item('delivered')], stripePaidCents: 45_000, refundedCents: 1 })).toBe('delivered')
+  expect(orderStatus({ ...byStripe, stripePaidCents: 45_000, refundedCents: null })).toBe('to_make')
+})
+
+test('nothing taken is nothing refunded: Stripe took 0 or nothing', () => {
+  expect(orderStatus({ ...byStripe, stripePaidCents: 0, refundedCents: 0 })).toBe('to_make')
+  expect(orderStatus({ ...byStripe, stripePaidCents: null, refundedCents: 500 })).toBe('to_make')
+})
+
+test('a refund of a stray Stripe payment on an order paid another way leaves that order paid', () => {
+  expect(orderStatus({ ...byStripe, paidVia: 'transfer', stripePaidCents: 45_000, refundedCents: 45_000 })).toBe('to_make')
+  expect(orderStatus({ ...byStripe, paidVia: null, stripePaidCents: 45_000, refundedCents: 45_000 })).toBe('to_make')
+})
+
+test('clearing: not paid, with a bank payment on its way', () => {
+  const pending = new Date('2026-12-10T15:00:00Z')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: false, paidDay: null, paymentPendingAt: pending, items: [item('to_build')] })).toBe('clearing')
+  // paid by hand while it cleared: paid wins
+  expect(orderStatus({ ...byStripe, paidVia: 'cash', paymentPendingAt: pending })).toBe('to_make')
+})
+
+test('cancelled wins over clearing and refunded', () => {
+  const pending = new Date('2026-12-10T15:00:00Z')
+  expect(orderStatus({ ...UNTOUCHED, cancelled: true, paidDay: null, paymentPendingAt: pending, items: [item('to_build')] })).toBe('cancelled')
+  expect(orderStatus({ ...byStripe, cancelled: true, stripePaidCents: 45_000, refundedCents: 45_000 })).toBe('cancelled')
+})
+
+test('every status has a label and a tone; the two new ones read Payment clearing and Refunded', () => {
+  expect(STATUS_LABELS.clearing).toBe('Payment clearing')
+  expect(STATUS_LABELS.refunded).toBe('Refunded')
+  expect(Object.keys(STATUS_TONES).sort()).toEqual(Object.keys(STATUS_LABELS).sort())
 })
 
 function summary(number: number, status: OrderStatus, days: { placedDay: string; paidDay?: string; dueDay?: string }): OrderSummary {
@@ -56,7 +104,25 @@ test('orders grouped Unpaid, To make, Delivered, Cancelled; the first two oldest
     ['Unpaid', [2, 1]],
     ['To make', [4, 3]],
     ['Delivered', [6, 5]],
+    ['Refunded', []],
     ['Cancelled', [8, 7]],
+  ])
+})
+
+test('until the list draws them (stage 5, task 6): clearing sits with Unpaid by the day placed; refunded is a group of its own, newest paid first, before Cancelled', () => {
+  const groups = groupOrders([
+    summary(1, 'unpaid', { placedDay: '2026-12-05' }),
+    summary(2, 'clearing', { placedDay: '2026-12-01' }),
+    summary(3, 'refunded', { placedDay: '2026-11-01', paidDay: '2026-11-02', dueDay: '2026-12-02' }),
+    summary(4, 'refunded', { placedDay: '2026-11-03', paidDay: '2026-11-04', dueDay: '2026-12-04' }),
+    summary(5, 'cancelled', { placedDay: '2026-09-01' }),
+  ])
+  expect(groups.map((g) => [g.label, g.rows.map((r) => r.number)])).toEqual([
+    ['Unpaid', [2, 1]],
+    ['To make', []],
+    ['Delivered', []],
+    ['Refunded', [4, 3]],
+    ['Cancelled', [5]],
   ])
 })
 
