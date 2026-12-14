@@ -166,7 +166,7 @@ For the copy only, while there is no photo store: `--link` writes the same rows 
 
 `env $(grep -E '^NEXT_PUBLIC_SHOPIFY_(DOMAIN|STOREFRONT_ACCESS_TOKEN)=' ~/code/squarage/.env.local | xargs) npx tsx scripts/import-shopify.ts --link`
 
-Its second line says `Photos are linked to Shopify, not copied. This is a preview.`. With `--production` it is refused before anything is read. The copy was given its preview on 2026-12-13: 3 collections, 14 products, 84 variants, 134 photos (20.0 MB at that width).
+Its second line says `Photos are linked to Shopify, not copied. This is a preview.`. With `--production`, or with any `DATABASE_URL` given in the command's environment, it is refused before anything is read: it runs only on the copy `.env.local` names. The copy was given its preview on 2026-12-13: 3 collections, 14 products, 84 variants, 134 photos (20.0 MB at that width).
 
 **It is undone before the real import**, with the statements under "Undo" above. A real run, dry or not, stops in its plan while any imported photo is a link: "<n> products were imported as links. Remove them first: see the undo in the products skill.". **Anything edited on a linked product is lost by that undo** (prices, ties, a labs design, alt text), so edit for real only after the real import.
 

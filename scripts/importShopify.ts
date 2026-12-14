@@ -198,7 +198,8 @@ export async function runImport(args: readonly string[], deps: ImportDeps): Prom
   if (link) deps.log('Photos are linked to Shopify, not copied. This is a preview.')
   const unknown = args.filter((a, i) => !['--apply', '--production', '--host', '--link'].includes(a) && args[i - 1] !== '--host')
   if (unknown.length > 0) throw new RunnerError('Usage: npx tsx scripts/import-shopify.ts [--production] [--link] [--apply --host <label>]')
-  if (link && production) throw new RunnerError('Linked photos are for the copy only. Production holds its own files.')
+  // Only the copy, which is what .env.local names: a connection given in the command could be production's
+  if (link && (production || deps.source === 'environment')) throw new RunnerError('Linked photos are for the copy only. Production holds its own files.')
   if (production && deps.source === '.env.local') {
     throw new RunnerError("--production, but DATABASE_URL came from .env.local, which is the copy. Nothing read. Give production's DATABASE_URL in this command's environment.")
   }

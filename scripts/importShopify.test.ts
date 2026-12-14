@@ -342,6 +342,15 @@ describe('runImport --link: a preview whose photos stay on the CDN', () => {
     expect(d.readExisting).not.toHaveBeenCalled()
   })
 
+  test("--link with a DATABASE_URL from the command's environment is refused before anything is read, --production or not", async () => {
+    for (const args of [['--link'], ['--link', '--apply', '--host', 'ep-copy-123']]) {
+      const { d, out } = deps({ source: 'environment', storeConnected: false })
+      await expect(runImport(args, d)).rejects.toThrow('Linked photos are for the copy only. Production holds its own files.')
+      for (const call of [d.readShopify, d.readExisting, d.headPhoto, d.insertAll]) expect(call).not.toHaveBeenCalled()
+      expect(out.join('\n')).not.toMatch(/Caution/)
+    }
+  })
+
   test('a real run that finds products imported as links stops in the plan, before any fetch; a preview run does not', async () => {
     const linked = (): Existing => ({ ...nothing(), linkedProducts: 2 })
     for (const args of [[], apply]) {
