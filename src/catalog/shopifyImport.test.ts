@@ -327,3 +327,80 @@ test('refused before anything is written: a price that is not a plain amount, a 
   )
   expect(() => map(product({ handle: 'no-variant', options: [], variants: [], images: [] }), null)).toThrow(/no-variant: no variant/)
 })
+
+describe("refused before anything is fetched: what the catalog's own actions would refuse, named by product and field", () => {
+  const one = { options: [{ name: 'Color', values: ['A'] }], variants: [variant([['Color', 'A']])], images: [] }
+  const refused = (over: Partial<ShopifyProduct>, collection: Parameters<typeof mapShopifyProduct>[1] = null) => () => map(product({ ...one, ...over }), collection)
+
+  test("a handle the Details dialog would not take: handleProblem's words", () => {
+    expect(refused({ handle: 'Has Spaces' })).toThrow('Has Spaces: the handle is refused: Use lower-case letters and numbers, with single hyphens between words')
+    expect(refused({ handle: '' })).toThrow(': the handle is refused: Give it an address')
+    expect(refused({ handle: 'a'.repeat(201) })).toThrow(/: the handle is refused: Keep the address under 200 characters$/)
+    expect(map(product({ ...one, handle: 'a'.repeat(200) }), null).product.handle).toHaveLength(200)
+  })
+
+  test('a title blank or over 200 characters', () => {
+    expect(refused({ handle: 'blank', title: '  ' })).toThrow('blank: the title is blank')
+    expect(refused({ handle: 'long', title: 'x'.repeat(201) })).toThrow('long: the title is over 200 characters')
+    expect(map(product({ ...one, title: 'x'.repeat(200) }), null).product.title).toHaveLength(200)
+  })
+
+  test("a collection's handle or title the Collections dialog would not take", () => {
+    expect(refused({ handle: 'in-bad' }, { handle: 'Bad Handle', title: 'Bad' })).toThrow("in-bad: the collection's handle is refused: Use lower-case letters")
+    expect(refused({ handle: 'in-long' }, { handle: 'a'.repeat(101), title: 'Long' })).toThrow("in-long: the collection's handle is refused: Keep the address under 100 characters")
+    expect(refused({ handle: 'in-blank' }, { handle: 'blank', title: ' ' })).toThrow("in-blank: the collection's title is blank")
+    expect(refused({ handle: 'in-wordy' }, { handle: 'wordy', title: 'x'.repeat(101) })).toThrow("in-wordy: the collection's title is over 100 characters")
+    expect(map(product(one), { handle: 'a'.repeat(100), title: 'x'.repeat(100) }).collection?.title).toHaveLength(100)
+  })
+
+  test("option names and values by optionNamesProblem and valuesProblem: blank, over 100, two names alike", () => {
+    const named = (names: string[], values: string[]) =>
+      refused({ handle: 'opts', options: names.map((name, at) => ({ name, values: [values[at]] })), variants: [variant(names.map((name, at) => [name, values[at]]))] })
+    expect(named([' '], ['A'])).toThrow('opts: the option names are refused: Give each option a name')
+    expect(named(['x'.repeat(101)], ['A'])).toThrow('opts: the option names are refused: Keep each name under 100 characters')
+    expect(named(['Color', 'COLOR '], ['A', 'B'])).toThrow('opts: the option names are refused: Two options cannot share a name')
+    expect(named(['Color'], [' '])).toThrow("opts: a variant's values are refused: Give each option a value")
+    expect(named(['Color'], ['x'.repeat(101)])).toThrow("opts: a variant's values are refused: Keep each value under 100 characters")
+  })
+
+  test('two variants alike by sameValues (trimmed, without case), and two with no options', () => {
+    const alike = { handle: 'alike', options: [{ name: 'Color', values: ['Oak', ' OAK'] }], variants: [variant([['Color', 'Oak']]), variant([['Color', ' OAK']])] }
+    expect(refused(alike)).toThrow('alike: two variants have the same values (Oak)')
+    const twoDefaults = { handle: 'two-defaults', options: [{ name: 'Title', values: ['Default Title'] }], variants: [variant([['Title', 'Default Title']]), variant([['Title', 'Default Title']])] }
+    expect(refused(twoDefaults)).toThrow('two-defaults: two variants have the same values (Default)')
+  })
+
+  test('more tags than the Details dialog takes, or one too long', () => {
+    expect(refused({ handle: 'tagged', tags: Array.from({ length: 51 }, (_, i) => `t${i}`) })).toThrow('tagged: 51 tags, the catalog holds at most 50')
+    expect(refused({ handle: 'tagged', tags: ['x'.repeat(101)] })).toThrow('tagged: a tag is over 100 characters')
+    expect(map(product({ ...one, tags: Array.from({ length: 50 }, (_, i) => `t${i}`) }), null).product.tags).toHaveLength(50)
+  })
+
+  test("a photo's width or height not a whole positive number (the API's are nullable), named by its file", () => {
+    for (const side of [{ width: null }, { height: null }, { width: 0 }, { height: -3 }, { width: 10.5 }]) {
+      expect(refused({ handle: 'sides', images: [image('side.png', side)] })).toThrow('sides: the photo side.png has no whole, positive width and height')
+    }
+  })
+})
+
+test('every string Shopify gives is taken in NFC, before any rule or tie: decomposed accents come in composed, ties and pathnames alike', () => {
+  const nfd = (text: string) => text.normalize('NFD')
+  const rose = variant([[nfd('Coloré'), nfd('Rosé')]])
+  const photo = image(encodeURIComponent(nfd('chair_rosé.png')), { altText: nfd('The chair, rosé') })
+  const mapped = map(
+    product({ handle: 'mateo-pose', title: nfd('Mateo Posé'), tags: [nfd('posé')], options: [{ name: nfd('Coloré'), values: [nfd('Rosé')] }], variants: [rose], images: [photo] }),
+    { handle: 'pose', title: nfd('Posé') },
+  )
+  expect(mapped.product.optionNames).toEqual(['Color\u00e9'])
+  expect(mapped.collection?.title).toBe('Posé')
+  expect(mapped.collection?.title).toBe('Posé')
+  expect(mapped.product.title).toBe('Mateo Posé')
+  expect(mapped.product.tags).toEqual(['posé'])
+  expect(mapped.variants[0].optionValues).toEqual(['Rosé'])
+  expect(mapped.photos[0].fileName).toBe('chair_rosé.png')
+  expect(mapped.photos[0].alt).toBe('The chair, rosé')
+  // The pathname from the composed name: one character, one hyphen
+  expect(mapped.photos[0].pathname).toMatch(/-chair_ros-\.png$/)
+  // Tied by name (the variant does not point at it): the composed name holds the composed value
+  expect(mapped.photos[0].variantShopifyId).toBe(rose.id)
+})

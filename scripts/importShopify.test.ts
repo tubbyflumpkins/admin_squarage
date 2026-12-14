@@ -1,12 +1,13 @@
 import type { ShopifyImage, ShopifyProduct, ShopifyVariant } from '@/catalog/shopifyImport'
 import { MAX_PHOTO_BYTES } from '@/catalog/rules'
-import { mapShopifyProduct, type NewImportPhoto } from '@/catalog/shopifyImport'
+import { SHOPIFY_PHOTO_HOST, mapShopifyProduct, type NewImportPhoto } from '@/catalog/shopifyImport'
 import { RunnerError } from './migrations'
 import { fetchPhoto, headPhoto, planImport, readStorefront, runImport, type Existing, type ImportBatch, type ImportDeps, type StorefrontCatalog } from './importShopify'
 
 // Invented catalog only: no real handle, id, store or address. The Storefront read, the photo fetch, the upload
 // and the database are all stood in.
-const CDN = 'https://cdn.example.com/s/files/1/2/3/4/files'
+// Shopify's shared CDN host (every store's), with an invented path: never a real store's
+const CDN = 'https://cdn.shopify.com/invented/files'
 const STORE = 'example.myshopify.com'
 let next = 1
 function image(file: string): ShopifyImage {
@@ -129,7 +130,7 @@ describe('planImport', () => {
     expect(plan.notes).toContain('invented-table is in two or more collections: Tables, Shelves. Imported into Tables.')
   })
 
-  test("every photo on the answer's first photo host, over https: one elsewhere stops the plan, naming the file and not the host", () => {
+  test("every photo on Shopify's CDN host, over https: one elsewhere stops the plan, naming the file and not the host", () => {
     const shopify = catalog()
     shopify.products[1].images[2] = { ...shopify.products[1].images[2], url: 'https://other.example.net/files/walnut_1.png?v=9', pngUrl: 'https://other.example.net/files/walnut_1.png?v=9' }
     expect(() => planImport(shopify, nothing())).toThrow("invented-shelf: the photo walnut_1.png is not at an https address on the photos' host. Nothing was written.")
@@ -138,10 +139,12 @@ describe('planImport', () => {
     } catch (error) {
       expect(String(error)).not.toContain('other.example.net')
     }
-    // The first image decides: moved to the other host, the table's own photos are the strangers
+    // The host is Shopify's, not whatever the answer's first image says: every photo moved to another host, the first is refused
     const moved = catalog()
-    for (const p of moved.products) p.images = p.images.map((i) => ({ ...i, url: i.url.replace('cdn.example.com', 'other.example.net'), pngUrl: i.pngUrl.replace('cdn.example.com', 'other.example.net'), jpgUrl: i.jpgUrl.replace('cdn.example.com', 'other.example.net') }))
-    expect(planImport(moved, nothing()).lines.every((l) => l.row?.photos.every((ph) => ph.source.startsWith('https://other.example.net/')) ?? true)).toBe(true)
+    const elsewhere = (address: string) => address.replace('cdn.shopify.com', 'other.example.net')
+    for (const p of moved.products) p.images = p.images.map((i) => ({ ...i, url: elsewhere(i.url), pngUrl: elsewhere(i.pngUrl), jpgUrl: elsewhere(i.jpgUrl) }))
+    expect(() => planImport(moved, nothing())).toThrow("invented-table: the photo table_red.png is not at an https address on the photos' host. Nothing was written.")
+    expect(SHOPIFY_PHOTO_HOST).toBe('cdn.shopify.com')
   })
 
   test("what Shopify's answer holds that the catalog cannot take stops the plan", () => {
@@ -166,7 +169,7 @@ describe('runImport', () => {
     expect(d.upload).not.toHaveBeenCalled()
     expect(d.insertAll).not.toHaveBeenCalled()
     // A photo's address is said by its file name only
-    expect(text()).not.toContain('cdn.example.com')
+    expect(text()).not.toContain('cdn.shopify.com')
   })
 
   test("a dry run says which photo the CDN would not hand over in its name's format, and ends without the apply's hint", async () => {
@@ -275,7 +278,7 @@ describe('runImport', () => {
 })
 
 describe('the photo fetch', () => {
-  const photo = (): NewImportPhoto => mapShopifyProduct(table(), null, 'cdn.example.com').photos[0]
+  const photo = (): NewImportPhoto => mapShopifyProduct(table(), null, SHOPIFY_PHOTO_HOST).photos[0]
   /** A body that never ends: the read must stop at the cap and let go of it. */
   function endless() {
     let sent = 0

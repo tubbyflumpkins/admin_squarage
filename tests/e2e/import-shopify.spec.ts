@@ -18,7 +18,8 @@ async function cleanUp() {
 test.beforeAll(cleanUp)
 test.afterEach(cleanUp)
 
-const CDN = 'https://cdn.example.com/s/files/1/2/3/4/files'
+// Shopify's shared CDN host (every store's, the one the import takes photos from), with an invented path
+const CDN = 'https://cdn.shopify.com/invented/files'
 function image(id: string, file: string, alt: string | null = null): ShopifyImage {
   const url = `${CDN}/${file}?v=1`
   return { id: `gid://shopify/ProductImage/e2e-${id}`, url, pngUrl: url, jpgUrl: url, altText: alt, width: 800, height: 600 }

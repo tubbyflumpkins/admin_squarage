@@ -11,7 +11,7 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { photoStoreConfigured, storedPhoto } from './blob'
 import { tagsOf } from './catalog'
 import { getDesign } from './queries'
-import { HANDLE_MAX, OPTION_TEXT_MAX, PHOTO_SIDE_MAX, firstFreeHandle, handleProblem, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
+import { COLLECTION_TEXT_MAX, HANDLE_MAX, OPTION_TEXT_MAX, PHOTO_SIDE_MAX, TAGS_MAX, TAG_MAX, TITLE_MAX, firstFreeHandle, handleProblemWithin, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
 import {
   deletePhoto, deleteVariant, insertPhoto, insertVariant, lockProduct, lockProductOfPhoto, lockProductOfVariant, movePhotoRow, moveVariantRow, updatePhoto, updateVariant,
   writeOptionNames,
@@ -29,15 +29,15 @@ const handle = (max: number) =>
     .string()
     .trim()
     .superRefine((text, ctx) => {
-      const problem = text.length > max ? `Keep the address under ${max} characters.` : handleProblem(text)
+      const problem = handleProblemWithin(text, max)
       if (problem) ctx.addIssue({ code: 'custom', message: problem })
     })
 
-const createSchema = z.object({ title: title(200), collectionId: id.nullable(), designId: id.nullable().optional() })
+const createSchema = z.object({ title: title(TITLE_MAX), collectionId: id.nullable(), designId: id.nullable().optional() })
 const designSchema = z.object({ id, designId: id.nullable() })
 const detailsSchema = z.object({
   id,
-  title: title(200),
+  title: title(TITLE_MAX),
   handle: handle(HANDLE_MAX),
   collectionId: id.nullable(),
   description: z.string().max(20_000, 'Keep the description under 20,000 characters.'),
@@ -48,11 +48,11 @@ const detailsSchema = z.object({
     .string()
     .max(5_000, 'Keep the tags shorter.')
     .transform(tagsOf)
-    .refine((tags) => tags.length <= 50, 'Keep it to 50 tags.')
-    .refine((tags) => tags.every((tag) => tag.length <= 100), 'Keep each tag under 100 characters.'),
+    .refine((tags) => tags.length <= TAGS_MAX, `Keep it to ${TAGS_MAX} tags.`)
+    .refine((tags) => tags.every((tag) => tag.length <= TAG_MAX), `Keep each tag under ${TAG_MAX} characters.`),
 })
 const onWebsiteSchema = z.object({ id, onWebsite: z.boolean() })
-const collectionSchema = z.object({ id: id.optional(), title: title(100), handle: handle(100) })
+const collectionSchema = z.object({ id: id.optional(), title: title(COLLECTION_TEXT_MAX), handle: handle(COLLECTION_TEXT_MAX) })
 const moveSchema = z.object({ id, direction: z.enum(['up', 'down']) })
 const byId = z.object({ id })
 

@@ -3,6 +3,16 @@ import { formatMoney } from '@/kit/money'
 /** The longest a product's handle may be (the column's own limit). */
 export const HANDLE_MAX = 200
 
+/** The longest a product's title may be (the column's own limit). */
+export const TITLE_MAX = 200
+
+/** The longest a collection's title or handle may be (the columns' own limit). */
+export const COLLECTION_TEXT_MAX = 100
+
+/** The most tags a product may have, and the longest one may be. */
+export const TAGS_MAX = 50
+export const TAG_MAX = 100
+
 // Letters that no accent folding splits into a plain letter and a mark
 const LIGATURES: Record<string, string> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ð: 'd', þ: 'th', ł: 'l', ı: 'i' }
 
@@ -33,6 +43,11 @@ export function handleProblem(handle: string): string | null {
   if (handle.length > HANDLE_MAX) return `Keep the address under ${HANDLE_MAX} characters.`
   if (!HANDLE.test(handle)) return 'Use lower-case letters and numbers, with single hyphens between words.'
   return null
+}
+
+/** `handleProblem` within a column of `max` characters (a collection's is 100, a product's 200). */
+export function handleProblemWithin(handle: string, max: number): string | null {
+  return handle.length > max ? `Keep the address under ${max} characters.` : handleProblem(handle)
 }
 
 /**

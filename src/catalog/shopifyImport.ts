@@ -5,7 +5,20 @@
  *
  * Relative imports only: the script and the browser spec load it.
  */
-import { MAX_OPTIONS, safePhotoName } from './rules'
+import {
+  COLLECTION_TEXT_MAX,
+  HANDLE_MAX,
+  MAX_OPTIONS,
+  TAGS_MAX,
+  TAG_MAX,
+  TITLE_MAX,
+  handleProblemWithin,
+  optionNamesProblem,
+  safePhotoName,
+  sameValues,
+  valuesProblem,
+  variantTitle,
+} from './rules'
 
 /** A refusal of the import's own, naming what in Shopify's answer it cannot take. Nothing is written. */
 export class ImportProblem extends Error {}
@@ -19,8 +32,9 @@ export type ShopifyImage = {
   /** The same, asked for JPG. */
   jpgUrl: string
   altText: string | null
-  width: number
-  height: number
+  /** Nullable in the API's types: a photo without whole, positive sides is refused. */
+  width: number | null
+  height: number | null
 }
 
 export type ShopifyVariant = {
@@ -113,13 +127,13 @@ export function centsOf(amount: string): number {
   return cents
 }
 
-/** The file's own name: the address's last part, without its query, decoded. */
+/** The file's own name: the address's last part, without its query, decoded, in NFC (as every string the import takes). */
 export function fileNameOf(url: string): string {
   const last = url.split('?')[0].split('#')[0].split('/').pop() ?? ''
   try {
-    return decodeURIComponent(last)
+    return decodeURIComponent(last).normalize('NFC')
   } catch {
-    return last
+    return last.normalize('NFC')
   }
 }
 
@@ -131,6 +145,12 @@ export function photoFormat(fileName: string): PhotoFormat {
   throw new ImportProblem(`the photo ${fileName} is neither .png nor .jpg`)
 }
 
+/**
+ * The one host the import fetches photos from: Shopify's shared CDN, the same for every store (it is not the
+ * store's domain). Every photo the Storefront API lists for the studio is on it (checked 2026-12-13).
+ */
+export const SHOPIFY_PHOTO_HOST = 'cdn.shopify.com'
+
 /** The content type a format's bytes must come back as. */
 export const CONTENT_TYPE: Record<PhotoFormat, string> = { PNG: 'image/png', JPG: 'image/jpeg' }
 
@@ -138,7 +158,7 @@ export const CONTENT_TYPE: Record<PhotoFormat, string> = { PNG: 'image/png', JPG
  * Where a photo's bytes are fetched from: the address the API gave for that format, with the CDN's own `format`
  * set. Asked for the format a file already has, the API hands back the address unchanged, and the CDN serves
  * that as JPEG whatever the name says (read on 2026-12-13): the parameter is what gets the PNG. Only an https
- * address on `host` (the run's one photo host, no port, no user) is taken; anything else is refused.
+ * address on `host` (SHOPIFY_PHOTO_HOST in a run, no port, no user) is taken; anything else is refused.
  */
 export function photoAddress(apiUrl: string, format: PhotoFormat, host: string): string {
   let url: URL
@@ -155,15 +175,6 @@ export function photoAddress(apiUrl: string, format: PhotoFormat, host: string):
 /** An https address on exactly that host, with no port and no user: the only kind the import fetches. */
 export function onPhotoHost(url: URL, host: string): boolean {
   return url.protocol === 'https:' && url.hostname === host && url.port === '' && url.username === '' && url.password === ''
-}
-
-/** The host of an address, or null when it is not one. */
-export function hostOf(address: string): string | null {
-  try {
-    return new URL(address).hostname || null
-  } catch {
-    return null
-  }
 }
 
 /** A file whose name has the word `dimensions`, without case: the product's dimensions drawing. */
@@ -218,15 +229,57 @@ function hasNoOptions(options: ShopifyProduct['options']): boolean {
   return options.length === 0 || (options.length === 1 && options[0].name === 'Title' && options[0].values.length === 1 && options[0].values[0] === 'Default Title')
 }
 
+/** Every string in Shopify's answer in Unicode NFC, so a value that looks the same is the same string as one typed here. */
+function nfc<T>(value: T): T {
+  if (typeof value === 'string') return value.normalize('NFC') as T
+  if (Array.isArray(value)) return value.map(nfc) as T
+  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, nfc(inner)])) as T
+  return value
+}
+
+/** A photo's side as the catalog takes it: a whole number of pixels, above zero. */
+const wholeSide = (side: number | null): side is number => side !== null && Number.isInteger(side) && side > 0
+
+/** A rule's refusal as the run words it: the field ("the handle is"), then the rule's own words. */
+function refused(field: string, problem: string | null): void {
+  if (problem !== null) throw new ImportProblem(`${field} refused: ${problem.replace(/\.$/, '')}`)
+}
+
+/**
+ * What the catalog's own actions would refuse, before anything is fetched: the handle and title as the Details
+ * dialog takes them, the collection's as the Collections dialog does, the option names and each variant's
+ * values by `optionNamesProblem` and `valuesProblem`, no two variants alike by `sameValues`, the tags. A row the
+ * import wrote past these would come in, and then the dialogs would refuse to save it until someone changed
+ * what they did not touch (or the insert would fail after every photo was copied).
+ */
+function checkRules(product: ShopifyProduct, collection: ShopifyCollection | null, optionNames: readonly string[], values: readonly string[][]): void {
+  refused('the handle is', handleProblemWithin(product.handle, HANDLE_MAX))
+  if (product.title.trim() === '') throw new ImportProblem('the title is blank')
+  if (product.title.length > TITLE_MAX) throw new ImportProblem(`the title is over ${TITLE_MAX} characters`)
+  if (collection) {
+    refused("the collection's handle is", handleProblemWithin(collection.handle, COLLECTION_TEXT_MAX))
+    if (collection.title.trim() === '') throw new ImportProblem("the collection's title is blank")
+    if (collection.title.length > COLLECTION_TEXT_MAX) throw new ImportProblem(`the collection's title is over ${COLLECTION_TEXT_MAX} characters`)
+  }
+  refused('the option names are', optionNamesProblem(optionNames))
+  for (const these of values) refused("a variant's values are", valuesProblem(optionNames, these))
+  for (const [at, these] of values.entries()) {
+    if (values.slice(at + 1).some((other) => sameValues(these, other))) throw new ImportProblem(`two variants have the same values (${variantTitle(these)})`)
+  }
+  if (product.tags.length > TAGS_MAX) throw new ImportProblem(`${product.tags.length} tags, the catalog holds at most ${TAGS_MAX}`)
+  if (product.tags.some((tag) => tag.length > TAG_MAX)) throw new ImportProblem(`a tag is over ${TAG_MAX} characters`)
+}
+
 /**
  * A product as the catalog will hold it: its fields, its variants in Shopify's order, and its photos in Shopify's
  * order with where each is fetched from, where it goes in the store and which variant it belongs to. On the
- * website, no labs design. Every photo's address must be https on `photoHost`, the run's one photo host. Throws an
- * ImportProblem, naming the product's handle, for anything it cannot take.
+ * website, no labs design. Every string is taken in NFC first, before any rule or tie. Every photo's address
+ * must be https on `photoHost`. Throws an ImportProblem, naming the product's handle and the field, for anything
+ * it cannot take, the catalog's own rules included (`checkRules`).
  */
 export function mapShopifyProduct(product: ShopifyProduct, collection: ShopifyCollection | null, photoHost: string): NewCatalogProduct {
   try {
-    return mapProduct(product, collection, photoHost)
+    return mapProduct(nfc(product), nfc(collection), photoHost)
   } catch (error) {
     if (error instanceof ImportProblem) throw new ImportProblem(`${product.handle}: ${error.message}`)
     throw error
@@ -251,6 +304,7 @@ function mapProduct(product: ShopifyProduct, collection: ShopifyCollection | nul
     if (rounded) notes.push(`weight of ${optionValues.join(' / ') || 'its variant'} rounded to ${lb} lb (${v.weight} ${v.weightUnit})`)
     return { shopifyId: v.id, position, optionValues, priceCents: centsOf(v.price.amount), weightLb: lb, forSale: v.availableForSale }
   })
+  checkRules(product, collection, optionNames, variants.map((v) => v.optionValues))
 
   // At most one drawing: the last whose name says dimensions
   const drawings = product.images.filter((image) => isDimensionsName(fileNameOf(image.url)))
@@ -264,6 +318,8 @@ function mapProduct(product: ShopifyProduct, collection: ShopifyCollection | nul
     const fileName = fileNameOf(image.url)
     const format = photoFormat(fileName)
     const isDimensions = image === drawing
+    const { width, height } = image
+    if (!wholeSide(width) || !wholeSide(height)) throw new ImportProblem(`the photo ${fileName} has no whole, positive width and height`)
     let source: string
     try {
       // The listed address too: it names the file the run says it copies
@@ -281,8 +337,8 @@ function mapProduct(product: ShopifyProduct, collection: ShopifyCollection | nul
       source,
       pathname: importPath(product.handle, image.id, fileName),
       alt: image.altText ?? '',
-      width: image.width,
-      height: image.height,
+      width,
+      height,
       isDimensions,
       // A product with no options has nothing to tie a photo to: every photo is for its one variant
       variantShopifyId: isDimensions || noOptions ? null : variantOfPhoto(image, product.variants),

@@ -13,7 +13,7 @@ import { MAX_PHOTO_BYTES } from '@/catalog/rules'
 import {
   CONTENT_TYPE,
   ImportProblem,
-  hostOf,
+  SHOPIFY_PHOTO_HOST,
   mapShopifyProduct,
   type NewCatalogProduct,
   type NewImportPhoto,
@@ -111,14 +111,12 @@ function detailOf(row: NewCatalogProduct): string {
  * Every product's line, in the order they will be placed: each collection's products in Shopify's order, the
  * collections in theirs, then any product in none. A product whose Shopify id is already here is left whole
  * (the owner may have changed it since). A handle taken by another product here is a problem, which stops the
- * run before anything is fetched. Every photo must be https on one host, the host of the answer's first image.
+ * run before anything is fetched. Every photo must be https on Shopify's CDN host (SHOPIFY_PHOTO_HOST).
  * Throws a RunnerError for anything in Shopify's answer the catalog cannot take, a photo elsewhere included
  * (named by its file, never its address).
  */
 export function planImport(shopify: StorefrontCatalog, existing: Existing): ImportPlan {
   const notes: string[] = []
-  const first = shopify.products.flatMap((p) => p.images)[0]
-  const photoHost = (first && hostOf(first.url)) ?? ''
   const byId = new Map(shopify.products.map((p) => [p.id, p]))
   const homes = new Map<string, ShopifyCollection[]>()
   for (const collection of shopify.collections) {
@@ -141,7 +139,7 @@ export function planImport(shopify: StorefrontCatalog, existing: Existing): Impo
     if (places.length > 1) notes.push(`${product.handle} is in two or more collections: ${places.map((c) => c.title).join(', ')}. Imported into ${places[0].title}.`)
     let row: NewCatalogProduct
     try {
-      row = mapShopifyProduct(product, places[0] ?? null, photoHost)
+      row = mapShopifyProduct(product, places[0] ?? null, SHOPIFY_PHOTO_HOST)
     } catch (error) {
       if (error instanceof ImportProblem) throw new RunnerError(`${error.message}. Nothing was written.`)
       throw error
