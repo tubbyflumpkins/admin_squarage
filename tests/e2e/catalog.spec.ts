@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { sql } from 'drizzle-orm'
 import { lineTitle, sameValues } from '@/catalog/rules'
@@ -837,4 +838,22 @@ test("the Products grid asks Next's optimizer for a store photo at a tile's widt
   for (const url of asked) expect(Number(url.searchParams.get('w'))).toBeLessThanOrEqual(ratio <= 1 ? 384 : 828)
   expect(toStore).toEqual([])
   expect(errors).toEqual([])
+})
+
+// The repo backup (public/photo-backup/, PHOTO_BACKUP; the run has it off) is served to signed-in people only,
+// like every path but sign-in: signed out, the file and the optimizer's copy of it are both refused
+test('a repo backup photo: signed out it is refused, file and optimizer alike; signed in it is served as it is', async ({ page, context, baseURL }) => {
+  const manifest = JSON.parse(readFileSync('src/catalog/photoBackup.json', 'utf8')) as Record<string, { path: string; bytes: number }>
+  const [entry] = Object.values(manifest)
+  const signedOut = await page.request.get(entry.path, { maxRedirects: 0 })
+  expect(signedOut.status()).toBe(307)
+  expect(signedOut.headers()['location']).toContain('/login')
+  const optimized = await page.request.get(`/_next/image?url=${encodeURIComponent(entry.path)}&w=640&q=75`, { maxRedirects: 0 })
+  expect(optimized.status()).not.toBe(200)
+  expect(optimized.headers()['content-type'] ?? '').not.toMatch(/^image\//)
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const signedIn = await page.request.get(entry.path, { maxRedirects: 0 })
+  expect(signedIn.status()).toBe(200)
+  expect(signedIn.headers()['content-type']).toMatch(/^image\/(jpeg|png)$/)
+  expect((await signedIn.body()).length).toBe(entry.bytes)
 })
