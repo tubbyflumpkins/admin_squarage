@@ -6,7 +6,8 @@
  * was killed: tsconfig includes .next-e2e/types (pre-added, so the build leaves tsconfig unchanged), and stale
  * generated types there would fail the typecheck once a route is renamed. The build and the server get
  * DATABASE_URL set to the tests' own database (e2eDatabaseUrl, which refuses the copy); Next's own reading of
- * .env.local never replaces a variable already set, so nothing in the run reads the copy.
+ * .env.local never replaces a variable already set, so nothing in the run reads the copy. The same way the run has no
+ * photo store and an invented photo host (e2eEnv.ts), whatever .env.local holds.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -14,6 +15,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
 import { e2eDatabaseUrl } from './e2eDatabase'
+import { E2E_STORE_ENV } from './e2eEnv'
 import { safeErrorLine } from './migrations'
 
 const E2E_PORT = 3101
@@ -30,7 +32,9 @@ try {
   console.error(safeErrorLine(error, "The tests' database could not be read. Refusing."))
   process.exit(1)
 }
-const env = { ...process.env, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: DIST, NEXTAUTH_URL: `http://127.0.0.1:${E2E_PORT}` }
+// The photo store stood out and an invented photo host (e2eEnv.ts): Next's reading of .env.local keeps a variable set
+// even to '', so the run never has the store's token
+const env = { ...process.env, ...E2E_STORE_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: DIST, NEXTAUTH_URL: `http://127.0.0.1:${E2E_PORT}` }
 
 function removeOutput() {
   rmSync(outDir, { recursive: true, force: true })

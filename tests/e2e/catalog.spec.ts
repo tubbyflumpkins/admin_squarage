@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm'
 import { lineTitle, sameValues } from '@/catalog/rules'
 import { sameValuesSql } from '@/catalog/statements'
 import { lineTitleOf } from '@/orders/statements'
+import { E2E_PHOTO_HOST } from '../../scripts/e2eEnv'
 import { E2E_DESIGN, deleteCollectionsNamed, deleteE2EDesigns, deleteProductsNamed, e2eDatabase as database, insertE2EDesign } from './database'
 import { callAction, letGoOfHeldRows, send, whileRowLocked } from './orders'
 import { sessionCookie } from './session'
@@ -788,4 +789,52 @@ test('the upload token route: refused to a creator and to nobody signed in, and 
     expect(refused.status()).toBe(400)
     expect(await refused.json()).toEqual({ error: 'That upload is not allowed.' })
   }
+})
+
+// The run has no photo store, whatever .env.local holds (scripts/e2eEnv.ts): the Photos card and the token route
+// say so, and nothing reaches the store. The connected card is PhotosCard's unit test.
+test('with no photo store: the Photos card says so and Add photos is off; the token route answers 503 for an upload it would allow', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  await page.goto('/products')
+  const id = await addProduct(page, `${PREFIX}Storeless desk`, null)
+  const photos = card(page, 'Photos')
+  await expect(photos.getByText('Photo storage is not connected yet.')).toBeVisible()
+  await expect(photos.getByRole('button', { name: 'Add photos' })).toBeDisabled()
+  const asked = await page.request.post('/api/catalog/upload', { data: { type: 'blob.generate-client-token', payload: { pathname: `catalog/${id}/desk.jpg`, clientPayload: null, multipart: false } }, maxRedirects: 0 })
+  expect(asked.status()).toBe(503)
+  expect(await asked.json()).toEqual({ error: 'Photo storage is not connected yet.' })
+})
+
+test("the Products grid asks Next's optimizer for a store photo at a tile's width, never the original from the store", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto('/products')
+  const id = await addProduct(page, `${PREFIX}Optimized desk`, null)
+  // An invented photo row, as the import leaves one: a 4.8 MB PNG in the store, its host the run's invented one
+  const original = `https://${E2E_PHOTO_HOST}/catalog/${id}/1-desk.png`
+  await database()`insert into catalog_photos (id, product_id, position, url, pathname, alt, width, height, content_type, bytes)
+    values (${crypto.randomUUID()}, ${id}, 0, ${original}, ${`catalog/${id}/1-desk.png`}, '', 2140, 2700, 'image/png', 4800000)`
+  const toStore: string[] = []
+  const optimized: URL[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.hostname === E2E_PHOTO_HOST) toStore.push(url.pathname)
+    if (url.pathname === '/_next/image') optimized.push(url)
+  })
+  // The optimizer's answer is the spec's own picture: the server never fetches the invented host
+  await page.route((url) => url.pathname === '/_next/image', (route) => route.fulfill({ path: 'public/images/kit/table.svg', contentType: 'image/svg+xml' }))
+  await page.goto('/products')
+  const lead = leadOnGrid(page, id)
+  await expect(lead).toHaveAttribute('src', /^\/_next\/image\?url=[^&]+&w=\d+&q=75$/)
+  expect(new URL((await lead.getAttribute('src'))!, baseURL).searchParams.get('url')).toBe(original)
+  await expect(lead).toHaveAttribute('sizes', '16rem')
+  await lead.scrollIntoViewIfNeeded()
+  await expect.poll(() => lead.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
+  // The browser picked one width from the srcset for a 13rem tile (16rem drawn at most) at this page's density
+  const asked = optimized.filter((url) => url.searchParams.get('url') === original)
+  expect(asked.length).toBeGreaterThan(0)
+  const ratio = await page.evaluate(() => window.devicePixelRatio)
+  for (const url of asked) expect(Number(url.searchParams.get('w'))).toBeLessThanOrEqual(ratio <= 1 ? 384 : 828)
+  expect(toStore).toEqual([])
+  expect(errors).toEqual([])
 })
