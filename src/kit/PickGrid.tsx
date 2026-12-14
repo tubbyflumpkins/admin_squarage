@@ -94,7 +94,7 @@ export default function PickGrid<T>({
                   isSelected ? 'border-squarage-green bg-squarage-green/5 ring-1 ring-squarage-green' : 'border-gray-200 bg-white hover:border-gray-300'
                 } ${focusRing}`}
               >
-                <Photo src={photoOf(item)} alt="" fit="contain" />
+                <Photo src={photoOf(item)} alt="" fit="contain" sizes="12rem" />
                 <span className="flex flex-col gap-0.5 px-1 pb-1">
                   <span id={`${id}-${index}-title`} className={`text-[13px] font-medium ${isSelected ? 'text-squarage-green' : 'text-squarage-black'}`}>
                     {titleOf(item)}

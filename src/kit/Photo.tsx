@@ -1,7 +1,9 @@
 'use client'
 
+import { getImageProps } from 'next/image'
 import { useCallback, useState } from 'react'
 import { safeHttpUrl } from '@/lib/url'
+import { optimizable, photoHostOf } from './photoHost'
 
 const ratios = { square: 'aspect-square', portrait: 'aspect-[4/5]', wide: 'aspect-[3/2]' }
 const fits = { cover: 'object-cover', contain: 'object-contain' }
@@ -22,11 +24,24 @@ function photoUrl(src: string | null): string | null {
 }
 
 /**
+ * What the `<img>` loads. A photo in our store (`optimizable`: exactly NEXT_PUBLIC_PHOTO_HOST, under `/catalog/`)
+ * through Next's image optimizer: a srcset of the widths it serves, the browser picking one by `sizes`, so a 4.8 MB
+ * original reaches the page as a few dozen KB of WebP. Any other address as it is.
+ */
+function sourcesOf(src: string, sizes: string): { sizes?: string; srcSet?: string; src: string } {
+  if (!optimizable(src, photoHostOf(process.env.NEXT_PUBLIC_PHOTO_HOST))) return { src }
+  const { props } = getImageProps({ src, alt: '', fill: true, sizes })
+  // sizes and srcset before src, as next/image orders them: a browser that reads src first may fetch it as well
+  return { sizes: props.sizes, srcSet: props.srcSet, src: props.src }
+}
+
+/**
  * A photo filling its width at a fixed shape: `square` (the default), `portrait` (4:5) or `wide` (3:2). `cover`
  * crops it to the shape; `contain` fits all of it, for a line drawing. A plain lazy `<img>` that sends no referrer;
  * `src` is loaded only when it is http, https or a path on this site. With none, a refused one, or one that fails
  * to load (caught on mount too, for one that failed before the page woke up), a quiet gray box with no icon. The
- * box is named by `alt`; an empty `alt` is decorative.
+ * box is named by `alt`; an empty `alt` is decorative. `sizes` says about how wide it is drawn (a CSS `sizes`
+ * value, `16rem` by default: a grid tile), so a photo from our store is fetched no larger than that needs.
  */
 export default function Photo({
   src,
@@ -34,12 +49,14 @@ export default function Photo({
   ratio = 'square',
   fit = 'cover',
   rounded = true,
+  sizes = '16rem',
 }: {
   src: string | null
   alt: string
   ratio?: 'square' | 'portrait' | 'wide'
   fit?: 'cover' | 'contain'
   rounded?: boolean
+  sizes?: string
 }) {
   const safe = photoUrl(src)
   const [failed, setFailed] = useState<string | null>(null)
@@ -61,10 +78,10 @@ export default function Photo({
   }
   return (
     <span className={frame}>
-      {/* eslint-disable-next-line @next/next/no-img-element -- a plain img: the Blob store, labs or this site, never the optimizer */}
+      {/* eslint-disable-next-line @next/next/no-img-element -- a plain img; a store photo's sources come from getImageProps */}
       <img
         ref={watch}
-        src={safe}
+        {...sourcesOf(safe, sizes)}
         alt={alt}
         loading="lazy"
         referrerPolicy="no-referrer"

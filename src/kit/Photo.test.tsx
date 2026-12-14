@@ -55,6 +55,62 @@ test('Photo sets its shape by ratio, its fit, and rounds its corners unless told
   expect(classes(container.firstElementChild)).toContain('aspect-[3/2]')
 })
 
+describe("Photo asks Next's optimizer for a photo in our store, at a size that fits where it is drawn", () => {
+  // Invented: the store's real host is never written in this repo
+  const HOST = 'teststore123.public.blob.vercel-storage.com'
+  const OURS = `https://${HOST}/catalog/shopify/the-holly/1-holly.png`
+  afterEach(() => vi.unstubAllEnvs())
+
+  test('our host: the optimizer at widths it serves, the browser picking by sizes; never the original', () => {
+    vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', HOST)
+    const { container } = render(<Photo src={OURS} alt="The Holly" sizes="16rem" />)
+    const img = container.querySelector('img')!
+    const optimized = `/_next/image?url=${encodeURIComponent(OURS)}`
+    expect(img.getAttribute('src')!.startsWith(`${optimized}&w=`)).toBe(true)
+    expect(img.getAttribute('src')).toMatch(/&w=\d+&q=75$/)
+    expect(img).toHaveAttribute('sizes', '16rem')
+    const candidates = img.getAttribute('srcset')!.split(', ')
+    expect(candidates.length).toBeGreaterThan(1)
+    for (const candidate of candidates) expect(candidate).toMatch(/^\/_next\/image\?url=[^ ]+&w=\d+&q=75 \d+w$/)
+    expect(container.innerHTML).not.toContain(`"${OURS}"`)
+    expect(img).toHaveAttribute('loading', 'lazy')
+    expect(img).toHaveAttribute('referrerpolicy', 'no-referrer')
+    expect(img).toHaveAttribute('alt', 'The Holly')
+  })
+
+  test('a size where none is given: about a grid tile', () => {
+    vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', HOST)
+    const { container } = render(<Photo src={OURS} alt="" />)
+    expect(container.querySelector('img')).toHaveAttribute('sizes', '16rem')
+  })
+
+  test.each([
+    ['another host', 'https://cdn.shopify.com/s/files/1/holly.png?v=1&width=1600', HOST],
+    ['a path on this site', '/presets/preset-warped.svg', HOST],
+    ['a host only ending like ours', `https://evil${HOST}/catalog/a.jpg`, HOST],
+    ['our address with the variable unset', OURS, undefined],
+    ['our address with the variable not a host', OURS, `https://${HOST}`],
+  ])('as it is: %s', (_, src, host) => {
+    if (host !== undefined) vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', host)
+    else vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', undefined)
+    const { container } = render(<Photo src={src} alt="" />)
+    const img = container.querySelector('img')!
+    expect(img).toHaveAttribute('src', src)
+    expect(img).not.toHaveAttribute('srcset')
+    expect(img).not.toHaveAttribute('sizes')
+  })
+
+  test('the box is reserved as before, and a failed load still falls back to the gray box', () => {
+    vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', HOST)
+    const { container } = render(<Photo src={OURS} alt="A" ratio="portrait" />)
+    expect((container.firstElementChild as HTMLElement).className.split(/\s+/)).toEqual(expect.arrayContaining(['relative', 'aspect-[4/5]']))
+    expect((container.querySelector('img') as HTMLElement).className.split(/\s+/)).toEqual(expect.arrayContaining(['absolute', 'inset-0', 'size-full']))
+    fireEvent.error(container.querySelector('img')!)
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.getByRole('img', { name: 'A' })).toBeEmptyDOMElement()
+  })
+})
+
 test('DisplayDemo shows Photo and MediaCard', () => {
   render(<DisplayDemo />)
   expect(screen.getByRole('heading', { level: 2, name: 'Photo' })).toBeInTheDocument()

@@ -68,7 +68,7 @@ function PhotoFields({ photo, place, optionNames, variants, onClose, guard }: { 
       <DialogBody>
         <div className="flex items-end gap-4">
           <div className="w-32 shrink-0">
-            <Photo src={photo.url} alt={photo.alt} fit="contain" />
+            <Photo src={photo.url} alt={photo.alt} fit="contain" sizes="min(92vw, 520px)" />
           </div>
           <div className="flex gap-2">
             <Button size="sm" onClick={() => moveTo('up')} disabled={place.at === 0 || busy}>

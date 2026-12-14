@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import type { NextConfig } from 'next'
 import { DRAWING_POLICY } from './src/catalog/drawingPolicy'
+import { photoHostOf, photoPatterns } from './src/kit/photoHost'
 
 // Every build of React's reconciler that Next carries for the App Router's browser bundle
 const CARRIED_RECONCILERS = /[\\/]next[\\/]dist[\\/]compiled[\\/]react-dom(-experimental)?[\\/]cjs[\\/]react-dom-(client|profiling|unstable_testing)\.[a-z]+\.js$/
@@ -23,10 +24,16 @@ const SECURITY_HEADERS = [
 // the route's own header too, so both take the one string from drawingPolicy.ts); X-Frame-Options still refuses framing.
 const DRAWINGS = ['/presets/:file*', '/products/designs/:id/thumb']
 
+// The photo store's public host (NEXT_PUBLIC_PHOTO_HOST, never written here). The image optimizer may fetch from it
+// alone, https, under /catalog/; Photo asks the optimizer only for an address there. Unset: nothing is allowed, and
+// Photo draws every address as it is (slower, never broken).
+const PHOTO_HOST = photoHostOf(process.env.NEXT_PUBLIC_PHOTO_HOST)
+
 const nextConfig: NextConfig = {
   // npm run build:check builds into .next-check, so it never breaks the dev server's .next
   distDir: process.env.NEXT_DIST_DIR || '.next',
   poweredByHeader: false,
+  images: { remotePatterns: photoPatterns(PHOTO_HOST) },
   async headers() {
     return [{ source: '/:path*', headers: SECURITY_HEADERS }, ...DRAWINGS.map((source) => ({ source, headers: [{ key: 'Content-Security-Policy', value: DRAWING_POLICY }] }))]
   },
