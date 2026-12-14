@@ -253,6 +253,9 @@ export default function InputsDemo() {
             <div>
               <FilePicker label="Add a drawing" accept="image/png" disabled onFiles={() => {}} />
             </div>
+            <div>
+              <FilePicker label="Add photos, small" accept="image/*" size="sm" multiple onFiles={() => {}} />
+            </div>
           </div>
         </Card>
       </Part>

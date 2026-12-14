@@ -1,6 +1,8 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import MediaCard from './MediaCard'
 import Pill from './Pill'
+import ListDemo from './demos/ListDemo'
 
 test('MediaCard is one link named by its title, its photo portrait on top and its meta line under the title', () => {
   const { container } = render(
@@ -24,4 +26,26 @@ test('MediaCard with no photo shows the gray box and no meta line when there is 
   expect(container.querySelector('img')).toBeNull()
   const link = screen.getByRole('link', { name: 'Holly table' })
   expect(link).not.toHaveAttribute('aria-describedby')
+})
+
+test('MediaCard with onSelect instead of href is one button, named and described the same, that hands on a press', async () => {
+  const onSelect = vi.fn()
+  const { container } = render(<MediaCard onSelect={onSelect} photo={{ src: '/images/kit/chair.svg', alt: '' }} title="Every option" meta="The chair from the side" pill={<Pill>Dimensions</Pill>} />)
+  expect(screen.queryByRole('link')).toBeNull()
+  const button = screen.getByRole('button', { name: 'Every option' })
+  expect(button).toHaveAttribute('type', 'button')
+  expect(button).toHaveAccessibleDescription('The chair from the side')
+  expect(button).toContainElement(container.querySelector('img'))
+  expect(screen.getByText('Dimensions')).toBeInTheDocument()
+  await userEvent.click(button)
+  button.focus()
+  await userEvent.keyboard('{Enter}')
+  expect(onSelect).toHaveBeenCalledTimes(2)
+})
+
+test('ListDemo shows media cards that open', async () => {
+  render(<ListDemo />)
+  expect(screen.getByRole('heading', { level: 2, name: 'Media cards that open' })).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Green' }))
+  expect(screen.getByText('Opened: The stool in green')).toBeInTheDocument()
 })

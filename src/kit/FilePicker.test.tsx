@@ -41,6 +41,11 @@ test('FilePicker takes one file unless multiple, and a disabled one opens nothin
   expect(screen.getByRole('button', { name: 'Add a drawing' })).toBeDisabled()
 })
 
+test('FilePicker is a sm Button when asked, for a card\'s title row', () => {
+  render(<FilePicker label="Add photos" accept="image/*" size="sm" onFiles={() => {}} />)
+  expect(screen.getByRole('button', { name: 'Add photos' }).className.split(/\s+/)).toContain('h-8')
+})
+
 test('InputsDemo shows FilePicker', () => {
   render(<InputsDemo />)
   expect(screen.getByRole('heading', { level: 2, name: 'File picker' })).toBeInTheDocument()

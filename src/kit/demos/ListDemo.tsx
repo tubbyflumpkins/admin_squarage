@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react'
 import Card from '../Card'
 import CheckCircle from '../CheckCircle'
 import LinkTiles, { type LinkTile } from '../LinkTiles'
+import MediaCard from '../MediaCard'
 import List, { type ListColumn, type ListGroup } from '../List'
 import Menu from '../Menu'
 import PersonChip from '../PersonChip'
@@ -190,6 +191,23 @@ function DesignPicker() {
   )
 }
 
+/** A product's photos as its Photos card shows them: each card opens (here it only counts the presses). */
+function PhotoCards() {
+  const [opened, setOpened] = useState<string | null>(null)
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-4 items-start gap-4">
+        <MediaCard onSelect={() => setOpened('The chair from the front')} photo={{ src: '/images/kit/chair.svg', alt: '' }} title="Every option" meta="The chair from the front" />
+        <MediaCard onSelect={() => setOpened('The stool in green')} photo={{ src: '/images/kit/stool.svg', alt: '' }} title="Green" meta="The stool in green" />
+        <MediaCard onSelect={() => setOpened('Its sizes')} photo={{ src: '/images/kit/table.svg', alt: '' }} title="Every option" meta="Its sizes" pill={<Pill>Dimensions</Pill>} />
+      </div>
+      <Text size="sm" tone="muted">
+        {opened ? `Opened: ${opened}` : 'Nothing opened yet.'}
+      </Text>
+    </div>
+  )
+}
+
 const demoTiles: LinkTile[] = [
   ['Squarage.com', 'squarage.com'],
   ['Labs', 'labs.squarage.com'],
@@ -288,6 +306,13 @@ export default function ListDemo() {
             <PickGrid label="Products" items={[]} itemKey={(d: Design) => d.id} photoOf={(d) => d.drawing} titleOf={(d) => d.name} selected={null} onSelect={() => {}} empty={{ title: 'No products yet.', hint: 'Add one on the Products page.' }} />
           </Card>
         </div>
+      </Part>
+
+      <Part name="Media cards that open">
+        {/* A product's Photos card: each card a button that opens the photo's dialog */}
+        <Card>
+          <PhotoCards />
+        </Card>
       </Part>
 
       <Part name="List, a long title">
