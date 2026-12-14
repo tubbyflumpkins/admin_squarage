@@ -6,6 +6,7 @@ import {
   mapShopifyCollection,
   mapShopifyProduct,
   photoAddress,
+  linkAddress,
   photoFormat,
   poundsOf,
   variantOfPhoto,
@@ -114,6 +115,27 @@ test.each([
   ['not an address', 'not a url'],
 ])('photoAddress refuses %s', (_, url) => {
   expect(() => photoAddress(url, 'PNG', HOST)).toThrow(ImportProblem)
+})
+
+test("linkAddress: the image's own address, a light width asked for, any format dropped, its version kept", () => {
+  expect(linkAddress(`${CDN}/a.png?v=17`, HOST)).toBe(`${CDN}/a.png?v=17&width=1600`)
+  expect(linkAddress(`${CDN}/a.png?v=17&format=png&width=200`, HOST)).toBe(`${CDN}/a.png?v=17&width=1600`)
+  expect(linkAddress(`${CDN}/a.jpg`, HOST)).toBe(`${CDN}/a.jpg?width=1600`)
+})
+
+test.each([
+  ['an http address', `http://${HOST}/a.png`],
+  ['another host', 'https://elsewhere.example.com/a.png'],
+  ['a host with a port', `https://${HOST}:8443/a.png`],
+  ['not an address', 'not a url'],
+])('linkAddress refuses %s', (_, url) => {
+  expect(() => linkAddress(url, HOST)).toThrow(ImportProblem)
+})
+
+test("a mapped photo carries its link: the listed address's light form, on the photo host", () => {
+  const photo = image('linked.png')
+  const shopify = product({ handle: 'linked', options: [{ name: 'Title', values: ['Default Title'] }], variants: [variant([['Title', 'Default Title']])], images: [photo] })
+  expect(map(shopify, null).photos[0].link).toBe(`${photo.url}&width=1600`)
 })
 
 test('poundsOf: whole pounds, rounded to nearest; says when it was not already whole', () => {

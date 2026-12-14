@@ -5,6 +5,7 @@
  *   npx tsx scripts/import-shopify.ts                           dry run: one line a product, the totals, the bytes
  *   npx tsx scripts/import-shopify.ts --apply --host <label>    write, naming the label the dry run printed
  *   ... --production                                            production: refused unless DATABASE_URL came from the command's environment
+ *   ... --link                                                  a preview for the copy: photos stay on Shopify's CDN, no store needed
  *
  * Shopify is read through the Storefront API, read only, with the website's store and token, given in this
  * command's environment from the website's `.env.local` and never printed. The `products` skill has the command

@@ -4,22 +4,30 @@
  * loads the app's own client, so a test can hand it the tests' database.
  */
 import { neon, type NeonQueryFunction } from '@neondatabase/serverless'
+import { SHOPIFY_PHOTO_HOST } from '@/catalog/shopifyImport'
 import type { AddedCounts, Existing, ImportBatch, ImportDeps } from './importShopify'
 import { RunnerError, databaseLabel } from './migrations'
 
 type Sql = NeonQueryFunction<false, false>
 
-/** Every product's handle and Shopify id, the collections' handles, and the Shopify ids of the photos already here. Reads only. */
+/**
+ * Every product's handle and Shopify id, the collections' handles, the Shopify ids of the photos already here,
+ * and how many products have imported photos that are links to Shopify's CDN (a `--link` preview). Reads only.
+ */
 export async function readExisting(sql: Sql): Promise<Existing> {
-  const [products, collections, photos] = await Promise.all([
+  const linkPrefix = `https://${SHOPIFY_PHOTO_HOST}/`
+  const [products, collections, photos, links] = await Promise.all([
     sql`select handle, shopify_id from catalog_products`,
     sql`select handle from catalog_collections`,
     sql`select shopify_id from catalog_photos where shopify_id is not null`,
+    sql`select count(distinct product_id)::int as n from catalog_photos
+      where shopify_id is not null and left(url, ${linkPrefix.length}) = ${linkPrefix}`,
   ])
   return {
     products: products.map((p) => ({ handle: String(p.handle), shopifyId: p.shopify_id === null ? null : String(p.shopify_id) })),
     collectionHandles: new Set(collections.map((c) => String(c.handle))),
     photoIds: new Set(photos.map((p) => String(p.shopify_id))),
+    linkedProducts: Number(links[0]?.n ?? 0),
   }
 }
 

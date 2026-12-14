@@ -61,7 +61,7 @@ function catalog(): StorefrontCatalog {
     products,
   }
 }
-const nothing = (): Existing => ({ products: [], collectionHandles: new Set(), photoIds: new Set() })
+const nothing = (): Existing => ({ products: [], collectionHandles: new Set(), photoIds: new Set(), linkedProducts: 0 })
 
 function deps(over: Partial<ImportDeps> = {}) {
   const out: string[] = []
@@ -107,7 +107,7 @@ describe('planImport', () => {
   })
 
   test('a product already imported (by its Shopify id) is left whole; a collection already there is not added', () => {
-    const plan = planImport(catalog(), { products: [{ handle: 'invented-table', shopifyId: 'gid://shopify/Product/101' }], collectionHandles: new Set(['tables']), photoIds: new Set() })
+    const plan = planImport(catalog(), { products: [{ handle: 'invented-table', shopifyId: 'gid://shopify/Product/101' }], collectionHandles: new Set(['tables']), photoIds: new Set(), linkedProducts: 0 })
     expect(plan.lines.map((l) => [l.handle, l.outcome, Boolean(l.row)])).toEqual([
       ['invented-table', 'already imported', false],
       ['invented-shelf', 'import', true],
@@ -118,7 +118,7 @@ describe('planImport', () => {
   })
 
   test('a handle taken by a product made here is a problem naming the handle', () => {
-    const plan = planImport(catalog(), { products: [{ handle: 'invented-shelf', shopifyId: null }], collectionHandles: new Set(), photoIds: new Set() })
+    const plan = planImport(catalog(), { products: [{ handle: 'invented-shelf', shopifyId: null }], collectionHandles: new Set(), photoIds: new Set(), linkedProducts: 0 })
     expect(plan.problems).toEqual(['invented-shelf: that handle is taken by a product that did not come from Shopify. Change one of the two handles first.'])
   })
 
@@ -228,7 +228,7 @@ describe('runImport', () => {
   })
 
   test('a handle taken by a product made here stops the run before any upload, naming the handle', async () => {
-    const { d, out } = deps({ readExisting: vi.fn(async () => ({ products: [{ handle: 'invented-shelf', shopifyId: null }], collectionHandles: new Set<string>(), photoIds: new Set<string>() })) })
+    const { d, out } = deps({ readExisting: vi.fn(async () => ({ products: [{ handle: 'invented-shelf', shopifyId: null }], collectionHandles: new Set<string>(), photoIds: new Set<string>(), linkedProducts: 0 })) })
     expect(await runImport(apply, d)).toBe(1)
     expect(out.slice(-2)).toEqual(['invented-shelf: that handle is taken by a product that did not come from Shopify. Change one of the two handles first.', 'Nothing was written.'])
     expect(d.fetchPhoto).not.toHaveBeenCalled()
@@ -242,6 +242,7 @@ describe('runImport', () => {
       products: all.map((p) => ({ handle: p.handle, shopifyId: p.id })),
       collectionHandles: new Set(['tables', 'shelves']),
       photoIds: new Set(all.flatMap((p) => p.images.map((i) => i.id))),
+      linkedProducts: 0,
     }
     const { d, out } = deps({ readExisting: vi.fn(async () => existing) })
     expect(await runImport(apply, d)).toBe(0)
@@ -257,7 +258,7 @@ describe('runImport', () => {
 
   test('a photo whose row is already there is not copied again', async () => {
     const photo = catalog().products[0].images[0].id
-    const { d } = deps({ readExisting: vi.fn(async () => ({ products: [], collectionHandles: new Set<string>(), photoIds: new Set([photo]) })) })
+    const { d } = deps({ readExisting: vi.fn(async () => ({ products: [], collectionHandles: new Set<string>(), photoIds: new Set([photo]), linkedProducts: 0 })) })
     expect(await runImport(apply, d)).toBe(0)
     expect(d.upload).toHaveBeenCalledTimes(5)
     expect(vi.mocked(d.insertAll).mock.calls[0][0].products[0].photos.map((p) => p.fileName)).toEqual(['table_blue.jpg'])
@@ -274,7 +275,7 @@ describe('runImport', () => {
   })
 
   test('the flags: a usage line for anything unknown, --production only from the environment, --apply only with its --host', async () => {
-    await expect(runImport(['--force'], deps().d)).rejects.toThrow('Usage: npx tsx scripts/import-shopify.ts [--production] [--apply --host <label>]')
+    await expect(runImport(['--force'], deps().d)).rejects.toThrow('Usage: npx tsx scripts/import-shopify.ts [--production] [--link] [--apply --host <label>]')
     await expect(runImport(['--production'], deps().d)).rejects.toThrow(/--production, but DATABASE_URL came from \.env\.local/)
     await expect(runImport(['--apply'], deps().d)).rejects.toThrow(/--apply needs --host <label>/)
     await expect(runImport(['--apply', '--host', 'ep-other'], deps().d)).rejects.toThrow(/--host ep-other is not this database/)
@@ -282,6 +283,75 @@ describe('runImport', () => {
     expect(await runImport([], d)).toBe(0)
     expect(out[1]).toMatch(/^Caution: this run is not reading \.env\.local/)
     expect(d.readShopify).toHaveBeenCalled()
+  })
+})
+
+describe('runImport --link: a preview whose photos stay on the CDN', () => {
+  const link = ['--link']
+  const linkApply = ['--link', '--apply', '--host', 'ep-copy-123']
+  const headLink = vi.fn(async (photo: NewImportPhoto) => ({ contentType: photo.fileName.endsWith('.jpg') ? 'image/jpeg' : 'image/png', bytes: 2000 }))
+
+  test('a dry run says it is a preview, HEADs each light address, needs no store and fetches, puts and writes nothing', async () => {
+    const { d, out, text } = deps({ storeConnected: false, headPhoto: vi.fn(headLink) })
+    expect(await runImport(link, d)).toBe(0)
+    expect(out.slice(0, 2)).toEqual([
+      'Database: ep-copy-123, from .env.local (the copy). Dry run, nothing will be written.',
+      'Photos are linked to Shopify, not copied. This is a preview.',
+    ])
+    expect(text()).toMatch(/^2 collections: Tables 1, Shelves 1\. 3 products, 6 variants, 6 photos, 1 dimensions drawing\.$/m)
+    const asked = vi.mocked(d.headPhoto).mock.calls.map(([photo]) => photo.source)
+    expect(asked).toHaveLength(6)
+    expect(asked.every((address) => address.endsWith('?v=9&width=1600'))).toBe(true)
+    expect(text()).toMatch(/^Photos to link: 6, 12,000 bytes \(0\.0 MB\): 5 image\/png, 1 image\/jpeg\.$/m)
+    expect(out.at(-1)).toBe('Dry run: would add 3 products. Add --apply --host ep-copy-123 to write, and keep --link.')
+    for (const call of [d.fetchPhoto, d.upload, d.insertAll]) expect(call).not.toHaveBeenCalled()
+    expect(text()).not.toContain('cdn.shopify.com')
+  })
+
+  test('an apply with no store writes every row in one batch, each photo pointing at its light CDN address with the HEAD type and size and its own pathname', async () => {
+    const { d, out, text } = deps({ storeConnected: false, headPhoto: vi.fn(headLink) })
+    expect(await runImport(linkApply, d)).toBe(0)
+    expect(d.fetchPhoto).not.toHaveBeenCalled()
+    expect(d.upload).not.toHaveBeenCalled()
+    const [batch] = vi.mocked(d.insertAll).mock.calls[0]
+    const table = batch.products[0]
+    expect(table.photos.map((p) => p.stored)).toEqual([
+      { url: `${CDN}/table_red.png?v=9&width=1600`, pathname: table.photos[0].pathname, contentType: 'image/png', bytes: 2000 },
+      { url: `${CDN}/table_blue.jpg?v=9&width=1600`, pathname: table.photos[1].pathname, contentType: 'image/jpeg', bytes: 2000 },
+    ])
+    expect(table.photos[0].pathname).toMatch(/^catalog\/shopify\/invented-table\/\d+-table_red\.png$/)
+    expect(table.photos.map((p) => [p.width, p.height, p.variantShopifyId !== null])).toEqual([[800, 600, true], [800, 600, true]])
+    expect(batch.products[1].photos.map((p) => p.isDimensions)).toEqual([false, false, false, true])
+    expect(out).toContain('Linked invented-table: 2 photos.')
+    expect(out.at(-1)).toBe('Added 2 collections, 3 products, 6 variants, 6 photos.')
+    expect(text()).not.toContain('cdn.shopify.com')
+  })
+
+  test('a linked address the CDN does not answer with a photo stops the apply before any row', async () => {
+    const { d, out } = deps({ storeConnected: false, headPhoto: vi.fn(async () => ({ contentType: 'text/html', bytes: 10 })) })
+    expect(await runImport(linkApply, d)).toBe(1)
+    expect(out.slice(-2)).toEqual(['table_red.png of invented-table could not be linked: the CDN answered text/html, not a photo.', 'Nothing was written.'])
+    expect(d.insertAll).not.toHaveBeenCalled()
+  })
+
+  test('--link with --production is refused before anything is read', async () => {
+    const { d } = deps({ source: 'environment' })
+    await expect(runImport(['--link', '--production'], d)).rejects.toThrow('Linked photos are for the copy only. Production holds its own files.')
+    await expect(runImport(['--link', '--production', '--apply', '--host', 'ep-copy-123'], d)).rejects.toThrow('Linked photos are for the copy only.')
+    expect(d.readShopify).not.toHaveBeenCalled()
+    expect(d.readExisting).not.toHaveBeenCalled()
+  })
+
+  test('a real run that finds products imported as links stops in the plan, before any fetch; a preview run does not', async () => {
+    const linked = (): Existing => ({ ...nothing(), linkedProducts: 2 })
+    for (const args of [[], apply]) {
+      const { d, out } = deps({ readExisting: vi.fn(async () => linked()) })
+      expect(await runImport(args, d)).toBe(1)
+      expect(out.slice(-2)).toEqual(['2 products were imported as links. Remove them first: see the undo in the products skill.', 'Nothing was written.'])
+      for (const call of [d.headPhoto, d.fetchPhoto, d.upload, d.insertAll]) expect(call).not.toHaveBeenCalled()
+    }
+    const preview = deps({ storeConnected: false, headPhoto: vi.fn(headLink), readExisting: vi.fn(async () => linked()) })
+    expect(await runImport(link, preview.d)).toBe(0)
   })
 })
 

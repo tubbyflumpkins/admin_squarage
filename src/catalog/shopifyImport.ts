@@ -75,6 +75,8 @@ export type NewImportPhoto = {
   format: PhotoFormat
   /** The address its bytes are fetched from, in the format its name says. */
   source: string
+  /** Where a preview (`--link`) points its row instead: the CDN's own address, light (`linkAddress`). */
+  link: string
   pathname: string
   alt: string
   width: number
@@ -169,6 +171,26 @@ export function photoAddress(apiUrl: string, format: PhotoFormat, host: string):
   }
   if (!onPhotoHost(url, host)) throw new ImportProblem("is not at an https address on the photos' host")
   url.searchParams.set('format', format === 'PNG' ? 'png' : 'jpg')
+  return url.toString()
+}
+
+/** The width a linked photo is asked for: light enough for the Products page, sharp enough to judge. */
+export const LINK_WIDTH = 1600
+
+/**
+ * A preview's photo address (`--link`): the image's own CDN address with `width=1600` and no `format`, so the CDN
+ * serves a light file; its `v=` and anything else kept. Only an https address on `host` is taken, as for a copy.
+ */
+export function linkAddress(imageUrl: string, host: string): string {
+  let url: URL
+  try {
+    url = new URL(imageUrl)
+  } catch {
+    throw new ImportProblem("is not at an https address on the photos' host")
+  }
+  if (!onPhotoHost(url, host)) throw new ImportProblem("is not at an https address on the photos' host")
+  url.searchParams.delete('format')
+  url.searchParams.set('width', String(LINK_WIDTH))
   return url.toString()
 }
 
@@ -339,9 +361,10 @@ function mapProduct(product: ShopifyProduct, collection: ShopifyCollection | nul
     const { width, height } = image
     if (!wholeSide(width) || !wholeSide(height)) throw new ImportProblem(`the photo ${fileName} has no whole, positive width and height`)
     let source: string
+    let link: string
     try {
-      // The listed address too: it names the file the run says it copies
-      photoAddress(image.url, format, photoHost)
+      // The listed address too: it names the file the run says it copies, and a preview links it
+      link = linkAddress(image.url, photoHost)
       source = photoAddress(format === 'PNG' ? image.pngUrl : image.jpgUrl, format, photoHost)
     } catch (error) {
       if (error instanceof ImportProblem) throw new ImportProblem(`the photo ${fileName} ${error.message}`)
@@ -353,6 +376,7 @@ function mapProduct(product: ShopifyProduct, collection: ShopifyCollection | nul
       fileName,
       format,
       source,
+      link,
       pathname: importPath(product.handle, image.id, fileName),
       alt: image.altText ?? '',
       width,

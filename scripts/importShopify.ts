@@ -9,7 +9,7 @@
  * written. An apply fetches and puts each photo not yet here, one at a time, then writes every row in one
  * transaction. It never prints the store's address or its token, and names a photo by its file name only.
  */
-import { MAX_PHOTO_BYTES } from '@/catalog/rules'
+import { MAX_PHOTO_BYTES, PHOTO_TYPES } from '@/catalog/rules'
 import {
   CONTENT_TYPE,
   ImportProblem,
@@ -42,6 +42,8 @@ export type Existing = {
   collectionHandles: Set<string>
   /** The Shopify ids of the photos already in `catalog_photos`. */
   photoIds: Set<string>
+  /** How many products have photos imported as links (`--link`): rows on Shopify's CDN, not in the store. */
+  linkedProducts: number
 }
 
 export type ImportLine = {
@@ -114,9 +116,10 @@ function detailOf(row: NewCatalogProduct): string {
  * (the owner may have changed it since). A handle taken by another product here is a problem, which stops the
  * run before anything is fetched. Every photo must be https on Shopify's CDN host (SHOPIFY_PHOTO_HOST).
  * Throws a RunnerError for anything in Shopify's answer the catalog cannot take (a collection's or a
- * product's), a photo elsewhere included (named by its file, never its address).
+ * product's), a photo elsewhere included (named by its file, never its address). A real run (not `link`) that
+ * finds products imported as links has a problem too: the preview must be undone before the real import.
  */
-export function planImport(answer: StorefrontCatalog, existing: Existing): ImportPlan {
+export function planImport(answer: StorefrontCatalog, existing: Existing, { link = false }: { link?: boolean } = {}): ImportPlan {
   const notes: string[] = []
   // The collections as the catalog will hold them (NFC, the Collections dialog's rules), before any product
   let shopify: StorefrontCatalog
@@ -141,6 +144,9 @@ export function planImport(answer: StorefrontCatalog, existing: Existing): Impor
   const imported = new Set(existing.products.flatMap((p) => (p.shopifyId ? [p.shopifyId] : [])))
   const handles = new Map(existing.products.map((p) => [p.handle, p.shopifyId]))
   const problems: string[] = []
+  if (!link && existing.linkedProducts > 0) {
+    problems.push(`${some(existing.linkedProducts, 'product was', 'products were')} imported as links. Remove them first: see the undo in the products skill.`)
+  }
   const mapped: NewCatalogProduct[] = []
   const lines = ordered.map((product): ImportLine => {
     const places = homes.get(product.id) ?? []
@@ -178,26 +184,34 @@ function photosToCopy(rows: readonly NewCatalogProduct[], existing: Existing) {
   return rows.flatMap((row) => row.photos.filter((photo) => !existing.photoIds.has(photo.shopifyId)).map((photo) => ({ row, photo })))
 }
 
+/**
+ * The run. With `--link` it is a preview for the copy: the same plan, rules and one transaction, but no photo is
+ * fetched or put and no store is needed; each photo's row points at its light address on Shopify's CDN
+ * (`linkAddress`), its type and size from a HEAD of that address.
+ */
 export async function runImport(args: readonly string[], deps: ImportDeps): Promise<number> {
   const apply = args.includes('--apply')
   const production = args.includes('--production')
+  const link = args.includes('--link')
   const from = deps.source === 'environment' ? "this command's environment" : '.env.local (the copy)'
   deps.log(`Database: ${deps.hostLabel}, from ${from}. ${apply ? 'APPLY: this run writes to it.' : 'Dry run, nothing will be written.'}`)
-  const unknown = args.filter((a, i) => !['--apply', '--production', '--host'].includes(a) && args[i - 1] !== '--host')
-  if (unknown.length > 0) throw new RunnerError('Usage: npx tsx scripts/import-shopify.ts [--production] [--apply --host <label>]')
+  if (link) deps.log('Photos are linked to Shopify, not copied. This is a preview.')
+  const unknown = args.filter((a, i) => !['--apply', '--production', '--host', '--link'].includes(a) && args[i - 1] !== '--host')
+  if (unknown.length > 0) throw new RunnerError('Usage: npx tsx scripts/import-shopify.ts [--production] [--link] [--apply --host <label>]')
+  if (link && production) throw new RunnerError('Linked photos are for the copy only. Production holds its own files.')
   if (production && deps.source === '.env.local') {
     throw new RunnerError("--production, but DATABASE_URL came from .env.local, which is the copy. Nothing read. Give production's DATABASE_URL in this command's environment.")
   }
   if (!production && deps.source === 'environment') deps.log('Caution: this run is not reading .env.local. If this database is production, add --production.')
   requireHostForApply(args, deps.hostLabel)
   // Before anything is read: an apply has to be able to put the photos somewhere
-  if (apply && !deps.storeConnected) {
+  if (apply && !link && !deps.storeConnected) {
     deps.log('The photo store is not connected. Nothing was written.')
     return 1
   }
 
   const [shopify, existing] = await Promise.all([deps.readShopify(), deps.readExisting()])
-  const plan = planImport(shopify, existing)
+  const plan = planImport(shopify, existing, { link })
   const width = Math.max(0, ...plan.lines.map((l) => l.handle.length))
   for (const line of plan.lines) deps.log(`${line.handle.padEnd(width)}  ${line.outcome.padEnd(16)}  ${line.detail}`)
   deps.log('')
@@ -211,33 +225,13 @@ export async function runImport(args: readonly string[], deps: ImportDeps): Prom
 
   const rows = plan.lines.flatMap((l) => (l.row ? [l.row] : []))
   const copies = photosToCopy(rows, existing)
-  if (!apply) return dryRun(deps, rows, copies)
+  if (!apply) return link ? dryRunLinks(deps, rows, copies) : dryRun(deps, rows, copies)
   if (rows.length === 0) {
     deps.log('Nothing to add: every product is already imported. Nothing was added.')
     return 0
   }
-
-  // Every file first, one at a time: a photo that cannot be copied stops the run before any row is written
-  const stored = new Map<string, StoredPhoto>()
-  for (const row of rows) {
-    let bytes = 0
-    const mine = copies.filter((copy) => copy.row === row)
-    for (const { photo } of mine) {
-      try {
-        const fetched = await deps.fetchPhoto(photo)
-        const wanted = CONTENT_TYPE[photo.format]
-        if (fetched.contentType !== wanted) throw new RunnerError(`the CDN answered ${fetched.contentType}, not ${wanted}`)
-        const put = await deps.upload(photo.pathname, fetched.body, fetched.contentType)
-        stored.set(photo.shopifyId, { url: put.url, pathname: put.pathname, contentType: fetched.contentType, bytes: fetched.body.byteLength })
-        bytes += fetched.body.byteLength
-      } catch (error) {
-        deps.log(`${photo.fileName} of ${row.product.handle} could not be copied: ${safeErrorLine(error, 'the fetch or the store failed')}.`)
-        deps.log('Nothing was written. The files copied so far stay in the store, where the next run puts the same ones.')
-        return 1
-      }
-    }
-    if (mine.length > 0) deps.log(`Copied ${row.product.handle}: ${some(mine.length, 'photo')}, ${number(bytes)} bytes.`)
-  }
+  const stored = link ? await linkPhotos(deps, rows, copies) : await copyPhotos(deps, rows, copies)
+  if (stored === null) return 1
 
   const batch: ImportBatch = {
     collections: plan.collections,
@@ -266,8 +260,100 @@ export async function runImport(args: readonly string[], deps: ImportDeps): Prom
   return 0
 }
 
+type Copies = { row: NewCatalogProduct; photo: NewImportPhoto }[]
+
+/**
+ * Every file first, one at a time: fetched in its named type and put at its fixed pathname. A photo that cannot
+ * be copied stops the run before any row is written (null).
+ */
+async function copyPhotos(deps: ImportDeps, rows: NewCatalogProduct[], copies: Copies): Promise<Map<string, StoredPhoto> | null> {
+  const stored = new Map<string, StoredPhoto>()
+  for (const row of rows) {
+    let bytes = 0
+    const mine = copies.filter((copy) => copy.row === row)
+    for (const { photo } of mine) {
+      try {
+        const fetched = await deps.fetchPhoto(photo)
+        const wanted = CONTENT_TYPE[photo.format]
+        if (fetched.contentType !== wanted) throw new RunnerError(`the CDN answered ${fetched.contentType}, not ${wanted}`)
+        const put = await deps.upload(photo.pathname, fetched.body, fetched.contentType)
+        stored.set(photo.shopifyId, { url: put.url, pathname: put.pathname, contentType: fetched.contentType, bytes: fetched.body.byteLength })
+        bytes += fetched.body.byteLength
+      } catch (error) {
+        deps.log(`${photo.fileName} of ${row.product.handle} could not be copied: ${safeErrorLine(error, 'the fetch or the store failed')}.`)
+        deps.log('Nothing was written. The files copied so far stay in the store, where the next run puts the same ones.')
+        return null
+      }
+    }
+    if (mine.length > 0) deps.log(`Copied ${row.product.handle}: ${some(mine.length, 'photo')}, ${number(bytes)} bytes.`)
+  }
+
+  return stored
+}
+
+/** The light CDN address a preview's row points at, asked with the same guarded HEAD as a dry run. */
+const linked = (photo: NewImportPhoto): NewImportPhoto => ({ ...photo, source: photo.link })
+
+/** A type the photo store takes, as a linked photo must be. */
+const isPhotoType = (type: string) => (PHOTO_TYPES as readonly string[]).includes(type)
+
+/**
+ * A preview's photos: one HEAD of each light CDN address, one at a time, its type and size kept; nothing fetched
+ * or put. A photo the CDN does not answer with one stops the run before any row is written (null).
+ */
+async function linkPhotos(deps: ImportDeps, rows: NewCatalogProduct[], copies: Copies): Promise<Map<string, StoredPhoto> | null> {
+  const stored = new Map<string, StoredPhoto>()
+  for (const row of rows) {
+    const mine = copies.filter((copy) => copy.row === row)
+    for (const { photo } of mine) {
+      try {
+        const head = await deps.headPhoto(linked(photo))
+        if (!isPhotoType(head.contentType)) throw new RunnerError(`the CDN answered ${head.contentType}, not a photo`)
+        stored.set(photo.shopifyId, { url: photo.link, pathname: photo.pathname, contentType: head.contentType, bytes: head.bytes })
+      } catch (error) {
+        deps.log(`${photo.fileName} of ${row.product.handle} could not be linked: ${safeErrorLine(error, 'the CDN did not answer')}.`)
+        deps.log('Nothing was written.')
+        return null
+      }
+    }
+    if (mine.length > 0) deps.log(`Linked ${row.product.handle}: ${some(mine.length, 'photo')}.`)
+  }
+  return stored
+}
+
+/** A preview's dry run: one HEAD a light address, the bytes in all, and any that is not a photo. */
+async function dryRunLinks(deps: ImportDeps, rows: NewCatalogProduct[], copies: Copies): Promise<number> {
+  let bytes = 0
+  let unreadable = 0
+  const types = new Map<string, number>()
+  for (const { row, photo } of copies) {
+    try {
+      const head = await deps.headPhoto(linked(photo))
+      bytes += head.bytes
+      types.set(head.contentType, (types.get(head.contentType) ?? 0) + 1)
+      if (!isPhotoType(head.contentType)) {
+        unreadable++
+        deps.log(`${photo.fileName} of ${row.product.handle}: the CDN answers ${head.contentType}, not a photo.`)
+      }
+    } catch (error) {
+      unreadable++
+      deps.log(`${photo.fileName} of ${row.product.handle}: ${safeErrorLine(error, 'the CDN did not answer')}.`)
+    }
+  }
+  if (copies.length > 0) {
+    const split = [...types].map(([type, n]) => `${n} ${type}`).join(', ')
+    deps.log(`Photos to link: ${copies.length}, ${number(bytes)} bytes (${megabytes(bytes)})${split ? `: ${split}` : ''}.`)
+  }
+  if (unreadable > 0) {
+    deps.log(`Dry run: ${some(unreadable, 'photo')} could not be linked. An apply would stop.`)
+    return 1
+  }
+  deps.log(rows.length > 0 ? `Dry run: would add ${some(rows.length, 'product')}. Add --apply --host ${deps.hostLabel} to write, and keep --link.` : 'Dry run: nothing left to add.')
+  return 0
+}
+
 /** One HEAD a photo still to copy: the bytes in all, and any photo the CDN would not hand over in its name's format. */
-async function dryRun(deps: ImportDeps, rows: NewCatalogProduct[], copies: { row: NewCatalogProduct; photo: NewImportPhoto }[]): Promise<number> {
+async function dryRun(deps: ImportDeps, rows: NewCatalogProduct[], copies: Copies): Promise<number> {
   let bytes = 0
   let unreadable = 0
   const types = new Map<string, number>()
