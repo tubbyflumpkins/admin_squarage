@@ -44,6 +44,7 @@ src/types/next-auth.d.ts                   the session and token types
 src/settings/                              users, roles, passwords, the lead time and who build tasks go to (the settings skill)
 src/email-capture/                         the website's public subscribe endpoint (the email-capture skill)
 src/app/api/email-capture/public/subscribe/route.ts   its route: public, the old admin's contract
+src/app/api/catalog/upload/route.ts        a product photo's upload token (guarded, products; the products skill)
 src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)
 src/lib/action.ts                          failureOf (an action's catch, turned into what the person is told) and failureLine (the log line) (server only)
 src/lib/url.ts                             safeHttpUrl: a typed address, only if it is http or https (pure)
@@ -55,6 +56,7 @@ src/shell/nav.ts                           the bar's items by role, which one is
 src/shell/Navigation.tsx, AccountMenu.tsx  the bar and the account menu
 scripts/kitRule.ts, verify-kit-rule.ts     the kit rule and its check
 scripts/guards.ts, verify-guards.ts        every server action and route handler starts with await requireSectionForAction
+scripts/blobImports.ts                     only src/catalog/blob.ts and upload.ts use @vercel/blob, never del (its test walks src/, scripts/)
 next.config.ts                             security headers on every answer; no powered-by; distDir from NEXT_DIST_DIR (build:check); the webpack rule that sends Next's own React through the ping backport
 scripts/reactPingBackport.cjs              the webpack loader: React 19.3's fix for a ping that lands mid-render, carried into the React Next 15.5 bundles; refuseTurbopack
 scripts/reactPingMinimal.cjs               the stuck update at its smallest, on Next's own React, as shipped or through the loader (the test runs both)
@@ -135,7 +137,7 @@ Every tool (tasks and projects, calendar, expenses, orders, products) has the sa
 3. **The page.** `src/app/(office)/<tool>/page.tsx`: `requireSection`, read, then `PageHeader` and kit parts. Client components only where something is interactive, calling actions as the next section says. A dialog where someone writes (a task, an event, a note, an expense) uses `useCloseGuard` (`src/lib/useCloseGuard.ts`): the owner of the `Dialog` calls `useGuardedClose(onClose)` and hands its `guard` to the form, whose `useCloseGuard({ guard, changed, onClose })` turns a close with unsaved changes into "You have unsaved changes." with Discard and Save; nothing changed, it closes at once. `changed` compares against a snapshot the form took when it opened (`useState(() => …)`), never the live prop, and once it is false again the notice goes by itself, however the fields got back (typed, or a picker). Its Cancel calls the hook's `requestClose`. A one-field dialog (Rename) closes plainly. A short confirm dialog (Remove this link?, Delete this expense?, Delete this project?) closes plainly until its button is pressed, then stays until the action answers: its owner hands it `useGuardedClose`'s guard and the confirm calls `useHoldOpen(guard, busy)`, with Cancel disabled while busy, so a failure shows in it. Client code imports from a `queries.ts` with `import type` only.
 4. **The Home card** (where it has one): a `Card` with `href` to the page, holding the same `List` the page renders, with `dense`.
 
-Route handlers exist only for what the outside world calls (the Stripe webhook, the pay link, email capture) and for what an `<img>` must load that is not a file: a saved labs design's drawing (`/products/designs/[id]/thumb`, guarded; the `products` skill). A public route must be added to `PUBLIC_PREFIXES` in `src/auth/paths.ts`, or the middleware answers it with 401, and it then checks its own caller.
+Route handlers exist only for what the outside world calls (the Stripe webhook, the pay link, email capture), for what an `<img>` must load that is not a file: a saved labs design's drawing (`/products/designs/[id]/thumb`, guarded; the `products` skill), and for the photo store's upload token, which the SDK's browser upload asks for by address (`POST /api/catalog/upload`, guarded; the `products` skill). Photos are files in one public Vercel Blob store; nothing ever deletes from it. A public route must be added to `PUBLIC_PREFIXES` in `src/auth/paths.ts`, or the middleware answers it with 401, and it then checks its own caller.
 
 ## Calling an action from a component
 

@@ -1,11 +1,11 @@
 ---
 name: products
-description: Use when changing the Products page, collections, a product's page or its cards, a product's handle, details, tags or On the website switch, its option names or variants (prices, weights, for sale), its labs design (the presets manifest, the picker, saved designs' drawings), or how a product is made or deleted
+description: Use when changing the Products page, collections, a product's page or its cards, a product's handle, details, tags or On the website switch, its option names or variants (prices, weights, for sale), its labs design (the presets manifest, the picker, saved designs' drawings), its photos (the photo store, the upload token route, the Photos card, the dimensions drawing), or how a product is made or deleted
 ---
 
 # Products
 
-The studio's catalog: what the website sells. Admins only: the pages call `requireSection('products')` (a creator lands on Home), every action `requireSectionForAction('products')`. A product has a title, a handle (its address on the website, `/products/<handle>`), a collection or none, details (description, size, type, tags), an On the website switch, named options with a variant for each combination sold (each its own price), a labs design or none, and photos. Stage 4 builds it in tasks: so far the list, collections, and a product's page with its Design, Options and prices and Details cards. Photos are a card added later.
+The studio's catalog: what the website sells. Admins only: the pages call `requireSection('products')` (a creator lands on Home), every action `requireSectionForAction('products')`. A product has a title, a handle (its address on the website, `/products/<handle>`), a collection or none, details (description, size, type, tags), an On the website switch, named options with a variant for each combination sold (each its own price), a labs design or none, and photos. Stage 4 builds it in tasks: so far the list, collections, and a product's page with its Design, Options and prices, Photos and Details cards.
 
 ## Files
 
@@ -14,17 +14,18 @@ src/catalog/catalog.ts        Collection, ProductSummary, Product, Variant, Prod
                               productPath, tagsOf, tagsText, leadPhotoOf, pickCollection, productsHref, productsMatching (pure, client-safe)
 src/catalog/rules.ts          slugOf, handleProblem, numberedHandle, firstFreeHandle, variantTitle, lineTitle, priceLine, HANDLE_MAX;
                               MAX_OPTIONS, OPTION_TEXT_MAX, optionNamesProblem, valuesProblem, sameValues, foldCase, TRIMMED,
-                              optionChange, weightText (pure)
+                              optionChange, weightText; PHOTO_TYPES, MAX_PHOTO_BYTES, PHOTO_SIDE_MAX, uploadPath (pure)
 src/catalog/statements.ts     the SQL of every options and variants write: lockProduct, lockProductOfVariant, insertVariant,
-                              updateVariant, deleteVariant, moveVariantRow, writeOptionNames; sameValuesSql (no server-only:
-                              the browser spec sends them)
+                              updateVariant, deleteVariant, moveVariantRow, writeOptionNames; sameValuesSql; lockProductOfPhoto,
+                              insertPhoto, updatePhoto, movePhotoRow, deletePhoto (no server-only: the browser spec sends them)
 src/catalog/queries.ts        listCollections (in order), listProducts({ collectionId? }) (each with its collection's title,
                               lead photo, variant count and prices), getProduct(id) (variants and photos in order; null if none);
-                              listDesigns, getDesign(id), getSavedDesignThumb(id); listPickable() (the order page's picker).
+                              listDesigns, getDesign(id), getSavedDesignThumb(id); listPickable() (the order page's picker);
+                              productExists(id) (the upload route).
                               Throw with no database
 src/catalog/actions.ts        createProduct (designId?), saveProductDetails, setOnWebsite, setProductDesign, deleteProduct,
                               saveCollection, moveCollection, deleteCollection, saveOptionNames, addVariant, saveVariant,
-                              moveVariant, removeVariant (section products)
+                              moveVariant, removeVariant, addPhoto, savePhoto, movePhoto, removePhoto (section products)
 src/catalog/presets.ts        Preset, PRESETS (from presets.json), manifestOf (pure, relative imports only: the script loads it)
 src/catalog/presets.json      labs' presets, written by npm run labs:presets; never edited by hand
 src/catalog/designs.ts        DesignRef, LABS_DESIGN_URL, designKind, presetRef, savedThumbUrl, kindLabel, designMeta,
@@ -47,6 +48,13 @@ src/catalog/VariantsCard.tsx  Options and prices: the option names with Edit, th
 src/catalog/VariantDialog.tsx a variant's fields: a value for each option, Price, Weight (lb), For sale, Remove (asked first)
 src/catalog/OptionsDialog.tsx the option names: renamed in place, one added with its fill, one removed on its own (asked first)
 src/catalog/ProductActions.tsx the page header's On the website Toggle and the menu (Delete, asked first with ConfirmButton)
+src/catalog/blob.ts           the photo store's server side, the one file using @vercel/blob's server calls: PHOTO_TYPES,
+                              MAX_PHOTO_BYTES, photoStoreConfigured, storedPhoto(url), issueUploadToken (server only)
+src/catalog/upload.ts         the browser's side, the one file calling the SDK's upload: UPLOAD_ROUTE, measure, sendPhotos
+src/app/api/catalog/upload/route.ts   POST: the upload's client token (guarded, section products)
+src/catalog/PhotosCard.tsx    Photos: Add photos (FilePicker), Uploading 2 of 5, the failures, the photos as MediaCards that open
+src/catalog/PhotoDialog.tsx   a photo: Alt text, Belongs to, Dimensions drawing, Move earlier, Move later, Remove, Save
+scripts/blobImports.ts        who may import the SDK, and what (its test walks src/ and scripts/)
 src/app/(office)/products/page.tsx, [id]/page.tsx
 tests/e2e/catalog.spec.ts
 ```
@@ -75,7 +83,7 @@ tests/e2e/catalog.spec.ts
 
 ## The product's page
 
-`/products/[id]` (not found for an unknown id): `PageHeader` with the title (the collection's title the quiet line under it) and `ProductActions`, then one column of cards, `flex flex-col gap-6`: `DesignCard`, `VariantsCard`, then `DetailsCard`. A later card is one line in that column. Photos come in a later task: not stubbed.
+`/products/[id]` (not found for an unknown id): `PageHeader` with the title (the collection's title the quiet line under it) and `ProductActions`, then one column of cards, `flex flex-col gap-6`: `DesignCard`, `VariantsCard`, `PhotosCard`, then `DetailsCard`. A later card is one line in that column.
 
 ## The labs design
 
@@ -89,9 +97,26 @@ A product is made from one labs design or none (`catalog_products.design_id`: a 
 - **The card** (`DesignCard`, above Options and prices): the drawing, the labs name, Preset or Saved design, **Open labs** (`LABS_DESIGN_URL`, labs' Design page in a new tab: labs has no address for one design) with "Pick <name> in the Designs list.", and Change, which opens the picker ("Labs design": Use this design, or Use no design with none chosen). A stored id labs no longer has: "This design is no longer in labs." with Change. None: "No labs design." with Choose. The page finds the design in `listDesigns`' list (the same answer as `getDesign`, without another read).
 - **Add product** is two steps of one dialog: the picker (Next), then the name and the collection, with Back. The name starts as a preset's labs name; a saved design offers none (its name may be a customer's). A name the last design offered is replaced when another is picked; one typed over is kept.
 
+## Photos
+
+A product's photos are files in **one public Vercel Blob store** and rows in `catalog_photos` (address, pathname, alt, width, height, type, bytes, position, `variant_id` or null for every option, `is_dimensions`). Anyone holding an address can load it, which the website needs. **Nothing in admin ever deletes a file from the store**: removing a photo or a product removes rows only (the database is branched for development and tests, the store is not, so a delete on a copy would delete what production shows). Orphaned files cost almost nothing.
+
+- **The SDK is held in two files.** `blob.ts` (server only) imports `head` and `BlobNotFoundError` from `@vercel/blob` and `handleUpload` from `@vercel/blob/client` (the SDK exports its token handler from the client entry, though it runs on the server); `upload.ts` imports `upload` from `@vercel/blob/client`. Nothing else imports the package. `scripts/blobImports.test.ts` parses every file under `src/` and `scripts/` and fails on any other file importing, re-exporting or requiring it, on a namespace or default import, and on any name beyond those (`del` above all). Never add `del`.
+- **Connected** (`photoStoreConfigured`): `BLOB_READ_WRITE_TOKEN` is set and shaped as a store's read-write token. The token handler signs the browser's token with that alone (OIDC will not do), so that is the one test. The page hands it to the card; not connected, an upload tried shows a quiet `Notice` "Photo storage is not connected yet." and the rest of the card works. Calls pass our token explicitly, so an OIDC token in the environment never picks the store.
+- **The upload.** The browser uploads straight to the store (a camera's photo is often over the 4.5 MB a function accepts). `sendPhotos` (`upload.ts`) takes the files one at a time: the type (JPEG, PNG, WebP) and size (25 MB) checked, the picture measured with `createImageBitmap` (a file it cannot decode is named and skipped; over 20,000 pixels a side refused), then the SDK's `upload` to `uploadPath(productId, file.name)` with `handleUploadUrl` `/api/catalog/upload`, then `addPhoto`. A failure at any step names the file with why, in the card's danger `Notice`, and the rest carry on; the line reads `Uploading 2 of 5`.
+- **`uploadPath(productId, name)`**: `catalog/<product id>/<name made safe>`: lower case, letters, digits, dot, hyphen and underscore only (anything else a hyphen), no leading dot, at most 100 characters with the extension kept, `photo` when nothing is left. Safe twice is the same, so the route recomputes it. The store adds a random suffix.
+- **The token route** (`POST /api/catalog/upload`): the guard first (`products`; signed out the middleware answers 401, a creator 403), then only the SDK's `blob.generate-client-token` event (the completion callback and anything else is 400), then the pathname: `catalog/<id>/<name>` with nothing deeper, equal to `uploadPath` recomputed on the server, for a product that exists (`productExists`). Anything else (`catalog/shopify/…`, `../`, another product's folder, outside `catalog/`) is 400 "That upload is not allowed.". Then, not connected, 503 "Photo storage is not connected yet." (never the SDK's words, never a 500). Then `issueUploadToken`: JPEG, PNG or WebP, at most 25 MB, a random suffix, never an overwrite, no completion callback (it could not reach a developer's machine, and the middleware refuses a request with no session). A store failing there is a 500 with a fixed line, logged by `failureLine`.
+- **`addPhoto({ productId, url, width, height })`** trusts the browser for nothing else. Not connected: "Photo storage is not connected yet.". `storedPhoto(url)` asks the store with `head` and our token: null for an address that is not https, that the store does not know (`BlobNotFoundError`; any other failure is thrown, the plain failure), that it answers for under another address, or that is not one of `PHOTO_TYPES`. The pathname must then start `catalog/<that product id>/`, so a file uploaded for one product is never recorded on another. Either refusal: "That file is not in the photo store.". Width and height 1 to 20,000. The row goes last, alt `''`, behind the product's lock (`insertPhoto`); a product gone: "That product is gone.".
+- **`savePhoto({ id, alt, variantId, isDimensions })`**, behind the product's lock found from the photo: one statement (`updatePhoto`) sets the variant only where it belongs to the photo's own product (the schema would take any variant's id): a refused one is "That option is gone.". **At most one dimensions drawing per product**: setting it clears it on the others in the same statement. A drawing belongs to no variant (the action sends null). Alt text trimmed, at most 500.
+- **`movePhoto`** trades places with the neighbour, the photos renumbered (`movePhotoRow`, `moveVariantRow`'s way); **`removePhoto`** deletes the row only (one gone is fine). Both behind the lock.
+- **The card** (`PhotosCard`, below Options and prices): the title row's sm `FilePicker` "Add photos" (`accept` the three types, several at once, disabled while uploading), then the photos in order as `MediaCard`s with `onSelect`: the title is the variant's (`variantTitle`) or "Every option", the meta the alt text or "No alt text", a `Pill` "Dimensions" on the drawing. A quiet line says the first photo that is not the drawing leads on the Products page. None: "No photos yet.". A photo opens `PhotoDialog` ("Photo"): its picture, Move earlier and Move later (at once, the dialog stays), Alt text, Belongs to (Every option or a variant, once the product has options; disabled while it is the drawing), the Dimensions drawing `Toggle`, Remove (`ConfirmButton`), Cancel, Save. Unsaved changes ask before closing.
+- **The lead photo** on the Products grid and in the order page's picker is `leadPhotoOf` over these rows; nothing more to do when photos change.
+- `next.config.ts` needs nothing: `Photo` draws a plain `<img>` (no `images.remotePatterns`), and the app's only Content-Security-Policy is `frame-ancestors 'none'`, which blocks neither an `<img>` from the store nor the browser's upload to it. A policy added later must allow both.
+
 ## Traps
 
 - The browser spec's products and collections are titled `E2E catalog: …`; a collection's handle, made from its title, starts `e2e-catalog-`. The UI makes every one; `deleteProductsNamed` then `deleteCollectionsNamed` (`tests/e2e/database.ts`) remove them after each test, products first, since a collection holding one cannot go.
+- **Photos in the browser spec** are rows put in straight, their `url` a picture on the tests' own server (`/images/kit/…`), their pathname `catalog/<product id>/…`. Tests never call the photo store; the rows go with their product. The upload is covered by the unit tests of `upload.ts` (the SDK stood in) and of the route (`blob.ts` stood in).
 - **The one write any test makes to labs' table**: the design tests invent one saved design (`insertE2EDesign`: id `design-e2e-catalog-…`, name `E2E catalog: …`, a tiny SVG) in `labs_designs` on the tests' copy only (through `e2eDatabase`, which refuses any other database), and `deleteE2EDesigns` removes it by that id prefix with the spec's clean-up. Nothing else writes that table.
 - Client code imports `catalog.ts` and `rules.ts`, and `queries.ts` only with `import type`.
 - **`listPickable` is the one catalog read the orders page uses** (with `listCollections`): products with their variants (values, price, for sale) and the lead photo's address, off the website and not for sale included, a product with no variant left out. It asks for no section, so never call the `products` guard in it: the order page is guarded by `orders`. It reads no photo, so the order page stays quick for an order that never opens the picker.
