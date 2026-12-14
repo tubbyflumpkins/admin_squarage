@@ -1,11 +1,11 @@
 /**
- * Who may use the photo store's SDK, `@vercel/blob`: nothing deletes a file from the store, ever, and two files
- * hold every call. `src/catalog/blob.ts` (the server's side: `head`, `BlobNotFoundError`, `handleUpload`) and
- * `src/catalog/upload.ts` (the browser's upload call, `upload`). Any other file that imports, re-exports or
- * requires the package, by any of its entries, is a problem, and so is any name those two take beyond their
- * own, `del` above all, a namespace import (`import * as`) or a default one. Pure: files in, problems out;
- * `blobImports.test.ts` walks `src/` and `scripts/`. Parsed with TypeScript's parser, so a comment or a string
- * never counts.
+ * Who may use the photo store's SDK, `@vercel/blob`: nothing deletes a file from the store, ever, and three files
+ * hold every call. `src/catalog/blob.ts` (the server's side: `head`, `BlobNotFoundError`, `handleUpload`),
+ * `src/catalog/upload.ts` (the browser's upload call, `upload`) and `scripts/importShopifyBlob.ts` (the Shopify
+ * import's `put`). Any other file that imports, re-exports or requires the package, by any of its entries, is a
+ * problem, and so is any name those three take beyond their own, `del` above all, a namespace import
+ * (`import * as`) or a default one. Pure: files in, problems out; `blobImports.test.ts` walks `src/` and
+ * `scripts/`. Parsed with TypeScript's parser, so a comment or a string never counts.
  */
 import ts from 'typescript'
 
@@ -15,6 +15,7 @@ const PACKAGE = /^@vercel\/blob(?:\/.*)?$/
 const ALLOWED: Record<string, Record<string, string[]>> = {
   'src/catalog/blob.ts': { '@vercel/blob': ['BlobNotFoundError', 'head'], '@vercel/blob/client': ['handleUpload'] },
   'src/catalog/upload.ts': { '@vercel/blob/client': ['upload'] },
+  'scripts/importShopifyBlob.ts': { '@vercel/blob': ['put'] },
 }
 
 export type BlobImportProblem = { path: string; line: number; what: string }

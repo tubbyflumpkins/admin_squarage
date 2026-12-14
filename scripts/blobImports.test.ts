@@ -11,10 +11,11 @@ function sources(folder: string): string[] {
     .map((entry) => relative(ROOT, join(entry.parentPath, entry.name)).split('\\').join('/'))
 }
 
-test("nothing in src/ or scripts/ deletes from the photo store: only blob.ts and upload.ts use the SDK, each only its own names", () => {
+test("nothing in src/ or scripts/ deletes from the photo store: only blob.ts, upload.ts and importShopifyBlob.ts use the SDK, each only its own names", () => {
   const files = [...sources('src'), ...sources('scripts')]
   expect(files).toContain('src/catalog/blob.ts')
   expect(files).toContain('src/catalog/upload.ts')
+  expect(files).toContain('scripts/importShopifyBlob.ts')
   expect(files.flatMap((path) => blobImportProblems(path, readFileSync(join(ROOT, path), 'utf8')))).toEqual([])
 })
 
@@ -23,6 +24,9 @@ test('the two files may take their own names, and nothing else', () => {
   expect(blobImportProblems('src/catalog/upload.ts', "import { upload } from '@vercel/blob/client'")).toEqual([])
   expect(blobImportProblems('src/catalog/upload.ts', "import { upload, put } from '@vercel/blob/client'").map((p) => p.what)).toEqual(['imports put from @vercel/blob/client'])
   expect(blobImportProblems('src/catalog/upload.ts', "import { head } from '@vercel/blob'").map((p) => p.what)).toEqual(['imports @vercel/blob'])
+  expect(blobImportProblems('scripts/importShopifyBlob.ts', "import { put } from '@vercel/blob'")).toEqual([])
+  expect(blobImportProblems('scripts/importShopifyBlob.ts', "import { put, del } from '@vercel/blob'").map((p) => p.what)).toEqual(['imports del from @vercel/blob'])
+  expect(blobImportProblems('scripts/importShopifyBlob.ts', "import { upload } from '@vercel/blob/client'").map((p) => p.what)).toEqual(['imports @vercel/blob/client'])
 })
 
 test.each([

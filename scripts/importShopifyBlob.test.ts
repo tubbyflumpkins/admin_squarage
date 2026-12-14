@@ -1,0 +1,36 @@
+import { put } from '@vercel/blob'
+import { photoStoreToken, putImportPhoto } from './importShopifyBlob'
+
+// The SDK stood in: no test calls the photo store
+vi.mock('@vercel/blob', () => ({ put: vi.fn() }))
+
+test('the store is connected only by a read-write token of its shape', () => {
+  expect(photoStoreToken('vercel_blob_rw_store1_secret')).toBe('vercel_blob_rw_store1_secret')
+  expect(photoStoreToken('  vercel_blob_rw_store1_secret\n')).toBe('vercel_blob_rw_store1_secret')
+  for (const value of [undefined, '', 'secret', 'vercel_blob_rw_', 'vercel_blob_ro_store1_secret']) expect(photoStoreToken(value)).toBeNull()
+})
+
+test('a photo is put public at its fixed pathname, with our token, its fetched type, no suffix, overwrite allowed and a long cache', async () => {
+  vi.mocked(put).mockResolvedValue({ url: 'https://store.example/catalog/shopify/a/1-a.png', pathname: 'catalog/shopify/a/1-a.png' } as Awaited<ReturnType<typeof put>>)
+  const body = new Uint8Array([1, 2, 3])
+  expect(await putImportPhoto('vercel_blob_rw_store1_secret', 'catalog/shopify/a/1-a.png', body, 'image/png')).toEqual({
+    url: 'https://store.example/catalog/shopify/a/1-a.png',
+    pathname: 'catalog/shopify/a/1-a.png',
+  })
+  const [pathname, sent, options] = vi.mocked(put).mock.calls[0]
+  expect(pathname).toBe('catalog/shopify/a/1-a.png')
+  expect([...(sent as Buffer)]).toEqual([1, 2, 3])
+  expect(options).toEqual({
+    access: 'public',
+    token: 'vercel_blob_rw_store1_secret',
+    contentType: 'image/png',
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    cacheControlMaxAge: 31_536_000,
+  })
+})
+
+test('a store answering for another pathname is a failure', async () => {
+  vi.mocked(put).mockResolvedValue({ url: 'https://store.example/x', pathname: 'catalog/shopify/a/1-a-Xyz.png' } as Awaited<ReturnType<typeof put>>)
+  await expect(putImportPhoto('vercel_blob_rw_store1_secret', 'catalog/shopify/a/1-a.png', new Uint8Array([1]), 'image/png')).rejects.toThrow('The store put it at catalog/shopify/a/1-a-Xyz.png.')
+})

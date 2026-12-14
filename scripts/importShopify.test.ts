@@ -1,0 +1,316 @@
+import type { ShopifyImage, ShopifyProduct, ShopifyVariant } from '@/catalog/shopifyImport'
+import { RunnerError } from './migrations'
+import { planImport, readStorefront, runImport, type Existing, type ImportBatch, type ImportDeps, type StorefrontCatalog } from './importShopify'
+
+// Invented catalog only: no real handle, id, store or address. The Storefront read, the photo fetch, the upload
+// and the database are all stood in.
+const CDN = 'https://cdn.example.com/s/files/1/2/3/4/files'
+const STORE = 'example.myshopify.com'
+let next = 1
+function image(file: string): ShopifyImage {
+  const url = `${CDN}/${file}?v=9`
+  return { id: `gid://shopify/ProductImage/${next++}`, url, pngUrl: url, jpgUrl: url, altText: null, width: 800, height: 600 }
+}
+function variant(values: [string, string][], imageId: string | null = null): ShopifyVariant {
+  return {
+    id: `gid://shopify/ProductVariant/${next++}`,
+    selectedOptions: values.map(([name, value]) => ({ name, value })),
+    price: { amount: '450.0' },
+    availableForSale: true,
+    weight: 40,
+    weightUnit: 'POUNDS',
+    image: imageId ? { id: imageId } : null,
+  }
+}
+function table(): ShopifyProduct {
+  const images = [image('table_red.png'), image('table_blue.jpg')]
+  return {
+    id: 'gid://shopify/Product/101', handle: 'invented-table', title: 'Invented Table', description: '', productType: 'Furniture', tags: [], size: '1 x 2 ft', multisize: null,
+    options: [{ name: 'Color', values: ['Red', 'Blue'] }],
+    variants: [variant([['Color', 'Red']], images[0].id), variant([['Color', 'Blue']], images[1].id)],
+    images,
+  }
+}
+function shelf(): ShopifyProduct {
+  const images = [image('birch_1.png'), image('oak_1.png'), image('walnut_1.png'), image('shelf_dimensions.png')]
+  return {
+    id: 'gid://shopify/Product/102', handle: 'invented-shelf', title: 'Invented Shelf', description: 'Wall mounted', productType: 'Shelves', tags: [], size: null, multisize: null,
+    options: [{ name: 'Color', values: ['Birch', 'Oak', 'Walnut'] }],
+    variants: ['Birch', 'Oak', 'Walnut'].map((w) => variant([['Color', w]], images[0].id)),
+    images,
+  }
+}
+function lonely(): ShopifyProduct {
+  return {
+    id: 'gid://shopify/Product/103', handle: 'invented-lonely', title: 'Invented Lonely', description: '', productType: '', tags: [], size: null, multisize: null,
+    options: [{ name: 'Title', values: ['Default Title'] }], variants: [variant([['Title', 'Default Title']])], images: [],
+  }
+}
+/** The same invented catalog each time: its ids start again at 1. */
+function catalog(): StorefrontCatalog {
+  next = 1
+  const products = [table(), shelf(), lonely()]
+  return {
+    collections: [
+      { handle: 'tables', title: 'Tables', productIds: [products[0].id] },
+      { handle: 'shelves', title: 'Shelves', productIds: [products[1].id] },
+    ],
+    products,
+  }
+}
+const nothing = (): Existing => ({ products: [], collectionHandles: new Set(), photoIds: new Set() })
+
+function deps(over: Partial<ImportDeps> = {}) {
+  const out: string[] = []
+  const shopify = catalog()
+  const d: ImportDeps = {
+    hostLabel: 'ep-copy-123',
+    source: '.env.local',
+    storeConnected: true,
+    readShopify: vi.fn(async () => shopify),
+    readExisting: vi.fn(async () => nothing()),
+    headPhoto: vi.fn(async (photo) => ({ contentType: photo.format === 'PNG' ? 'image/png' : 'image/jpeg', bytes: 1_000_000 })),
+    fetchPhoto: vi.fn(async (photo) => ({ contentType: photo.format === 'PNG' ? 'image/png' : 'image/jpeg', body: new Uint8Array(1234) })),
+    upload: vi.fn(async (pathname: string) => ({ url: `https://store.example/${pathname}`, pathname })),
+    insertAll: vi.fn(async (batch: ImportBatch) => ({
+      collections: batch.collections.length,
+      products: batch.products.length,
+      variants: batch.products.reduce((n, p) => n + p.variants.length, 0),
+      photos: batch.products.reduce((n, p) => n + p.photos.length, 0),
+    })),
+    log: (line) => out.push(line),
+    ...over,
+  }
+  return { d, out, text: () => out.join('\n') }
+}
+
+const apply = ['--apply', '--host', 'ep-copy-123']
+
+describe('planImport', () => {
+  test('collections in the order listed, their products in theirs, then any in none; one line each', () => {
+    const plan = planImport(catalog(), nothing())
+    expect(plan.lines.map((l) => [l.handle, l.outcome, l.detail])).toEqual([
+      ['invented-table', 'import', 'Color  2 variants  2 photos  2 tied  no dimensions drawing'],
+      ['invented-shelf', 'import', 'Color  3 variants  4 photos  3 tied  dimensions: shelf_dimensions.png'],
+      ['invented-lonely', 'import', 'no options  1 variant  0 photos  0 tied  no dimensions drawing'],
+    ])
+    expect(plan.lines.map((l) => l.row?.collection?.handle ?? null)).toEqual(['tables', 'shelves', null])
+    expect(plan.problems).toEqual([])
+    expect(plan.notes).toEqual(['invented-lonely is in no collection: imported with none.'])
+    expect(plan.totals).toEqual([
+      '2 collections: Tables 1, Shelves 1. 3 products, 6 variants, 6 photos, 1 dimensions drawing.',
+      'To add: 3 products, 2 collections. Already imported: 0 products.',
+    ])
+  })
+
+  test('a product already imported (by its Shopify id) is left whole; a collection already there is not added', () => {
+    const plan = planImport(catalog(), { products: [{ handle: 'invented-table', shopifyId: 'gid://shopify/Product/101' }], collectionHandles: new Set(['tables']), photoIds: new Set() })
+    expect(plan.lines.map((l) => [l.handle, l.outcome, Boolean(l.row)])).toEqual([
+      ['invented-table', 'already imported', false],
+      ['invented-shelf', 'import', true],
+      ['invented-lonely', 'import', true],
+    ])
+    expect(plan.collections.map((c) => c.handle)).toEqual(['shelves'])
+    expect(plan.totals[1]).toBe('To add: 2 products, 1 collection. Already imported: 1 product.')
+  })
+
+  test('a handle taken by a product made here is a problem naming the handle', () => {
+    const plan = planImport(catalog(), { products: [{ handle: 'invented-shelf', shopifyId: null }], collectionHandles: new Set(), photoIds: new Set() })
+    expect(plan.problems).toEqual(['invented-shelf: that handle is taken by a product that did not come from Shopify. Change one of the two handles first.'])
+  })
+
+  test('a product in two collections goes in the first, and the plan says so', () => {
+    const shopify = catalog()
+    shopify.collections[1].productIds.unshift(shopify.products[0].id)
+    const plan = planImport(shopify, nothing())
+    expect(plan.lines.map((l) => [l.handle, l.row?.collection?.handle])).toEqual([['invented-table', 'tables'], ['invented-shelf', 'shelves'], ['invented-lonely', undefined]])
+    expect(plan.notes).toContain('invented-table is in two or more collections: Tables, Shelves. Imported into Tables.')
+  })
+
+  test("what Shopify's answer holds that the catalog cannot take stops the plan", () => {
+    const shopify = catalog()
+    shopify.products[0].variants[0].price.amount = '4.5e2'
+    expect(() => planImport(shopify, nothing())).toThrow(RunnerError)
+    expect(() => planImport(shopify, nothing())).toThrow('invented-table: the price "4.5e2" is not a plain amount. Nothing was written.')
+  })
+})
+
+describe('runImport', () => {
+  test('a dry run: the first line, one line a product, the totals, one HEAD a photo and the bytes; nothing fetched, uploaded or written', async () => {
+    const { d, out, text } = deps()
+    expect(await runImport([], d)).toBe(0)
+    expect(out[0]).toBe('Database: ep-copy-123, from .env.local (the copy). Dry run, nothing will be written.')
+    expect(text()).toMatch(/^invented-table +import +Color {2}2 variants {2}2 photos {2}2 tied {2}no dimensions drawing$/m)
+    expect(text()).toMatch(/^2 collections: Tables 1, Shelves 1\. 3 products, 6 variants, 6 photos, 1 dimensions drawing\.$/m)
+    expect(d.headPhoto).toHaveBeenCalledTimes(6)
+    expect(text()).toMatch(/^Photos to copy: 6, 6,000,000 bytes \(6\.0 MB\): 5 image\/png, 1 image\/jpeg\.$/m)
+    expect(out.at(-1)).toBe('Dry run: would add 3 products. Add --apply --host ep-copy-123 to write.')
+    expect(d.fetchPhoto).not.toHaveBeenCalled()
+    expect(d.upload).not.toHaveBeenCalled()
+    expect(d.insertAll).not.toHaveBeenCalled()
+    // A photo's address is said by its file name only
+    expect(text()).not.toContain('cdn.example.com')
+  })
+
+  test("a dry run says which photo the CDN would not hand over in its name's format, and ends without the apply's hint", async () => {
+    const { d, text, out } = deps({ headPhoto: vi.fn(async () => ({ contentType: 'image/jpeg', bytes: 10 })) })
+    expect(await runImport([], d)).toBe(1)
+    expect(text()).toMatch(/^table_red\.png of invented-table: the CDN answers image\/jpeg, not image\/png\.$/m)
+    expect(out.at(-1)).toBe('Dry run: 5 photos could not be read as their names say. An apply would stop.')
+  })
+
+  test('an apply with no photo store stops before anything is read, fetched or written', async () => {
+    const { d, out } = deps({ storeConnected: false })
+    expect(await runImport(apply, d)).toBe(1)
+    expect(out).toEqual(['Database: ep-copy-123, from .env.local (the copy). APPLY: this run writes to it.', 'The photo store is not connected. Nothing was written.'])
+    for (const call of [d.readShopify, d.readExisting, d.headPhoto, d.fetchPhoto, d.upload, d.insertAll]) expect(call).not.toHaveBeenCalled()
+  })
+
+  test('an apply copies each photo, one at a time, to its fixed pathname with the fetched type, then writes everything in one batch', async () => {
+    const { d, out } = deps()
+    expect(await runImport(apply, d)).toBe(0)
+    expect(vi.mocked(d.upload).mock.calls.map(([pathname, body, type]) => [pathname, body.byteLength, type])).toEqual([
+      [`catalog/shopify/invented-table/${catalog().products[0].images[0].id.split('/').pop()}-table_red.png`, 1234, 'image/png'],
+      [expect.stringMatching(/^catalog\/shopify\/invented-table\/\d+-table_blue\.jpg$/), 1234, 'image/jpeg'],
+      ...['birch_1.png', 'oak_1.png', 'walnut_1.png', 'shelf_dimensions.png'].map((f) => [expect.stringMatching(new RegExp(`^catalog/shopify/invented-shelf/\\d+-${f}$`)), 1234, 'image/png']),
+    ])
+    expect(d.headPhoto).not.toHaveBeenCalled()
+    expect(d.insertAll).toHaveBeenCalledTimes(1)
+    const [batch] = vi.mocked(d.insertAll).mock.calls[0]
+    expect(batch.collections.map((c) => c.handle)).toEqual(['tables', 'shelves'])
+    expect(batch.products.map((p) => p.product.handle)).toEqual(['invented-table', 'invented-shelf', 'invented-lonely'])
+    expect(batch.products[0].photos[0]).toMatchObject({ fileName: 'table_red.png', stored: { url: expect.stringContaining('table_red.png'), contentType: 'image/png', bytes: 1234 } })
+    expect(out).toContain('Copied invented-table: 2 photos, 2,468 bytes.')
+    expect(out.at(-1)).toBe('Added 2 collections, 3 products, 6 variants, 6 photos.')
+  })
+
+  test('a photo that cannot be fetched, comes back in another format, or that the store refuses stops the run before any row is written', async () => {
+    for (const over of [
+      { fetchPhoto: vi.fn(async () => { throw Object.assign(new Error(`could not reach ${STORE}`), { code: 'ENOTFOUND' }) }) },
+      { fetchPhoto: vi.fn(async () => ({ contentType: 'image/jpeg', body: new Uint8Array(1) })) },
+      { upload: vi.fn(async () => { throw new Error('refused') }) },
+    ] satisfies Partial<ImportDeps>[]) {
+      const { d, text, out } = deps(over)
+      expect(await runImport(apply, d)).toBe(1)
+      expect(d.insertAll).not.toHaveBeenCalled()
+      expect(text()).toMatch(/^table_red\.png of invented-table could not be copied: /m)
+      expect(out.at(-1)).toBe('Nothing was written. The files copied so far stay in the store, where the next run puts the same ones.')
+      expect(text()).not.toContain(STORE)
+    }
+  })
+
+  test('a handle taken by a product made here stops the run before any upload, naming the handle', async () => {
+    const { d, out } = deps({ readExisting: vi.fn(async () => ({ products: [{ handle: 'invented-shelf', shopifyId: null }], collectionHandles: new Set<string>(), photoIds: new Set<string>() })) })
+    expect(await runImport(apply, d)).toBe(1)
+    expect(out.slice(-2)).toEqual(['invented-shelf: that handle is taken by a product that did not come from Shopify. Change one of the two handles first.', 'Nothing was written.'])
+    expect(d.fetchPhoto).not.toHaveBeenCalled()
+    expect(d.upload).not.toHaveBeenCalled()
+    expect(d.insertAll).not.toHaveBeenCalled()
+  })
+
+  test('a second run uploads nothing, writes nothing and says so last', async () => {
+    const all = catalog().products
+    const existing: Existing = {
+      products: all.map((p) => ({ handle: p.handle, shopifyId: p.id })),
+      collectionHandles: new Set(['tables', 'shelves']),
+      photoIds: new Set(all.flatMap((p) => p.images.map((i) => i.id))),
+    }
+    const { d, out } = deps({ readExisting: vi.fn(async () => existing) })
+    expect(await runImport(apply, d)).toBe(0)
+    expect(d.fetchPhoto).not.toHaveBeenCalled()
+    expect(d.upload).not.toHaveBeenCalled()
+    expect(d.insertAll).not.toHaveBeenCalled()
+    expect(out.at(-1)).toBe('Nothing to add: every product is already imported. Nothing was added.')
+    const dry = deps({ readExisting: vi.fn(async () => existing) })
+    expect(await runImport([], dry.d)).toBe(0)
+    expect(dry.d.headPhoto).not.toHaveBeenCalled()
+    expect(dry.out.at(-1)).toBe('Dry run: nothing left to add.')
+  })
+
+  test('a photo whose row is already there is not copied again', async () => {
+    const photo = catalog().products[0].images[0].id
+    const { d } = deps({ readExisting: vi.fn(async () => ({ products: [], collectionHandles: new Set<string>(), photoIds: new Set([photo]) })) })
+    expect(await runImport(apply, d)).toBe(0)
+    expect(d.upload).toHaveBeenCalledTimes(5)
+    expect(vi.mocked(d.insertAll).mock.calls[0][0].products[0].photos.map((p) => p.fileName)).toEqual(['table_blue.jpg'])
+  })
+
+  test('a batch the database refuses says so and that nothing, or all of it, landed', async () => {
+    const { d, out } = deps({ insertAll: vi.fn(async () => { throw Object.assign(new Error('duplicate'), { code: '23505' }) }) })
+    expect(await runImport(apply, d)).toBe(1)
+    expect(out.slice(-3)).toEqual([
+      'The batch failed (23505)',
+      'The batch is one transaction, so most likely nothing was added. But if the database committed and its answer was lost, all of it was.',
+      'Next: run the same command without --apply. "already imported" shows what landed. Then --apply again adds only what is missing.',
+    ])
+  })
+
+  test('the flags: a usage line for anything unknown, --production only from the environment, --apply only with its --host', async () => {
+    await expect(runImport(['--force'], deps().d)).rejects.toThrow('Usage: npx tsx scripts/import-shopify.ts [--production] [--apply --host <label>]')
+    await expect(runImport(['--production'], deps().d)).rejects.toThrow(/--production, but DATABASE_URL came from \.env\.local/)
+    await expect(runImport(['--apply'], deps().d)).rejects.toThrow(/--apply needs --host <label>/)
+    await expect(runImport(['--apply', '--host', 'ep-other'], deps().d)).rejects.toThrow(/--host ep-other is not this database/)
+    const { d, out } = deps({ source: 'environment' })
+    expect(await runImport([], d)).toBe(0)
+    expect(out[1]).toMatch(/^Caution: this run is not reading \.env\.local/)
+    expect(d.readShopify).toHaveBeenCalled()
+  })
+})
+
+describe('readStorefront', () => {
+  /** A stood-in fetch answering the Storefront query with the given pages, recording what was asked. */
+  function storefront(pages: unknown[]) {
+    const asked: { url: string; init: RequestInit }[] = []
+    const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+      asked.push({ url, init })
+      return new Response(JSON.stringify(pages[asked.length - 1]), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    return { fetcher: fetcher as unknown as typeof fetch, asked }
+  }
+  const node = (id: string, handle: string) => ({
+    id, handle, title: handle, description: '', productType: '', tags: ['a'],
+    options: [{ name: 'Title', values: ['Default Title'] }],
+    size: { value: '1 ft' }, multisize: null,
+    variants: { pageInfo: { hasNextPage: false }, nodes: [{ id: `${id}-v`, selectedOptions: [], price: { amount: '1.0' }, availableForSale: true, weight: 1, weightUnit: 'POUNDS', image: null }] },
+    images: { pageInfo: { hasNextPage: false }, nodes: [] },
+  })
+
+  test('one query, at the pinned version, with the token in its header; paged by cursor; the metafields as plain text', async () => {
+    const { fetcher, asked } = storefront([
+      {
+        data: {
+          products: { pageInfo: { hasNextPage: true, endCursor: 'p1' }, nodes: [node('gid://shopify/Product/1', 'one')] },
+          collections: { pageInfo: { hasNextPage: false, endCursor: 'c1' }, nodes: [{ handle: 'all', title: 'All', products: { pageInfo: { hasNextPage: false }, nodes: [{ id: 'gid://shopify/Product/1' }] } }] },
+        },
+      },
+      { data: { products: { pageInfo: { hasNextPage: false, endCursor: 'p2' }, nodes: [node('gid://shopify/Product/2', 'two')] } } },
+    ])
+    const result = await readStorefront(STORE, 'invented-token', fetcher)
+    expect(asked.map((a) => a.url)).toEqual([`https://${STORE}/api/2026-01/graphql.json`, `https://${STORE}/api/2026-01/graphql.json`])
+    expect((asked[0].init.headers as Record<string, string>)['X-Shopify-Storefront-Access-Token']).toBe('invented-token')
+    const bodies = asked.map((a) => JSON.parse(String(a.init.body)))
+    expect(bodies[0].query).toContain('url(transform: { preferredContentType: PNG })')
+    expect(bodies[0].query).toContain('metafield(namespace: "custom", key: "multisize")')
+    expect(bodies.map((b) => b.variables)).toEqual([
+      { products: null, collections: null, withProducts: true, withCollections: true },
+      { products: 'p1', collections: 'c1', withProducts: true, withCollections: false },
+    ])
+    expect(result.collections).toEqual([{ handle: 'all', title: 'All', productIds: ['gid://shopify/Product/1'] }])
+    expect(result.products.map((p) => [p.handle, p.size, p.multisize, p.variants.length, p.images.length])).toEqual([['one', '1 ft', null, 1, 0], ['two', '1 ft', null, 1, 0]])
+  })
+
+  test("Shopify's errors are said without the store's address; more than one page of variants is refused", async () => {
+    const failing = storefront([{ errors: [{ message: `Access denied for ${STORE}` }] }])
+    await expect(readStorefront(STORE, 'invented-token', failing.fetcher)).rejects.toThrow('Shopify refused the query: Access denied for <store>')
+    const many = node('gid://shopify/Product/1', 'many')
+    many.variants.pageInfo.hasNextPage = true
+    const paged = storefront([{ data: { products: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [many] }, collections: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }])
+    await expect(readStorefront(STORE, 'invented-token', paged.fetcher)).rejects.toThrow('many: more than 250 variants or photos. The import reads one page of each.')
+  })
+
+  test('no store or token given: refused before anything is asked, naming the two variables', async () => {
+    const { fetcher } = storefront([])
+    await expect(readStorefront(undefined, 't', fetcher)).rejects.toThrow(/NEXT_PUBLIC_SHOPIFY_DOMAIN and NEXT_PUBLIC_SHOPIFY_STOREFRONT_ACCESS_TOKEN/)
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+})
