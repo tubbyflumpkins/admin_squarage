@@ -63,7 +63,7 @@ function NewProductFlow({
   }
 
   if (step === 'design') {
-    return <DesignPicker designs={designs} initial={design?.id ?? null} useLabel={() => 'Next'} onUse={use} onCancel={onClose} />
+    return <DesignPicker designs={designs} initial={design?.id ?? null} primaryLabel={() => 'Next'} onUse={use} onCancel={onClose} />
   }
   return (
     <form onSubmit={submit}>

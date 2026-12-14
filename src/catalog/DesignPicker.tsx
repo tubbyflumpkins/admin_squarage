@@ -22,12 +22,14 @@ const FILTERS: readonly { value: DesignFilter; label: string }[] = [
  * A labs design to make a product from, as the body and buttons of a dialog (its owner holds the `Dialog`): a
  * search over the names, All, Presets or Saved, the designs as tiles with their drawings, then **No design** (a
  * quiet button that clears the choice), Cancel, and the primary button, which hands on the design chosen or null.
+ * Only a tile on screen is chosen: a pick the search or filter hides is dropped, and is not back when it is shown
+ * again unless picked again. While `busy`, No design and Cancel wait.
  * Saved designs' names may be customers': they are shown here to admins only.
  */
 export default function DesignPicker({
   designs,
   initial,
-  useLabel,
+  primaryLabel,
   busy = false,
   message = null,
   onUse,
@@ -37,7 +39,7 @@ export default function DesignPicker({
   /** The design chosen when it opens, or null. */
   initial: string | null
   /** The primary button's words for a design chosen and for none. */
-  useLabel: (chosen: DesignRef | null) => string
+  primaryLabel: (chosen: DesignRef | null) => string
   busy?: boolean
   message?: string | null
   onUse: (chosen: DesignRef | null) => void
@@ -46,17 +48,24 @@ export default function DesignPicker({
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<DesignFilter>('all')
   const [selected, setSelected] = useState<string | null>(initial)
-  const chosen = designs.find((design) => design.id === selected) ?? null
   const shown = designsMatching(designs, search, filter)
+  // Only a tile on screen is picked: one the search or filter hides is no pick, and stays none when it is shown again
+  const chosen = shown.find((design) => design.id === selected) ?? null
+
+  function narrow(nextSearch: string, nextFilter: DesignFilter) {
+    setSearch(nextSearch)
+    setFilter(nextFilter)
+    if (selected !== null && !designsMatching(designs, nextSearch, nextFilter).some((design) => design.id === selected)) setSelected(null)
+  }
 
   return (
     <>
       <DialogBody>
         <div className="flex items-center gap-3">
           <div className="grow">
-            <TextField label="Search designs" hideLabel value={search} onChange={setSearch} placeholder="Search by name" autoFocus />
+            <TextField label="Search designs" hideLabel value={search} onChange={(text) => narrow(text, filter)} placeholder="Search by name" autoFocus />
           </div>
-          <Segmented label="Show" options={FILTERS} value={filter} onChange={setFilter} compact />
+          <Segmented label="Show" options={FILTERS} value={filter} onChange={(next) => narrow(search, next)} compact />
         </div>
         <PickGrid
           label="Labs designs"
@@ -75,9 +84,11 @@ export default function DesignPicker({
         <Button onClick={() => setSelected(null)} disabled={busy}>
           No design
         </Button>
-        <Button onClick={onCancel}>Cancel</Button>
+        <Button onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
         <Button variant="primary" busy={busy} onClick={() => onUse(chosen)}>
-          {useLabel(chosen)}
+          {primaryLabel(chosen)}
         </Button>
       </DialogActions>
     </>

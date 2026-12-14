@@ -420,7 +420,7 @@ test('a product with several shows its variants as a list, each with its price a
   const dialog = await openPicker()
   await userEvent.click(within(dialog).getByRole('button', { name: /The Chuck/ }))
   await userEvent.click(within(dialog).getByRole('button', { name: 'Choose one' }))
-  expect(within(dialog).getByText('Which The Chuck? Pick one to add it.')).toBeInTheDocument()
+  expect(within(dialog).getByText('Pick one to add it.')).toBeInTheDocument()
   const green = within(dialog).getByRole('button', { name: 'Green' }).closest('[role="row"]') as HTMLElement
   expect(within(green).getByText('Not for sale')).toBeInTheDocument()
   expect(within(green).getByText('$460')).toBeInTheDocument()
@@ -433,7 +433,21 @@ test('a product with several shows its variants as a list, each with its price a
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
-test('while a picked line saves the dialog is held open, and a refusal shows in it', async () => {
+test('a pick the search hides is no pick: the primary cannot add it, and clearing the search does not bring it back', async () => {
+  const dialog = await openPicker()
+  await userEvent.click(within(dialog).getByRole('button', { name: /The Holly/ }))
+  expect(within(dialog).getByRole('button', { name: 'Add to order' })).toBeEnabled()
+  await userEvent.type(within(dialog).getByLabelText('Search products'), 'chuck')
+  expect(within(dialog).getByRole('button', { name: /The Chuck/ })).toHaveAttribute('aria-pressed', 'false')
+  expect(within(dialog).getByRole('button', { name: 'Add to order' })).toBeDisabled()
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Add to order' }))
+  await userEvent.clear(within(dialog).getByLabelText('Search products'))
+  expect(within(dialog).getByRole('button', { name: /The Holly/ })).toHaveAttribute('aria-pressed', 'false')
+  expect(within(dialog).getByRole('button', { name: 'Add to order' })).toBeDisabled()
+  expect(addOrderItem).not.toHaveBeenCalled()
+})
+
+test('while a picked line saves the dialog is held open, Cancel waits, and a refusal shows in it', async () => {
   let answer!: (result: { ok: false; message: string }) => void
   vi.mocked(addOrderItem).mockReturnValue(new Promise((resolve) => (answer = resolve)))
   const dialog = await openPicker()
@@ -441,6 +455,7 @@ test('while a picked line saves the dialog is held open, and a refusal shows in 
   await userEvent.click(within(dialog).getByRole('button', { name: 'Add to order' }))
   await userEvent.keyboard('{Escape}')
   expect(screen.getByRole('dialog', { name: 'Add from products' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled()
   await act(async () => answer({ ok: false, message: 'That product is gone.' }))
   expect(within(screen.getByRole('dialog', { name: 'Add from products' })).getByText('That product is gone.')).toBeInTheDocument()
 })

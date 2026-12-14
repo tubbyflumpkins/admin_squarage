@@ -8,18 +8,32 @@ import Photo from '@/kit/Photo'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
 import { useAction } from '@/lib/useAction'
+import { useGuardedClose, useHoldOpen, type CloseGuard } from '@/lib/useCloseGuard'
 import { setProductDesign } from './actions'
 import DesignPicker, { PICKER_WIDTH } from './DesignPicker'
 import { LABS_DESIGN_URL, kindLabel, type DesignRef } from './designs'
 
-/** The picker, made afresh each time it opens, starting on the design the product has. */
-function ChangeDesign({ productId, designs, current, onClose }: { productId: string; designs: readonly DesignRef[]; current: string | null; onClose: () => void }) {
+/** The picker, made afresh each time it opens, starting on the design the product has; held open while it saves, so a refusal shows in it. */
+function ChangeDesign({
+  productId,
+  designs,
+  current,
+  onClose,
+  guard,
+}: {
+  productId: string
+  designs: readonly DesignRef[]
+  current: string | null
+  onClose: () => void
+  guard: CloseGuard
+}) {
   const save = useAction(setProductDesign, { onDone: onClose })
+  useHoldOpen(guard, save.busy)
   return (
     <DesignPicker
       designs={designs}
       initial={current}
-      useLabel={(chosen) => (chosen ? 'Use this design' : 'Use no design')}
+      primaryLabel={(chosen) => (chosen ? 'Use this design' : 'Use no design')}
       busy={save.busy}
       message={save.message}
       onUse={(chosen) => void save.run({ id: productId, designId: chosen?.id ?? null })}
@@ -47,6 +61,8 @@ export default function DesignCard({
   designs: readonly DesignRef[]
 }) {
   const [picking, setPicking] = useState(false)
+  const close = () => setPicking(false)
+  const { guard, requestClose } = useGuardedClose(close)
   return (
     <Card
       title="Design"
@@ -81,8 +97,8 @@ export default function DesignCard({
       ) : (
         <Text tone="muted">{designId === null ? 'No labs design.' : 'This design is no longer in labs.'}</Text>
       )}
-      <Dialog open={picking} onClose={() => setPicking(false)} title="Labs design" width={PICKER_WIDTH}>
-        {picking && <ChangeDesign productId={productId} designs={designs} current={design?.id ?? null} onClose={() => setPicking(false)} />}
+      <Dialog open={picking} onClose={requestClose} title="Labs design" width={PICKER_WIDTH}>
+        {picking && <ChangeDesign productId={productId} designs={designs} current={design?.id ?? null} onClose={close} guard={guard} />}
       </Dialog>
     </Card>
   )

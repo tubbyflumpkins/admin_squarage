@@ -32,7 +32,9 @@ function productMeta(product: PickableProduct): string {
  * Cancel and the primary. A product with one variant is added by the primary ("Add to order"). One with several
  * goes on to its variants, a `List` with each one's values, a quiet "Not for sale" where it is not, and its
  * price: a row is added as it is pressed, and Back returns to the tiles. A product off the website and a
- * variant not for sale are offered all the same. `onPick` hands on the variant's id.
+ * variant not for sale are offered all the same. `onPick` hands on the variant's id. Only a tile on screen is
+ * picked: a pick the search hides is dropped, and is not back when the search is cleared unless picked again.
+ * While `busy`, Back and Cancel wait.
  */
 export default function ProductPicker({
   products,
@@ -50,14 +52,21 @@ export default function ProductPicker({
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
   const [step, setStep] = useState<'product' | 'variant'>('product')
-  const chosen = products.find((product) => product.id === selected) ?? null
+  const shown = productsMatching(products, search)
+  // Only a tile on screen is picked: one the search hides is no pick, and stays none when the search is cleared
+  const chosen = shown.find((product) => product.id === selected) ?? null
+
+  function searchFor(text: string) {
+    setSearch(text)
+    if (selected !== null && !productsMatching(products, text).some((product) => product.id === selected)) setSelected(null)
+  }
 
   if (step === 'variant' && chosen) {
     return (
       <>
         <DialogBody>
           <Text size="sm" tone="muted">
-            Which {chosen.title}? Pick one to add it.
+            Pick one to add it.
           </Text>
           <List
             columns={[
@@ -76,7 +85,9 @@ export default function ProductPicker({
           <Button onClick={() => setStep('product')} disabled={busy}>
             Back
           </Button>
-          <Button onClick={onCancel}>Cancel</Button>
+          <Button onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
         </DialogActions>
       </>
     )
@@ -91,10 +102,10 @@ export default function ProductPicker({
   return (
     <>
       <DialogBody>
-        <TextField label="Search products" hideLabel value={search} onChange={setSearch} placeholder="Search by name or collection" autoFocus />
+        <TextField label="Search products" hideLabel value={search} onChange={searchFor} placeholder="Search by name or collection" autoFocus />
         <PickGrid
           label="Products"
-          items={productsMatching(products, search)}
+          items={shown}
           itemKey={(product) => product.id}
           photoOf={(product) => product.leadPhoto?.url ?? null}
           titleOf={(product) => product.title}
@@ -106,7 +117,9 @@ export default function ProductPicker({
         {message && <Notice tone="danger">{message}</Notice>}
       </DialogBody>
       <DialogActions>
-        <Button onClick={onCancel}>Cancel</Button>
+        <Button onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
         <Button variant="primary" busy={busy} disabled={chosen === null} onClick={use}>
           {several ? 'Choose one' : 'Add to order'}
         </Button>
