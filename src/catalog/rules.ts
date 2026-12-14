@@ -58,7 +58,16 @@ export function variantTitle(values: readonly string[]): string {
   return values.length === 0 ? 'Default' : values.join(' / ')
 }
 
-/** What a product costs: `$450`, or `$350 to $550` when its variants differ. Nothing for no prices. */
+/**
+ * An order line's title when it is picked from the products: the product's title, then the variant's values
+ * (`The Chuck, Yellow`; `The Shoe Rack, Oak / Large`), or the bare title for a variant with none. The insert
+ * writes it in SQL (`lineTitleOf` in src/orders/statements.ts; the browser spec holds the two equal): change both together.
+ */
+export function lineTitle(productTitle: string, values: readonly string[]): string {
+  return values.length === 0 ? productTitle : `${productTitle}, ${values.join(' / ')}`
+}
+
+/** What a product costs:`$450`, or `$350 to $550` when its variants differ. Nothing for no prices. */
 export function priceLine(prices: readonly number[]): string {
   if (prices.length === 0) return ''
   const low = Math.min(...prices)

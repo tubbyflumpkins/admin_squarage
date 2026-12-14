@@ -4,7 +4,7 @@ import { and, eq, isNull, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { db } from '@/db'
-import { orderItems, orders, projects } from '@/db/schema'
+import { catalogVariants, orderItems, orders, projects } from '@/db/schema'
 import { compareDays, isDay, todayInStudio, type Day } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
@@ -29,6 +29,7 @@ import { addLine, cancelOrderRow, linesOf, lockOrder, orderWrite, payOrder, proj
 const TOO_MUCH = 'That is more than an order can hold.'
 const GONE = 'That order is gone.'
 const ITEM_GONE = 'That item is gone.'
+const PRODUCT_GONE = 'That product is gone.'
 const PAID = 'A paid order cannot be deleted. Cancel it instead.'
 const CHECK = 'Check the marked fields.'
 const ALREADY_PAID = 'This order is already paid.'
@@ -71,6 +72,7 @@ const detailsSchema = z.object({
 })
 const moneySchema = z.object({ id, shippingCents: amount, taxCents: amount })
 const addItemSchema = z.object({ orderId: id, title, unitCents })
+const pickedItemSchema = z.object({ orderId: id, variantId: id })
 const updateItemSchema = z.object({
   id,
   title,
@@ -210,18 +212,31 @@ export async function saveOrderMoney(input: unknown): Promise<ActionResult> {
   }
 }
 
+/** Whether the variant is still there: what a picked line that was not added tells apart (gone, or too much). */
+async function variantExists(variantId: string): Promise<boolean> {
+  const [row] = await database().select({ id: catalogVariants.id }).from(catalogVariants).where(eq(catalogVariants.id, variantId)).limit(1)
+  return row !== undefined
+}
+
 /**
- * A line, added last: its title and price each, one of it. Refused when the total would pass what an order can
- * hold (checked in the write itself). On a paid order that is not cancelled it gets its build task in the same
- * transaction.
+ * A line, added last, one of it: typed (`{ orderId, title, unitCents }`), or picked from the products
+ * (`{ orderId, variantId }`), when it copies its title, collection and price from the variant and its product
+ * as they are in the transaction. Either way it is the line's own from then on. Refused when the total would
+ * pass what an order can hold (checked in the write itself), and a picked one whose variant is gone adds
+ * nothing. On a paid order that is not cancelled it gets its build task in the same transaction.
  */
 export async function addOrderItem(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
     await requireSectionForAction('orders')
-    const data = addItemSchema.parse(input)
+    const picked = typeof input === 'object' && input !== null && 'variantId' in input
+    const data = picked ? pickedItemSchema.parse(input) : addItemSchema.parse(input)
     const newId = crypto.randomUUID()
     const added = await writeOrder(data.orderId, addLine({ id: newId, ...data }))
-    if (added.length === 0) return fail((await orderExists(data.orderId)) ? TOO_MUCH : GONE)
+    if (added.length === 0) {
+      if (!(await orderExists(data.orderId))) return fail(GONE)
+      if ('variantId' in data && !(await variantExists(data.variantId))) return fail(PRODUCT_GONE)
+      return fail(TOO_MUCH)
+    }
     return ok({ id: newId })
   } catch (error) {
     return failureOf(error)

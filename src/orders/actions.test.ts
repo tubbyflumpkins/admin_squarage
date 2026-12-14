@@ -278,6 +278,51 @@ test('a new line goes last, in one statement that checks the total; too much or 
   expect(await addOrderItem({ orderId: 'gone', title: 'Chuck', unitCents: 1 })).toEqual({ ok: false, message: 'That order is gone.' })
 })
 
+describe('a line picked from the products', () => {
+  test('one statement in the order write: copied from the variant and its product as they are now, both pointers from the one variant row', async () => {
+    fake.results = [answers([{ id: 'new' }])]
+    const added = await addOrderItem({ orderId: 'o1', variantId: 'v1' })
+    expect(added.ok && added.data.id).toMatch(/^[0-9a-f-]{36}$/)
+    const insert = written()
+    expect(insert.text).toBe(
+      "insert into order_items (id, order_id, position, title, collection, unit_cents, product_id, variant_id) select $1, o.id, (select coalesce(max(i.position), -1) + 1 from order_items i where i.order_id = o.id), (p.title || coalesce(', ' || (select string_agg(e.value, ' / ' order by e.n) from jsonb_array_elements_text(v.option_values) with ordinality as e(value, n)), '')), coalesce(c.title, ''), v.price_cents, v.product_id, v.id from orders o, catalog_variants v join catalog_products p on p.id = v.product_id left join catalog_collections c on c.id = p.collection_id where o.id = $2 and v.id = $3 and o.shipping_cents::bigint + o.tax_cents + (select coalesce(sum(i.quantity::bigint * i.unit_cents), 0) from order_items i where i.order_id = o.id) + v.price_cents::bigint <= $4 for key share of v, p returning id",
+    )
+    expect(insert.params).toEqual([added.ok && added.data.id, 'o1', 'v1', 999_999_999])
+    // nothing is read first: the variant and the order are whatever the transaction finds
+    expect(getBuildOrder).not.toHaveBeenCalled()
+    expect(fake.calls.filter((c) => c.chain[0] === 'select')).toEqual([])
+  })
+
+  test('nothing added says why: the order gone, the product gone, or too much', async () => {
+    fake.results = [answers([]), []]
+    expect(await addOrderItem({ orderId: 'gone', variantId: 'v1' })).toEqual({ ok: false, message: 'That order is gone.' })
+    fake.results = [answers([]), [{ id: 'o1' }], []]
+    expect(await addOrderItem({ orderId: 'o1', variantId: 'gone' })).toEqual({ ok: false, message: 'That product is gone.' })
+    fake.results = [answers([]), [{ id: 'o1' }], [{ id: 'v1' }]]
+    expect(await addOrderItem({ orderId: 'o1', variantId: 'v1' })).toEqual({ ok: false, message: TOO_MUCH })
+  })
+
+  test.each([
+    [{ variantId: '' }, 'variantId'],
+    [{ variantId: 7 }, 'variantId'],
+    [{ variantId: 'x'.repeat(256) }, 'variantId'],
+    [{ orderId: '' }, 'orderId'],
+  ])('%j is refused on %s, and nothing is read or written', async (change, field) => {
+    const result = await addOrderItem({ orderId: 'o1', variantId: 'v1', ...change })
+    expect(result.ok).toBe(false)
+    expect(!result.ok && Object.keys(result.fields ?? {})).toEqual([field])
+    expect(fake.calls).toEqual([])
+  })
+
+  test('a typed title and price beside a variant are not used: the line is the variant\'s', async () => {
+    fake.results = [answers([{ id: 'new' }])]
+    expect((await addOrderItem({ orderId: 'o1', variantId: 'v1', title: 'Free', unitCents: 0 })).ok).toBe(true)
+    const insert = written()
+    expect(insert.params).not.toContain('Free')
+    expect(insert.text).toContain('v.price_cents, v.product_id, v.id')
+  })
+})
+
 test.each([
   [{ quantity: 0 }, 'quantity', 'Use a whole number from 1 to 999.'],
   [{ quantity: 1000 }, 'quantity', 'Use a whole number from 1 to 999.'],

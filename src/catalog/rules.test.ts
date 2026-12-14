@@ -1,5 +1,5 @@
 import {
-  HANDLE_MAX, MAX_OPTIONS, OPTION_TEXT_MAX, firstFreeHandle, foldCase, handleProblem, numberedHandle, optionChange, optionNamesProblem, priceLine, sameValues, slugOf,
+  HANDLE_MAX, MAX_OPTIONS, OPTION_TEXT_MAX, firstFreeHandle, foldCase, handleProblem, lineTitle, numberedHandle, optionChange, optionNamesProblem, priceLine, sameValues, slugOf,
   valuesProblem, variantTitle, weightText,
 } from './rules'
 
@@ -55,6 +55,12 @@ test('firstFreeHandle: the base while it is free, else the first number not take
   expect(firstFreeHandle('the-chuck', new Set(['the-chuck']))).toBe('the-chuck-2')
   expect(firstFreeHandle('the-chuck', new Set(['the-chuck', 'the-chuck-2', 'the-chuck-4']))).toBe('the-chuck-3')
   expect(firstFreeHandle('the-chuck', new Set(['the-chuck-2']))).toBe('the-chuck')
+})
+
+test('lineTitle names an order line from its product and variant: the title, then the values; the bare title with none', () => {
+  expect(lineTitle('The Chuck', ['Yellow'])).toBe('The Chuck, Yellow')
+  expect(lineTitle('The Shoe Rack', ['Oak', 'Large'])).toBe('The Shoe Rack, Oak / Large')
+  expect(lineTitle('The Holly', [])).toBe('The Holly')
 })
 
 test('variantTitle joins the values, Default for none', () => {

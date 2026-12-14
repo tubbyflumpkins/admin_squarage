@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import { sql } from 'drizzle-orm'
-import { sameValues } from '@/catalog/rules'
+import { lineTitle, sameValues } from '@/catalog/rules'
 import { sameValuesSql } from '@/catalog/statements'
+import { lineTitleOf } from '@/orders/statements'
 import { E2E_DESIGN, deleteCollectionsNamed, deleteE2EDesigns, deleteProductsNamed, e2eDatabase as database, insertE2EDesign } from './database'
 import { callAction, letGoOfHeldRows, send, whileRowLocked } from './orders'
 import { sessionCookie } from './session'
@@ -359,6 +360,20 @@ test("the database compares option values by sameValues' own rule: trimmed, with
   }
   // both answers happen: the shapes prove something either way
   expect(shapes.map(([a, b]) => sameValues(a, b))).toEqual(expect.arrayContaining([true, false]))
+})
+
+test("the database names a picked order line by lineTitle's own rule: the bare title, one value, two values", async () => {
+  const shapes: [string, string[]][] = [
+    ['The Holly', []],
+    ['The Chuck', ['Yellow']],
+    ['The Shoe Rack', ['Oak', 'Large']],
+    ['Mateo Posé', ['Rosé', ' Wide ']],
+  ]
+  for (const [title, values] of shapes) {
+    const [[row]] = (await send([sql`select ${lineTitleOf(sql`${title}::text`, sql`${JSON.stringify(values)}::jsonb`)} as title`])) as { title: string }[][]
+    expect(row.title, `${title} with ${values.length} value(s)`).toBe(lineTitle(title, values))
+  }
+  expect(shapes.map(([title, values]) => lineTitle(title, values))).toEqual(['The Holly', 'The Chuck, Yellow', 'The Shoe Rack, Oak / Large', 'Mateo Posé, Rosé /  Wide '])
 })
 
 // Review focus: a product never ends with no variant, nor with two variants of the same values, whatever two

@@ -178,11 +178,46 @@ export function setLineState(itemId: string, state: ItemState): SQL {
     select count(*)::int as moved from moved`
 }
 
-/** A new line, last, one of it, only while the order's total stays within what an order can hold. Returns its id when added. */
-export function addLine(line: { id: string; orderId: string; title: string; unitCents: number }): SQL {
+/**
+ * lineTitle (src/catalog/rules.ts), in SQL: the product's title, then the variant's option values joined by
+ * ` / ` after a comma, or the bare title with none. Change both together: the browser spec holds them equal.
+ */
+export function lineTitleOf(title: SQL, values: SQL): SQL {
+  return sql`(${title} || coalesce(', ' || (
+    select string_agg(e.value, ' / ' order by e.n) from jsonb_array_elements_text(${values}) with ordinality as e(value, n)
+  ), ''))`
+}
+
+/** A line typed by hand: its title and price each. */
+export type TypedLine = { id: string; orderId: string; title: string; unitCents: number }
+/** A line picked from the products: everything it has comes from the variant and its product. */
+export type PickedLine = { id: string; orderId: string; variantId: string }
+
+/**
+ * A new line, last, one of it, only while the order's total stays within what an order can hold. Typed, it
+ * has the title and price given. Picked from a variant, it copies from the variant and its product as they are
+ * now: the title (lineTitleOf), the product's collection's title or '' with none, the variant's price, and both
+ * pointers, taken from the one variant row so they cannot disagree. A variant (or its product) that is gone
+ * inserts nothing; the rows read are held (`for key share`) so neither can go between the read and the insert.
+ * From then on the line is its own: nothing changes it when the product does. Returns its id when added.
+ */
+export function addLine(line: TypedLine | PickedLine): SQL {
+  const position = sql`(select coalesce(max(i.position), -1) + 1 from order_items i where i.order_id = o.id)`
+  if ('variantId' in line) {
+    return sql`
+      insert into order_items (id, order_id, position, title, collection, unit_cents, product_id, variant_id)
+      select ${line.id}, o.id, ${position}, ${lineTitleOf(sql`p.title`, sql`v.option_values`)}, coalesce(c.title, ''), v.price_cents, v.product_id, v.id
+      from orders o, catalog_variants v
+        join catalog_products p on p.id = v.product_id
+        left join catalog_collections c on c.id = p.collection_id
+      where o.id = ${line.orderId} and v.id = ${line.variantId}
+        and o.shipping_cents::bigint + o.tax_cents + ${linesOf()} + v.price_cents::bigint <= ${MAX_ORDER_CENTS}
+      for key share of v, p
+      returning id`
+  }
   return sql`
     insert into order_items (id, order_id, position, title, unit_cents)
-    select ${line.id}, o.id, (select coalesce(max(i.position), -1) + 1 from order_items i where i.order_id = o.id), ${line.title}, ${line.unitCents}
+    select ${line.id}, o.id, ${position}, ${line.title}, ${line.unitCents}
     from orders o
     where o.id = ${line.orderId}
       and o.shipping_cents::bigint + o.tax_cents + ${linesOf()} + ${line.unitCents}::bigint <= ${MAX_ORDER_CENTS}
