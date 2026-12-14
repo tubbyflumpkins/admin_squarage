@@ -186,3 +186,46 @@ test('a handle taken by a product made here stops the run before any photo is fe
   expect(await counts()).toEqual({ ...NOTHING, products: 1 })
   expect(await database()`select shopify_id from catalog_products where id = ${id}`).toEqual([{ shopify_id: null }])
 })
+
+test('--link writes the same rows with each photo left on the CDN at a light width, no store and no upload; a real run then stops until they are removed', async () => {
+  const label = importDatabaseDeps(e2eDatabaseAddress()).hostLabel
+  const heads: string[] = []
+  const linked = await run(['--link', '--apply', '--host', label], {
+    storeConnected: false,
+    headPhoto: async (photo) => (heads.push(photo.source), { contentType: 'image/jpeg', bytes: 4321 }),
+    fetchPhoto: async () => {
+      throw new Error('a preview fetches no photo')
+    },
+  })
+  expect(linked.code, linked.out).toBe(0)
+  expect(linked.out).toMatch(/^Photos are linked to Shopify, not copied\. This is a preview\.$/m)
+  expect(linked.out).toMatch(/Added 1 collection, 2 products, 5 variants, 6 photos\.$/)
+  expect(linked.uploads).toEqual([])
+  expect(heads).toHaveLength(6)
+
+  const [table, shelf] = await products()
+  expect(table).toMatchObject({ handle: `${HANDLE}table`, on_website: true, collection: `${HANDLE}tables` })
+  expect(await photosOf(table.id)).toEqual([
+    {
+      position: 0, url: `${CDN}/table_red.png?v=1&width=1600`, pathname: `catalog/shopify/${HANDLE}table/e2e-t1-table_red.png`, alt: `${PREFIX}import red`,
+      width: 800, height: 600, type: 'image/jpeg', bytes: 4321, drawing: false, variant: 'gid://shopify/ProductVariant/e2e-table-red', shopify_id: 'gid://shopify/ProductImage/e2e-t1',
+    },
+    expect.objectContaining({ position: 1, url: `${CDN}/table_blue.jpg?v=1&width=1600`, pathname: `catalog/shopify/${HANDLE}table/e2e-t2-table_blue.jpg`, variant: 'gid://shopify/ProductVariant/e2e-table-blue' }),
+  ])
+  expect((await photosOf(shelf.id)).map((p) => [p.url, p.variant, p.drawing])).toEqual([
+    [`${CDN}/birch_1.png?v=1&width=1600`, 'gid://shopify/ProductVariant/e2e-shelf-birch', false],
+    [`${CDN}/oak_1.png?v=1&width=1600`, 'gid://shopify/ProductVariant/e2e-shelf-oak', false],
+    [`${CDN}/walnut_1.png?v=1&width=1600`, 'gid://shopify/ProductVariant/e2e-shelf-walnut', false],
+    [`${CDN}/shelf_dimensions.png?v=1&width=1600`, null, true],
+  ])
+  expect(await counts()).toEqual({ collections: 1, products: 2, variants: 5, photos: 6 })
+
+  // A real run, dry or applied, stops in the plan while the preview is here: nothing fetched, put or added
+  for (const args of [[], ['--apply', '--host', label]]) {
+    const real = await run(args)
+    expect(real.code, real.out).toBe(1)
+    expect(real.out.split('\n').slice(-2)).toEqual(['2 products were imported as links. Remove them first: see the undo in the products skill.', 'Nothing was written.'])
+    expect(real.uploads).toEqual([])
+  }
+  expect(await counts()).toEqual({ collections: 1, products: 2, variants: 5, photos: 6 })
+})
