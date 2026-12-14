@@ -67,7 +67,7 @@ export function lineTitle(productTitle: string, values: readonly string[]): stri
   return values.length === 0 ? productTitle : `${productTitle}, ${values.join(' / ')}`
 }
 
-/** What a product costs:`$450`, or `$350 to $550` when its variants differ. Nothing for no prices. */
+/** What a product costs: `$450`, or `$350 to $550` when its variants differ. Nothing for no prices. */
 export function priceLine(prices: readonly number[]): string {
   if (prices.length === 0) return ''
   const low = Math.min(...prices)
