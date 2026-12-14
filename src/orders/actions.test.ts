@@ -252,7 +252,7 @@ test('money saves behind the order\'s lock, as every order write does: one trans
 
 test.each([
   [{ title: ' ' }, 'title', 'Write the item.'],
-  [{ title: 'x'.repeat(301) }, 'title', 'Keep the item under 300 characters.'],
+  [{ title: 'x'.repeat(501) }, 'title', 'Keep the item under 500 characters.'],
   [{ unitCents: -100 }, 'unitCents', 'Enter a price of zero or more.'],
   [{ unitCents: null }, 'unitCents', 'Enter a price.'],
   [{ unitCents: 1.5 }, 'unitCents', 'Enter a price in cents.'],
@@ -260,6 +260,12 @@ test.each([
 ])('a new line %j is refused on %s', async (change, field, message) => {
   expect(await addOrderItem({ orderId: 'o1', title: 'Chuck', unitCents: 100, ...change })).toEqual({ ok: false, message: CHECK, fields: { [field]: message } })
   expect(fake.calls).toEqual([])
+})
+
+test('a typed item may be 500 characters, room for a picked title of 405 (200, two values of 100, and the joins) to be edited', async () => {
+  fake.results = [answers([{ id: 'new' }])]
+  const added = await addOrderItem({ orderId: 'o1', title: 'x'.repeat(500), unitCents: 100 })
+  expect(added.ok).toBe(true)
 })
 
 test('a new line goes last, in one statement that checks the total; too much or gone says so', async () => {

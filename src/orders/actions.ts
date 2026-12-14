@@ -48,7 +48,7 @@ const customerEmail = z
   .trim()
   .max(320, 'Keep the email under 320 characters.')
   .refine((text) => text === '' || z.email().safeParse(text).success, 'Use an email address like name@example.com.')
-const title = z.string({ error: 'Write the item.' }).trim().min(1, 'Write the item.').max(300, 'Keep the item under 300 characters.')
+const title = z.string({ error: 'Write the item.' }).trim().min(1, 'Write the item.').max(500, 'Keep the item under 500 characters.')
 const unitCents = z
   .number({ error: 'Enter a price.' })
   .int('Enter a price in cents.')
