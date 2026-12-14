@@ -48,7 +48,9 @@ function sourcesOf(src: string, sizes: string): { sizes?: string; srcSet?: strin
  * `src` is loaded only when it is http, https or a path on this site. With none, a refused one, or one that fails
  * to load (caught on mount too, for one that failed before the page woke up), a quiet gray box with no icon. The
  * box is named by `alt`; an empty `alt` is decorative. `sizes` says about how wide it is drawn (a CSS `sizes`
- * value, `16rem` by default: a grid tile), so a photo from our store is fetched no larger than that needs.
+ * value, `16rem` by default: a grid tile), so a photo from our store is fetched no larger than that needs. If the
+ * optimizer fails it (402 past the plan's limit, a 5xx, its fetch timing out), the plain address is tried once
+ * before the gray box.
  */
 export default function Photo({
   src,
@@ -66,18 +68,30 @@ export default function Photo({
   sizes?: string
 }) {
   const safe = photoUrl(src)
-  const [failed, setFailed] = useState<string | null>(null)
+  // How far this address has fallen back: the optimizer's sources first, then (only for those) the plain address,
+  // then the gray box. Each address moves at most twice; a new address starts over.
+  const [fallen, setFallen] = useState<{ src: string; step: 'plain' | 'failed' } | null>(null)
+  const step = safe === null ? 'failed' : fallen?.src === safe ? fallen.step : 'optimized'
+  const sources = safe === null || step !== 'optimized' ? { src: safe ?? '' } : sourcesOf(safe, sizes)
+  const optimized = sources.src !== safe
+  const fail = useCallback(() => {
+    if (safe === null) return
+    setFallen((now) => {
+      const at = now?.src === safe ? now.step : 'optimized'
+      return { src: safe, step: at === 'optimized' && optimized ? 'plain' : 'failed' }
+    })
+  }, [safe, optimized])
   const watch = useCallback(
     (img: HTMLImageElement | null) => {
-      if (!img || !safe || !img.complete || img.naturalWidth !== 0) return
+      if (!img || !img.complete || img.naturalWidth !== 0) return
       // A drawing with no size of its own (an SVG with only a viewBox) loads with a natural width of 0 too:
       // decode() tells it from a broken image, rejecting only for the broken one
-      if (typeof img.decode === 'function') img.decode().catch(() => setFailed(safe))
-      else setFailed(safe)
+      if (typeof img.decode === 'function') img.decode().catch(fail)
+      else fail()
     },
-    [safe],
+    [fail],
   )
-  const shown = safe !== null && failed !== safe
+  const shown = safe !== null && step !== 'failed'
   const frame = `relative block w-full overflow-hidden bg-squarage-black/[0.04] ${ratios[ratio]}${rounded ? ' rounded-xl' : ''}`
 
   if (!shown) {
@@ -87,12 +101,13 @@ export default function Photo({
     <span className={frame}>
       {/* eslint-disable-next-line @next/next/no-img-element -- a plain img; a store photo's sources come from getImageProps */}
       <img
+        key={step}
         ref={watch}
-        {...sourcesOf(safe, sizes)}
+        {...sources}
         alt={alt}
         loading="lazy"
         referrerPolicy="no-referrer"
-        onError={() => setFailed(safe)}
+        onError={fail}
         className={`absolute inset-0 size-full ${fits[fit]}`}
       />
     </span>

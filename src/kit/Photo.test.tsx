@@ -100,11 +100,40 @@ describe("Photo asks Next's optimizer for a photo in our store, at a size that f
     expect(img).not.toHaveAttribute('sizes')
   })
 
+  test("the optimizer failing (402 past the plan's limit, a 5xx, its fetch timing out) falls back to the plain address once, then the gray box; a new src starts over", () => {
+    vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', HOST)
+    const { container, rerender } = render(<Photo src={OURS} alt="The Holly" />)
+    expect(container.querySelector('img')!.getAttribute('src')).toMatch(/^\/_next\/image\?/)
+    fireEvent.error(container.querySelector('img')!)
+    const plain = container.querySelector('img')!
+    expect(plain).toHaveAttribute('src', OURS)
+    expect(plain).not.toHaveAttribute('srcset')
+    expect(plain).not.toHaveAttribute('sizes')
+    fireEvent.error(plain)
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.getByRole('img', { name: 'The Holly' })).toBeEmptyDOMElement()
+    // Gray for good: nothing more is tried for that address
+    rerender(<Photo src={OURS} alt="The Holly" />)
+    expect(container.querySelector('img')).toBeNull()
+    const next = OURS.replace('1-holly', '2-holly')
+    rerender(<Photo src={next} alt="The Holly" />)
+    expect(container.querySelector('img')!.getAttribute('src')).toMatch(/^\/_next\/image\?url=/)
+    expect(new URL(container.querySelector('img')!.getAttribute('src')!, 'http://x').searchParams.get('url')).toBe(next)
+  })
+
+  test('an address drawn as it is goes straight to the gray box on its one failure: there is nothing plainer to try', () => {
+    vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', HOST)
+    const { container } = render(<Photo src="https://cdn.shopify.com/s/files/1/holly.png" alt="A" />)
+    fireEvent.error(container.querySelector('img')!)
+    expect(container.querySelector('img')).toBeNull()
+  })
+
   test('the box is reserved as before, and a failed load still falls back to the gray box', () => {
     vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', HOST)
     const { container } = render(<Photo src={OURS} alt="A" ratio="portrait" />)
     expect((container.firstElementChild as HTMLElement).className.split(/\s+/)).toEqual(expect.arrayContaining(['relative', 'aspect-[4/5]']))
     expect((container.querySelector('img') as HTMLElement).className.split(/\s+/)).toEqual(expect.arrayContaining(['absolute', 'inset-0', 'size-full']))
+    fireEvent.error(container.querySelector('img')!)
     fireEvent.error(container.querySelector('img')!)
     expect(container.querySelector('img')).toBeNull()
     expect(screen.getByRole('img', { name: 'A' })).toBeEmptyDOMElement()
