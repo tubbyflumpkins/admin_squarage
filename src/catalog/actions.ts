@@ -9,6 +9,7 @@ import { failureOf, refusedBy } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { photoStoreConfigured, storedPhoto } from './blob'
+import { photoBackupOn, UPLOADS_PAUSED } from './photoDisplay'
 import { tagsOf } from './catalog'
 import { getDesign } from './queries'
 import { COLLECTION_TEXT_MAX, HANDLE_MAX, OPTION_TEXT_MAX, PHOTO_SIDE_MAX, TAGS_MAX, TAG_MAX, TITLE_MAX, firstFreeHandle, handleProblemWithin, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
@@ -516,6 +517,8 @@ export async function addPhoto(input: unknown): Promise<ActionResult<{ id: strin
   try {
     await requireSectionForAction('products')
     const data = addPhotoSchema.parse(input)
+    // The store is blocked while the repo backup is on: never asked, whatever a stale page sends
+    if (photoBackupOn({ PHOTO_BACKUP: process.env.PHOTO_BACKUP })) return fail(UPLOADS_PAUSED)
     if (!photoStoreConfigured()) return fail(NO_PHOTO_STORE)
     const file = await storedPhoto(data.url)
     if (!file || !file.pathname.startsWith(`catalog/${data.productId}/`)) return fail(NOT_IN_STORE)

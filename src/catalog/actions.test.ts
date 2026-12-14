@@ -596,6 +596,21 @@ describe('addPhoto', () => {
     expect(batchParams(1)).toEqual([expect.any(String), IN_STORE, 'catalog/p1/desk-Ab12Cd.jpg', '', 4032, 3024, 'image/jpeg', 1_234_567, 'p1'])
   })
 
+  test('the repo backup on (the store is blocked): paused before the store is asked anything, nothing written', async () => {
+    vi.stubEnv('PHOTO_BACKUP', 'on')
+    try {
+      vi.mocked(photoStoreConfigured).mockClear()
+      vi.mocked(storedPhoto).mockClear()
+      expect(await addPhoto(photo)).toEqual({ ok: false, message: 'Photo uploads are paused until the photo store is back.' })
+      // storedPhoto is the one caller of the store's head: never reached
+      expect(storedPhoto).not.toHaveBeenCalled()
+      expect(photoStoreConfigured).not.toHaveBeenCalled()
+      expect(fake.calls).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   test('an address the store does not know is refused, nothing written', async () => {
     vi.mocked(storedPhoto).mockResolvedValue(null)
     expect(await addPhoto(photo)).toEqual({ ok: false, message: 'That file is not in the photo store.' })
