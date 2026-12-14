@@ -147,6 +147,14 @@ describe('planImport', () => {
     expect(SHOPIFY_PHOTO_HOST).toBe('cdn.shopify.com')
   })
 
+  test('the collections it adds are the ones mapped: in NFC, and one the Collections dialog would refuse stops the plan', () => {
+    const shopify = catalog()
+    shopify.collections[0].title = 'Tables\u0301'
+    expect(planImport(shopify, nothing()).collections[0].title).toBe('Table\u015b')
+    shopify.collections[1].title = ' '
+    expect(() => planImport(shopify, nothing())).toThrow(`${shopify.collections[1].handle}: the collection's title is blank. Nothing was written.`)
+  })
+
   test("what Shopify's answer holds that the catalog cannot take stops the plan", () => {
     const shopify = catalog()
     shopify.products[0].variants[0].price.amount = '4.5e2'

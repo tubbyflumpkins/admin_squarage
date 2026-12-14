@@ -14,6 +14,7 @@ import {
   CONTENT_TYPE,
   ImportProblem,
   SHOPIFY_PHOTO_HOST,
+  mapShopifyCollection,
   mapShopifyProduct,
   type NewCatalogProduct,
   type NewImportPhoto,
@@ -112,11 +113,19 @@ function detailOf(row: NewCatalogProduct): string {
  * collections in theirs, then any product in none. A product whose Shopify id is already here is left whole
  * (the owner may have changed it since). A handle taken by another product here is a problem, which stops the
  * run before anything is fetched. Every photo must be https on Shopify's CDN host (SHOPIFY_PHOTO_HOST).
- * Throws a RunnerError for anything in Shopify's answer the catalog cannot take, a photo elsewhere included
- * (named by its file, never its address).
+ * Throws a RunnerError for anything in Shopify's answer the catalog cannot take (a collection's or a
+ * product's), a photo elsewhere included (named by its file, never its address).
  */
-export function planImport(shopify: StorefrontCatalog, existing: Existing): ImportPlan {
+export function planImport(answer: StorefrontCatalog, existing: Existing): ImportPlan {
   const notes: string[] = []
+  // The collections as the catalog will hold them (NFC, the Collections dialog's rules), before any product
+  let shopify: StorefrontCatalog
+  try {
+    shopify = { ...answer, collections: answer.collections.map((c) => ({ ...c, ...mapShopifyCollection(c) })) }
+  } catch (error) {
+    if (error instanceof ImportProblem) throw new RunnerError(`${error.message}. Nothing was written.`)
+    throw error
+  }
   const byId = new Map(shopify.products.map((p) => [p.id, p]))
   const homes = new Map<string, ShopifyCollection[]>()
   for (const collection of shopify.collections) {

@@ -245,6 +245,28 @@ function refused(field: string, problem: string | null): void {
   if (problem !== null) throw new ImportProblem(`${field} refused: ${problem.replace(/\.$/, '')}`)
 }
 
+/** A collection's handle and title as the Collections dialog takes them. */
+function checkCollection(collection: ShopifyCollection): void {
+  refused("the collection's handle is", handleProblemWithin(collection.handle, COLLECTION_TEXT_MAX))
+  if (collection.title.trim() === '') throw new ImportProblem("the collection's title is blank")
+  if (collection.title.length > COLLECTION_TEXT_MAX) throw new ImportProblem(`the collection's title is over ${COLLECTION_TEXT_MAX} characters`)
+}
+
+/**
+ * A collection as the catalog will hold it (the row the import adds): in NFC, its handle and title as the
+ * Collections dialog takes them. Throws an ImportProblem naming the collection's handle and the field.
+ */
+export function mapShopifyCollection(collection: ShopifyCollection): ShopifyCollection {
+  const taken = nfc({ handle: collection.handle, title: collection.title })
+  try {
+    checkCollection(taken)
+  } catch (error) {
+    if (error instanceof ImportProblem) throw new ImportProblem(`${collection.handle}: ${error.message}`)
+    throw error
+  }
+  return taken
+}
+
 /**
  * What the catalog's own actions would refuse, before anything is fetched: the handle and title as the Details
  * dialog takes them, the collection's as the Collections dialog does, the option names and each variant's
@@ -256,11 +278,7 @@ function checkRules(product: ShopifyProduct, collection: ShopifyCollection | nul
   refused('the handle is', handleProblemWithin(product.handle, HANDLE_MAX))
   if (product.title.trim() === '') throw new ImportProblem('the title is blank')
   if (product.title.length > TITLE_MAX) throw new ImportProblem(`the title is over ${TITLE_MAX} characters`)
-  if (collection) {
-    refused("the collection's handle is", handleProblemWithin(collection.handle, COLLECTION_TEXT_MAX))
-    if (collection.title.trim() === '') throw new ImportProblem("the collection's title is blank")
-    if (collection.title.length > COLLECTION_TEXT_MAX) throw new ImportProblem(`the collection's title is over ${COLLECTION_TEXT_MAX} characters`)
-  }
+  if (collection) checkCollection(collection)
   refused('the option names are', optionNamesProblem(optionNames))
   for (const these of values) refused("a variant's values are", valuesProblem(optionNames, these))
   for (const [at, these] of values.entries()) {

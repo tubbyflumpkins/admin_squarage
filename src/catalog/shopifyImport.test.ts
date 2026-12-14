@@ -3,6 +3,7 @@ import {
   fileNameOf,
   importPath,
   isDimensionsName,
+  mapShopifyCollection,
   mapShopifyProduct,
   photoAddress,
   photoFormat,
@@ -403,4 +404,11 @@ test('every string Shopify gives is taken in NFC, before any rule or tie: decomp
   expect(mapped.photos[0].pathname).toMatch(/-chair_ros-\.png$/)
   // Tied by name (the variant does not point at it): the composed name holds the composed value
   expect(mapped.photos[0].variantShopifyId).toBe(rose.id)
+})
+
+test("a collection the import adds is taken in NFC and by the Collections dialog's rules, named by its handle", () => {
+  expect(mapShopifyCollection({ handle: 'pose', title: 'Pose\u0301' })).toEqual({ handle: 'pose', title: 'Pos\u00e9' })
+  expect(() => mapShopifyCollection({ handle: 'Bad Handle', title: 'Bad' })).toThrow("Bad Handle: the collection's handle is refused: Use lower-case letters")
+  expect(() => mapShopifyCollection({ handle: 'blank', title: ' ' })).toThrow("blank: the collection's title is blank")
+  expect(() => mapShopifyCollection({ handle: 'wordy', title: 'x'.repeat(101) })).toThrow("wordy: the collection's title is over 100 characters")
 })
