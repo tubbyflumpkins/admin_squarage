@@ -102,20 +102,28 @@ describe('issueUploadToken', () => {
   const payload = { pathname: 'catalog/p1/desk.jpg', clientPayload: null, multipart: false }
   const request = new Request('http://127.0.0.1/api/catalog/upload', { method: 'POST' })
 
-  test('a client token for that pathname only: our token, JPEG, PNG or WebP, at most 25 MB, a random suffix, never an overwrite, no callback', async () => {
-    sdk.handleUpload.mockResolvedValue({ type: 'blob.generate-client-token', clientToken: 'client-token' })
-    expect(await issueUploadToken(request, payload)).toEqual({ clientToken: 'client-token' })
-    const [[options]] = sdk.handleUpload.mock.calls
-    expect(options.token).toBe(TOKEN)
-    expect(options.request).toBe(request)
-    expect(options.body).toEqual({ type: 'blob.generate-client-token', payload })
-    expect(options.onUploadCompleted).toBeUndefined()
-    expect(await options.onBeforeGenerateToken(payload.pathname, null, false)).toEqual({
-      allowedContentTypes: ['image/jpeg', 'image/png', 'image/webp'],
-      maximumSizeInBytes: 25 * 1024 * 1024,
-      addRandomSuffix: true,
-      allowOverwrite: false,
-    })
+  test('a client token for that pathname only: our token, JPEG, PNG or WebP, at most 25 MB, a random suffix, never an overwrite, no callback, good for 5 minutes', async () => {
+    const issued = new Date('2026-12-14T10:00:00Z')
+    vi.useFakeTimers({ now: issued })
+    try {
+      sdk.handleUpload.mockResolvedValue({ type: 'blob.generate-client-token', clientToken: 'client-token' })
+      expect(await issueUploadToken(request, payload)).toEqual({ clientToken: 'client-token' })
+      const [[options]] = sdk.handleUpload.mock.calls
+      expect(options.token).toBe(TOKEN)
+      expect(options.request).toBe(request)
+      expect(options.body).toEqual({ type: 'blob.generate-client-token', payload })
+      expect(options.onUploadCompleted).toBeUndefined()
+      expect(await options.onBeforeGenerateToken(payload.pathname, null, false)).toEqual({
+        allowedContentTypes: ['image/jpeg', 'image/png', 'image/webp'],
+        maximumSizeInBytes: 25 * 1024 * 1024,
+        addRandomSuffix: true,
+        allowOverwrite: false,
+        // The SDK's default is an hour; one file needs minutes
+        validUntil: issued.getTime() + 5 * 60 * 1000,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('with no store configured it throws before calling the handler', async () => {
