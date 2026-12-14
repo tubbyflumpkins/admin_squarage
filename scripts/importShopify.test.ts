@@ -1,6 +1,8 @@
 import type { ShopifyImage, ShopifyProduct, ShopifyVariant } from '@/catalog/shopifyImport'
+import { MAX_PHOTO_BYTES } from '@/catalog/rules'
+import { mapShopifyProduct, type NewImportPhoto } from '@/catalog/shopifyImport'
 import { RunnerError } from './migrations'
-import { planImport, readStorefront, runImport, type Existing, type ImportBatch, type ImportDeps, type StorefrontCatalog } from './importShopify'
+import { fetchPhoto, headPhoto, planImport, readStorefront, runImport, type Existing, type ImportBatch, type ImportDeps, type StorefrontCatalog } from './importShopify'
 
 // Invented catalog only: no real handle, id, store or address. The Storefront read, the photo fetch, the upload
 // and the database are all stood in.
@@ -125,6 +127,21 @@ describe('planImport', () => {
     const plan = planImport(shopify, nothing())
     expect(plan.lines.map((l) => [l.handle, l.row?.collection?.handle])).toEqual([['invented-table', 'tables'], ['invented-shelf', 'shelves'], ['invented-lonely', undefined]])
     expect(plan.notes).toContain('invented-table is in two or more collections: Tables, Shelves. Imported into Tables.')
+  })
+
+  test("every photo on the answer's first photo host, over https: one elsewhere stops the plan, naming the file and not the host", () => {
+    const shopify = catalog()
+    shopify.products[1].images[2] = { ...shopify.products[1].images[2], url: 'https://other.example.net/files/walnut_1.png?v=9', pngUrl: 'https://other.example.net/files/walnut_1.png?v=9' }
+    expect(() => planImport(shopify, nothing())).toThrow("invented-shelf: the photo walnut_1.png is not at an https address on the photos' host. Nothing was written.")
+    try {
+      planImport(shopify, nothing())
+    } catch (error) {
+      expect(String(error)).not.toContain('other.example.net')
+    }
+    // The first image decides: moved to the other host, the table's own photos are the strangers
+    const moved = catalog()
+    for (const p of moved.products) p.images = p.images.map((i) => ({ ...i, url: i.url.replace('cdn.example.com', 'other.example.net'), pngUrl: i.pngUrl.replace('cdn.example.com', 'other.example.net'), jpgUrl: i.jpgUrl.replace('cdn.example.com', 'other.example.net') }))
+    expect(planImport(moved, nothing()).lines.every((l) => l.row?.photos.every((ph) => ph.source.startsWith('https://other.example.net/')) ?? true)).toBe(true)
   })
 
   test("what Shopify's answer holds that the catalog cannot take stops the plan", () => {
@@ -257,6 +274,61 @@ describe('runImport', () => {
   })
 })
 
+describe('the photo fetch', () => {
+  const photo = (): NewImportPhoto => mapShopifyProduct(table(), null, 'cdn.example.com').photos[0]
+  /** A body that never ends: the read must stop at the cap and let go of it. */
+  function endless() {
+    let sent = 0
+    let cancelled = false
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1024 * 1024
+        controller.enqueue(new Uint8Array(1024 * 1024))
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    return { stream, sent: () => sent, cancelled: () => cancelled }
+  }
+  const answer = (body: BodyInit | null, headers: Record<string, string>) => vi.fn(async () => new Response(body, { status: 200, headers })) as unknown as typeof fetch
+
+  test('asks with no redirect followed, a 30-second limit and the Accept of its named type', async () => {
+    const fetcher = answer(new Uint8Array(3), { 'content-type': 'image/png', 'content-length': '3' })
+    expect(await fetchPhoto(photo(), fetcher)).toEqual({ contentType: 'image/png', body: new Uint8Array(3) })
+    expect(await headPhoto(photo(), fetcher)).toEqual({ contentType: 'image/png', bytes: 3 })
+    for (const [address, init] of vi.mocked(fetcher).mock.calls) {
+      expect(address).toBe(photo().source)
+      expect(init).toMatchObject({ redirect: 'error', headers: { accept: 'image/png' } })
+      expect((init as RequestInit).signal).toBeInstanceOf(AbortSignal)
+    }
+  })
+
+  test('a size over the cap, said by the answer, is refused before any byte is read', async () => {
+    const body = endless()
+    const fetcher = answer(body.stream, { 'content-type': 'image/png', 'content-length': String(MAX_PHOTO_BYTES + 1) })
+    await expect(fetchPhoto(photo(), fetcher)).rejects.toThrow('the CDN answered more than 25 MB')
+    await expect(headPhoto(photo(), answer(null, { 'content-type': 'image/png', 'content-length': String(MAX_PHOTO_BYTES + 1) }))).rejects.toThrow('the CDN answered more than 25 MB')
+  })
+
+  test.each([
+    ['no size given', {}],
+    ['a size that lies', { 'content-length': '10' }],
+  ])('a body past the cap with %s stops being read at the cap', async (_, headers) => {
+    const body = endless()
+    await expect(fetchPhoto(photo(), answer(body.stream, { 'content-type': 'image/png', ...headers }))).rejects.toThrow('the CDN answered more than 25 MB')
+    expect(body.sent()).toBeLessThanOrEqual(MAX_PHOTO_BYTES + 3 * 1024 * 1024)
+    expect(body.cancelled()).toBe(true)
+  })
+
+  test('a redirect, refused by the fetch itself, is a failure of that photo', async () => {
+    const fetcher = vi.fn(async () => {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('unexpected redirect'), { code: 'ERR_REDIRECT' }) })
+    }) as unknown as typeof fetch
+    await expect(fetchPhoto(photo(), fetcher)).rejects.toThrow('fetch failed')
+  })
+})
+
 describe('readStorefront', () => {
   /** A stood-in fetch answering the Storefront query with the given pages, recording what was asked. */
   function storefront(pages: unknown[]) {
@@ -288,6 +360,7 @@ describe('readStorefront', () => {
     const result = await readStorefront(STORE, 'invented-token', fetcher)
     expect(asked.map((a) => a.url)).toEqual([`https://${STORE}/api/2026-01/graphql.json`, `https://${STORE}/api/2026-01/graphql.json`])
     expect((asked[0].init.headers as Record<string, string>)['X-Shopify-Storefront-Access-Token']).toBe('invented-token')
+    expect(asked[0].init.signal).toBeInstanceOf(AbortSignal)
     const bodies = asked.map((a) => JSON.parse(String(a.init.body)))
     expect(bodies[0].query).toContain('url(transform: { preferredContentType: PNG })')
     expect(bodies[0].query).toContain('metafield(namespace: "custom", key: "multisize")')

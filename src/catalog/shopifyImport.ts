@@ -5,7 +5,7 @@
  *
  * Relative imports only: the script and the browser spec load it.
  */
-import { MAX_OPTIONS } from './rules'
+import { MAX_OPTIONS, safePhotoName } from './rules'
 
 /** A refusal of the import's own, naming what in Shopify's answer it cannot take. Nothing is written. */
 export class ImportProblem extends Error {}
@@ -137,12 +137,33 @@ export const CONTENT_TYPE: Record<PhotoFormat, string> = { PNG: 'image/png', JPG
 /**
  * Where a photo's bytes are fetched from: the address the API gave for that format, with the CDN's own `format`
  * set. Asked for the format a file already has, the API hands back the address unchanged, and the CDN serves
- * that as JPEG whatever the name says (read on 2026-12-13): the parameter is what gets the PNG.
+ * that as JPEG whatever the name says (read on 2026-12-13): the parameter is what gets the PNG. Only an https
+ * address on `host` (the run's one photo host, no port, no user) is taken; anything else is refused.
  */
-export function photoAddress(apiUrl: string, format: PhotoFormat): string {
-  const url = new URL(apiUrl)
+export function photoAddress(apiUrl: string, format: PhotoFormat, host: string): string {
+  let url: URL
+  try {
+    url = new URL(apiUrl)
+  } catch {
+    throw new ImportProblem("is not at an https address on the photos' host")
+  }
+  if (!onPhotoHost(url, host)) throw new ImportProblem("is not at an https address on the photos' host")
   url.searchParams.set('format', format === 'PNG' ? 'png' : 'jpg')
   return url.toString()
+}
+
+/** An https address on exactly that host, with no port and no user: the only kind the import fetches. */
+export function onPhotoHost(url: URL, host: string): boolean {
+  return url.protocol === 'https:' && url.hostname === host && url.port === '' && url.username === '' && url.password === ''
+}
+
+/** The host of an address, or null when it is not one. */
+export function hostOf(address: string): string | null {
+  try {
+    return new URL(address).hostname || null
+  } catch {
+    return null
+  }
 }
 
 /** A file whose name has the word `dimensions`, without case: the product's dimensions drawing. */
@@ -150,9 +171,12 @@ export function isDimensionsName(fileName: string): boolean {
   return /dimensions/i.test(fileName)
 }
 
-/** `catalog/shopify/<handle>/<the image's numeric id>-<file name>`: fixed, so a second run writes the same file. */
+/**
+ * `catalog/shopify/<handle>/<the image's numeric id>-<file name made safe>` (`safePhotoName`: never a second
+ * segment, nothing the store would echo back otherwise): fixed, so a second run writes the same file.
+ */
 export function importPath(handle: string, imageId: string, fileName: string): string {
-  return `catalog/shopify/${handle}/${imageId.split('/').pop()}-${fileName.split('?')[0]}`
+  return `catalog/shopify/${handle}/${imageId.split('/').pop()}-${safePhotoName(fileName.split('?')[0])}`
 }
 
 /** Lower case, accents dropped, and nothing but letters and digits: `Corner_Full-Walnut 03` is `cornerfullwalnut03`. */
@@ -197,18 +221,19 @@ function hasNoOptions(options: ShopifyProduct['options']): boolean {
 /**
  * A product as the catalog will hold it: its fields, its variants in Shopify's order, and its photos in Shopify's
  * order with where each is fetched from, where it goes in the store and which variant it belongs to. On the
- * website, no labs design. Throws an ImportProblem, naming the product's handle, for anything it cannot take.
+ * website, no labs design. Every photo's address must be https on `photoHost`, the run's one photo host. Throws an
+ * ImportProblem, naming the product's handle, for anything it cannot take.
  */
-export function mapShopifyProduct(product: ShopifyProduct, collection: ShopifyCollection | null): NewCatalogProduct {
+export function mapShopifyProduct(product: ShopifyProduct, collection: ShopifyCollection | null, photoHost: string): NewCatalogProduct {
   try {
-    return mapProduct(product, collection)
+    return mapProduct(product, collection, photoHost)
   } catch (error) {
     if (error instanceof ImportProblem) throw new ImportProblem(`${product.handle}: ${error.message}`)
     throw error
   }
 }
 
-function mapProduct(product: ShopifyProduct, collection: ShopifyCollection | null): NewCatalogProduct {
+function mapProduct(product: ShopifyProduct, collection: ShopifyCollection | null, photoHost: string): NewCatalogProduct {
   const notes: string[] = []
   const noOptions = hasNoOptions(product.options)
   const optionNames = noOptions ? [] : product.options.map((o) => o.name)
@@ -239,12 +264,21 @@ function mapProduct(product: ShopifyProduct, collection: ShopifyCollection | nul
     const fileName = fileNameOf(image.url)
     const format = photoFormat(fileName)
     const isDimensions = image === drawing
+    let source: string
+    try {
+      // The listed address too: it names the file the run says it copies
+      photoAddress(image.url, format, photoHost)
+      source = photoAddress(format === 'PNG' ? image.pngUrl : image.jpgUrl, format, photoHost)
+    } catch (error) {
+      if (error instanceof ImportProblem) throw new ImportProblem(`the photo ${fileName} ${error.message}`)
+      throw error
+    }
     return {
       shopifyId: image.id,
       position,
       fileName,
       format,
-      source: photoAddress(format === 'PNG' ? image.pngUrl : image.jpgUrl, format),
+      source,
       pathname: importPath(product.handle, image.id, fileName),
       alt: image.altText ?? '',
       width: image.width,

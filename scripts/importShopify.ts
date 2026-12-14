@@ -9,9 +9,11 @@
  * written. An apply fetches and puts each photo not yet here, one at a time, then writes every row in one
  * transaction. It never prints the store's address or its token, and names a photo by its file name only.
  */
+import { MAX_PHOTO_BYTES } from '@/catalog/rules'
 import {
   CONTENT_TYPE,
   ImportProblem,
+  hostOf,
   mapShopifyProduct,
   type NewCatalogProduct,
   type NewImportPhoto,
@@ -109,10 +111,14 @@ function detailOf(row: NewCatalogProduct): string {
  * Every product's line, in the order they will be placed: each collection's products in Shopify's order, the
  * collections in theirs, then any product in none. A product whose Shopify id is already here is left whole
  * (the owner may have changed it since). A handle taken by another product here is a problem, which stops the
- * run before anything is fetched. Throws a RunnerError for anything in Shopify's answer the catalog cannot take.
+ * run before anything is fetched. Every photo must be https on one host, the host of the answer's first image.
+ * Throws a RunnerError for anything in Shopify's answer the catalog cannot take, a photo elsewhere included
+ * (named by its file, never its address).
  */
 export function planImport(shopify: StorefrontCatalog, existing: Existing): ImportPlan {
   const notes: string[] = []
+  const first = shopify.products.flatMap((p) => p.images)[0]
+  const photoHost = (first && hostOf(first.url)) ?? ''
   const byId = new Map(shopify.products.map((p) => [p.id, p]))
   const homes = new Map<string, ShopifyCollection[]>()
   for (const collection of shopify.collections) {
@@ -135,7 +141,7 @@ export function planImport(shopify: StorefrontCatalog, existing: Existing): Impo
     if (places.length > 1) notes.push(`${product.handle} is in two or more collections: ${places.map((c) => c.title).join(', ')}. Imported into ${places[0].title}.`)
     let row: NewCatalogProduct
     try {
-      row = mapShopifyProduct(product, places[0] ?? null)
+      row = mapShopifyProduct(product, places[0] ?? null, photoHost)
     } catch (error) {
       if (error instanceof ImportProblem) throw new RunnerError(`${error.message}. Nothing was written.`)
       throw error
@@ -342,6 +348,7 @@ export async function readStorefront(domain: string | undefined, token: string |
     try {
       const response = await fetcher(`https://${store}/api/${SHOPIFY_API_VERSION}/graphql.json`, {
         method: 'POST',
+        signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
         headers: { 'content-type': 'application/json', 'X-Shopify-Storefront-Access-Token': key },
         body: JSON.stringify({ query: CATALOG_QUERY, variables: { ...cursors, withProducts: want.products, withCollections: want.collections } }),
       })
@@ -381,20 +388,67 @@ function typeOf(response: Response): string {
   return (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
 }
 
+/** How long one request to Shopify or its CDN may take. */
+const REQUEST_LIMIT_MS = 30_000
+
+const TOO_LARGE = `the CDN answered more than ${MAX_PHOTO_BYTES / 1024 / 1024} MB`
+
+/**
+ * A photo request: the format its name says, no redirect followed (the address is the CDN's own, checked by
+ * the plan), 30 seconds at most. A size said over the store's limit is refused before any byte is read.
+ */
+async function askForPhoto(photo: NewImportPhoto, method: 'GET' | 'HEAD', fetcher: typeof fetch): Promise<Response> {
+  const response = await fetcher(photo.source, {
+    method,
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
+    headers: { accept: CONTENT_TYPE[photo.format] },
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new RunnerError(`the CDN answered ${response.status}`)
+  }
+  if (Number(response.headers.get('content-length')) > MAX_PHOTO_BYTES) {
+    await response.body?.cancel()
+    throw new RunnerError(TOO_LARGE)
+  }
+  return response
+}
+
 /** A photo's type and size, from a HEAD that asks for the format its name says. */
 export async function headPhoto(photo: NewImportPhoto, fetcher: typeof fetch = fetch): Promise<{ contentType: string; bytes: number }> {
-  const response = await fetcher(photo.source, { method: 'HEAD', headers: { accept: CONTENT_TYPE[photo.format] } })
-  if (!response.ok) throw new RunnerError(`the CDN answered ${response.status}`)
+  const response = await askForPhoto(photo, 'HEAD', fetcher)
   const length = Number(response.headers.get('content-length'))
   if (!Number.isInteger(length) || length <= 0) throw new RunnerError('the CDN gave no size')
   return { contentType: typeOf(response), bytes: length }
 }
 
-/** A photo's bytes, asked for in the format its name says, and the type they came back as. */
+/**
+ * A photo's bytes, asked for in the format its name says, and the type they came back as. Read as a stream and
+ * given up at the store's limit, whatever size the answer said or did not say.
+ */
 export async function fetchPhoto(photo: NewImportPhoto, fetcher: typeof fetch = fetch): Promise<{ contentType: string; body: Uint8Array }> {
-  const response = await fetcher(photo.source, { headers: { accept: CONTENT_TYPE[photo.format] } })
-  if (!response.ok) throw new RunnerError(`the CDN answered ${response.status}`)
-  const body = new Uint8Array(await response.arrayBuffer())
-  if (body.byteLength === 0) throw new RunnerError('the CDN answered with no bytes')
+  const response = await askForPhoto(photo, 'GET', fetcher)
+  if (!response.body) throw new RunnerError('the CDN answered with no bytes')
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > MAX_PHOTO_BYTES) {
+      await reader.cancel()
+      throw new RunnerError(TOO_LARGE)
+    }
+    chunks.push(value)
+  }
+  if (size === 0) throw new RunnerError('the CDN answered with no bytes')
+  const body = new Uint8Array(size)
+  let at = 0
+  for (const chunk of chunks) {
+    body.set(chunk, at)
+    at += chunk.byteLength
+  }
   return { contentType: typeOf(response), body }
 }

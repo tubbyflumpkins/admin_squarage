@@ -15,7 +15,8 @@ import {
 } from './shopifyImport'
 
 // Invented Storefront answers, shaped like the studio's catalog (facts B1.3 to B1.9). Never a real id or address.
-const CDN = 'https://cdn.example.com/s/files/1/2/3/4/files'
+const HOST = 'cdn.example.com'
+const CDN = `https://${HOST}/s/files/1/2/3/4/files`
 let next = 1000
 function image(file: string, over: Partial<ShopifyImage> = {}): ShopifyImage {
   const id = `gid://shopify/ProductImage/${next++}`
@@ -47,6 +48,9 @@ function product(over: Partial<ShopifyProduct> & Pick<ShopifyProduct, 'options' 
     ...over,
   }
 }
+
+/** The mapping with this file's photo host, the one every invented image is on. */
+const map = (p: ShopifyProduct, c: Parameters<typeof mapShopifyProduct>[1]) => mapShopifyProduct(p, c, HOST)
 
 const COLOURS = ['Black', 'Blue', 'Green', 'Orange', 'Red', 'White', 'Yellow']
 const WOODS = ['Birch', 'Oak', 'Walnut']
@@ -87,14 +91,28 @@ test('fileNameOf: the last part of the address, without the query, decoded', () 
   expect(fileNameOf(`${CDN}/with%20space.jpg`)).toBe('with space.jpg')
 })
 
-test('importPath: catalog/shopify/<handle>/<the numeric id>-<file name>', () => {
-  expect(importPath('warped-corner-shelf', 'gid://shopify/ProductImage/37024579059849', 'Birch_2.png')).toBe('catalog/shopify/warped-corner-shelf/37024579059849-Birch_2.png')
+test('importPath: catalog/shopify/<handle>/<the numeric id>-<file name made safe>', () => {
+  expect(importPath('warped-corner-shelf', 'gid://shopify/ProductImage/37024579059849', 'Birch_2.png')).toBe('catalog/shopify/warped-corner-shelf/37024579059849-birch_2.png')
   expect(importPath('the-holly', 'gid://shopify/ProductImage/5', 'a.jpg?v=3')).toBe('catalog/shopify/the-holly/5-a.jpg')
+  // a decoded %2F or a space never adds a segment or trips the store's echo of the pathname
+  expect(importPath('h', 'gid://shopify/ProductImage/5', 'a/b c#Ü.PNG')).toBe('catalog/shopify/h/5-a-b-c--.png')
+  expect(importPath('h', 'gid://shopify/ProductImage/5', '..hidden.png')).toBe('catalog/shopify/h/5-hidden.png')
 })
 
 test('photoAddress: the address the API gave for the format, with the CDN told that format', () => {
-  expect(photoAddress(`${CDN}/a.png?v=17`, 'PNG')).toBe(`${CDN}/a.png?v=17&format=png`)
-  expect(photoAddress(`${CDN}/a.jpg?v=17&format=webp`, 'JPG')).toBe(`${CDN}/a.jpg?v=17&format=jpg`)
+  expect(photoAddress(`${CDN}/a.png?v=17`, 'PNG', HOST)).toBe(`${CDN}/a.png?v=17&format=png`)
+  expect(photoAddress(`${CDN}/a.jpg?v=17&format=webp`, 'JPG', HOST)).toBe(`${CDN}/a.jpg?v=17&format=jpg`)
+})
+
+test.each([
+  ['an http address', `http://${HOST}/a.png`],
+  ['another host', 'https://elsewhere.example.com/a.png'],
+  ['a host that only ends like it', `https://evil${HOST}/a.png`],
+  ['a host with a port', `https://${HOST}:8443/a.png`],
+  ['an address with a user', `https://user@${HOST}/a.png`],
+  ['not an address', 'not a url'],
+])('photoAddress refuses %s', (_, url) => {
+  expect(() => photoAddress(url, 'PNG', HOST)).toThrow(ImportProblem)
 })
 
 test('poundsOf: whole pounds, rounded to nearest; says when it was not already whole', () => {
@@ -159,7 +177,7 @@ test('a table with seven colours, one photo each, tied through the variants; tag
     variants: COLOURS.map((c, i) => variant([['Color', c]], { price: { amount: '500.0' }, weight: 50, image: { id: photos[i].id } })),
     images: photos,
   })
-  const mapped = mapShopifyProduct(shopify, TILED)
+  const mapped = map(shopify, TILED)
   expect(mapped.collection).toEqual(TILED)
   expect(mapped.product).toEqual({
     shopifyId: shopify.id,
@@ -197,7 +215,7 @@ test('no options (Title: Default Title): no option names, one variant with no va
     variants: [variant([['Title', 'Default Title']], { price: { amount: '500.0' }, weight: 50, image: { id: photos[0].id } })],
     images: photos,
   })
-  const mapped = mapShopifyProduct(shopify, TILED)
+  const mapped = map(shopify, TILED)
   expect(mapped.product.optionNames).toEqual([])
   expect(mapped.variants).toEqual([{ shopifyId: shopify.variants[0].id, position: 0, optionValues: [], priceCents: 50000, weightLb: 50, forSale: true }])
   expect(mapped.photos.map((p) => [p.format, p.variantShopifyId])).toEqual([['JPG', null], ['JPG', null]])
@@ -214,7 +232,7 @@ test('two options with the price and weight by size; the multi-line size text', 
     variants: WOODS.flatMap((w) => sizes.map(([s, amount, weight]) => variant([['Size', s], ['Color', w]], { price: { amount }, weight }))),
     images: [image('shoerack1.png'), image('shoerack_birchsmall.png'), image('shoerack_walnutlarge.png')],
   })
-  const mapped = mapShopifyProduct(shopify, WARPED)
+  const mapped = map(shopify, WARPED)
   expect(mapped.product.optionNames).toEqual(['Color', 'Size'])
   expect(mapped.product.sizeText).toBe('**Small**\nLength: 42"\n**Large**\nLength: 42"')
   expect(mapped.variants.map((v) => [v.optionValues.join(' / '), v.priceCents, v.weightLb])).toEqual([
@@ -234,7 +252,7 @@ test('three variants pointing at photo 0, names that say the wood, and a dimensi
     variants: WOODS.map((w) => variant([['Color', w]], { image: { id: photos[0].id } })),
     images: photos,
   })
-  const mapped = mapShopifyProduct(shopify, WARPED)
+  const mapped = map(shopify, WARPED)
   const ids = shopify.variants.map((v) => v.id)
   expect(mapped.photos.map((p) => [p.variantShopifyId, p.isDimensions])).toEqual([[ids[0], false], [ids[1], false], [ids[2], false], [null, true]])
   expect(mapped.product.description).toBe('Wall mounted or free standing')
@@ -243,7 +261,7 @@ test('three variants pointing at photo 0, names that say the wood, and a dimensi
 test('two dimensions drawings: the last is the drawing, the other goes by the usual rules, and the plan says so', () => {
   const photos = [image('birch_dimensions_old.png'), image('Birch_2.png'), image('dimensions.png')]
   const shopify = product({ handle: 'two-drawings', options: [{ name: 'Color', values: WOODS }], variants: WOODS.map((w) => variant([['Color', w]])), images: photos })
-  const mapped = mapShopifyProduct(shopify, null)
+  const mapped = map(shopify, null)
   expect(mapped.photos.map((p) => p.isDimensions)).toEqual([false, false, true])
   expect(mapped.photos[0].variantShopifyId).toBe(shopify.variants[0].id)
   expect(mapped.notes).toEqual(['two or more dimensions drawings: dimensions.png is the drawing, birch_dimensions_old.png is not'])
@@ -252,10 +270,10 @@ test('two dimensions drawings: the last is the drawing, the other goes by the us
 
 test('size text: custom.size, else custom.multisize, else nothing; both is the one then the other on a new line', () => {
   const base = { options: [{ name: 'Title', values: ['Default Title'] }], variants: [variant([['Title', 'Default Title']])], images: [] }
-  expect(mapShopifyProduct(product({ ...base, size: '1 x 2 x 1 ft' }), null).product.sizeText).toBe('1 x 2 x 1 ft')
-  expect(mapShopifyProduct(product({ ...base, multisize: 'A\nB' }), null).product.sizeText).toBe('A\nB')
-  expect(mapShopifyProduct(product({ ...base }), null).product.sizeText).toBe('')
-  expect(mapShopifyProduct(product({ ...base, size: 'S', multisize: 'M' }), null).product.sizeText).toBe('S\nM')
+  expect(map(product({ ...base, size: '1 x 2 x 1 ft' }), null).product.sizeText).toBe('1 x 2 x 1 ft')
+  expect(map(product({ ...base, multisize: 'A\nB' }), null).product.sizeText).toBe('A\nB')
+  expect(map(product({ ...base }), null).product.sizeText).toBe('')
+  expect(map(product({ ...base, size: 'S', multisize: 'M' }), null).product.sizeText).toBe('S\nM')
 })
 
 test('a weight that was not whole pounds is rounded and noted; one in kilograms converted', () => {
@@ -265,7 +283,7 @@ test('a weight that was not whole pounds is rounded and noted; one in kilograms 
     variants: [variant([['Color', 'A']], { weight: 40 }), variant([['Color', 'B']], { weight: 22.4 }), variant([['Color', 'C']], { weight: 10, weightUnit: 'KILOGRAMS' })],
     images: [],
   })
-  const mapped = mapShopifyProduct(shopify, null)
+  const mapped = map(shopify, null)
   expect(mapped.variants.map((v) => v.weightLb)).toEqual([40, 22, 22])
   expect(mapped.notes).toEqual(['weight of B rounded to 22 lb (22.4 POUNDS)', 'weight of C rounded to 22 lb (10 KILOGRAMS)'])
 })
@@ -279,20 +297,33 @@ test('values written exactly as Shopify has them, accents and all; not for sale 
     variants: [variant([['Color', 'Squarage']]), variant([['Color', 'Rose']], { availableForSale: false })],
     images: [],
   })
-  const mapped = mapShopifyProduct(shopify, { handle: 'pose', title: 'Posé' })
+  const mapped = map(shopify, { handle: 'pose', title: 'Posé' })
   expect(mapped.product.title).toBe('Mateo Posé')
   expect(mapped.variants.map((v) => [v.optionValues, v.forSale])).toEqual([[['Squarage'], true], [['Rose'], false]])
 })
 
+test("refused before anything is written: a photo not on the run's one https host, or with an address that cannot be read, named by its file", () => {
+  const one = { options: [{ name: 'Color', values: ['A'] }], variants: [variant([['Color', 'A']])] }
+  expect(() => map(product({ ...one, handle: 'plain-http', images: [image('a.png', { url: `http://${HOST}/files/a.png?v=1` })] }), null)).toThrow(
+    'plain-http: the photo a.png is not at an https address on the photos\' host',
+  )
+  expect(() => map(product({ ...one, handle: 'moved', images: [image('b.png', { pngUrl: 'https://elsewhere.example.com/b.png' })] }), null)).toThrow(
+    'moved: the photo b.png is not at an https address on the photos\' host',
+  )
+  expect(() => map(product({ ...one, handle: 'broken', images: [image('c.jpg', { jpgUrl: '::not a url' })] }), null)).toThrow(
+    'broken: the photo c.jpg is not at an https address on the photos\' host',
+  )
+})
+
 test('refused before anything is written: a price that is not a plain amount, a variant missing a value, three options', () => {
   const one = { options: [{ name: 'Color', values: ['A'] }], images: [] }
-  expect(() => mapShopifyProduct(product({ ...one, handle: 'bad-price', variants: [variant([['Color', 'A']], { price: { amount: '4.5e2' } })] }), null)).toThrow(
+  expect(() => map(product({ ...one, handle: 'bad-price', variants: [variant([['Color', 'A']], { price: { amount: '4.5e2' } })] }), null)).toThrow(
     /bad-price: the price "4.5e2" is not a plain amount/,
   )
-  expect(() => mapShopifyProduct(product({ ...one, handle: 'no-value', variants: [variant([])] }), null)).toThrow(/no-value: a variant has no value for Color/)
+  expect(() => map(product({ ...one, handle: 'no-value', variants: [variant([])] }), null)).toThrow(/no-value: a variant has no value for Color/)
   const three = [{ name: 'A', values: ['1'] }, { name: 'B', values: ['1'] }, { name: 'C', values: ['1'] }]
-  expect(() => mapShopifyProduct(product({ handle: 'three', options: three, variants: [variant([['A', '1'], ['B', '1'], ['C', '1']])], images: [] }), null)).toThrow(
+  expect(() => map(product({ handle: 'three', options: three, variants: [variant([['A', '1'], ['B', '1'], ['C', '1']])], images: [] }), null)).toThrow(
     /three: 3 options, the catalog holds at most 2/,
   )
-  expect(() => mapShopifyProduct(product({ handle: 'no-variant', options: [], variants: [], images: [] }), null)).toThrow(/no-variant: no variant/)
+  expect(() => map(product({ handle: 'no-variant', options: [], variants: [], images: [] }), null)).toThrow(/no-variant: no variant/)
 })

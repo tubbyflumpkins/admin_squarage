@@ -178,8 +178,13 @@ const EXTENSION = /\.[a-z0-9]{1,10}$/
  * safe name safe again changes nothing, so the token route recomputes it to compare.
  */
 export function uploadPath(productId: string, fileName: string): string {
+  return `catalog/${productId}/${safePhotoName(fileName)}`
+}
+
+/** A file's name made safe for the store, as `uploadPath` says (the Shopify import's pathnames use it too). */
+export function safePhotoName(fileName: string): string {
   const name = fileName.toLowerCase().replace(/[^a-z0-9._-]/g, '-').replace(/^\.+/, '')
   const extension = EXTENSION.exec(name)?.[0] ?? ''
   const cut = name.length > PHOTO_NAME_MAX ? name.slice(0, PHOTO_NAME_MAX - extension.length) + extension : name
-  return `catalog/${productId}/${cut === '' ? 'photo' : cut}`
+  return cut === '' ? 'photo' : cut
 }
