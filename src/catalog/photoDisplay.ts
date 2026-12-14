@@ -18,9 +18,20 @@ export function backupSitePath(pathname: string, type: 'jpg' | 'png'): string {
   return `/${BACKUP_FOLDER}/${pathname}.${type}`
 }
 
-// A backup file's site path: the folder, then safe segments (the import's pathnames are lower case letters, digits,
-// dot, hyphen and underscore), never `.` or `..`, ending `.jpg` or `.png`
-const BACKUP_PATH = new RegExp(`^/${BACKUP_FOLDER}(?:/(?!\\.\\.?/)[a-z0-9._-]+)+\\.(?:jpg|png)$`)
+// A segment of a backup's site path: the import's pathnames are lower case letters, digits, dot, hyphen and
+// underscore, never starting with a dot (so never `.`, `..` or a hidden name)
+const SEGMENT = /^[a-z0-9_-][a-z0-9._-]*$/
+
+/**
+ * Whether this is a backup file's site path: the folder, then safe segments, none empty or starting with a dot, ending
+ * `.jpg` or `.png`. The one rule: `displayAddress` shows only such a path, and the backup script writes only one.
+ */
+export function isBackupPath(path: string): boolean {
+  const [first, folder, ...rest] = path.split('/')
+  if (first !== '' || folder !== BACKUP_FOLDER || rest.length === 0) return false
+  if (!rest.every((segment) => SEGMENT.test(segment))) return false
+  return /\.(?:jpg|png)$/.test(rest[rest.length - 1])
+}
 
 /**
  * The address a page shows for this photo: its backup's site path while the backup is on and the manifest has
@@ -30,7 +41,7 @@ const BACKUP_PATH = new RegExp(`^/${BACKUP_FOLDER}(?:/(?!\\.\\.?/)[a-z0-9._-]+)+
 export function displayAddress(photo: { url: string; pathname: string }, { backup }: { backup: boolean }, manifest: PhotoBackupManifest): string {
   if (!backup || !Object.hasOwn(manifest, photo.pathname)) return photo.url
   const entry = manifest[photo.pathname]
-  return typeof entry?.path === 'string' && BACKUP_PATH.test(entry.path) && !entry.path.includes('/../') ? entry.path : photo.url
+  return typeof entry?.path === 'string' && isBackupPath(entry.path) ? entry.path : photo.url
 }
 
 /** What the Photos card and the upload route say while the backup is on: the store is blocked, so nothing uploads. */

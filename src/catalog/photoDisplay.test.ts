@@ -1,4 +1,4 @@
-import { BACKUP_FOLDER, backupSitePath, displayAddress, photoBackupOn, type PhotoBackupManifest } from './photoDisplay'
+import { BACKUP_FOLDER, backupSitePath, displayAddress, isBackupPath, photoBackupOn, type PhotoBackupManifest } from './photoDisplay'
 
 // Invented: the store's real host is never written in this repo
 const STORED = 'https://teststore123.public.blob.vercel-storage.com/catalog/shopify/the-holly/111-holly1.png'
@@ -54,4 +54,12 @@ describe('photoBackupOn', () => {
     expect(photoBackupOn({ PHOTO_BACKUP: ' ON ' })).toBe(true)
     for (const value of [undefined, '', 'off', '1', 'true', 'yes']) expect(photoBackupOn({ PHOTO_BACKUP: value })).toBe(false)
   })
+})
+
+test('isBackupPath: the one rule for a backup file\'s site path, which displayAddress and the backup script both use', () => {
+  expect(isBackupPath('/photo-backup/catalog/shopify/the-holly/111-holly1.png.jpg')).toBe(true)
+  expect(isBackupPath('/photo-backup/catalog/shopify/the-holly/111-holly1.png.png')).toBe(true)
+  for (const path of ['/photo-backup/../x.jpg', '/photo-backup/a/../b.jpg', '/photo-backup/./x.jpg', '/photo-backup//x.jpg', '/photo-backup/A.jpg', '/photo-backup/x.gif', '/other/x.jpg', 'photo-backup/x.jpg', '/photo-backup/.jpg', '/photo-backup/a/.hidden.jpg', '/photo-backup']) {
+    expect(isBackupPath(path)).toBe(false)
+  }
 })

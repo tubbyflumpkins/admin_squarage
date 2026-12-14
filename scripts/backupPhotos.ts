@@ -1,4 +1,4 @@
-import { backupSitePath, BACKUP_FOLDER, type PhotoBackupManifest } from '../src/catalog/photoDisplay'
+import { backupSitePath, BACKUP_FOLDER, isBackupPath, type PhotoBackupManifest } from '../src/catalog/photoDisplay'
 import { onPhotoHost, SHOPIFY_PHOTO_HOST, type NewImportPhoto } from '../src/catalog/shopifyImport'
 import { megabytes, number, planImport, some, type Existing, type StorefrontCatalog } from './importShopify'
 import { RunnerError, safeErrorLine } from './migrations'
@@ -79,6 +79,16 @@ export function pngSize(bytes: Uint8Array): { width: number; height: number } | 
   return width > 0 && height > 0 ? { width, height } : null
 }
 
+/**
+ * A photo's backup: its site path and its file under `public/`. Refused unless the path is one `displayAddress`
+ * would show (`isBackupPath`, the one rule), so an odd handle or name from upstream fails the run, never writes.
+ */
+export function backupFile(pathname: string, type: 'jpg' | 'png'): { path: string; file: string } {
+  const path = backupSitePath(pathname, type)
+  if (!isBackupPath(path)) throw new RunnerError(`${pathname || 'a photo with no pathname'} would not be a backup's path`)
+  return { path, file: `public${path}` }
+}
+
 /** What the backup keeps of an answer: its type's extension and its picture's size, or why not. */
 function readAnswer(answer: { contentType: string; body: Uint8Array }): { type: 'jpg' | 'png'; width: number; height: number } {
   const type = answer.contentType === 'image/jpeg' ? 'jpg' : answer.contentType === 'image/png' ? 'png' : null
@@ -111,8 +121,8 @@ export async function runBackup(args: readonly string[], deps: BackupDeps): Prom
       try {
         const answer = await deps.fetchPhoto(backupPhoto(photo))
         const { type, width, height } = readAnswer(answer)
-        const path = backupSitePath(photo.pathname, type)
-        backups.push({ file: `public${path}`, path, pathname: photo.pathname, body: answer.body, width, height })
+        const { path, file } = backupFile(photo.pathname, type)
+        backups.push({ file, path, pathname: photo.pathname, body: answer.body, width, height })
       } catch (error) {
         failure = `${photo.fileName} of ${row.product.handle} could not be backed up: ${safeErrorLine(error, 'the CDN did not answer')}.`
         break

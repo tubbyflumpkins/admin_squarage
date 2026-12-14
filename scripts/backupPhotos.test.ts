@@ -1,6 +1,6 @@
 import type { ShopifyImage, ShopifyProduct, ShopifyVariant } from '@/catalog/shopifyImport'
 import { importPath, type NewImportPhoto } from '@/catalog/shopifyImport'
-import { BACKUP_LIMIT_BYTES, backupPhoto, jpegSize, pngSize, runBackup, type BackupDeps } from './backupPhotos'
+import { BACKUP_LIMIT_BYTES, backupFile, backupPhoto, jpegSize, pngSize, runBackup, type BackupDeps } from './backupPhotos'
 import type { StorefrontCatalog } from './importShopify'
 import { RunnerError } from './migrations'
 
@@ -107,6 +107,21 @@ test("pngSize: a PNG's width and height from its IHDR, null for anything else", 
   expect(pngSize(png(1600, 1600))).toEqual({ width: 1600, height: 1600 })
   expect(pngSize(jpeg(10, 10))).toBeNull()
   expect(pngSize(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBeNull()
+})
+
+describe('backupFile', () => {
+  test("a photo's backup: its site path and its file under public/, for an import pathname", () => {
+    expect(backupFile('catalog/shopify/the-holly/111-holly1.png', 'jpg')).toEqual({
+      path: '/photo-backup/catalog/shopify/the-holly/111-holly1.png.jpg',
+      file: 'public/photo-backup/catalog/shopify/the-holly/111-holly1.png.jpg',
+    })
+  })
+
+  test("refused, before anything is written, for a path displayAddress would not show (one rule): a bad handle or name upstream", () => {
+    for (const pathname of ['catalog/shopify/The Holly/1.png', 'catalog/shopify/../../../etc/x.png', 'catalog/shopify/a/../b.png', 'catalog/shopify/hölly/1.png', 'catalog//1.png', '']) {
+      expect(() => backupFile(pathname, 'jpg')).toThrow(RunnerError)
+    }
+  })
 })
 
 describe('runBackup', () => {
