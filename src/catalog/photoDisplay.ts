@@ -30,6 +30,9 @@ export function displayAddress(photo: { url: string; pathname: string }, { backu
   return typeof entry?.path === 'string' && BACKUP_PATH.test(entry.path) && !entry.path.includes('/../') ? entry.path : photo.url
 }
 
+/** What the Photos card and the upload route say while the backup is on: the store is blocked, so nothing uploads. */
+export const UPLOADS_PAUSED = 'Photo uploads are paused until the photo store is back.'
+
 /** The switch: `PHOTO_BACKUP` is `on` (trimmed, without case). Anything else, or unset, is off. */
 export function photoBackupOn(env: { PHOTO_BACKUP?: string }): boolean {
   return env.PHOTO_BACKUP?.trim().toLowerCase() === 'on'

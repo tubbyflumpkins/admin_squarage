@@ -10,6 +10,7 @@ import Pill from '@/kit/Pill'
 import Text from '@/kit/Text'
 import type { ProductPhoto, Variant } from './catalog'
 import PhotoDialog from './PhotoDialog'
+import { UPLOADS_PAUSED } from './photoDisplay'
 import { PHOTO_TYPES, variantTitle } from './rules'
 import { sendPhotos, type Failure } from './upload'
 
@@ -26,6 +27,7 @@ export default function PhotosCard({
   variants,
   photos,
   storeConnected,
+  uploadsPaused = false,
 }: {
   productId: string
   optionNames: string[]
@@ -33,6 +35,8 @@ export default function PhotosCard({
   photos: ProductPhoto[]
   /** Whether the photo store is connected (blob.ts), read by the page. */
   storeConnected: boolean
+  /** Whether uploads are paused while the repo backup is on (PHOTO_BACKUP, photoDisplay.ts), read by the page. */
+  uploadsPaused?: boolean
 }) {
   const [progress, setProgress] = useState<{ at: number; total: number } | null>(null)
   const [failures, setFailures] = useState<Failure[]>([])
@@ -53,7 +57,7 @@ export default function PhotosCard({
   }
 
   return (
-    <Card title="Photos" action={<FilePicker label="Add photos" accept={PHOTO_TYPES.join(',')} multiple size="sm" disabled={!storeConnected || progress !== null} onFiles={(files) => void add(files)} />}>
+    <Card title="Photos" action={<FilePicker label="Add photos" accept={PHOTO_TYPES.join(',')} multiple size="sm" disabled={!storeConnected || uploadsPaused || progress !== null} onFiles={(files) => void add(files)} />}>
       <div className="flex flex-col gap-4">
         {progress && (
           <div role="status">
@@ -62,7 +66,11 @@ export default function PhotosCard({
             </Text>
           </div>
         )}
-        {!storeConnected && <Notice tone="neutral">Photo storage is not connected yet.</Notice>}
+        {uploadsPaused ? (
+          <Notice tone="neutral">{UPLOADS_PAUSED}</Notice>
+        ) : (
+          !storeConnected && <Notice tone="neutral">Photo storage is not connected yet.</Notice>
+        )}
         {failures.length > 0 && (
           <Notice tone="danger">
             {failures.map((failure, i) => (

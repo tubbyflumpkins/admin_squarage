@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { refusal, requireSectionForAction } from '@/auth/access'
 import { issueUploadToken, photoStoreConfigured } from '@/catalog/blob'
+import { photoBackupOn, UPLOADS_PAUSED } from '@/catalog/photoDisplay'
 import { productExists } from '@/catalog/queries'
 import { uploadPath } from '@/catalog/rules'
 import { failureLine } from '@/lib/action'
@@ -34,6 +35,8 @@ export async function POST(request: Request) {
     const match = PHOTO_PATH.exec(pathname)
     // The whole pathname is what uploadPath gives for that product and that name: a name made safe, no climb out
     if (!match || uploadPath(match[1], match[2]) !== pathname || !(await productExists(match[1]))) return NOT_ALLOWED()
+    // The store is blocked while the repo backup is on: a page loaded before the switch cannot upload into it
+    if (photoBackupOn({ PHOTO_BACKUP: process.env.PHOTO_BACKUP })) return answer(503, UPLOADS_PAUSED)
     if (!photoStoreConfigured()) return answer(503, 'Photo storage is not connected yet.')
     const { clientToken } = await issueUploadToken(request, parsed.data.payload)
     return Response.json({ type: 'blob.generate-client-token', clientToken }, { headers: { 'Cache-Control': 'no-store' } })

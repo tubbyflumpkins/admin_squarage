@@ -122,3 +122,16 @@ test("a photo in the store is asked of the optimizer at the size it is drawn: a 
     vi.unstubAllEnvs()
   }
 })
+
+test('uploads paused (the repo backup is on): one line says so and Add photos is disabled; the photos still open and save', async () => {
+  vi.mocked(savePhoto).mockResolvedValue({ ok: true, data: undefined })
+  card({ uploadsPaused: true })
+  expect(screen.getByText('Photo uploads are paused until the photo store is back.')).toBeInTheDocument()
+  expect(screen.queryByText('Photo storage is not connected yet.')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Add photos' })).toBeDisabled()
+  await userEvent.click(screen.getByRole('button', { name: 'Photo 2' }))
+  const dialog = screen.getByRole('dialog', { name: 'Photo' })
+  await userEvent.type(within(dialog).getByLabelText('Alt text'), 'The stool')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'The stool', variantId: 'v1', isDimensions: false })
+})

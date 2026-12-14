@@ -109,3 +109,16 @@ test('a store that fails while issuing: a plain failure, logged without its mess
   expect(JSON.stringify(log.mock.calls)).not.toContain('secret detail')
   log.mockRestore()
 })
+
+test('PHOTO_BACKUP on (the store is blocked): refused with the card\'s words, so a stale page cannot upload; no token issued', async () => {
+  vi.stubEnv('PHOTO_BACKUP', 'on')
+  try {
+    const response = await post(ask(`catalog/${P}/a.jpg`))
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'Photo uploads are paused until the photo store is back.' })
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(issueUploadToken).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
