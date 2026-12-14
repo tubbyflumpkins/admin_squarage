@@ -59,7 +59,7 @@ scripts/guards.ts, verify-guards.ts        every server action and route handler
 scripts/blobImports.ts                     the three files that use @vercel/blob: src/catalog/blob.ts, src/catalog/upload.ts and
                                            scripts/importShopifyBlob.ts (put only, the one that may overwrite, only under
                                            catalog/shopify/); never del (its test walks src/, scripts/)
-next.config.ts                             security headers on every answer; no powered-by; distDir from NEXT_DIST_DIR (build:check); the webpack rule that sends Next's own React through the ping backport
+next.config.ts                             security headers on every answer; no powered-by; images.remotePatterns: the photo store's host alone (src/kit/photoHost.ts); distDir from NEXT_DIST_DIR (build:check); the webpack rule that sends Next's own React through the ping backport
 scripts/reactPingBackport.cjs              the webpack loader: React 19.3's fix for a ping that lands mid-render, carried into the React Next 15.5 bundles; refuseTurbopack
 scripts/reactPingMinimal.cjs               the stuck update at its smallest, on Next's own React, as shipped or through the loader (the test runs both)
 scripts/build-check.ts                     npm run build:check: the build into .next-check, then that folder removed
@@ -69,6 +69,7 @@ tests/e2e/database.ts                      e2eDatabaseAddress, e2eDatabase (the 
 tests/e2e/orders.ts                        what the orders and schedule specs share: their prefix and clean-up, an order made in the database, an action called as the page calls it, a transaction sent bare, a row held locked, an order's or a product's (holdRow, whileRowLocked; the orders skill)
 scripts/e2eDatabase.ts                     e2eDatabaseUrl: the tests' own database, only if E2E_ALLOWED_DB_HOST names it exactly and it is not the copy
 scripts/e2e-server.ts                      npm run e2e's server: a production build into .next-e2e, next start on 127.0.0.1:3101, the folder removed after
+scripts/e2eEnv.ts                          what that server is told about the photo store: none (BLOB_READ_WRITE_TOKEN '') and an invented host, whatever .env.local holds
 migrations/NNNN_words.sql                  the database changes, hand-written, applied once each in name order
 scripts/migrations.ts, migrate.ts          npm run migrate: pendingMigrations, checksumOf, changedMigrations, databaseLabel, requireHostForApply, safeErrorLine (pure), and the runner
 eslint.config.mjs                          npm run lint: Next's core web vitals and TypeScript rules (flat config through FlatCompat)
