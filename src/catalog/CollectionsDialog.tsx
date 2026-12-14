@@ -24,6 +24,8 @@ function AddCollection() {
     e.preventDefault()
     void add.run({ title, handle: slugOf(title) })
   }
+  // The row has no address field: a name of only symbols makes an empty one, so say what to change in the name
+  const handleError = add.fields.handle && slugOf(title) === '' ? 'Use letters or numbers in the name.' : add.fields.handle
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-2">
@@ -41,7 +43,7 @@ function AddCollection() {
             }}
             placeholder="New collection"
             required
-            error={add.fields.title ?? add.fields.handle}
+            error={add.fields.title ?? handleError}
           />
         </div>
         <Button type="submit" busy={add.busy}>
