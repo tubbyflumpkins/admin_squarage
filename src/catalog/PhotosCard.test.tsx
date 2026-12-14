@@ -107,3 +107,18 @@ test('several files: sent one call for all, the line counts along, the button wa
   expect(screen.getByRole('alert')).toHaveTextContent('c.HEIC: It is not a JPEG, PNG or WebP.')
   expect(screen.getByRole('button', { name: 'Add photos' })).toBeEnabled()
 })
+
+test("a photo in the store is asked of the optimizer at the size it is drawn: a tile's 16rem, the dialog's 8rem box", async () => {
+  // Invented: the store's real host is never written in this repo
+  const host = 'teststore123.public.blob.vercel-storage.com'
+  vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', host)
+  try {
+    card({ photos: [{ ...photos[0], url: `https://${host}/catalog/p1/chair-Ab12.png` }] })
+    const tile = screen.getByRole('button', { name: 'The chair from the front' })
+    expect(tile.querySelector('img')).toHaveAttribute('sizes', '16rem')
+    await userEvent.click(tile)
+    expect(within(screen.getByRole('dialog', { name: 'Photo' })).getByRole('img')).toHaveAttribute('sizes', '8rem')
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
