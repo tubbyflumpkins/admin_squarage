@@ -10,14 +10,17 @@ export type PhotoBackupEntry = { path: string; width: number; height: number; by
 /** Each import pathname (`catalog/shopify/<handle>/<file>`) with its backup file. */
 export type PhotoBackupManifest = Record<string, PhotoBackupEntry>
 
-/** Where a photo's backup is served: the folder, the import's pathname, then `.jpg` (a `.png` name stays unique). */
-export function backupSitePath(pathname: string): string {
-  return `/${BACKUP_FOLDER}/${pathname}.jpg`
+/**
+ * Where a photo's backup is served: the folder, the import's pathname, then the backup's own type, `.jpg` (a
+ * `.png` name stays unique and honest), or `.png` for one the CDN keeps as a PNG.
+ */
+export function backupSitePath(pathname: string, type: 'jpg' | 'png'): string {
+  return `/${BACKUP_FOLDER}/${pathname}.${type}`
 }
 
 // A backup file's site path: the folder, then safe segments (the import's pathnames are lower case letters, digits,
-// dot, hyphen and underscore), never `.` or `..`, ending `.jpg`
-const BACKUP_PATH = new RegExp(`^/${BACKUP_FOLDER}(?:/(?!\\.\\.?/)[a-z0-9._-]+)+\\.jpg$`)
+// dot, hyphen and underscore), never `.` or `..`, ending `.jpg` or `.png`
+const BACKUP_PATH = new RegExp(`^/${BACKUP_FOLDER}(?:/(?!\\.\\.?/)[a-z0-9._-]+)+\\.(?:jpg|png)$`)
 
 /**
  * The address a page shows for this photo: its backup's site path while the backup is on and the manifest has

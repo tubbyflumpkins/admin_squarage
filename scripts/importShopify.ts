@@ -94,9 +94,9 @@ export type ImportDeps = {
   log: (line: string) => void
 }
 
-const some = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
-const number = (n: number) => n.toLocaleString('en-US')
-const megabytes = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`
+export const some = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+export const number = (n: number) => n.toLocaleString('en-US')
+export const megabytes = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`
 
 /** A product's line: option names, variants, photos, photos tied to a variant, the dimensions drawing. */
 function detailOf(row: NewCatalogProduct): string {

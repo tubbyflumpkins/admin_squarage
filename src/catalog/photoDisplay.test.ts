@@ -9,7 +9,14 @@ const manifest: PhotoBackupManifest = {
 
 test("a backup's site path: the folder, the import's pathname, .jpg", () => {
   expect(BACKUP_FOLDER).toBe('photo-backup')
-  expect(backupSitePath(PATHNAME)).toBe('/photo-backup/catalog/shopify/the-holly/111-holly1.png.jpg')
+  expect(backupSitePath(PATHNAME, 'jpg')).toBe('/photo-backup/catalog/shopify/the-holly/111-holly1.png.jpg')
+  // a photo the CDN keeps as a PNG is backed up as one
+  expect(backupSitePath(PATHNAME, 'png')).toBe('/photo-backup/catalog/shopify/the-holly/111-holly1.png.png')
+})
+
+test('on, a backup kept as a PNG: its .png path', () => {
+  const png: PhotoBackupManifest = { [PATHNAME]: { ...manifest[PATHNAME], path: '/photo-backup/catalog/shopify/the-holly/111-holly1.png.png' } }
+  expect(displayAddress({ url: STORED, pathname: PATHNAME }, { backup: true }, png)).toBe('/photo-backup/catalog/shopify/the-holly/111-holly1.png.png')
 })
 
 describe('displayAddress', () => {
@@ -34,7 +41,7 @@ describe('displayAddress', () => {
   )
 
   test("on, an entry whose path is not a backup file's (a manifest edited by hand): the stored address", () => {
-    for (const path of ['https://evil.example/x.jpg', '//evil.example/x.jpg', '/photo-backup/../x.jpg', '/photo-backup/a b.jpg', '/other/x.jpg', '/photo-backup/x.png']) {
+    for (const path of ['https://evil.example/x.jpg', '//evil.example/x.jpg', '/photo-backup/../x.jpg', '/photo-backup/a b.jpg', '/other/x.jpg', '/photo-backup/x.gif', '/photo-backup/x.svg']) {
       const odd: PhotoBackupManifest = { [PATHNAME]: { ...manifest[PATHNAME], path } }
       expect(displayAddress({ url: STORED, pathname: PATHNAME }, { backup: true }, odd)).toBe(STORED)
     }
