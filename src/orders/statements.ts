@@ -198,7 +198,9 @@ export type PickedLine = { id: string; orderId: string; variantId: string }
  * has the title and price given. Picked from a variant, it copies from the variant and its product as they are
  * now: the title (lineTitleOf), the product's collection's title or '' with none, the variant's price, and both
  * pointers, taken from the one variant row so they cannot disagree. A variant (or its product) that is gone
- * inserts nothing; the rows read are held (`for key share`) so neither can go between the read and the insert.
+ * inserts nothing; the rows read are held (`for key share`) so neither can go between the read and the insert,
+ * the product first and then the variant, the order every catalog writer takes them in (so a variant removed
+ * meanwhile is waited for while holding nothing of it, and reads as gone).
  * From then on the line is its own: nothing changes it when the product does. Returns its id when added.
  */
 export function addLine(line: TypedLine | PickedLine): SQL {
@@ -212,7 +214,7 @@ export function addLine(line: TypedLine | PickedLine): SQL {
         left join catalog_collections c on c.id = p.collection_id
       where o.id = ${line.orderId} and v.id = ${line.variantId}
         and o.shipping_cents::bigint + o.tax_cents + ${linesOf()} + v.price_cents::bigint <= ${MAX_ORDER_CENTS}
-      for key share of v, p
+      for key share of p, v
       returning id`
   }
   return sql`
