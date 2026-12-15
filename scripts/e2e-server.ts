@@ -2,8 +2,9 @@
  * Playwright's server (npm run e2e): a production build into .next-e2e, then `next start` on 127.0.0.1:3101.
  * A production server compiles nothing on demand and hydrates at once, so a spec's first click lands; the dev
  * server on 3100 is never touched. next-env.d.ts is put back as it was straight after the build, and .next-e2e
- * is removed when Playwright stops the server (SIGTERM) or the server ends, and before a build in case a run
- * was killed: tsconfig includes .next-e2e/types (pre-added, so the build leaves tsconfig unchanged), and stale
+ * is removed when Playwright stops the server (SIGTERM: the server is killed outright), when Playwright itself
+ * dies (this script is orphaned), when the server ends, before a build in case a run was killed, and by `npm run
+ * e2e` (scripts/e2e.ts) after Playwright exits: tsconfig includes .next-e2e/types (pre-added, so the build leaves tsconfig unchanged), and stale
  * generated types there would fail the typecheck once a route is renamed. The build and the server get
  * DATABASE_URL set to the tests' own database (e2eDatabaseUrl, which refuses the copy); Next's own reading of
  * .env.local never replaces a variable already set, so nothing in the run reads the copy. The same way the run has no
@@ -42,17 +43,42 @@ function removeOutput() {
   rmSync(outDir, { recursive: true, force: true })
 }
 
+// The stop handlers come before the build: Playwright may stop the run while it builds (a signal to the whole
+// process group, then a kill 10 seconds later). The build is synchronous, so a signal during it is handled once
+// it ends (it was signalled too); with no server yet, stopping is removing the folder and going.
+let server: ReturnType<typeof spawn> | null = null
+let fakeStripe: Awaited<ReturnType<typeof startFakeStripe>> | null = null
+let stopping = false
+function stop() {
+  if (stopping) return
+  stopping = true
+  if (server) {
+    // Killed outright: `next start` would wait for open connections before exiting, past Playwright's limit
+    server.kill('SIGKILL')
+    return
+  }
+  fakeStripe?.close()
+  removeOutput()
+  process.exit(0)
+}
+process.on('SIGTERM', stop)
+process.on('SIGINT', stop)
+// Playwright itself killed outright leaves this script orphaned (its parent changes): stop as if signalled
+const parent = process.ppid
+setInterval(() => {
+  if (process.ppid !== parent) stop()
+}, 1000).unref()
+
 removeOutput()
 const nextEnvBefore = existsSync(nextEnv) ? readFileSync(nextEnv, 'utf8') : null
 const build = spawnSync(next, ['build'], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'], env })
 if (nextEnvBefore !== null) writeFileSync(nextEnv, nextEnvBefore)
 else rmSync(nextEnv, { force: true })
-if (build.status !== 0) {
+if (build.status !== 0 || stopping) {
   removeOutput()
-  process.exit(build.status ?? 1)
+  process.exit(stopping ? 0 : (build.status ?? 1))
 }
 
-let fakeStripe: Awaited<ReturnType<typeof startFakeStripe>>
 try {
   fakeStripe = await startFakeStripe(E2E_FAKE_STRIPE_PORT)
 } catch (error) {
@@ -61,17 +87,9 @@ try {
   process.exit(1)
 }
 
-const server = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_PORT)], { cwd: root, stdio: 'inherit', env })
-let stopping = false
-function stop(signal: NodeJS.Signals) {
-  if (stopping) return
-  stopping = true
-  server.kill(signal)
-}
-process.on('SIGTERM', () => stop('SIGTERM'))
-process.on('SIGINT', () => stop('SIGINT'))
+server = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_PORT)], { cwd: root, stdio: 'inherit', env })
 server.on('exit', (code) => {
-  fakeStripe.close()
+  fakeStripe?.close()
   removeOutput()
   process.exit(stopping ? 0 : (code ?? 1))
 })

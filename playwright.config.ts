@@ -35,7 +35,9 @@ export default defineConfig({
   globalSetup: './tests/e2e/users.ts',
   use: { baseURL: E2E_URL },
   webServer: {
-    command: 'npx tsx scripts/e2e-server.ts',
+    // node itself, not tsx's wrapper: tsx's parent process gives the script about 60 ms to acknowledge a signal
+    // and then kills it, before it can stop its server and remove its build folder
+    command: 'node --import tsx scripts/e2e-server.ts',
     url: `${E2E_URL}/login`,
     reuseExistingServer: false,
     // The production build comes first
