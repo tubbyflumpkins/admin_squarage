@@ -1,5 +1,5 @@
 import { totalsOf } from '@/orders/money'
-import { PRODUCT_NAME_MAX, STRIPE_LINES_MAX, sessionRequest, stripeLineCount, type SessionOrder } from './session'
+import { INTEGRATION_IDENTIFIER, PRODUCT_NAME_MAX, STRIPE_LINES_MAX, sessionRequest, stripeLineCount, type SessionOrder } from './session'
 
 const NOW = new Date('2026-12-14T18:00:00Z')
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUv'
@@ -124,6 +124,17 @@ test('the order is named on the session and on the payment; the customer comes b
   expect(request.cancel_url).toBe(`${BASE}/pay/${TOKEN}`)
   // An hour under Stripe's 24-hour most, so a server clock a little ahead of Stripe's is never refused
   expect(request.expires_at).toBe(Math.floor(NOW.getTime() / 1000) + 23 * 60 * 60)
+})
+
+test("every session carries Stripe's label for this integration shape (hosted page, web), and no ui_mode: hosted is the default", () => {
+  expect(INTEGRATION_IDENTIFIER).toBe('hosted_web_0001')
+  for (const settings of [off, { tax: true, bank: true }]) {
+    for (const delivery of ['shipping', 'pickup'] as const) {
+      const request = sessionRequest({ ...order, delivery }, settings, at)
+      expect(request.integration_identifier).toBe('hosted_web_0001')
+      expect(request).not.toHaveProperty('ui_mode')
+    }
+  }
 })
 
 test('a malformed token, a base that is not http(s), past 100 lines, or an id past 200 characters: refused, not sent', () => {

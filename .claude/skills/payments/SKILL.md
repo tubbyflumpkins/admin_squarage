@@ -40,7 +40,7 @@ Where the detail lives (pointed to, not copied): the Payment link card, the acti
 ```
 src/payments/stripe.ts          the ONLY importer of `stripe`: payments() (createSession, expireSession), taxReadiness(), eventReader(), paymentsMode, clientOptions (key guard, STRIPE_API_BASE), STRIPE_API_VERSION
 src/payments/refusal.ts         refusalOf (pure): a failed Stripe call for a log line (kind, type, code, param, HTTP status; never the message)
-src/payments/session.ts         sessionRequest (pure): line items, shipping, tax (PRODUCT_TAX_CODE on each line with tax on), 23-hour expiry, return addresses
+src/payments/session.ts         sessionRequest (pure): line items, shipping, tax (PRODUCT_TAX_CODE on each line with tax on), 23-hour expiry, return addresses, Stripe's integration label (INTEGRATION_IDENTIFIER)
 src/payments/checkout.ts        Pay's logic (compare-and-set), isCheckoutAddress; route in src/app/pay/[token]/checkout/route.ts
 src/payments/close.ts           closeOpenSession / closeFirst: expire the stored session before a write
 src/payments/queries.ts, view.ts, PayPage.tsx, payWords.ts   the customer's page (src/app/pay/[token]/)

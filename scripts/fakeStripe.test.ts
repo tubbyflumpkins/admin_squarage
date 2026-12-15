@@ -39,7 +39,7 @@ test("a session is made on Stripe's Checkout, and the call is there to read", as
   const calls = (await control('requests')) as FakeCall[]
   expect(calls).toHaveLength(1)
   expect(calls[0].path).toBe('/v1/checkout/sessions')
-  expect(Object.fromEntries(calls[0].form)).toMatchObject({ mode: 'payment', client_reference_id: 'order-1', 'line_items[0][price_data][unit_amount]': '500' })
+  expect(Object.fromEntries(calls[0].form)).toMatchObject({ mode: 'payment', integration_identifier: 'hosted_web_0001', client_reference_id: 'order-1', 'line_items[0][price_data][unit_amount]': '500' })
 })
 
 test('expire: open is expired, complete says so, one it never made is gone, and an expired one stays expired', async () => {

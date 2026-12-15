@@ -27,6 +27,14 @@ const SHIPPING_TAX_CODE = 'txcd_92010001'
  */
 export const PRODUCT_TAX_CODE = 'txcd_99999999'
 
+/**
+ * Stripe's label for how this app takes payment, on every session: `hosted_web_0001`, a hosted Checkout page
+ * reached from a web page (the "integration shape" Stripe's implementation planner gave, 2026-12-15). Stripe
+ * groups sessions by it; it changes nothing the customer sees. `ui_mode` is not sent: its default is the
+ * hosted page (SessionCreateParams.ui_mode, "Defaults to `hosted_page`").
+ */
+export const INTEGRATION_IDENTIFIER = 'hosted_web_0001'
+
 /** What sessionRequest reads of an order. The pay token is not on it: it is passed apart, and never on a type a page holds. */
 export type SessionOrder = Pick<Order, 'id' | 'customerEmail' | 'delivery' | 'shippingCents' | 'taxCents'> & {
   items: readonly Pick<OrderItem, 'title' | 'quantity' | 'unitCents'>[]
@@ -51,6 +59,7 @@ export type SessionShippingOption = {
 /** A Checkout Session request, as stripe.ts sends it. */
 export type SessionRequest = {
   mode: 'payment'
+  integration_identifier: typeof INTEGRATION_IDENTIFIER
   line_items: SessionLineItem[]
   shipping_options: SessionShippingOption[]
   shipping_address_collection?: { allowed_countries: ['US'] }
@@ -84,7 +93,7 @@ function productName(title: string): string {
  * The Checkout Session for an order, built fresh each time the customer presses Pay. One line per order line;
  * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup); tax off, the
  * typed tax as a last "Sales tax" line; tax on, Stripe works it out, every amount is before tax and every product
- * line carries PRODUCT_TAX_CODE. Card always,
+ * line carries PRODUCT_TAX_CODE. Stripe's label for the integration (INTEGRATION_IDENTIFIER) on every one. Card always,
  * ACH Direct Debit with the bank switch. The order's id names the session and its payment; the customer comes
  * back to the link's page either way (from paying with `?note=back`, so it says the payment is being confirmed);
  * the session lasts SESSION_SECONDS from `now`.
@@ -117,6 +126,7 @@ export function sessionRequest(
   const email = order.customerEmail.trim()
   return {
     mode: 'payment',
+    integration_identifier: INTEGRATION_IDENTIFIER,
     line_items: lineItems,
     shipping_options: [
       {
