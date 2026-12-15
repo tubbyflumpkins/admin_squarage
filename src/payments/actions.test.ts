@@ -297,8 +297,7 @@ describe.each(acts)('%s and the open session', (_, act) => {
   })
 
   test('a session stored after it was closed stops the transaction: it says the order changed', async () => {
-    vi.mocked(storedSessionOf).mockResolvedValueOnce({ sessionId: null }).mockResolvedValue({ sessionId: 'cs_test_e2eInventedNewSession' })
-    const stopped = Promise.reject(new Error('division by zero'))
+    const stopped = Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('division by zero'), { code: '22012' }) }))
     stopped.catch(() => {})
     fake.results = [stopped]
     expect(await act({ id: 'o1' })).toEqual({ ok: false, message: 'This order changed. Try again.' })

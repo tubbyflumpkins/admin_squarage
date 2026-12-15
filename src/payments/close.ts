@@ -1,4 +1,5 @@
 import 'server-only'
+import { postgresCodeOf } from '@/lib/action'
 import { storedSessionOf } from './queries'
 import { payments, type Payments } from './stripe'
 
@@ -50,17 +51,19 @@ export async function closeFirst(orderId: string): Promise<{ closed: string | nu
   return { closed: sessionId }
 }
 
+/** The Postgres code sessionUnchanged fails its transaction with (division_by_zero): no order write divides otherwise. */
+const GUARD_STOPPED = '22012'
+
 /**
- * Sends a transaction that carries sessionGuard for `closed`. Its answer, or null when the guard stopped it:
- * the transaction failed and the order's stored session is no longer `closed`, so nothing was written and the
- * action says ORDER_CHANGED. Any other failure is thrown on.
+ * Sends a transaction that carries sessionGuard for `closed`. Its answer, or null when the guard stopped it
+ * (it failed with GUARD_STOPPED: the stored session was no longer `closed`), so nothing was written and the
+ * action says ORDER_CHANGED. Any other failure, a lost answer included (it may have committed), is thrown on.
  */
-export async function sendGuarded<Answer>(orderId: string, closed: string | null, send: () => Promise<Answer>): Promise<Answer | null> {
+export async function sendGuarded<Answer>(send: () => Promise<Answer>): Promise<Answer | null> {
   try {
     return await send()
   } catch (error) {
-    const now = await storedSessionOf(orderId)
-    if (now && now.sessionId !== closed) return null
+    if (postgresCodeOf(error) === GUARD_STOPPED) return null
     throw error
   }
 }

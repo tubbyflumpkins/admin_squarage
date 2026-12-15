@@ -28,6 +28,15 @@ export function failureOf(error: unknown): ActionResult<never> {
 
 const POSTGRES_CODE = /^[0-9A-Z]{5}$/
 
+/** The first Postgres error on the error or on what it wraps (drizzle wraps the driver's error as its cause). */
+function postgresErrorOf(error: unknown): { code: string; constraint?: unknown } | null {
+  for (let at: unknown = error, depth = 0; at && typeof at === 'object' && depth < 4; at = (at as { cause?: unknown }).cause, depth++) {
+    const found = at as { code?: unknown; constraint?: unknown }
+    if (typeof found.code === 'string' && POSTGRES_CODE.test(found.code)) return { code: found.code, constraint: found.constraint }
+  }
+  return null
+}
+
 /**
  * Whether the database refused a write with this Postgres code on this constraint: read on the error or on
  * what it wraps (drizzle wraps the driver's error as its cause). The first Postgres code found decides. An
@@ -35,11 +44,13 @@ const POSTGRES_CODE = /^[0-9A-Z]{5}$/
  * anything else, to failureOf.
  */
 export function refusedBy(error: unknown, code: string, constraint: string): boolean {
-  for (let at: unknown = error, depth = 0; at && typeof at === 'object' && depth < 4; at = (at as { cause?: unknown }).cause, depth++) {
-    const found = at as { code?: unknown; constraint?: unknown }
-    if (typeof found.code === 'string' && POSTGRES_CODE.test(found.code)) return found.code === code && found.constraint === constraint
-  }
-  return false
+  const found = postgresErrorOf(error)
+  return found !== null && found.code === code && found.constraint === constraint
+}
+
+/** The Postgres code a failed statement answered with (the first found, as refusedBy reads it), or null for any other failure. */
+export function postgresCodeOf(error: unknown): string | null {
+  return postgresErrorOf(error)?.code ?? null
 }
 const IDENTIFIER = /^\w{1,63}$/
 // A frame: "    at saveTask (<any path>/src/tasks/actions.ts:42:7)" or "    at <any path>/src/x.ts:1:2". Its

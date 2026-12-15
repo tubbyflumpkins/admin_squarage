@@ -1,7 +1,7 @@
 import { notFound, redirect } from 'next/navigation'
 import { z } from 'zod'
 import { AccessError } from '@/auth/access'
-import { failureLine, failureOf, refusedBy } from './action'
+import { failureLine, failureOf, postgresCodeOf, refusedBy } from './action'
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
 vi.mock('@/auth/options', () => ({ authOptions: {} }))
@@ -161,4 +161,13 @@ describe('refusedBy', () => {
     expect(refusedBy('a string', '23505', 'x')).toBe(false)
     expect(refusedBy(null, '23505', 'x')).toBe(false)
   })
+})
+
+test('postgresCodeOf: the first Postgres code on the error or what it wraps, or null', () => {
+  const driverError = Object.assign(new Error('division by zero'), { code: '22012' })
+  expect(postgresCodeOf(driverError)).toBe('22012')
+  expect(postgresCodeOf(Object.assign(new Error('Failed query'), { cause: driverError }))).toBe('22012')
+  expect(postgresCodeOf(Object.assign(new Error('node'), { code: 'ECONNRESET' }))).toBeNull()
+  expect(postgresCodeOf(new Error('lost'))).toBeNull()
+  expect(postgresCodeOf(undefined)).toBeNull()
 })

@@ -1008,10 +1008,9 @@ describe('the open Stripe session is closed first', () => {
   })
 
   test.each(callers)('%s: a session stored after it was closed stops the transaction: it says the order changed', async (_, setUp, act) => {
-    // The guard fails the transaction (nothing in it is written); read again, the stored session is a new one
-    vi.mocked(storedSessionOf).mockResolvedValueOnce({ sessionId: null }).mockResolvedValue({ sessionId: 'cs_test_e2eInventedNewSession' })
+    // The guard fails the transaction with its own Postgres code (division by zero): nothing in it is written
     setUp()
-    const stopped = Promise.reject(new Error('division by zero'))
+    const stopped = Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('division by zero'), { code: '22012' }) }))
     stopped.catch(() => {})
     const at = fake.results.findIndex((result) => Array.isArray(result) && (result[0] as { rows?: unknown })?.rows !== undefined)
     fake.results[at] = stopped

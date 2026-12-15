@@ -49,7 +49,7 @@ export async function writeOrder(orderId: string, write: SQL): Promise<Row[]> {
 export async function writeClosedOrder(orderId: string, write: SQL, closed: string | null): Promise<Row[] | null> {
   const guard = sessionGuard(orderId, closed)
   const statements = orderWrite(orderId, write, await getBuildOwnerId(), guard)
-  const answers = await sendGuarded(orderId, closed, () => send(statements))
+  const answers = await sendGuarded(() => send(statements))
   return answers ? answers[1 + guard.length].rows : null
 }
 
@@ -59,7 +59,7 @@ export async function writeClosedOrder(orderId: string, write: SQL, closed: stri
  */
 export async function sendClosedOrder(orderId: string, statements: SQL[], closed: string | null): Promise<Row[][] | null> {
   const guard = sessionGuard(orderId, closed)
-  const answers = await sendGuarded(orderId, closed, () => send([lockOrder(orderId), ...guard, ...statements]))
+  const answers = await sendGuarded(() => send([lockOrder(orderId), ...guard, ...statements]))
   return answers ? answers.slice(1 + guard.length).map((answer) => answer.rows) : null
 }
 

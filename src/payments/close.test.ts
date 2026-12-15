@@ -76,21 +76,19 @@ test('closeFirst words paying and unreachable as refusals, and hands on the sess
 })
 
 describe('sendGuarded', () => {
+  const coded = (code: string) => Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('from the database'), { code }) })
+
   test('the answer when the transaction went through', async () => {
-    expect(await sendGuarded('o1', OPEN, async () => 'answer')).toBe('answer')
+    expect(await sendGuarded(async () => 'answer')).toBe('answer')
+  })
+
+  test('null when the guard stopped it: the transaction failed with division by zero, its own code', async () => {
+    expect(await sendGuarded(() => Promise.reject(coded('22012')))).toBeNull()
+  })
+
+  test('any other failure is thrown on, a lost answer included (it may have committed)', async () => {
+    await expect(sendGuarded(() => Promise.reject(new Error('lost')))).rejects.toThrow('lost')
+    await expect(sendGuarded(() => Promise.reject(coded('40001')))).rejects.toThrow('Failed query')
     expect(storedSessionOf).not.toHaveBeenCalled()
-  })
-
-  test('null when it failed and the stored session is no longer the one closed: the guard stopped it', async () => {
-    vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: 'cs_test_e2eInventedNewSession' })
-    expect(await sendGuarded('o1', OPEN, () => Promise.reject(new Error('division by zero')))).toBeNull()
-    vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: OPEN })
-    expect(await sendGuarded('o1', null, () => Promise.reject(new Error('division by zero')))).toBeNull()
-  })
-
-  test('any other failure is thrown on: the session is still the one closed, or the order is gone', async () => {
-    await expect(sendGuarded('o1', OPEN, () => Promise.reject(new Error('lost')))).rejects.toThrow('lost')
-    vi.mocked(storedSessionOf).mockResolvedValue(null)
-    await expect(sendGuarded('o1', OPEN, () => Promise.reject(new Error('lost')))).rejects.toThrow('lost')
   })
 })
