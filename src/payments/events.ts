@@ -14,8 +14,12 @@ import type { StripeEvent } from './stripe'
 //   `.status` ('complete' when Stripe Tax worked it out), `customer_details.email`, and the shipping address at
 //   `collected_information.shipping_details.address` (this API version's place for it; there is no top-level
 //   `shipping_details` on the session any more).
-// - Charge (Charges.d.ts; docs.stripe.com/api/charges/object): `id`, `currency`, `payment_intent`, `amount_refunded`.
-// - Dispute (Disputes.d.ts; docs.stripe.com/api/disputes/object): `id`, `currency`, `payment_intent`.
+// - Charge (Charges.d.ts; docs.stripe.com/api/charges/object): `id`, `currency`, `payment_intent`, `amount_refunded`,
+//   and `metadata.order_id` (the session's payment_intent_data.metadata, which the charge inherits: seen on real
+//   refunds, 2026-12-15).
+// - Dispute (Disputes.d.ts; docs.stripe.com/api/disputes/object): `id`, `currency`, `payment_intent`. A Dispute's
+//   own `metadata` is not its charge's (empty on a real one), and its `charge` is only an id in an event, so a
+//   dispute cannot name its order without asking Stripe: it names none.
 
 /** A paid Checkout Session, as the webhook pays an order from it. `orderId` null: the session named no order. */
 export type PaidSession = {
@@ -37,7 +41,8 @@ export type Effect =
   | { kind: 'pending'; sessionId: string; paymentIntentId: string; orderId: string | null }
   | { kind: 'fail'; sessionId: string; paymentIntentId: string; orderId: string | null }
   | { kind: 'expired'; sessionId: string; orderId: string | null }
-  | { kind: 'refund'; chargeId: string; paymentIntentId: string; refundedCents: number }
+  /** `orderId`: the order the charge's metadata.order_id names, or null. Only for an early refund (webhook.ts): refunds match by the payment. */
+  | { kind: 'refund'; chargeId: string; paymentIntentId: string; refundedCents: number; orderId: string | null }
   | { kind: 'dispute'; disputeId: string; paymentIntentId: string }
   /** A charge's event not in USD: no payment of ours. Recorded as matching no order, nothing changed. */
   | { kind: 'unmatched' }
@@ -71,7 +76,12 @@ const session = z.object({
 })
 type Session = z.infer<typeof session>
 
-const charge = z.object({ id, currency: z.string(), payment_intent: id.nullable(), amount_refunded: cents })
+const charge = z.object({ id, currency: z.string(), payment_intent: id.nullable(), amount_refunded: cents, metadata: z.unknown().optional() })
+/** The order a charge's metadata names (an id of ours, at most 255 characters), or null. */
+const chargeOrderOf = (metadata: unknown): string | null => {
+  const parsed = z.object({ order_id: id }).safeParse(metadata)
+  return parsed.success ? parsed.data.order_id : null
+}
 const dispute = z.object({ id, currency: z.string(), payment_intent: id.nullable() })
 
 /** Every session and charge the app makes is in US dollars. */
@@ -125,7 +135,8 @@ function paidOf(found: Session): PaidSession | null {
  * - `checkout.session.completed`, payment_status `paid` → `pay`; `unpaid` (a bank payment started) → `pending`;
  * - `checkout.session.async_payment_succeeded` → `pay`; `checkout.session.async_payment_failed` → `fail`;
  * - `checkout.session.expired` → `expired`;
- * - `charge.refunded` → `refund`, with the charge's amount_refunded (its total refunded so far);
+ * - `charge.refunded` → `refund`, with the charge's amount_refunded (its total refunded so far) and the order its
+ *   metadata names;
  * - `charge.dispute.created` → `dispute`;
  * - anything else, a session not in payment mode, or one missing a field needed → `ignore`.
  * A session names its order only when it is one the app made (orderNamed: client_reference_id equal to
@@ -159,7 +170,13 @@ export function effectOf(event: StripeEvent): Effect {
       const parsed = charge.safeParse(object)
       if (!parsed.success || parsed.data.payment_intent === null) return IGNORE
       if (!isUsd(parsed.data.currency)) return { kind: 'unmatched' }
-      return { kind: 'refund', chargeId: parsed.data.id, paymentIntentId: parsed.data.payment_intent, refundedCents: parsed.data.amount_refunded }
+      return {
+        kind: 'refund',
+        chargeId: parsed.data.id,
+        paymentIntentId: parsed.data.payment_intent,
+        refundedCents: parsed.data.amount_refunded,
+        orderId: chargeOrderOf(parsed.data.metadata),
+      }
     }
     case 'charge.dispute.created': {
       const parsed = dispute.safeParse(object)

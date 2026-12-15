@@ -338,6 +338,16 @@ export function refundBatch(event: EventRow, found: { paymentIntentId: string; r
   return { statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), write], recordAt: 1 }
 }
 
+/**
+ * A read, before a refund's or dispute's batch (webhook.ts, waitsForItsPayment): whether an order holds this
+ * payment (`held`), and the number of the order `orderId` names when there is one (`named`; null for none, or no
+ * name). Writes nothing.
+ */
+export function chargeOrderRead(paymentIntentId: string, orderId: string | null): SQL {
+  return sql`select exists (select 1 from orders o where o.stripe_payment_intent_id = ${paymentIntentId}) as held,
+    (select o.number from orders o where o.id = ${orderId}::text) as named`
+}
+
 /** A dispute: a task on the order paid with its payment, once. */
 export function disputeBatch(event: EventRow, found: { paymentIntentId: string }, at: { ownerId: string | null; today: Day }): EventBatch {
   const order = { paymentIntentId: found.paymentIntentId }

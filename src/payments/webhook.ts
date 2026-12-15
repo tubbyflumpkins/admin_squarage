@@ -9,6 +9,7 @@ import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
 import { effectOf, objectIdOf, type PaidSession } from './events'
 import { OUTCOMES, type Outcome } from './payment'
 import {
+  chargeOrderRead,
   disputeBatch,
   expiredBatch,
   failedBatch,
@@ -24,8 +25,9 @@ import { BadSignature, type EventReader, type StripeEvent } from './stripe'
 // Stripe's webhook (POST /api/stripe/webhook): the only thing that marks an order paid from Stripe. The
 // signature is checked over the raw body before anything is parsed or read; then the event's effect (events.ts)
 // is one batch (statements.ts) with the event's row, so a second delivery, or two at once, changes nothing.
-// Answers 400 for a body whose signature does not verify, 200 for every verified event whatever it did, and 500
-// only when the signing secret is missing or a write failed, so Stripe retries. Logs name an event by its id's
+// Answers 400 for a body whose signature does not verify, 200 for every verified event whatever it did, 500
+// only when the signing secret is missing or a write failed, so Stripe retries, and 503 for a refund or dispute
+// that came before its payment was recorded (waitsForItsPayment), written nowhere, so Stripe sends it again. Logs name an event by its id's
 // last 6 characters and an order by its number: never a customer's email or address, never a write's error
 // message (a failed query's carries its parameters).
 
@@ -41,6 +43,8 @@ export type WebhookDeps = {
   buildOwnerId: () => Promise<string | null>
   leadTimeDays: () => Promise<number>
   now: () => Date
+  /** Whether an order holds this payment, and the number of the order `orderId` names when it exists (chargeOrderRead). */
+  chargeOrder: (paymentIntentId: string, orderId: string | null) => Promise<ChargeOrder>
   /** VERCEL_ENV is production: only live events act there, and only test events elsewhere. */
   production: boolean
 }
@@ -62,11 +66,49 @@ export function liveWebhookDeps(env: { [name: string]: string | undefined } = pr
     buildOwnerId: getBuildOwnerId,
     leadTimeDays: getLeadTimeDays,
     now: () => new Date(),
+    async chargeOrder(paymentIntentId, orderId) {
+      const answer = (await database().execute(chargeOrderRead(paymentIntentId, orderId))) as { rows: Row[] }
+      const [row] = answer.rows
+      return { held: row?.held === true, named: row?.named === null || row?.named === undefined ? null : Number(row.named) }
+    },
     production: env.VERCEL_ENV === 'production',
   }
 }
 
 const named = (id: string) => `…${id.slice(-6)}`
+
+/** What chargeOrderRead finds: an order holds the charge's payment; the number of the order the charge names, if it exists. */
+export type ChargeOrder = { held: boolean; named: number | null }
+
+/**
+ * How long a refund or dispute that finds no order holding its payment is sent back to Stripe to try again: an
+ * hour from the event's `created`. Stripe retries a live endpoint at about 5 minutes, 30 minutes and 2 hours, so
+ * after an hour the event is recorded `no_order`, as it always was.
+ */
+export const EARLY_CHARGE_RETRY_SECONDS = 60 * 60
+
+/**
+ * A refund or dispute that came before its payment was recorded: Stripe made `charge.dispute.created` a second
+ * before `checkout.session.completed` for a card disputed at once (the second real-Stripe proof), and a refund or
+ * dispute may come while the payment's own event is still being retried. True, so the webhook writes nothing and
+ * answers 503, only when no order holds its payment, the event is less than EARLY_CHARGE_RETRY_SECONDS old by
+ * this server's clock, and (a refund) its charge's metadata.order_id names an order that exists. A dispute cannot
+ * name its order without asking Stripe (events.ts), so it waits on its age alone. Every other case is as before.
+ */
+export function waitsForItsPayment(
+  effect: { kind: 'refund'; orderId: string | null } | { kind: 'dispute' },
+  createdSeconds: number,
+  now: Date,
+  found: ChargeOrder,
+): boolean {
+  if (found.held || !isYoung(createdSeconds, now)) return false
+  return effect.kind === 'dispute' || (effect.orderId !== null && found.named !== null)
+}
+
+const isYoung = (createdSeconds: number, now: Date) => now.getTime() / 1000 - createdSeconds < EARLY_CHARGE_RETRY_SECONDS
+
+/** The webhook's answer for an early refund or dispute: nothing recorded, Stripe asked to send it again. */
+const WAIT = 'wait' as const
 const OUTCOME_SET: ReadonlySet<string> = new Set(OUTCOMES)
 
 /** Sends an event's batch; what recordEvent answered (`outcome`, the order's `number`), or `duplicate`. */
@@ -110,8 +152,25 @@ export async function fulfilPaidSession(paid: PaidSession, event: StripeEvent, d
  */
 export const WRONG_MODE_PREFIX = 'wrong-mode:'
 
+/**
+ * A refund or dispute's effect: WAIT (nothing sent) when it came before its payment (waitsForItsPayment), else its
+ * batch as always. Read only while the event is young, so an old one costs no extra read.
+ */
+async function chargeEvent(
+  effect: { kind: 'refund'; paymentIntentId: string; orderId: string | null } | { kind: 'dispute'; paymentIntentId: string },
+  event: StripeEvent,
+  deps: WebhookDeps,
+  batch: () => Promise<EventBatch>,
+): Promise<{ handled: Handled; number: number | null } | { handled: typeof WAIT; number: number | null }> {
+  if (isYoung(event.created, deps.now())) {
+    const found = await deps.chargeOrder(effect.paymentIntentId, effect.kind === 'refund' ? effect.orderId : null)
+    if (waitsForItsPayment(effect, event.created, deps.now(), found)) return { handled: WAIT, number: found.named }
+  }
+  return run(await batch(), deps)
+}
+
 /** The event's effect, as one batch, and what it came to. */
-async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: Handled; number: number | null }> {
+async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: Handled | typeof WAIT; number: number | null }> {
   const row = rowOf(event)
   if (event.livemode !== deps.production) {
     return run(recordOnly({ ...row, id: `${WRONG_MODE_PREFIX}${row.id}` }, event.livemode ? 'live_outside_production' : 'test_in_production'), deps)
@@ -127,9 +186,9 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
     case 'expired':
       return run(expiredBatch(row, effect, { ownerId: await deps.buildOwnerId() }), deps)
     case 'refund':
-      return run(refundBatch(row, effect), deps)
+      return chargeEvent(effect, event, deps, async () => refundBatch(row, effect))
     case 'dispute':
-      return run(disputeBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }), deps)
+      return chargeEvent(effect, event, deps, async () => disputeBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }))
     case 'unmatched':
       return run(recordOnly(row, 'no_order'), deps)
     case 'ignore':
@@ -141,9 +200,10 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
  * Stripe's POST, from its raw body and Stripe-Signature header. No reader (no STRIPE_WEBHOOK_SECRET): 500 with
  * nothing read. A signature that does not verify (wrong, missing, changed body, older than the SDK's
  * tolerance): 400, nothing written. A verified event: 200, whatever it did (ignored, a duplicate, no order).
- * A write that failed: 500, so Stripe sends it again.
+ * A write that failed: 500, so Stripe sends it again. A refund or dispute that came before its payment
+ * (waitsForItsPayment): 503, nothing written, one fixed line, so Stripe sends it again.
  */
-export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 }> {
+export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 | 503 }> {
   if (!reader) {
     console.error('Stripe webhook: STRIPE_WEBHOOK_SECRET is not set, so no event can be verified.')
     return { status: 500 }
@@ -163,6 +223,11 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
   const what = `Stripe event ${named(event.id)} (${event.type.slice(0, 60)})`
   try {
     const { handled, number } = await apply(event, deps ?? liveWebhookDeps())
+    if (handled === WAIT) {
+      // A fixed line: the type and the order's number, nothing else (no event id: the retry would log it again)
+      console.log(`Stripe webhook: a ${event.type} came before its payment was recorded${number === null ? '' : `, for order #${number}`}. Answered 503 so Stripe sends it again.`)
+      return { status: 503 }
+    }
     console.log(`${what}: ${handled}${number === null ? '' : `, order #${number}`}`)
     return { status: 200 }
   } catch (error) {

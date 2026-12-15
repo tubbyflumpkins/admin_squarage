@@ -297,6 +297,52 @@ test('a dispute adds one task to the order it paid, however many times it comes'
   expect(await buildTasks(order.id)).toBe(2)
 })
 
+/** An event's body made `secondsAgo` before now (its `created`, which the server compares with its own clock); signed now. */
+const madeAgo = (event: { id: string; body: string }, secondsAgo: number) => {
+  const parsed = JSON.parse(event.body) as { created: number }
+  return { id: event.id, body: JSON.stringify({ ...parsed, created: Math.floor(Date.now() / 1000) - secondsAgo }) }
+}
+/** charge.refunded as Stripe sends it for a payment of ours: the charge carries the order's id in its metadata. */
+const refundedNaming = (intent: string, cents: number, orderId: string) =>
+  eventBody('charge.refunded', { id: `ch_e2eWebhook${unique()}`, object: 'charge', currency: 'usd', amount: TOTAL, amount_refunded: cents, refunded: cents >= TOTAL, payment_intent: intent, metadata: { order_id: orderId } })
+
+test('a dispute and a refund that come before their payment: 503 and no row, so Stripe sends them again; after the payment they land', async ({ request }) => {
+  const order = await orderToPay()
+  const dispute = disputed(order.pay.intent)
+  const refund = refundedNaming(order.pay.intent, 25_000, order.id)
+  expect(await deliver(request, dispute.body)).toBe(503)
+  expect(await deliver(request, refund.body)).toBe(503)
+  expect(await eventRow(dispute.id)).toBeUndefined()
+  expect(await eventRow(refund.id)).toBeUndefined()
+  expect(await personTasks(order.projectId)).toEqual([])
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, refunded: null })
+
+  // The payment lands, then Stripe sends the same two again
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', took: TOTAL })
+  expect(await deliver(request, dispute.body)).toBe(200)
+  expect(await deliver(request, refund.body)).toBe(200)
+  expect(await eventRow(dispute.id)).toMatchObject({ outcome: 'disputed', order: order.id })
+  expect(await eventRow(refund.id)).toMatchObject({ outcome: 'refunded', order: order.id })
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('dispute', order.number)])
+  expect(await orderRow(order.id)).toMatchObject({ refunded: 25_000 })
+})
+
+test('an early refund or dispute stops waiting after an hour, and a refund naming an order that is gone never waits: matching no order, as before', async ({ request }) => {
+  const order = await orderToPay()
+  const oldRefund = madeAgo(refundedNaming(order.pay.intent, 25_000, order.id), 61 * 60)
+  const oldDispute = madeAgo(disputed(order.pay.intent), 61 * 60)
+  expect(await deliver(request, oldRefund.body)).toBe(200)
+  expect(await deliver(request, oldDispute.body)).toBe(200)
+  expect(await eventRow(oldRefund.id)).toMatchObject({ outcome: 'no_order', order: null })
+  expect(await eventRow(oldDispute.id)).toMatchObject({ outcome: 'no_order', order: null })
+  expect(await personTasks(order.projectId)).toEqual([])
+
+  const gone = refundedNaming(`pi_e2eWebhook${unique()}`, 25_000, crypto.randomUUID())
+  expect(await deliver(request, gone.body)).toBe(200)
+  expect(await eventRow(gone.id)).toMatchObject({ outcome: 'no_order', order: null })
+})
+
 test('an expired session is forgotten only if it is the one the order holds', async ({ request }) => {
   const order = await orderToPay()
   await database()`update orders set stripe_session_id = ${order.pay.session} where id = ${order.id}`

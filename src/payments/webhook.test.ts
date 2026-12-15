@@ -2,7 +2,7 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 import { eventReader, testSignatureHeader, type EventReader } from './stripe'
-import { handleWebhook, readRawBody, type WebhookDeps } from './webhook'
+import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
 
 // The handler with every dependency stood in: a reader built on a signing secret this test owns (events signed by
 // the SDK's own test helper), and a `send` that records the batches and answers as the database would. The SQL
@@ -47,6 +47,8 @@ function deps(answer: (statements: SQL[]) => unknown[][] | Promise<unknown[][]> 
     }),
     buildOwnerId: vi.fn(async () => 'user-builder'),
     leadTimeDays: vi.fn(async () => 30),
+    // As today unless a test says otherwise: an order holds the charge's payment
+    chargeOrder: vi.fn(async () => ({ held: true, named: null })),
     now: () => new Date('2026-12-14T15:00:00Z'),
     production: false,
     ...over,
@@ -231,5 +233,79 @@ describe('readRawBody', () => {
     expect(await readRawBody(request(['x'.repeat(40), 'x'.repeat(25)], { 'content-length': '10' }), 64)).toBeNull()
     // é is two bytes: 33 of them are 66 bytes, past 64, though 33 characters
     expect(await readRawBody(request(['é'.repeat(33)]), 64)).toBeNull()
+  })
+})
+
+describe('a refund or dispute that arrives before its payment', () => {
+  const NOW = new Date('2026-12-14T15:00:00Z')
+  const nowSeconds = NOW.getTime() / 1000
+  const young = nowSeconds - 120
+  const old = nowSeconds - EARLY_CHARGE_RETRY_SECONDS
+  const refund = { kind: 'refund' as const, orderId: 'order-unit-1' }
+  const dispute = { kind: 'dispute' as const }
+
+  test('the wait is one hour', () => {
+    expect(EARLY_CHARGE_RETRY_SECONDS).toBe(60 * 60)
+  })
+
+  test('the decision: a young refund naming an order of ours no order holds the payment of waits; every other case is as today', () => {
+    // Young and named (the order exists, its payment not recorded yet): wait, so Stripe sends it again
+    expect(waitsForItsPayment(refund, young, NOW, { held: false, named: 41 })).toBe(true)
+    // Old and named: an hour has gone, recorded as matching no order
+    expect(waitsForItsPayment(refund, old, NOW, { held: false, named: 41 })).toBe(false)
+    // Young and not named (no order_id on the charge): as today
+    expect(waitsForItsPayment({ kind: 'refund', orderId: null }, young, NOW, { held: false, named: null })).toBe(false)
+    // Named but the order is gone: as today
+    expect(waitsForItsPayment(refund, young, NOW, { held: false, named: null })).toBe(false)
+    // An order holds the payment: as today, whatever else
+    expect(waitsForItsPayment(refund, young, NOW, { held: true, named: 41 })).toBe(false)
+  })
+
+  test('a dispute cannot name its order, so it waits on the age alone while no order holds its payment', () => {
+    expect(waitsForItsPayment(dispute, young, NOW, { held: false, named: null })).toBe(true)
+    expect(waitsForItsPayment(dispute, old, NOW, { held: false, named: null })).toBe(false)
+    expect(waitsForItsPayment(dispute, young, NOW, { held: true, named: null })).toBe(false)
+  })
+
+  const charge = { id: 'ch_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented', amount_refunded: 100, metadata: { order_id: 'order-unit-1' } }
+  const disputed = { id: 'du_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented', charge: 'ch_unitInvented' }
+
+  test('waiting: 503, nothing sent (no event row, so the retry is no duplicate), one fixed line with the type and the number only', async () => {
+    for (const [type, object, named, line] of [
+      ['charge.refunded', charge, 41, 'Stripe webhook: a charge.refunded came before its payment was recorded, for order #41. Answered 503 so Stripe sends it again.'],
+      ['charge.dispute.created', disputed, null, 'Stripe webhook: a charge.dispute.created came before its payment was recorded. Answered 503 so Stripe sends it again.'],
+    ] as const) {
+      logs = []
+      const { stand } = deps(undefined, { chargeOrder: vi.fn(async () => ({ held: false, named })) })
+      const payload = body(type, object, { created: young })
+      expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 503 })
+      expect(stand.send).not.toHaveBeenCalled()
+      expect(stand.chargeOrder).toHaveBeenCalledWith('pi_unitInvented', type === 'charge.refunded' ? 'order-unit-1' : null)
+      expect(logs).toEqual([line])
+    }
+  })
+
+  test('not waiting: the batch as today, 200; an old event does not even read', async () => {
+    const answer = (statements: SQL[]) => statements.map((_, i) => (i === 1 ? [{ outcome: 'no_order', number: null }] : []))
+    for (const created of [young, old]) {
+      const { stand, sent } = deps(answer, { chargeOrder: vi.fn(async () => ({ held: false, named: null })) })
+      const payload = body('charge.refunded', charge, { created })
+      expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+      expect(sent).toHaveLength(1)
+      expect(vi.mocked(stand.chargeOrder).mock.calls.length).toBe(created === young ? 1 : 0)
+    }
+    const { stand, sent } = deps(answer, { chargeOrder: vi.fn(async () => ({ held: false, named: 41 })) })
+    const payload = body('charge.dispute.created', disputed, { created: old })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    expect(sent).toHaveLength(1)
+    expect(stand.chargeOrder).not.toHaveBeenCalled()
+  })
+
+  test('the read failing is a 500, as a failed write is: Stripe sends it again', async () => {
+    const { stand } = deps(undefined, { chargeOrder: vi.fn(async () => { throw new Error('carries a parameter') }) })
+    const payload = body('charge.refunded', charge, { created: young })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 500 })
+    expect(stand.send).not.toHaveBeenCalled()
+    expect(logs.join('\n')).not.toContain('carries a parameter')
   })
 })

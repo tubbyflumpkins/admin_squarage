@@ -151,7 +151,19 @@ describe('charges', () => {
   const charge = (over: Record<string, unknown> = {}) => ({ id: 'ch_unitInvented', object: 'charge', currency: 'usd', amount: 105_000, amount_refunded: 5_000, refunded: false, payment_intent: 'pi_unitInvented', ...over })
 
   test('charge.refunded: refund, with the charge\'s total refunded so far', () => {
-    expect(effectOf(event('charge.refunded', charge()))).toEqual({ kind: 'refund', chargeId: 'ch_unitInvented', paymentIntentId: 'pi_unitInvented', refundedCents: 5_000 })
+    expect(effectOf(event('charge.refunded', charge()))).toEqual({ kind: 'refund', chargeId: 'ch_unitInvented', paymentIntentId: 'pi_unitInvented', refundedCents: 5_000, orderId: null })
+  })
+
+  test("charge.refunded names the order its charge carries in metadata.order_id (from the session's payment_intent_data); none or a malformed one names none", () => {
+    expect(effectOf(event('charge.refunded', charge({ metadata: { order_id: 'order-unit-1' } })))).toMatchObject({ kind: 'refund', orderId: 'order-unit-1' })
+    for (const metadata of [{}, null, { order_id: '' }, { order_id: 7 }, { order_id: 'x'.repeat(256) }]) {
+      expect(effectOf(event('charge.refunded', charge({ metadata })))).toMatchObject({ kind: 'refund', orderId: null })
+    }
+  })
+
+  test("charge.dispute.created names no order: a Dispute's own metadata is not its charge's, and the charge is only an id", () => {
+    const dispute = { id: 'du_unitInvented', object: 'dispute', currency: 'usd', charge: 'ch_unitInvented', payment_intent: 'pi_unitInvented', metadata: { order_id: 'order-unit-1' } }
+    expect(effectOf(event('charge.dispute.created', dispute))).toEqual({ kind: 'dispute', disputeId: 'du_unitInvented', paymentIntentId: 'pi_unitInvented' })
   })
 
   test('charge.dispute.created: dispute, with the payment', () => {
