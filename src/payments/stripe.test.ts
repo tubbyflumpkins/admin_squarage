@@ -3,12 +3,14 @@ import { createHmac } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
-import { BadSignature, STRIPE_API_VERSION, clientOptions, eventReader, payments, paymentsMode, testSignatureHeader } from './stripe'
+import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, clientOptions, eventReader, payments, paymentsMode, testSignatureHeader } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
 
 const TEST_KEY = 'sk_test_unit'
+/** Every client's limits: 10 seconds a request, one more try. */
+const LIMITS = { timeout: 10_000, maxNetworkRetries: 1 }
 type Seen = { method: string; path: string; version: string | undefined; body: string }
 let server: Server
 let base: string
@@ -80,8 +82,8 @@ describe('mode and key', () => {
   })
 
   test('in production any key is taken, and the API version is pinned', () => {
-    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production' })).toEqual({ key: 'sk_live_x', options: { apiVersion: STRIPE_API_VERSION } })
-    expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY })).toEqual({ key: TEST_KEY, options: { apiVersion: STRIPE_API_VERSION } })
+    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production' })).toEqual({ key: 'sk_live_x', options: { apiVersion: STRIPE_API_VERSION, ...LIMITS } })
+    expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY })).toEqual({ key: TEST_KEY, options: { apiVersion: STRIPE_API_VERSION, ...LIMITS } })
     expect(STRIPE_API_VERSION).toBe('2026-11-18.endive')
   })
 })
@@ -90,6 +92,7 @@ describe('STRIPE_API_BASE, the browser tests’ stand-in', () => {
   test('with a test key outside production, an http://127.0.0.1:<port> address points the SDK there', () => {
     expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toEqual({
       apiVersion: STRIPE_API_VERSION,
+      ...LIMITS,
       host: '127.0.0.1',
       port: 4242,
       protocol: 'http',
@@ -98,9 +101,9 @@ describe('STRIPE_API_BASE, the browser tests’ stand-in', () => {
   })
 
   test('ignored in production, with a live key, and for any other address', () => {
-    const ignored = (more: Record<string, string>) => expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, ...more }).options).toEqual({ apiVersion: STRIPE_API_VERSION })
+    const ignored = (more: Record<string, string>) => expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, ...more }).options).toEqual({ apiVersion: STRIPE_API_VERSION, ...LIMITS })
     ignored({ STRIPE_API_BASE: 'http://127.0.0.1:4242', VERCEL_ENV: 'production' })
-    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production', STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toEqual({ apiVersion: STRIPE_API_VERSION })
+    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production', STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toEqual({ apiVersion: STRIPE_API_VERSION, ...LIMITS })
     for (const STRIPE_API_BASE of ['', 'https://127.0.0.1:4242', 'http://localhost:4242', 'http://evil.example:80', 'http://127.0.0.1', 'http://127.0.0.1:4242/v1', 'http://127.0.0.1:99999', 'http://user@127.0.0.1:4242']) {
       ignored({ STRIPE_API_BASE })
     }
@@ -169,6 +172,29 @@ describe('expireSession', () => {
     }
     expect(seen).toEqual([])
   })
+})
+
+describe('a Stripe that does not answer', () => {
+  test('the client waits 10 seconds a request and tries once more, not the SDK\'s 80 seconds and twice more', () => {
+    expect([STRIPE_TIMEOUT_MS, STRIPE_RETRIES]).toEqual([10_000, 1])
+    expect(clientOptions(env()).options).toMatchObject(LIMITS)
+  })
+
+  test('a request that ends with no answer (as a timed-out one does) throws after one more try, from create and expire alike', async () => {
+    // A server that drops every connection: the SDK's StripeConnectionError, the error its timeout gives too
+    const dropping = createServer((request) => request.socket.destroy())
+    await new Promise<void>((resolve) => dropping.listen(0, '127.0.0.1', resolve))
+    let tries = 0
+    dropping.on('request', () => (tries += 1))
+    const there = env({ STRIPE_API_BASE: `http://127.0.0.1:${(dropping.address() as AddressInfo).port}` })
+    try {
+      await expect(payments(there)!.expireSession('cs_test_abc123')).rejects.toMatchObject({ type: 'StripeConnectionError' })
+      expect(tries).toBe(1 + STRIPE_RETRIES)
+      await expect(payments(there)!.createSession(sessionRequest(order, settings, at))).rejects.toMatchObject({ type: 'StripeConnectionError' })
+    } finally {
+      await new Promise<void>((resolve) => dropping.close(() => resolve()))
+    }
+  }, 15_000)
 })
 
 describe('eventReader', () => {

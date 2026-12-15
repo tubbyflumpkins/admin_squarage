@@ -9,6 +9,15 @@ import type { SessionRequest } from './session'
 /** The API version every request is made at (the version stripe@23.3.0 was built for). */
 export const STRIPE_API_VERSION = '2026-11-18.endive' satisfies Stripe.LatestApiVersion
 
+/**
+ * How long one request to Stripe may take, and how many times a failed one is tried again (the SDK's own
+ * defaults are 80 seconds and 2). A Pay press or an admin's save waits at most about 20 seconds for a Stripe that
+ * does not answer; then the request throws (StripeConnectionError, as for a dropped connection), which the
+ * callers already take as "unreachable" (closeOpenSession) or "That did not work" (the checkout).
+ */
+export const STRIPE_TIMEOUT_MS = 10_000
+export const STRIPE_RETRIES = 1
+
 /** A webhook body whose signature does not verify (wrong secret, changed body, too old, missing), or that is not an event. */
 export class BadSignature extends Error {
   constructor() {
@@ -76,7 +85,7 @@ export function clientOptions(env: Env = process.env): { key: string; options: S
   const production = env.VERCEL_ENV === 'production'
   const test = TEST_KEY.test(key)
   if (!test && !production) throw new Error('Only a Stripe test key is used outside production.')
-  const options: Stripe.StripeConfig = { apiVersion: STRIPE_API_VERSION }
+  const options: Stripe.StripeConfig = { apiVersion: STRIPE_API_VERSION, timeout: STRIPE_TIMEOUT_MS, maxNetworkRetries: STRIPE_RETRIES }
   const local = test && !production ? LOCAL_BASE.exec(env.STRIPE_API_BASE?.trim() ?? '') : null
   const port = local ? Number(local[1]) : 0
   if (port >= 1 && port <= 65_535) Object.assign(options, { host: '127.0.0.1', port, protocol: 'http' })
