@@ -116,3 +116,13 @@ test('DisplayDemo shows every new display part and Button state', () => {
   expect(screen.getAllByRole('separator').length).toBeGreaterThan(0)
 })
 test('DisplayDemo shows Facts', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Facts' })).toBeInTheDocument() })
+test('a still logo skips its animation in its layout effect, not while rendering: rendered to text on the server, nothing is marked', async () => {
+  vi.resetModules()
+  const { renderToString } = await import('react-dom/server')
+  const fresh = await import('./AnimatedLogo')
+  const FreshLogo = (await import('./Logo')).default
+  renderToString(<FreshLogo instanceId="t" still />)
+  expect(fresh.hasAnimatedThisPageLoad).toBe(false)
+  render(<FreshLogo instanceId="t" still />)
+  expect(fresh.hasAnimatedThisPageLoad).toBe(true)
+})

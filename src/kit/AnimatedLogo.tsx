@@ -38,12 +38,15 @@ function sleep(ms: number, timeouts: ReturnType<typeof setTimeout>[]): Promise<v
 interface AnimatedLogoProps {
   className?: string;
   instanceId?: string;
+  /** Admin: shown finished at once, as labs' login page does (its layout effect skips the animation; nothing is written while rendering). */
+  still?: boolean;
   onAnimationComplete?: () => void;
 }
 
 export default function AnimatedLogo({
   className = '',
   instanceId = 'default',
+  still = false,
   onAnimationComplete,
 }: AnimatedLogoProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -65,7 +68,7 @@ export default function AnimatedLogo({
   useIsomorphicLayoutEffect(() => {
     if (hasRunRef.current) return;
     // Admin: with reduced motion asked for, the logo shows at once, as if it had already played
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) skipAnimation();
+    if (still || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) skipAnimation();
     if (hasAnimatedThisPageLoad) {
       onAnimationComplete?.();
       return;

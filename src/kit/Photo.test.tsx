@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import Photo from './Photo'
 import DisplayDemo from './demos/DisplayDemo'
 
@@ -120,6 +120,36 @@ describe("Photo asks Next's optimizer for a photo in our store, at a size that f
     rerender(<Photo src={next} alt="The Holly" />)
     expect(container.querySelector('img')!.getAttribute('src')).toMatch(/^\/_next\/image\?url=/)
     expect(new URL(container.querySelector('img')!.getAttribute('src')!, 'http://x').searchParams.get('url')).toBe(next)
+  })
+
+  test('a loaded image with no width is asked to decode; only a rejection while it is still on the page, loaded and widthless falls back', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', HOST)
+    let width = 0
+    const rejections: ((error: Error) => void)[] = []
+    const spies = [
+      vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true),
+      vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockImplementation(() => width),
+    ]
+    const before = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode')
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: () => new Promise((_, reject) => rejections.push(reject)) })
+    try {
+      // It loaded after all by the time decode() rejected: nothing changes
+      const { container, unmount } = render(<Photo src={OURS} alt="A" />)
+      const optimized = container.querySelector('img')!.getAttribute('src')
+      width = 800
+      await act(async () => rejections.shift()!(new Error('EncodingError')))
+      expect(container.querySelector('img')!.getAttribute('src')).toBe(optimized)
+      unmount()
+      // Still widthless: the plain address, as for a failed load
+      width = 0
+      const again = render(<Photo src={OURS} alt="A" />)
+      await act(async () => rejections.shift()!(new Error('EncodingError')))
+      expect(again.container.querySelector('img')!.getAttribute('src')).toBe(OURS)
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+      if (before) Object.defineProperty(HTMLImageElement.prototype, 'decode', before)
+      else delete (HTMLImageElement.prototype as { decode?: unknown }).decode
+    }
   })
 
   test('an address drawn as it is goes straight to the gray box on its one failure: there is nothing plainer to try', () => {

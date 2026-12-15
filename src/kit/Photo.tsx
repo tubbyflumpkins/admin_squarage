@@ -85,9 +85,13 @@ export default function Photo({
     (img: HTMLImageElement | null) => {
       if (!img || !img.complete || img.naturalWidth !== 0) return
       // A drawing with no size of its own (an SVG with only a viewBox) loads with a natural width of 0 too:
-      // decode() tells it from a broken image, rejecting only for the broken one
-      if (typeof img.decode === 'function') img.decode().catch(fail)
-      else fail()
+      // decode() tells it from a broken image, rejecting only for the broken one. It answers later: by then the
+      // image may have loaded after all, or left the page, and only one still there, loaded and widthless falls back
+      if (typeof img.decode === 'function') {
+        img.decode().catch(() => {
+          if (img.isConnected && img.complete && img.naturalWidth === 0) fail()
+        })
+      } else fail()
     },
     [fail],
   )

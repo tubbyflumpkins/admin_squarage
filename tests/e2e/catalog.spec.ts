@@ -29,11 +29,13 @@ async function cleanUp() {
 test.beforeAll(cleanUp)
 test.afterEach(cleanUp)
 
-/** The page's errors, collected while it runs, so a test can say there were none. */
+/** The page's errors, collected while it runs, so a test can say there were none; each console error with where it came from. */
 function errorsOf(page: Page): string[] {
   const errors: string[] = []
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    if (message.type() !== 'error') return
+    const { url, lineNumber, columnNumber } = message.location()
+    errors.push(url ? `${message.text()} (at ${url}:${lineNumber}:${columnNumber})` : message.text())
   })
   page.on('pageerror', (error) => errors.push(error.message))
   return errors
