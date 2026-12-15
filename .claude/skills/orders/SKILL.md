@@ -22,14 +22,16 @@ src/orders/rules.ts        orderStatus, dueDayFor, listDayOf, groupOrders, STATU
                            PAID_VIA_LABELS, paidLine, unpayProblem, dueDayProblem, stateAfterStock; STATE_LABELS,
                            stateAfterTask, taskAfterState, statesFor, stateProblem, buildTaskProblem, isOverdue (pure)
 src/orders/buildTasks.ts   planBuildTasks: which lines get a build task and which lose one; buildTaskTitle (pure)
-src/orders/statements.ts   the SQL of every write that can change the build tasks: orderWrite (lockOrder, the write,
-                           reconcileBuildTasks), payOrder, unpayOrder, cancelOrderRow, setDueDay, addLine (typed, or from a
+src/orders/statements.ts   the SQL of every write that can change the build tasks: orderWrite (lockOrder, [a session guard,]
+                           the write, reconcileBuildTasks), payOrder, unpayOrder, cancelOrderRow, deleteOrderRows, setDueDay, addLine (typed, or from a
                            variant), lineTitleOf (lineTitle in SQL), saveLine, removeLine, setLineState; lockOrderOfTask (the same lock, found from a task: the tasks' actions take it);
                            projectNameOf (the project's name in SQL: the actions' and the sales carry-over's one copy)
 src/orders/queries.ts      listOrders (OrderSummary, in no order: groupOrders sorts), getOrder (null if none),
                            getBuildOrder (by order or by line: what an action reads to word a refusal),
                            listSchedule (ScheduleRow: toMake, delivered), listToBuild(limit), listPaidLines, orderYears
 src/orders/numbers.ts      PaidLine, Spend, numbersFor, monthSales, yearsFor, pickYear (pure, client-safe)
+src/orders/write.ts        how an action sends an order write (server-only, not 'use server'): writeOrder, writeClosedOrder and
+                           sendClosedOrder (behind the Stripe session's guard), fromRead; shared with src/payments/actions.ts
 src/orders/actions.ts      createOrder, saveOrderDetails, saveOrderMoney, addOrderItem, updateOrderItem, removeOrderItem,
                            markOrderPaid, markOrderUnpaid, setOrderDueDay, cancelOrder, deleteOrder, setItemState
 src/orders/projectAccess.ts orderProjectAccess: the one check the project and task actions make for an order's project
@@ -41,11 +43,12 @@ src/orders/NumbersView.tsx the Numbers tab: the year Tabs, four Stats, the BarCh
 src/home/ToBuildCard.tsx   Home's card: the next lines to build (the home skill)
 src/home/SalesMonthCard.tsx Home's card: this month's revenue and orders (the home skill)
 src/orders/CustomerCard.tsx, ItemsCard.tsx, ItemDialog.tsx, MoneyCard.tsx, PaidDialog.tsx, OrderActions.tsx   the order page's parts
+src/payments/PayLinkCard.tsx the Payment link card under the Money card (the next section but one)
 src/app/(office)/orders/page.tsx, [id]/page.tsx, schedule/page.tsx, numbers/page.tsx (+ page.test.tsx)
 tests/e2e/orders.ts        what the specs share: the prefix, the clean-up (ownRows), makeOrder, callAction, send, readNumbers,
                            storedOrder, expectSettled, holdOrder, whileOrderLocked (holdRow and whileRowLocked under them,
                            which the catalog spec uses for a product's row; letGoOfHeldRows)
-tests/e2e/orders.spec.ts, schedule.spec.ts, numbers.spec.ts
+tests/e2e/orders.spec.ts, schedule.spec.ts, numbers.spec.ts, paylink.spec.ts (the link's SQL and the session guard on the tests' database)
 ```
 
 ## Rules
@@ -87,6 +90,17 @@ tests/e2e/orders.spec.ts, schedule.spec.ts, numbers.spec.ts
 - **Cancel** (`cancelOrder`, in the menu, said twice: "Cancel for good?") is final, paid or not. Open build tasks go, finished ones stay. A cancelled order refuses paying, unpaying and the due day; its menu has only Delete, and only if it was never paid.
 - **From the task side** (the tasks skill): a build task cannot be deleted, and keeps its project and no repeat whatever a save sends. Ticking or reopening it moves its line (the next section).
 
+## Stripe: the payment link and the open session
+
+- **The Payment link card** (`src/payments/PayLinkCard.tsx`, under the Money card): with no Stripe key, "Payments are not connected yet." and nothing else (the page does not even read the token). A bank payment clearing: "A bank payment is clearing. Started <day>." An order that may have no link says why (`linkProblem`, with the Stripe Tax switch: paid, cancelled, no line, under 50 cents, past what an order holds, or "This order has too many items for a payment link." past Stripe's 100 lines, counted by `stripeLineCount` in `session.ts`, the typed tax a line of its own with Stripe Tax off). Otherwise Get payment link, or the link in a read-only field with Copy, New link ("Replace it?") and Turn off link ("Turn it off?").
+- **The actions** (`src/payments/actions.ts`, section `orders`): `createPayLink`, `replacePayLink`, `removePayLink`, each `{ id }`. Payments off: "Payments are not connected yet.". The token is `newPayToken()`, written by `setPayToken` (`src/payments/statements.ts`), whose WHERE holds `linkProblem` again (change both together; `paylink.spec.ts` compares them on the tests' database). Get payment link takes only an order with no token (two at once leave one; the second answers the first's path); New link takes any, so the old address finds nothing; Turn off link clears it. The answer is the link's path (`payPath`, `/pay/<token>`).
+- **The token stays off shared types.** `Order` has no token and no session id. The order page reads the link's path on its own (`payLinkPathOf`, only with Stripe connected) and hands it to the card as its own prop. Never log a token.
+- **An order has at most one open Checkout Session** (`stripe_session_id`). Every write that changes what a customer would pay (a line added, saved or removed; shipping or tax), pays the order by hand, cancels it or deletes it, and the three link actions, first call `closeFirst` (`src/payments/close.ts`): `closeOpenSession` reads the stored session and asks Stripe to expire it (nothing is asked with none stored). Stripe says it is complete: "This order is being paid right now. Try again in a minute."; Stripe does not answer (or a session is stored with no key): "Stripe could not be reached. Try again.". Both write nothing.
+- **Then the write is compare-and-set** (`writeClosedOrder`, `sendClosedOrder` in `write.ts`): right after the order's lock the transaction carries `sessionGuard(orderId, closed)`: `sessionUnchanged` fails the whole transaction (a division by zero, on purpose) if the stored session is no longer the one closed (null when none was), then `clearSession` forgets it and sets `orders.updated_at`. A transaction the guard stopped answers "This order changed. Try again." (`sendGuarded` knows it by its Postgres code, 22012, which no order write gives otherwise; any other failure, a lost answer included, is thrown on as before). No lock is held across the call to Stripe (the HTTP driver has none), so this is what keeps a session made by a Pay press in between from staying open at the old total.
+- **`orders.updated_at` is the marker** a checkout compares before it keeps a new session. The order writers that change money set it in their own statement (`saveOrderMoney`, `payOrder`, `cancelOrderRow`); the line writers (`addLine`, `saveLine`, `removeLine`) write only `order_items`, so the guard's `clearSession` sets it in the same transaction. It moves even when the write after it takes nothing (one more retry for a checkout, no harm).
+- **Writes that leave the session alone**: `createOrder` (no session yet), `saveOrderDetails` (name, email, delivery, address, came from: not an amount; an open session keeps the email and delivery label it was made with), `markOrderUnpaid`, `setOrderDueDay` and `setItemState` (a paid order has no open session: paying closed it), and the task side.
+- **A stray payment** (`strayPayment`): money Stripe took on an order paid another way, or cancelled, less what was refunded, is said in red on the Money card: "Stripe took <amount> on <day>. Refund it in Stripe." Refunded in full (or $0), it is settled and not said.
+
 ## The Schedule, and a line's state
 
 - **`/orders/schedule`** (`ScheduleList`, a client component, fed by `listSchedule`): one `List`, groups To make and Delivered, of the lines of paid orders that are not cancelled. To make is every line not delivered, by due day, then order number, then its place on the order. A line from stock is there too (it still has to be delivered), with a quiet From stock pill. Delivered is the 30 delivered lines most recently paid. A row: the customer (opens the order), the item (`itemLabel`), bought on, due on, and the state as a kit `Select` in `trailing` that saves as it is picked (`callAction`; a failure is a toast and the pick goes back). The row shows the pick until fresh rows arrive, then what is stored. Empty: "Nothing to make."
@@ -119,6 +133,7 @@ tests/e2e/orders.spec.ts, schedule.spec.ts, numbers.spec.ts
 - Client code imports `order.ts`, `money.ts` and `rules.ts`, never the schema, and `queries.ts` only with `import type`.
 - The spec calls actions as the creator the way the page does: a POST with `Next-Action`, the id read from the run's build manifest (`.next-e2e/server/server-reference-manifest.json`, by file, named relative to `src/`, and export name).
 - Both specs' customers are named `E2E orders: …` (they run one after another, and share `tests/e2e/orders.ts`). `ownRows()` at the top of each cleans up after every test. The orders spec sets two settings (`lead_time_days`, `build_owner_id`) straight in the tests' database and puts both back after every test as it found them (the row removed if there was none).
+- **A new writer of an order's lines, shipping or tax, or one that pays, cancels or deletes it, closes the Stripe session first** (`closeFirst`, then `writeClosedOrder` or `sendClosedOrder`): never `writeOrder` alone, or a customer could pay the old total.
 - **A new writer of `order_items`, or of a build task's tick, takes the order's lock first** (`lockOrder`, or `lockOrderOfTask` from a task's id), in one transaction with its write, and locks nothing before it. `updateTask` and `deleteTask` write the task's row alone, in one statement, and take no lock.
 - **Two writes fired at once do not prove the lock.** Nothing forces one to land between the other's statements, so those tests pass with the lock taken out. The held-lock tests in `schedule.spec.ts` are the ones that fail without it: `whileOrderLocked` (`tests/e2e/orders.ts`) holds the order's row on a session of the test's own, waits until the database shows a backend blocked by that holder (`pg_blocking_pids` against the holder's own backend, not any statement waiting on any lock), and checks the write has not landed. Give such a test a `test.setTimeout` longer than that wait. `ownRows` closes a session a cut-off test left open, so the clean-up never waits on it.
 - The spec's bare-transaction tests import `statements.ts`: keep it free of `server-only` and the database.

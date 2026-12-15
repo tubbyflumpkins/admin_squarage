@@ -1,0 +1,152 @@
+import { expect, test } from '@playwright/test'
+import { addDays, todayInStudio } from '@/kit/days'
+import { addLine, orderWrite, payOrder } from '@/orders/statements'
+import { PAY_TOKEN } from '@/payments/payment'
+import { linkProblem } from '@/payments/rules'
+import { clearPayToken, sessionGuard, setPayToken } from '@/payments/statements'
+import { e2eDatabase as database } from './database'
+import { PREFIX, addTwoLines, card, errorsOf, makeOrder, ownRows, send } from './orders'
+import { sessionCookie } from './session'
+import { admin } from './users'
+
+// The payment link and the order's open Stripe session, on the tests' database. The run's server has no Stripe
+// key (scripts/e2eEnv.ts), so the link actions answer "not connected" there: the writes are proved here as the
+// statements the actions send (the transactions themselves, as orders.spec.ts proves the order writes), and the
+// page is proved as it is with Stripe off. Tokens and session ids below are invented.
+ownRows()
+
+const TOKEN_A = 'e2eInventedPayTokenAAA'
+const TOKEN_B = 'e2eInventedPayTokenBBB'
+const TOKEN_C = 'e2eInventedPayTokenCCC'
+const SESSION = 'cs_test_e2eInventedOpenSession'
+
+/** The link's transaction as the actions send it: the lock, the guard for no open session, the write, the reconcile. */
+const linkWrite = (orderId: string, token: string, replace: boolean) =>
+  orderWrite(orderId, setPayToken(orderId, token, { replace, tax: false }), null, sessionGuard(orderId, null))
+const stored = async (orderId: string) =>
+  (await database()`select pay_token, stripe_session_id, updated_at from orders where id = ${orderId}`)[0] as { pay_token: string | null; stripe_session_id: string | null; updated_at: Date }
+const orderOfToken = async (token: string) => (await database()`select id from orders where pay_token = ${token}`).map((row) => row.id)
+
+test('the invented tokens are the shape of real ones', () => {
+  for (const token of [TOKEN_A, TOKEN_B, TOKEN_C]) expect(token).toMatch(PAY_TOKEN)
+})
+
+test('two Get payment link at once leave one token: the write takes only an order with none', async () => {
+  const order = await makeOrder(`${PREFIX}Link twice`)
+  await addTwoLines(order.id)
+  const answers = await Promise.all([send(linkWrite(order.id, TOKEN_A, false)), send(linkWrite(order.id, TOKEN_B, false))])
+  // The write is the fourth statement: after the lock and the guard's two
+  const took = answers.map((answer) => (answer[3] as unknown[]).length)
+  expect(took.sort()).toEqual([0, 1])
+  const token = (await stored(order.id)).pay_token
+  expect([TOKEN_A, TOKEN_B]).toContain(token)
+  expect(await orderOfToken(token === TOKEN_A ? TOKEN_B : TOKEN_A)).toEqual([])
+})
+
+test('New link puts a different token in place: the old one finds nothing; Turn off link leaves none', async () => {
+  const order = await makeOrder(`${PREFIX}Link replaced`)
+  await addTwoLines(order.id)
+  await send(linkWrite(order.id, TOKEN_A, false))
+  expect(await orderOfToken(TOKEN_A)).toEqual([order.id])
+  await send(linkWrite(order.id, TOKEN_C, true))
+  expect(await orderOfToken(TOKEN_A)).toEqual([])
+  expect(await orderOfToken(TOKEN_C)).toEqual([order.id])
+  await send(orderWrite(order.id, clearPayToken(order.id), null, sessionGuard(order.id, null)))
+  expect(await orderOfToken(TOKEN_C)).toEqual([])
+  expect((await stored(order.id)).pay_token).toBeNull()
+})
+
+test('the link\'s write holds linkProblem in SQL: a paid, cancelled, empty or 49-cent order, or one past 100 Stripe lines, takes no token', async () => {
+  const today = todayInStudio()
+  const shapes: { name: string; make: (orderId: string) => Promise<void> }[] = [
+    { name: 'open', make: async (id) => void (await addTwoLines(id)) },
+    { name: 'empty', make: async () => {} },
+    { name: '49 cents', make: async (id) => void (await send(orderWrite(id, addLine({ id: crypto.randomUUID(), orderId: id, title: `${PREFIX}Pin`, unitCents: 49 }), null))) },
+    { name: '50 cents', make: async (id) => void (await send(orderWrite(id, addLine({ id: crypto.randomUUID(), orderId: id, title: `${PREFIX}Pin`, unitCents: 50 }), null))) },
+    {
+      name: 'paid',
+      make: async (id) => {
+        await addTwoLines(id)
+        await send(orderWrite(id, payOrder({ id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null))
+      },
+    },
+    {
+      name: 'cancelled',
+      make: async (id) => {
+        await addTwoLines(id)
+        await database()`update orders set cancelled_at = now() where id = ${id}`
+      },
+    },
+    {
+      name: 'clearing',
+      make: async (id) => {
+        await addTwoLines(id)
+        await database()`update orders set payment_pending_at = now() where id = ${id}`
+      },
+    },
+    {
+      name: '100 lines and a typed tax',
+      make: async (id) => {
+        await database()`insert into order_items (id, order_id, position, title, unit_cents)
+          select gen_random_uuid()::text, ${id}, n, ${`${PREFIX}Leg`}, 100 from generate_series(0, 99) as n`
+        await database()`update orders set tax_cents = 500 where id = ${id}`
+      },
+    },
+  ]
+  for (const shape of shapes) {
+    const order = await makeOrder(`${PREFIX}Link rule, ${shape.name}`)
+    await shape.make(order.id)
+    // What linkProblem says of the order as stored
+    const [row] = await database()`select paid_day::text as paid, cancelled_at is not null as cancelled, payment_pending_at as pending, shipping_cents, tax_cents from orders where id = ${order.id}`
+    const items = await database()`select quantity, unit_cents from order_items where order_id = ${order.id}`
+    const problem = linkProblem(
+      {
+        paidDay: row.paid,
+        cancelled: row.cancelled,
+        paymentPendingAt: row.pending,
+        shippingCents: row.shipping_cents,
+        taxCents: row.tax_cents,
+        items: items.map((item) => ({ quantity: item.quantity, unitCents: item.unit_cents })),
+      },
+      { tax: false },
+    )
+    const token = `e2eInventedRule${String(shapes.indexOf(shape)).padStart(7, '0')}`
+    const answers = await send(linkWrite(order.id, token, true))
+    expect((answers[3] as unknown[]).length === 1, `${shape.name}: ${problem ?? 'may have a link'}`).toBe(problem === null)
+  }
+})
+
+test('a guarded write whose closed session is no longer the stored one writes nothing; the right one clears it and marks the order changed', async () => {
+  const order = await makeOrder(`${PREFIX}Session guard`)
+  await addTwoLines(order.id)
+  await database()`update orders set stripe_session_id = ${SESSION}, updated_at = now() - interval '1 hour' where id = ${order.id}`
+  const before = await stored(order.id)
+  const add = () => addLine({ id: crypto.randomUUID(), orderId: order.id, title: `${PREFIX}Green`, unitCents: 6_050 })
+  const lineCount = async () => Number((await database()`select count(*)::int as n from order_items where order_id = ${order.id}`)[0].n)
+
+  // Closed none, but one is stored (a customer pressed Pay in between): the whole transaction fails
+  // with division by zero, the code sendGuarded (src/payments/close.ts) knows it by
+  await expect(send(orderWrite(order.id, add(), null, sessionGuard(order.id, null)))).rejects.toMatchObject({ code: '22012' })
+  expect(await lineCount()).toBe(2)
+  expect(await stored(order.id)).toEqual(before)
+
+  // Closed the stored one: the write lands, the session is forgotten, and updated_at moves
+  await send(orderWrite(order.id, add(), null, sessionGuard(order.id, SESSION)))
+  expect(await lineCount()).toBe(3)
+  const after = await stored(order.id)
+  expect(after.stripe_session_id).toBeNull()
+  expect(after.updated_at.getTime()).toBeGreaterThan(before.updated_at.getTime())
+})
+
+test('with Stripe not connected the order page says so where the link would be, and offers no link', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const order = await makeOrder(`${PREFIX}No Stripe`)
+  await addTwoLines(order.id)
+  await page.goto(`/orders/${order.id}`)
+  const link = card(page, 'Payment link')
+  await expect(link.getByText('Payments are not connected yet.')).toBeVisible()
+  await expect(link.getByRole('button')).toHaveCount(0)
+  await expect(link.getByRole('textbox')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
