@@ -59,6 +59,8 @@ scripts/guards.ts, verify-guards.ts        every server action and route handler
 scripts/blobImports.ts                     the three files that use @vercel/blob: src/catalog/blob.ts, src/catalog/upload.ts and
                                            scripts/importShopifyBlob.ts (put only, the one that may overwrite, only under
                                            catalog/shopify/); never del (its test walks src/, scripts/)
+scripts/stripeImports.ts                   src/payments/stripe.ts alone imports stripe (its default); nothing imports @stripe/* (its test
+                                           walks src/, scripts/, and a temporary repo)
 next.config.ts                             security headers on every answer; no powered-by; images.remotePatterns: the photo store's host alone (src/kit/photoHost.ts); distDir from NEXT_DIST_DIR (build:check); the webpack rule that sends Next's own React through the ping backport
 scripts/reactPingBackport.cjs              the webpack loader: React 19.3's fix for a ping that lands mid-render, carried into the React Next 15.5 bundles; refuseTurbopack
 scripts/reactPingMinimal.cjs               the stuck update at its smallest, on Next's own React, as shipped or through the loader (the test runs both)
