@@ -49,7 +49,7 @@ function deps(answer: (statements: SQL[]) => unknown[][] | Promise<unknown[][]> 
     buildOwnerId: vi.fn(async () => 'user-builder'),
     leadTimeDays: vi.fn(async () => 30),
     // As today unless a test says otherwise: an order holds the charge's payment
-    chargeOrder: vi.fn(async () => ({ held: true, named: null })),
+    chargeOrder: vi.fn(async () => ({ held: true, named: null, paying: false })),
     now: () => new Date('2026-12-14T15:00:00Z'),
     production: false,
     ...over,
@@ -251,21 +251,28 @@ describe('a refund or dispute that arrives before its payment', () => {
 
   test('the decision: a young refund naming an order of ours no order holds the payment of waits; every other case is as today', () => {
     // Young and named (the order exists, its payment not recorded yet): wait, so Stripe sends it again
-    expect(waitsForItsPayment(refund, young, NOW, { held: false, named: 41 })).toBe(true)
+    expect(waitsForItsPayment(refund, young, NOW, { held: false, named: 41, paying: false })).toBe(true)
     // Old and named: an hour has gone, recorded as matching no order
-    expect(waitsForItsPayment(refund, old, NOW, { held: false, named: 41 })).toBe(false)
+    expect(waitsForItsPayment(refund, old, NOW, { held: false, named: 41, paying: false })).toBe(false)
     // Young and not named (no order_id on the charge): as today
-    expect(waitsForItsPayment({ kind: 'refund', orderId: null }, young, NOW, { held: false, named: null })).toBe(false)
+    expect(waitsForItsPayment({ kind: 'refund', orderId: null }, young, NOW, { held: false, named: null, paying: false })).toBe(false)
     // Named but the order is gone: as today
-    expect(waitsForItsPayment(refund, young, NOW, { held: false, named: null })).toBe(false)
+    expect(waitsForItsPayment(refund, young, NOW, { held: false, named: null, paying: false })).toBe(false)
     // An order holds the payment: as today, whatever else
-    expect(waitsForItsPayment(refund, young, NOW, { held: true, named: 41 })).toBe(false)
+    expect(waitsForItsPayment(refund, young, NOW, { held: true, named: 41, paying: false })).toBe(false)
   })
 
-  test('a dispute cannot name its order, so it waits on the age alone while no order holds its payment', () => {
-    expect(waitsForItsPayment(dispute, young, NOW, { held: false, named: null })).toBe(true)
-    expect(waitsForItsPayment(dispute, old, NOW, { held: false, named: null })).toBe(false)
-    expect(waitsForItsPayment(dispute, young, NOW, { held: true, named: null })).toBe(false)
+  test('a dispute cannot name its order, so it waits only while young, no order holds its payment, and some order is paying (an open session, no payment id)', () => {
+    expect(waitsForItsPayment(dispute, young, NOW, { held: false, named: null, paying: true })).toBe(true)
+    expect(waitsForItsPayment(dispute, old, NOW, { held: false, named: null, paying: true })).toBe(false)
+    expect(waitsForItsPayment(dispute, young, NOW, { held: true, named: null, paying: true })).toBe(false)
+    // No order is paying: the dispute cannot be racing a payment of ours, so it is recorded at once
+    expect(waitsForItsPayment(dispute, young, NOW, { held: false, named: null, paying: false })).toBe(false)
+  })
+
+  test('a refund names its order, so whether some order is paying does not bear on it', () => {
+    expect(waitsForItsPayment(refund, young, NOW, { held: false, named: 41, paying: false })).toBe(true)
+    expect(waitsForItsPayment(refund, young, NOW, { held: false, named: null, paying: true })).toBe(false)
   })
 
   const charge = { id: 'ch_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented', amount_refunded: 100, metadata: { order_id: 'order-unit-1' } }
@@ -277,7 +284,7 @@ describe('a refund or dispute that arrives before its payment', () => {
       ['charge.dispute.created', disputed, null, 'Stripe webhook: a charge.dispute.created came before its payment was recorded. Answered 503 so Stripe sends it again.'],
     ] as const) {
       logs = []
-      const { stand } = deps(undefined, { chargeOrder: vi.fn(async () => ({ held: false, named })) })
+      const { stand } = deps(undefined, { chargeOrder: vi.fn(async () => ({ held: false, named, paying: true })) })
       const payload = body(type, object, { created: young })
       expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 503 })
       expect(stand.send).not.toHaveBeenCalled()
@@ -289,17 +296,32 @@ describe('a refund or dispute that arrives before its payment', () => {
   test('not waiting: the batch as today, 200; an old event does not even read', async () => {
     const answer = (statements: SQL[]) => statements.map((_, i) => (i === 1 ? [{ outcome: 'no_order', number: null }] : []))
     for (const created of [young, old]) {
-      const { stand, sent } = deps(answer, { chargeOrder: vi.fn(async () => ({ held: false, named: null })) })
+      const { stand, sent } = deps(answer, { chargeOrder: vi.fn(async () => ({ held: false, named: null, paying: false })) })
       const payload = body('charge.refunded', charge, { created })
       expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
       expect(sent).toHaveLength(1)
       expect(vi.mocked(stand.chargeOrder).mock.calls.length).toBe(created === young ? 1 : 0)
     }
-    const { stand, sent } = deps(answer, { chargeOrder: vi.fn(async () => ({ held: false, named: 41 })) })
+    const { stand, sent } = deps(answer, { chargeOrder: vi.fn(async () => ({ held: false, named: 41, paying: false })) })
     const payload = body('charge.dispute.created', disputed, { created: old })
     expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
     expect(sent).toHaveLength(1)
     expect(stand.chargeOrder).not.toHaveBeenCalled()
+  })
+
+  test('a young dispute while no order is paying: read once, then its batch at once, 200, no wait', async () => {
+    const answer = (statements: SQL[]) => statements.map((_, i) => (i === 1 ? [{ outcome: 'no_order', number: null }] : []))
+    const { stand, sent } = deps(answer, { chargeOrder: vi.fn(async () => ({ held: false, named: null, paying: false })) })
+    const payload = body('charge.dispute.created', disputed, { created: young })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    expect(stand.chargeOrder).toHaveBeenCalledTimes(1)
+    expect(sent).toHaveLength(1)
+    expect(logs).toEqual(['Stripe event …654321 (charge.dispute.created): no_order'])
+  })
+
+  test('the read: whether some order is paying (an open stored session and no payment id), whatever the payment', () => {
+    const text = textOf(chargeOrderRead('pi_unitInvented', null)).sql.replace(/\s+/g, ' ')
+    expect(text).toContain('exists (select 1 from orders o where o.stripe_session_id is not null and o.stripe_payment_intent_id is null) as paying')
   })
 
   test("the read: an order counts as named only while it holds no payment id (its payment not recorded yet), so a refund of a duplicate or replaced payment never waits", () => {

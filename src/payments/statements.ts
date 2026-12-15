@@ -342,11 +342,14 @@ export function refundBatch(event: EventRow, found: { paymentIntentId: string; r
  * A read, before a refund's or dispute's batch (webhook.ts, waitsForItsPayment): whether an order holds this
  * payment (`held`), and the number of the order `orderId` names while that order holds no payment id at all
  * (`named`: its payment is not recorded yet; null for no name, no such order, or one holding a payment, so a
- * refund of a duplicate or a replaced payment never waits). Writes nothing.
+ * refund of a duplicate or a replaced payment never waits), and whether any order is being paid (`paying`: it
+ * holds an open stored session and no payment id; a dispute names no order, and an instant one can race only
+ * a payment whose order still holds its session). Writes nothing.
  */
 export function chargeOrderRead(paymentIntentId: string, orderId: string | null): SQL {
   return sql`select exists (select 1 from orders o where o.stripe_payment_intent_id = ${paymentIntentId}) as held,
-    (select o.number from orders o where o.id = ${orderId}::text and o.stripe_payment_intent_id is null) as named`
+    (select o.number from orders o where o.id = ${orderId}::text and o.stripe_payment_intent_id is null) as named,
+    exists (select 1 from orders o where o.stripe_session_id is not null and o.stripe_payment_intent_id is null) as paying`
 }
 
 /** A dispute: a task on the order paid with its payment, once. */

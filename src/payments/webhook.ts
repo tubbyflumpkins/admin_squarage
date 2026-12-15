@@ -69,7 +69,7 @@ export function liveWebhookDeps(env: { [name: string]: string | undefined } = pr
     async chargeOrder(paymentIntentId, orderId) {
       const answer = (await database().execute(chargeOrderRead(paymentIntentId, orderId))) as { rows: Row[] }
       const [row] = answer.rows
-      return { held: row?.held === true, named: row?.named === null || row?.named === undefined ? null : Number(row.named) }
+      return { held: row?.held === true, named: row?.named === null || row?.named === undefined ? null : Number(row.named), paying: row?.paying === true }
     },
     production: env.VERCEL_ENV === 'production',
   }
@@ -77,8 +77,11 @@ export function liveWebhookDeps(env: { [name: string]: string | undefined } = pr
 
 const named = (id: string) => `…${id.slice(-6)}`
 
-/** What chargeOrderRead finds: an order holds the charge's payment; the number of the order the charge names, while that order holds no payment id. */
-export type ChargeOrder = { held: boolean; named: number | null }
+/**
+ * What chargeOrderRead finds: an order holds the charge's payment; the number of the order the charge names,
+ * while that order holds no payment id; whether any order is being paid (an open stored session, no payment id).
+ */
+export type ChargeOrder = { held: boolean; named: number | null; paying: boolean }
 
 /**
  * How long a refund or dispute that finds no order holding its payment is sent back to Stripe to try again: an
@@ -94,7 +97,9 @@ export const EARLY_CHARGE_RETRY_SECONDS = 60 * 60
  * answers 503, only when no order holds its payment, the event is less than EARLY_CHARGE_RETRY_SECONDS old by
  * this server's clock, and (a refund) its charge's metadata.order_id names an order that exists and holds no
  * payment id yet (one holding a payment is not waiting: the refund is of a duplicate or replaced one). A dispute cannot
- * name its order without asking Stripe (events.ts), so it waits on its age alone. Every other case is as before.
+ * name its order without asking Stripe (events.ts), so it waits only while some order is being paid (`paying`: an
+ * open stored session and no payment id): an instant dispute can race only its own payment, whose order still
+ * holds its session until the payment lands. Every other case is as before.
  */
 export function waitsForItsPayment(
   effect: { kind: 'refund'; orderId: string | null } | { kind: 'dispute' },
@@ -103,7 +108,7 @@ export function waitsForItsPayment(
   found: ChargeOrder,
 ): boolean {
   if (found.held || !isYoung(createdSeconds, now)) return false
-  return effect.kind === 'dispute' || (effect.orderId !== null && found.named !== null)
+  return effect.kind === 'dispute' ? found.paying : effect.orderId !== null && found.named !== null
 }
 
 const isYoung = (createdSeconds: number, now: Date) => now.getTime() / 1000 - createdSeconds < EARLY_CHARGE_RETRY_SECONDS

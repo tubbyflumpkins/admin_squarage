@@ -308,6 +308,8 @@ const refundedNaming = (intent: string, cents: number, orderId: string) =>
 
 test('a dispute and a refund that come before their payment: 503 and no row, so Stripe sends them again; after the payment they land', async ({ request }) => {
   const order = await orderToPay()
+  // The order is being paid: it holds its open session and no payment yet, as after a Pay press
+  await database()`update orders set stripe_session_id = ${order.pay.session} where id = ${order.id}`
   const dispute = disputed(order.pay.intent)
   const refund = refundedNaming(order.pay.intent, 25_000, order.id)
   expect(await deliver(request, dispute.body)).toBe(503)
@@ -326,6 +328,17 @@ test('a dispute and a refund that come before their payment: 503 and no row, so 
   expect(await eventRow(refund.id)).toMatchObject({ outcome: 'refunded', order: order.id })
   expect(await personTasks(order.projectId)).toEqual([personTaskTitle('dispute', order.number)])
   expect(await orderRow(order.id)).toMatchObject({ refunded: 25_000 })
+})
+
+test('a young dispute while no order is being paid (none holds an open session without a payment): matching no order at once', async ({ request }) => {
+  // The rule reads every order: this spec's own leave none paying, and nothing else on the tests' database may
+  const [{ paying }] = await database()`select count(*)::int as paying from orders where stripe_session_id is not null and stripe_payment_intent_id is null`
+  expect(paying, 'an order on the tests database holds an open session and no payment').toBe(0)
+  const order = await orderToPay()
+  const dispute = disputed(order.pay.intent)
+  expect(await deliver(request, dispute.body)).toBe(200)
+  expect(await eventRow(dispute.id)).toMatchObject({ outcome: 'no_order', order: null })
+  expect(await personTasks(order.projectId)).toEqual([])
 })
 
 test('a refund of a second payment on an order paid by another: matching no order at once, never a wait', async ({ request }) => {
