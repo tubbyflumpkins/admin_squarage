@@ -39,8 +39,12 @@ test('with payments off there is no session: none', async () => {
   expect(await closeOpenSession('o1', null)).toEqual({ outcome: 'none', sessionId: null })
 })
 
-test('a session stored with payments off cannot be closed: unreachable, never none', async () => {
-  expect(await closeOpenSession('o1', null)).toEqual({ outcome: 'unreachable', sessionId: OPEN })
+test('a session stored with payments off cannot be closed: not connected, never none', async () => {
+  expect(await closeOpenSession('o1', null)).toEqual({ outcome: 'not_connected', sessionId: OPEN })
+})
+
+test('closeFirst refuses that in its own words: the webhook can still pay that session', async () => {
+  expect(await closeFirst('o1')).toEqual({ refusal: 'Payments are not connected, and this order has an open Stripe checkout.' })
 })
 
 test('the stored session is expired at Stripe: closed, with its id; one Stripe no longer has is closed too', async () => {
