@@ -58,7 +58,7 @@ function OpenOrder({ view, note, action }: { view: Extract<PayView, { state: 'op
           {TAX_AT_CHECKOUT}
         </Text>
       )}
-      {note === 'back' ? (
+      {note === 'back' && view.sessionStored ? (
         <Notice tone="ok">{PAY_CONFIRMING}</Notice>
       ) : (
         <>
@@ -82,7 +82,8 @@ function OpenOrder({ view, note, action }: { view: Extract<PayView, { state: 'op
 /**
  * What the link shows for its order's state. `note` is what the address the customer was sent back to says
  * (`back`: from paying; `retry`: Pay did not get as far as Stripe); it changes only the words, and only on an
- * order still open: paid, clearing and closed say so whatever it is.
+ * order still open: paid, clearing and closed say so whatever it is. `back` is honoured only while the order
+ * holds a session: with none (it failed, or was let go) the address from history offers Pay again.
  */
 export default function PayPage({ view, note, action }: { view: PayView; note: PayNote | null; action: string }) {
   if (view.state === 'closed') {

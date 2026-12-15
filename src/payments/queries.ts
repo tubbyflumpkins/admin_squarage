@@ -129,5 +129,5 @@ export async function getPayView(token: string): Promise<PayView> {
     throw new Error('The payment link could not be read.')
   }
   const [read, settings] = found
-  return payViewOf(read?.order ?? null, settings, true)
+  return payViewOf(read?.order ?? null, settings, true, (read?.sessionId ?? null) !== null)
 }

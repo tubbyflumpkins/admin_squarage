@@ -36,7 +36,14 @@ test('an unpaid order that may be paid by link is open: its number, lines, shipp
     shippingCents: 12_500,
     taxCents: 4_180,
     totalCents: 90_000 + 185_050 + 12_500 + 4_180,
+    sessionStored: false,
   })
+})
+
+test('whether a session is stored is said as a yes or no, never its id', () => {
+  expect(payViewOf(order, off, true, true)).toMatchObject({ state: 'open', sessionStored: true })
+  expect(payViewOf(order, off, true, false)).toMatchObject({ state: 'open', sessionStored: false })
+  expect(Object.keys(payViewOf({ ...order, paidDay: '2026-12-01', paidVia: 'cash' }, off, true, true))).toEqual(['state', 'number'])
 })
 
 test('with Stripe Tax on, the typed tax is not charged: no tax, and the total is before tax', () => {

@@ -17,11 +17,12 @@ export type PayLine = Pick<OrderItem, 'title' | 'quantity' | 'unitCents'>
 
 /**
  * What the customer's page shows. `open`: the order may be paid by this link; `taxCents` is null with Stripe Tax
- * on (Stripe works it out at checkout, and the total is before tax). `clearing`, `paid`, `refunded`: only the
+ * on (Stripe works it out at checkout, and the total is before tax); `sessionStored` whether the order holds a
+ * Checkout Session (yes or no, never its id), which is what lets "back from Stripe" say it is confirming. `clearing`, `paid`, `refunded`: only the
  * number and the words. `closed`: nothing at all, the same for every reason.
  */
 export type PayView =
-  | { state: 'open'; number: number; lines: PayLine[]; shippingCents: number; taxCents: number | null; totalCents: number }
+  | { state: 'open'; number: number; lines: PayLine[]; shippingCents: number; taxCents: number | null; totalCents: number; sessionStored: boolean }
   | { state: 'clearing' | 'paid' | 'refunded'; number: number }
   | { state: 'closed' }
 
@@ -33,7 +34,7 @@ const CLOSED: PayView = { state: 'closed' }
  * order linkProblem now refuses (no line, under 50 cents, too large, too many lines). The settings are the ones
  * the checkout builds its session with, so the page never offers what Pay would refuse.
  */
-export function payViewOf(order: PayOrder | null, settings: { tax: boolean }, connected: boolean): PayView {
+export function payViewOf(order: PayOrder | null, settings: { tax: boolean }, connected: boolean, sessionStored = false): PayView {
   if (!order || !connected || order.cancelled) return CLOSED
   const { number } = order
   // The orders' own rule for refunded; the lines' states do not bear on it (delivered or not, it is paid)
@@ -49,5 +50,6 @@ export function payViewOf(order: PayOrder | null, settings: { tax: boolean }, co
     shippingCents: order.shippingCents,
     taxCents,
     totalCents,
+    sessionStored,
   }
 }

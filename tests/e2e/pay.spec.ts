@@ -141,11 +141,18 @@ test('Pay makes a session from the order, keeps it, and sends the customer to St
 test('back from Stripe and not yet paid: thanks, confirming, no Pay; and Pay while a payment lands says the same', async ({ page, request }) => {
   const token = tokenFor(3)
   const order = await linkedOrder(token)
+  // The success address from history with no session stored (it failed, or was let go): Pay again, no confirming
+  await open(page, `/pay/${token}?note=back`)
+  await expect(page.getByRole('button', { name: 'Pay' })).toBeVisible()
+  await expect(page.getByText(PAY_CONFIRMING)).toHaveCount(0)
+
+  await database()`update orders set stripe_session_id = ${STALE_SESSION} where id = ${order.id}`
   await open(page, `/pay/${token}?note=back`)
   await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Pay' })).toHaveCount(0)
+  // The page says nothing of the session it knows of
+  expect(await page.content()).not.toContain(STALE_SESSION)
 
-  await database()`update orders set stripe_session_id = ${STALE_SESSION} where id = ${order.id}`
   await fakeStripe.session(STALE_SESSION, 'complete')
   const pressed = await pay(request, token)
   expect([pressed.status(), pressed.headers()['location']]).toEqual([303, `/pay/${token}?note=back`])

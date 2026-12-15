@@ -17,6 +17,7 @@ const open: PayView = {
   shippingCents: 12_500,
   taxCents: 4_180,
   totalCents: 291_730,
+  sessionStored: true,
 }
 
 const pay = () => screen.queryByRole('button', { name: 'Pay' })
@@ -48,6 +49,12 @@ test('back from Stripe and not yet paid: thanks and confirming, no Pay', () => {
   render(<PayPage view={open} note="back" action={ACTION} />)
   expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
   expect(pay()).toBeNull()
+})
+
+test('back, but no session is stored (it expired unpaid, or a bank payment failed): no confirming, Pay is there', () => {
+  render(<PayPage view={{ ...open, sessionStored: false }} note="back" action={ACTION} />)
+  expect(screen.queryByText(PAY_CONFIRMING)).toBeNull()
+  expect(pay()).toBeInTheDocument()
 })
 
 test('Pay did not get as far as Stripe: it says so, and Pay is there again', () => {

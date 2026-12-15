@@ -149,10 +149,13 @@ describe('getPayView', () => {
   test('the order its token finds, with the Stripe Tax switch, and no customer detail', async () => {
     read.found = [row]
     const view = await getPayView(TOKEN)
-    expect(view).toEqual({ state: 'open', number: 1042, lines: [{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }], shippingCents: 12_500, taxCents: 0, totalCents: 102_500 })
+    expect(view).toEqual({ state: 'open', number: 1042, lines: [{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }], shippingCents: 12_500, taxCents: 0, totalCents: 102_500, sessionStored: true })
+    expect(JSON.stringify(view)).not.toContain('cs_test_')
     expect(JSON.stringify(view)).not.toContain('buyer@example.com')
     vi.mocked(getStripeSettings).mockResolvedValue({ tax: true, bank: true })
     expect(await getPayView(TOKEN)).toMatchObject({ taxCents: null })
+    read.found = [{ ...row, stripe_session_id: null }]
+    expect(await getPayView(TOKEN)).toMatchObject({ sessionStored: false })
   })
 
   test('a failed read never carries the token on: the log line and the error thrown on are fixed words', async () => {
