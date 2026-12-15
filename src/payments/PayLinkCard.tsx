@@ -64,7 +64,8 @@ function GetLink({ orderId }: { orderId: string }) {
 }
 
 /**
- * The order's payment link, under its money. Stripe not connected: it says so. A bank payment clearing: since
+ * The order's payment link, under its money. Stripe not connected: it says so. On a test key it says no real
+ * money is taken, above whatever else it shows. A bank payment clearing: since
  * when. An order that may not have a link (linkProblem, with the Stripe Tax switch `tax`): why. Otherwise the
  * link, or Get payment link. `address` is the link's whole address, built on the server on this site's own
  * base (payLinkOf), never from the address the page was opened through; it is never on Order.
@@ -74,28 +75,38 @@ export default function PayLinkCard({
   tax,
   address,
   connected,
+  testMode = false,
   today,
 }: {
   order: LinkCardOrder
   tax: boolean
   address: string | null
   connected: boolean
+  /** Stripe on a test key (paymentsMode `test`): a link takes no real money, and the card says so. */
+  testMode?: boolean
   today: Day
 }) {
   const problem = linkProblem(order, { tax })
   return (
     <Card title="Payment link">
-      {!connected ? (
-        <Text tone="muted">Payments are not connected yet.</Text>
-      ) : order.paymentPendingAt !== null && !order.cancelled && order.paidDay === null ? (
-        <Text>A bank payment is clearing. Started {formatDay(dayOfInstant(order.paymentPendingAt), today)}.</Text>
-      ) : problem ? (
-        <Text tone="muted">{problem}</Text>
-      ) : address ? (
-        <TheLink orderId={order.id} address={address} />
-      ) : (
-        <GetLink orderId={order.id} />
-      )}
+      <div className="flex flex-col gap-3">
+        {connected && testMode && (
+          <Text size="sm" tone="muted">
+            Test mode. No real money is taken.
+          </Text>
+        )}
+        {!connected ? (
+          <Text tone="muted">Payments are not connected yet.</Text>
+        ) : order.paymentPendingAt !== null && !order.cancelled && order.paidDay === null ? (
+          <Text>A bank payment is clearing. Started {formatDay(dayOfInstant(order.paymentPendingAt), today)}.</Text>
+        ) : problem ? (
+          <Text tone="muted">{problem}</Text>
+        ) : address ? (
+          <TheLink orderId={order.id} address={address} />
+        ) : (
+          <GetLink orderId={order.id} />
+        )}
+      </div>
     </Card>
   )
 }

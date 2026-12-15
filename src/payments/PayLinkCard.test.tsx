@@ -101,3 +101,13 @@ test('a bank payment clearing says since when, and offers no link', () => {
   expect(screen.getByText('A bank payment is clearing. Started Dec 11.')).toBeInTheDocument()
   expect(screen.queryByRole('button')).toBeNull()
 })
+
+test('on a test key the card says no real money is taken, above the link; on a live key, and not connected, it does not', () => {
+  const { rerender } = render(card({ testMode: true, address: ADDRESS }))
+  expect(screen.getByText('Test mode. No real money is taken.')).toBeInTheDocument()
+  expect(screen.getByRole('textbox')).toHaveValue(ADDRESS)
+  rerender(card({ testMode: false, address: ADDRESS }))
+  expect(screen.queryByText('Test mode. No real money is taken.')).toBeNull()
+  rerender(card({ testMode: true, connected: false }))
+  expect(screen.queryByText('Test mode. No real money is taken.')).toBeNull()
+})

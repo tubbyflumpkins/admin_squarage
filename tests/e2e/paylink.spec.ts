@@ -157,6 +157,8 @@ test('with Stripe connected the card offers Get payment link; the link it makes 
   await page.goto(`/orders/${order.id}`)
   const link = card(page, 'Payment link')
   await expect(link.getByText('Payments are not connected yet.')).toHaveCount(0)
+  // The run's key is a test key: the card says no real money is taken
+  await expect(link.getByText('Test mode. No real money is taken.')).toBeVisible()
   await link.getByRole('button', { name: 'Get payment link' }).click()
   const field = link.getByRole('textbox')
   await expect(field).toHaveValue(/\/pay\/[A-Za-z0-9_-]{22}$/)

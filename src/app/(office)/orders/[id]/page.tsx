@@ -15,7 +15,7 @@ import { STATUS_LABELS, STATUS_TONES, orderStatus } from '@/orders/rules'
 import PayLinkCard from '@/payments/PayLinkCard'
 import { payLinkOf } from '@/payments/queries'
 import { stripeHolds } from '@/payments/rules'
-import { payments } from '@/payments/stripe'
+import { payments, paymentsMode } from '@/payments/stripe'
 import ProjectLinks from '@/projects/ProjectLinks'
 import ProjectNotes from '@/projects/ProjectNotes'
 import ProjectTasks from '@/projects/ProjectTasks'
@@ -84,7 +84,14 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
         />
         <div className="flex flex-col gap-6">
           <MoneyCard order={order} today={today} />
-          <PayLinkCard order={order} tax={stripeSettings.tax} address={payLink} connected={connected} today={today} />
+          <PayLinkCard
+            order={order}
+            tax={stripeSettings.tax}
+            address={payLink}
+            connected={connected}
+            testMode={paymentsMode() === 'test'}
+            today={today}
+          />
         </div>
       </div>
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">
