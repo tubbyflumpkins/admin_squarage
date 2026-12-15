@@ -22,8 +22,8 @@ const TOKEN_C = 'e2eInventedPayTokenCCC'
 const SESSION = 'cs_test_e2eInventedOpenSession'
 
 /** The link's transaction as the actions send it: the lock, the guard for no open session, the write, the reconcile. */
-const linkWrite = (orderId: string, token: string, replace: boolean) =>
-  orderWrite(orderId, setPayToken(orderId, token, { replace, tax: false }), null, sessionGuard(orderId, null))
+const linkWrite = (orderId: string, token: string, replace: boolean, tax = false) =>
+  orderWrite(orderId, setPayToken(orderId, token, { replace, tax }), null, sessionGuard(orderId, null))
 const stored = async (orderId: string) =>
   (await database()`select pay_token, stripe_session_id, updated_at from orders where id = ${orderId}`)[0] as { pay_token: string | null; stripe_session_id: string | null; updated_at: Date }
 const orderOfToken = async (token: string) => (await database()`select id from orders where pay_token = ${token}`).map((row) => row.id)
@@ -57,7 +57,7 @@ test('New link puts a different token in place: the old one finds nothing; Turn 
   expect((await stored(order.id)).pay_token).toBeNull()
 })
 
-test('the link\'s write holds linkProblem in SQL: a paid, cancelled, empty, 49-cent or too large order, or one past 100 Stripe lines, takes no token', async () => {
+test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a paid, cancelled, empty, 49-cent or too large order, or one past 100 Stripe lines, takes no token', async () => {
   const today = todayInStudio()
   const shapes: { name: string; make: (orderId: string) => Promise<void> }[] = [
     { name: 'open', make: async (id) => void (await addTwoLines(id)) },
@@ -96,27 +96,34 @@ test('the link\'s write holds linkProblem in SQL: a paid, cancelled, empty, 49-c
       },
     },
   ]
+  const verdicts: string[] = []
   for (const shape of shapes) {
     const order = await makeOrder(`${PREFIX}Link rule, ${shape.name}`)
     await shape.make(order.id)
     // What linkProblem says of the order as stored
     const [row] = await database()`select paid_day::text as paid, cancelled_at is not null as cancelled, payment_pending_at as pending, shipping_cents, tax_cents from orders where id = ${order.id}`
     const items = await database()`select quantity, unit_cents from order_items where order_id = ${order.id}`
-    const problem = linkProblem(
-      {
-        paidDay: row.paid,
-        cancelled: row.cancelled,
-        paymentPendingAt: row.pending,
-        shippingCents: row.shipping_cents,
-        taxCents: row.tax_cents,
-        items: items.map((item) => ({ quantity: item.quantity, unitCents: item.unit_cents })),
-      },
-      { tax: false },
-    )
-    const token = `e2eInventedRule${String(shapes.indexOf(shape)).padStart(7, '0')}`
-    const answers = await send(linkWrite(order.id, token, true))
-    expect((answers[3] as unknown[]).length === 1, `${shape.name}: ${problem ?? 'may have a link'}`).toBe(problem === null)
+    const stored = {
+      paidDay: row.paid,
+      cancelled: row.cancelled,
+      paymentPendingAt: row.pending,
+      shippingCents: row.shipping_cents,
+      taxCents: row.tax_cents,
+      items: items.map((item) => ({ quantity: item.quantity, unitCents: item.unit_cents })),
+    }
+    // With the Stripe Tax switch off and on: on, the typed tax is no Stripe line of its own
+    for (const tax of [false, true]) {
+      const problem = linkProblem(stored, { tax })
+      const token = `e2eInventedRule${tax ? 't' : 'f'}${String(shapes.indexOf(shape)).padStart(6, '0')}`
+      const answers = await send(linkWrite(order.id, token, true, tax))
+      const took = (answers[3] as unknown[]).length === 1
+      expect(took, `${shape.name}, tax ${tax ? 'on' : 'off'}: ${problem ?? 'may have a link'}`).toBe(problem === null)
+      verdicts.push(`${shape.name}, tax ${tax ? 'on' : 'off'}: ${took}`)
+    }
   }
+  // The switch decides one shape: 100 lines and a typed tax are 101 Stripe lines with it off, 100 with it on
+  expect(verdicts).toContain('100 lines and a typed tax, tax off: false')
+  expect(verdicts).toContain('100 lines and a typed tax, tax on: true')
 })
 
 test('a guarded write whose closed session is no longer the stored one writes nothing; the right one clears it and marks the order changed', async () => {
