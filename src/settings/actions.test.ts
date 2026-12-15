@@ -401,7 +401,13 @@ describe('saveStripeTax and Stripe Tax\'s readiness', () => {
     expect(writes()).toEqual([])
   })
 
-  test.each(['ready', 'no_registration', 'unknown', null] as const)('turning it on with Stripe Tax %s is saved (no registration: the card warns)', async (state) => {
+  test('turning it on is refused while a key is set and Stripe Tax could not be checked, and nothing is written', async () => {
+    vi.mocked(taxReadiness).mockResolvedValueOnce('unknown')
+    expect(await saveStripeTax({ on: true })).toEqual({ ok: false, message: 'Could not check Stripe Tax. Try again.' })
+    expect(writes()).toEqual([])
+  })
+
+  test.each(['ready', 'no_registration', null] as const)('turning it on with Stripe Tax %s is saved (no registration: the card warns; null: no key)', async (state) => {
     vi.mocked(taxReadiness).mockResolvedValueOnce(state)
     expect(await saveStripeTax({ on: true })).toEqual({ ok: true, data: undefined })
     expect(written(writes()[0])).toMatchObject({ key: 'stripe_tax', value: 'true' })

@@ -134,7 +134,7 @@ test('the Payments card: the run has an invented test key (the fake Stripe), so 
   expect(errors).toEqual([])
 })
 
-test('Stripe Tax on the Payments card: a line says when it is not set up, has no registration or could not be checked; turning it on is refused while not set up', async ({ page, context, baseURL }) => {
+test('Stripe Tax on the Payments card: a line says when it is not set up, has no registration or could not be checked; turning it on is refused while not set up or not checked', async ({ page, context, baseURL }) => {
   test.setTimeout(60_000)
   const [stored] = await database()`select value from settings where key = 'stripe_tax'`
   const TAX = 'Stripe works out sales tax'
@@ -157,6 +157,11 @@ test('Stripe Tax on the Payments card: a line says when it is not set up, has no
     await fakeStripe.answer({ tax: 'error' })
     await page.goto('/settings')
     await expect(page.getByText('Could not check Stripe Tax.')).toBeVisible()
+    // Turning it on while Stripe cannot be read is refused too, and the switch goes back
+    await page.getByRole('switch', { name: TAX }).click()
+    await expect(page.getByText('Could not check Stripe Tax. Try again.')).toBeVisible()
+    await expect(page.getByRole('switch', { name: TAX })).toHaveAttribute('aria-checked', 'false')
+    expect((await database()`select value from settings where key = 'stripe_tax'`)[0].value).toBe('false')
 
     await fakeStripe.answer({ tax: 'pending' })
     await page.goto('/settings')
