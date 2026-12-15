@@ -4,16 +4,24 @@ import { todayInStudio } from '@/kit/days'
 import OrderList from '@/orders/OrderList'
 import OrdersHeader from '@/orders/OrdersHeader'
 import { listOrders } from '@/orders/queries'
+import CustomLinksCard from '@/payments/CustomLinksCard'
+import { listCustomLinks } from '@/payments/linkQueries'
+import { labsOrdersAddress } from '@/payments/links'
 
 export const metadata: Metadata = { title: 'Orders · Squarage Admin' }
 
 export default async function OrdersPage() {
   await requireSection('orders')
-  const rows = await listOrders()
+  const [rows, links] = await Promise.all([listOrders(), listCustomLinks()])
+  const today = todayInStudio()
   return (
     <>
       <OrdersHeader current="/orders" />
-      <OrderList rows={rows} today={todayInStudio()} />
+      <OrderList rows={rows} today={today} />
+      <div className="mt-8">
+        {/* LABS_URL is labs' origin; with none set, the card has no Open labs */}
+        <CustomLinksCard links={links} labsAddress={labsOrdersAddress(process.env.LABS_URL)} today={today} />
+      </div>
     </>
   )
 }
