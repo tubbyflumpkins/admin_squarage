@@ -1,0 +1,376 @@
+import { createHmac } from 'node:crypto'
+import { expect, test, type APIRequestContext } from '@playwright/test'
+import { addDays, todayInStudio } from '@/kit/days'
+import { orderWrite, payOrder } from '@/orders/statements'
+import { PAY_CLEARING } from '@/payments/payWords'
+import { personTaskTitle } from '@/payments/payment'
+import { storeSession } from '@/payments/statements'
+import { leadTimeDaysOf } from '@/settings/values'
+import { E2E_WEBHOOK_SECRET } from '../../scripts/e2eEnv'
+import { deleteOrdersNamed, e2eDatabase as database } from './database'
+import { card, errorsOf, makeOrder, send } from './orders'
+import { sessionCookie } from './session'
+import { admin } from './users'
+
+// Stripe's webhook on the run's server, against the tests' database: every event is signed here with the run's
+// invented secret (E2E_WEBHOOK_SECRET), by Stripe's documented scheme (docs.stripe.com/webhooks, "verify
+// manually": t=<seconds>,v1=<HMAC-SHA256 of "t.body">), since a spec cannot import the SDK's own helper (only
+// src/payments/stripe.ts may, and it is server-only); the server verifies each with the SDK. Orders, lines and
+// tasks are "E2E webhook: …", event ids "evt_e2eWebhook…"; both are deleted after each test. Ids, emails and
+// addresses are invented.
+
+const PREFIX = 'E2E webhook: '
+const NAME = `${PREFIX}Invented Customer`
+const EVENT_PREFIX = 'evt_e2eWebhook'
+const EMAIL = 'invented.webhook.customer@example.com'
+const STREET = '7 Invented Lane'
+/** Two lines: 1 × $450 and 4 × $200, $1,250 in all. */
+const TOTAL = 125_000
+
+test.afterEach(async () => {
+  await deleteOrdersNamed(PREFIX)
+  await database()`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
+})
+
+const unique = () => crypto.randomUUID().replace(/-/g, '')
+const eventId = () => `${EVENT_PREFIX}${unique()}`
+
+/** Stripe's signature header for a body, at a time (seconds; now by default), with a secret (the run's by default). */
+function signed(body: string, at = Math.floor(Date.now() / 1000), secret = E2E_WEBHOOK_SECRET): string {
+  return `t=${at},v1=${createHmac('sha256', secret).update(`${at}.${body}`).digest('hex')}`
+}
+
+/** Posts an event as Stripe would, signed (or with the header given); the status it answers. */
+async function deliver(request: APIRequestContext, body: string, signature = signed(body)): Promise<number> {
+  const response = await request.post('/api/stripe/webhook', { data: body, headers: { 'content-type': 'application/json', 'stripe-signature': signature } })
+  return response.status()
+}
+
+/** An event's body as Stripe sends it (a snapshot event at the pinned API version). */
+function eventBody(type: string, object: Record<string, unknown>, over: { id?: string; livemode?: boolean } = {}): { id: string; body: string } {
+  const id = over.id ?? eventId()
+  const body = JSON.stringify({ id, object: 'event', api_version: '2026-11-18.endive', created: Math.floor(Date.now() / 1000), livemode: over.livemode ?? false, pending_webhooks: 1, request: null, type, data: { object } })
+  return { id, body }
+}
+
+type Payment = { orderId: string | null; session: string; intent: string; amount: number; tax?: number }
+
+/** A Checkout Session as its events carry it (the fields events.ts reads, and some it does not). */
+const sessionObject = (pay: Payment, paymentStatus: 'paid' | 'unpaid', status = 'complete') => ({
+  id: pay.session,
+  object: 'checkout.session',
+  mode: 'payment',
+  status,
+  payment_status: paymentStatus,
+  currency: 'usd',
+  client_reference_id: pay.orderId,
+  metadata: { order_id: pay.orderId },
+  payment_intent: pay.intent,
+  amount_total: pay.amount,
+  total_details: { amount_discount: 0, amount_shipping: 0, amount_tax: pay.tax ?? 0 },
+  automatic_tax: { enabled: pay.tax !== undefined, status: pay.tax !== undefined ? 'complete' : null, liability: null, provider: null },
+  customer_details: { email: EMAIL, address: null, name: 'Invented Person' },
+  collected_information: { shipping_details: { name: 'Invented Person', address: { line1: STREET, line2: null, city: 'Testville', state: 'NY', postal_code: '10001', country: 'US' } } },
+})
+
+const completed = (pay: Payment, paymentStatus: 'paid' | 'unpaid' = 'paid', id?: string) => eventBody('checkout.session.completed', sessionObject(pay, paymentStatus), { id })
+const succeeded = (pay: Payment) => eventBody('checkout.session.async_payment_succeeded', sessionObject(pay, 'paid'))
+const failed = (pay: Payment) => eventBody('checkout.session.async_payment_failed', sessionObject(pay, 'unpaid'))
+const expired = (pay: Payment) => eventBody('checkout.session.expired', { ...sessionObject(pay, 'unpaid', 'expired'), payment_intent: null })
+const refunded = (intent: string, cents: number) =>
+  eventBody('charge.refunded', { id: `ch_e2eWebhook${unique()}`, object: 'charge', amount: TOTAL, amount_refunded: cents, refunded: cents >= TOTAL, payment_intent: intent })
+const disputed = (intent: string) => eventBody('charge.dispute.created', { id: `du_e2eWebhook${unique()}`, object: 'dispute', amount: TOTAL, charge: 'ch_e2eWebhookX', payment_intent: intent, status: 'needs_response' })
+
+/** An order with two lines to make, and a payment for it (invented session and payment ids). */
+async function orderToPay(over: { email?: string; address?: string; token?: string } = {}) {
+  const order = await makeOrder(NAME)
+  const sql = database()
+  await sql`update orders set customer_email = ${over.email ?? ''}, address = ${over.address ?? ''}, pay_token = ${over.token ?? null} where id = ${order.id}`
+  await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values
+    (${crypto.randomUUID()}, ${order.id}, 0, ${`${PREFIX}Chuck`}, 1, 45000), (${crypto.randomUUID()}, ${order.id}, 1, ${`${PREFIX}Mateo chair`}, 4, 20000)`
+  const pay: Payment = { orderId: order.id, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}`, amount: TOTAL }
+  return { ...order, pay }
+}
+
+type OrderRow = {
+  paid: string | null; via: string | null; due: string | null; cancelled: boolean; email: string; address: string; tax: number
+  session: string | null; intent: string | null; took: number | null; tookAt: boolean; pending: boolean; refunded: number | null; marker: string
+}
+async function orderRow(orderId: string): Promise<OrderRow> {
+  const [row] = await database()`
+    select paid_day::text as paid, paid_via as via, due_day::text as due, cancelled_at is not null as cancelled, customer_email as email, address,
+      tax_cents as tax, stripe_session_id as session, stripe_payment_intent_id as intent, stripe_paid_cents as took,
+      stripe_paid_at is not null as "tookAt", payment_pending_at is not null as pending, refunded_cents as refunded, updated_at::text as marker
+    from orders where id = ${orderId}`
+  return row as OrderRow
+}
+/** How many build tasks the order's lines point at. */
+const buildTasks = async (orderId: string) => Number((await database()`select count(t.id)::int as n from order_items i join tasks t on t.id = i.task_id where i.order_id = ${orderId}`)[0].n)
+/** The titles of the order's project's tasks that no line points at: the person's tasks. */
+const personTasks = async (projectId: string) =>
+  (await database()`select title from tasks t where t.project_id = ${projectId} and not exists (select 1 from order_items i where i.task_id = t.id) order by title`).map((row) => String(row.title))
+/** The event's row, or undefined. */
+const eventRow = async (id: string) => (await database()`select type, object_id as object, order_id as "order", outcome from stripe_events where id = ${id}`)[0]
+
+async function leadDays(): Promise<number> {
+  const [row] = await database()`select value from settings where key = 'lead_time_days'`
+  return leadTimeDaysOf(row?.value as string | undefined)
+}
+
+test('a paid session pays the order once, via Stripe, today, with its build tasks; the same event again changes nothing (Review Focus 1)', async ({ request }) => {
+  const order = await orderToPay({ email: 'typed.by.hand@example.com' })
+  const paid = completed(order.pay)
+  expect(await deliver(request, paid.body)).toBe(200)
+  const today = todayInStudio()
+  const after = await orderRow(order.id)
+  expect(after).toMatchObject({ paid: today, via: 'stripe', due: addDays(today, await leadDays()), cancelled: false, took: TOTAL, tookAt: true, intent: order.pay.intent, session: null, pending: false, tax: 0 })
+  // The typed email stays; the empty address is filled from Stripe's
+  expect(after.email).toBe('typed.by.hand@example.com')
+  expect(after.address).toBe(`${STREET}\nTestville, NY 10001`)
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await personTasks(order.projectId)).toEqual([])
+  expect(await eventRow(paid.id)).toEqual({ type: 'checkout.session.completed', object: order.pay.session, order: order.id, outcome: 'paid' })
+
+  // Delivered again: 200, and nothing moves
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await orderRow(order.id)).toEqual(after)
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid' })
+
+  // The same payment as another event (async_payment_succeeded): recorded, nothing changed, no refund task
+  const again = succeeded(order.pay)
+  expect(await deliver(request, again.body)).toBe(200)
+  expect(await orderRow(order.id)).toEqual(after)
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await personTasks(order.projectId)).toEqual([])
+  expect(await eventRow(again.id)).toMatchObject({ outcome: 'already_paid', order: order.id })
+})
+
+test('two deliveries of one event at once, and completed and async_payment_succeeded at once: paid once, one set of build tasks (Review Focus 1)', async ({ request }) => {
+  const order = await orderToPay()
+  const paid = completed(order.pay)
+  expect(await Promise.all([deliver(request, paid.body), deliver(request, paid.body)])).toEqual([200, 200])
+  expect(await orderRow(order.id)).toMatchObject({ via: 'stripe', took: TOTAL })
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(Number((await database()`select count(*)::int as n from stripe_events where id = ${paid.id}`)[0].n)).toBe(1)
+
+  const other = await orderToPay()
+  const [first, second] = [completed(other.pay), succeeded(other.pay)]
+  expect(await Promise.all([deliver(request, first.body), deliver(request, second.body)])).toEqual([200, 200])
+  expect(await orderRow(other.id)).toMatchObject({ via: 'stripe', took: TOTAL })
+  expect(await buildTasks(other.id)).toBe(2)
+  expect(await personTasks(other.projectId)).toEqual([])
+  expect([(await eventRow(first.id))?.outcome, (await eventRow(second.id))?.outcome].sort()).toEqual(['already_paid', 'paid'])
+})
+
+test('a forged, changed, unsigned or stale event is refused with 400, and nothing is written (Review Focus 2)', async ({ request }) => {
+  const order = await orderToPay()
+  const before = await orderRow(order.id)
+  const paid = completed(order.pay)
+  const stale = Math.floor(Date.now() / 1000) - 301 // past the SDK's 300-second tolerance
+  const attempts: [string, string][] = [
+    [paid.body, signed(paid.body, undefined, 'whsec_someone_else_entirely')],
+    [paid.body.replace(String(TOTAL), '1'), signed(paid.body)],
+    [paid.body, ''],
+    [paid.body, 'v1=not-a-signature'],
+    [paid.body, signed(paid.body, stale)],
+  ]
+  for (const [body, signature] of attempts) expect(await deliver(request, body, signature)).toBe(400)
+  expect(await orderRow(order.id)).toEqual(before)
+  expect(await buildTasks(order.id)).toBe(0)
+  expect(await eventRow(paid.id)).toBeUndefined()
+})
+
+test('Stripe took other than the total: the order is paid all the same, records what was taken, and says both (Review Focus 3)', async ({ request, context, page, baseURL }) => {
+  const order = await orderToPay()
+  const paid = completed({ ...order.pay, amount: TOTAL - 10_000 })
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', took: TOTAL - 10_000 })
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid_differs' })
+
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto(`/orders/${order.id}`)
+  await expect(card(page, 'Money').getByText('Stripe took $1,150.00. The total is $1,250.00.')).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+test('with Stripe Tax: the tax becomes what Stripe worked out, and the total is reckoned with it (Review Focus 3)', async ({ request }) => {
+  const order = await orderToPay()
+  await database()`update orders set tax_cents = 999 where id = ${order.id}`
+  const paid = completed({ ...order.pay, amount: TOTAL + 11_094, tax: 11_094 })
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ via: 'stripe', tax: 11_094, took: TOTAL + 11_094 })
+  expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid' })
+})
+
+test('a bank payment that fails after completed leaves the order unpaid with a working link, and one task (Review Focus 5)', async ({ request, page }) => {
+  const token = 'e2eWebhookInventedTok1'
+  const order = await orderToPay({ token })
+  await database()`update orders set stripe_session_id = ${order.pay.session} where id = ${order.id}`
+
+  const started = completed(order.pay, 'unpaid')
+  expect(await deliver(request, started.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, via: null, pending: true, intent: order.pay.intent, session: null, took: null })
+  expect(await buildTasks(order.id)).toBe(0)
+  expect(await eventRow(started.id)).toMatchObject({ outcome: 'pending' })
+  await page.setExtraHTTPHeaders({ 'x-forwarded-for': `e2e-${crypto.randomUUID()}` })
+  await page.goto(`/pay/${token}`)
+  await expect(page.getByText(PAY_CLEARING)).toBeVisible()
+
+  const fail = failed(order.pay)
+  expect(await deliver(request, fail.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, pending: false, intent: null, session: null, took: null })
+  expect(await buildTasks(order.id)).toBe(0)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('failed', order.number)])
+  expect(await eventRow(fail.id)).toMatchObject({ outcome: 'failed' })
+  await page.goto(`/pay/${token}`)
+  await expect(page.getByRole('button', { name: 'Pay' })).toBeVisible()
+
+  // A completed event for that session arriving late does not put it back to clearing; a second failure adds no task
+  const late = completed(order.pay, 'unpaid')
+  expect(await deliver(request, late.body)).toBe(200)
+  expect(await eventRow(late.id)).toMatchObject({ outcome: 'stale' })
+  expect(await deliver(request, failed(order.pay).body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, pending: false })
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('failed', order.number)])
+})
+
+test('a bank payment: completed unpaid, then its success pays the order once; its success first, then completed, changes nothing', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
+  const success = succeeded(order.pay)
+  expect(await deliver(request, success.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', pending: false, took: TOTAL })
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await eventRow(success.id)).toMatchObject({ outcome: 'paid' })
+
+  const other = await orderToPay()
+  expect(await deliver(request, succeeded(other.pay).body)).toBe(200)
+  const late = completed(other.pay, 'unpaid')
+  expect(await deliver(request, late.body)).toBe(200)
+  expect(await orderRow(other.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', pending: false, took: TOTAL })
+  expect(await buildTasks(other.id)).toBe(2)
+  expect(await eventRow(late.id)).toMatchObject({ outcome: 'already_paid' })
+})
+
+test('Stripe money on a cancelled order: it stays cancelled and unpaid, records what was taken, one refund task', async ({ request }) => {
+  const order = await orderToPay()
+  await database()`update orders set cancelled_at = now() where id = ${order.id}`
+  const paid = completed(order.pay)
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, cancelled: true, took: TOTAL, intent: order.pay.intent })
+  expect(await buildTasks(order.id)).toBe(0)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refund', order.number)])
+  expect(await eventRow(paid.id)).toMatchObject({ outcome: 'cancelled', order: order.id })
+  // The same payment's other event: no second task
+  expect(await deliver(request, succeeded(order.pay).body)).toBe(200)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refund', order.number)])
+})
+
+test('Stripe money on an order paid by hand: it stays paid in cash, records what was taken, one refund task', async ({ request }) => {
+  const order = await orderToPay()
+  const today = todayInStudio()
+  await send(orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null))
+  const paid = completed(order.pay)
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: today, via: 'cash', took: TOTAL })
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refund', order.number)])
+  expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid_by_hand' })
+})
+
+test('a payment for a deleted order, or one naming none: recorded as matching no order', async ({ request }) => {
+  const order = await orderToPay()
+  await deleteOrdersNamed(PREFIX)
+  const paid = completed(order.pay)
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await eventRow(paid.id)).toEqual({ type: 'checkout.session.completed', object: order.pay.session, order: null, outcome: 'no_order' })
+  const nameless = completed({ ...order.pay, orderId: null, session: `cs_test_e2eWebhook${unique()}` })
+  expect(await deliver(request, nameless.body)).toBe(200)
+  expect(await eventRow(nameless.id)).toMatchObject({ order: null, outcome: 'no_order' })
+})
+
+test('refunds: one for an unknown payment matches no order; a part then all; an older one late never lowers it', async ({ request }) => {
+  const unknown = refunded(`pi_e2eWebhook${unique()}`, 5_000)
+  expect(await deliver(request, unknown.body)).toBe(200)
+  expect(await eventRow(unknown.id)).toMatchObject({ type: 'charge.refunded', order: null, outcome: 'no_order' })
+  expect((await eventRow(unknown.id))?.object).toMatch(/^ch_e2eWebhook/)
+
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const part = refunded(order.pay.intent, 25_000)
+  expect(await deliver(request, part.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ refunded: 25_000, via: 'stripe', paid: todayInStudio() })
+  expect(await eventRow(part.id)).toMatchObject({ outcome: 'refunded', order: order.id })
+  const all = refunded(order.pay.intent, TOTAL)
+  expect(await deliver(request, all.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ refunded: TOTAL })
+  const older = refunded(order.pay.intent, 25_000)
+  expect(await deliver(request, older.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ refunded: TOTAL })
+  expect(await eventRow(older.id)).toMatchObject({ outcome: 'stale' })
+  // A refund is recorded, not acted on: the build tasks stay
+  expect(await buildTasks(order.id)).toBe(2)
+})
+
+test('a dispute adds one task to the order it paid, however many times it comes', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const first = disputed(order.pay.intent)
+  expect(await deliver(request, first.body)).toBe(200)
+  expect(await deliver(request, disputed(order.pay.intent).body)).toBe(200)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('dispute', order.number)])
+  expect(await eventRow(first.id)).toMatchObject({ outcome: 'disputed', order: order.id })
+})
+
+test('an expired session is forgotten only if it is the one the order holds', async ({ request }) => {
+  const order = await orderToPay()
+  await database()`update orders set stripe_session_id = ${order.pay.session} where id = ${order.id}`
+  const other = expired({ ...order.pay, session: `cs_test_e2eWebhook${unique()}` })
+  expect(await deliver(request, other.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ session: order.pay.session })
+  expect(await eventRow(other.id)).toMatchObject({ outcome: 'ignored' })
+  const own = expired(order.pay)
+  expect(await deliver(request, own.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ session: null, paid: null })
+  expect(await eventRow(own.id)).toMatchObject({ outcome: 'expired' })
+})
+
+test('a live event outside production is recorded with its own outcome and touches no order', async ({ request }) => {
+  const order = await orderToPay()
+  const before = await orderRow(order.id)
+  const live = eventBody('checkout.session.completed', sessionObject(order.pay, 'paid'), { livemode: true })
+  expect(await deliver(request, live.body)).toBe(200)
+  expect(await orderRow(order.id)).toEqual(before)
+  expect(await buildTasks(order.id)).toBe(0)
+  expect(await eventRow(live.id)).toMatchObject({ outcome: 'live_outside_production', order: null })
+})
+
+test('a body over 64 KB is refused before it is read further, and nothing is written', async ({ request }) => {
+  const order = await orderToPay()
+  const paid = eventBody('checkout.session.completed', { ...sessionObject(order.pay, 'paid'), padding: 'x'.repeat(64 * 1024) })
+  expect(await deliver(request, paid.body)).toBe(413)
+  expect(await eventRow(paid.id)).toBeUndefined()
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, took: null })
+})
+
+test('after the paid batch commits, a Pay press that read the order before it keeps no session', async ({ request }) => {
+  const token = 'e2eWebhookInventedTok2'
+  const order = await orderToPay({ token })
+  const read = await orderRow(order.id)
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  expect((await orderRow(order.id)).marker).not.toBe(read.marker)
+  const [kept] = await send([storeSession(order.id, { token, marker: read.marker, read: null }, `cs_test_e2eWebhookLate${unique()}`)])
+  expect(kept).toEqual([])
+  expect(await orderRow(order.id)).toMatchObject({ session: null, via: 'stripe' })
+  // The control: from a read taken after it, the same keep takes (the moved marker alone stopped the first)
+  const now = await orderRow(order.id)
+  expect((await send([storeSession(order.id, { token, marker: now.marker, read: null }, `cs_test_e2eWebhookAfter${unique()}`)]))[0]).toHaveLength(1)
+})
+
+test('the run has a signing secret: an unsigned GET is not a webhook', async ({ request }) => {
+  expect((await request.get('/api/stripe/webhook')).status()).toBe(405)
+  expect(await deliver(request, '{}', signed('{}'))).toBe(400)
+})

@@ -12,4 +12,7 @@ export const E2E_STORE_ENV = { BLOB_READ_WRITE_TOKEN: '', NEXT_PUBLIC_PHOTO_HOST
 // stripe.ts honours STRIPE_API_BASE only with a test key and outside production, so nothing here can reach Stripe.
 export const E2E_FAKE_STRIPE_PORT = 3102
 export const E2E_FAKE_STRIPE = `http://127.0.0.1:${E2E_FAKE_STRIPE_PORT}`
-export const E2E_STRIPE_ENV = { STRIPE_SECRET_KEY: 'sk_test_e2eInventedNotARealKey', STRIPE_WEBHOOK_SECRET: '', STRIPE_API_BASE: E2E_FAKE_STRIPE }
+// The webhook's signing secret is invented too: tests/e2e/webhook.spec.ts signs its own events with it, by Stripe's
+// documented scheme, and the run's server verifies them with the SDK. No event from Stripe could carry it.
+export const E2E_WEBHOOK_SECRET = 'whsec_e2eInventedNotARealSigningSecret'
+export const E2E_STRIPE_ENV = { STRIPE_SECRET_KEY: 'sk_test_e2eInventedNotARealKey', STRIPE_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET, STRIPE_API_BASE: E2E_FAKE_STRIPE }
