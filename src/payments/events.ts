@@ -9,12 +9,13 @@ import type { StripeEvent } from './stripe'
 // object pages on docs.stripe.com:
 // - Checkout Session (Checkout/Sessions.d.ts; docs.stripe.com/api/checkout/sessions/object): `id`, `mode`,
 //   `payment_status` ('paid' | 'unpaid' | 'no_payment_required'), `client_reference_id`, `payment_intent`
-//   (an id, unexpanded in an event), `amount_total`, `total_details.amount_tax`, `automatic_tax.enabled` and
+//   (an id, unexpanded in an event), `currency`, `metadata.order_id` (Session.metadata, on the Checkout.Session
+//   every checkout.session.* event carries: Events.d.ts), `amount_total`, `total_details.amount_tax`, `automatic_tax.enabled` and
 //   `.status` ('complete' when Stripe Tax worked it out), `customer_details.email`, and the shipping address at
 //   `collected_information.shipping_details.address` (this API version's place for it; there is no top-level
 //   `shipping_details` on the session any more).
-// - Charge (Charges.d.ts; docs.stripe.com/api/charges/object): `id`, `payment_intent`, `amount_refunded`.
-// - Dispute (Disputes.d.ts; docs.stripe.com/api/disputes/object): `id`, `payment_intent`.
+// - Charge (Charges.d.ts; docs.stripe.com/api/charges/object): `id`, `currency`, `payment_intent`, `amount_refunded`.
+// - Dispute (Disputes.d.ts; docs.stripe.com/api/disputes/object): `id`, `currency`, `payment_intent`.
 
 /** A paid Checkout Session, as the webhook pays an order from it. `orderId` null: the session named no order. */
 export type PaidSession = {
@@ -34,10 +35,12 @@ export type PaidSession = {
 export type Effect =
   | { kind: 'pay'; paid: PaidSession }
   | { kind: 'pending'; sessionId: string; paymentIntentId: string; orderId: string | null }
-  | { kind: 'fail'; sessionId: string; paymentIntentId: string; orderId: string }
-  | { kind: 'expired'; sessionId: string; orderId: string }
+  | { kind: 'fail'; sessionId: string; paymentIntentId: string; orderId: string | null }
+  | { kind: 'expired'; sessionId: string; orderId: string | null }
   | { kind: 'refund'; chargeId: string; paymentIntentId: string; refundedCents: number }
   | { kind: 'dispute'; disputeId: string; paymentIntentId: string }
+  /** A charge's event not in USD: no payment of ours. Recorded as matching no order, nothing changed. */
+  | { kind: 'unmatched' }
   | { kind: 'ignore' }
 
 const IGNORE: Effect = { kind: 'ignore' }
@@ -56,7 +59,9 @@ const session = z.object({
   id,
   mode: z.string(),
   payment_status: z.string(),
+  currency: z.string().nullish(),
   client_reference_id: id.nullable(),
+  metadata: z.object({ order_id: z.string().nullish() }).nullish(),
   payment_intent: id.nullable(),
   amount_total: cents.nullable(),
   total_details: z.object({ amount_tax: cents }).nullish(),
@@ -66,8 +71,23 @@ const session = z.object({
 })
 type Session = z.infer<typeof session>
 
-const charge = z.object({ id, payment_intent: id.nullable(), amount_refunded: cents })
-const dispute = z.object({ id, payment_intent: id.nullable() })
+const charge = z.object({ id, currency: z.string(), payment_intent: id.nullable(), amount_refunded: cents })
+const dispute = z.object({ id, currency: z.string(), payment_intent: id.nullable() })
+
+/** Every session and charge the app makes is in US dollars. */
+const isUsd = (currency: string | null | undefined) => currency?.toLowerCase() === 'usd'
+
+/**
+ * The order a session names, or null when it names none, or when it is not a session the app made: the app sets
+ * both client_reference_id and metadata.order_id on every session (session.ts), always equal and in USD. A
+ * Dashboard Payment Link can take client_reference_id from its address but cannot set metadata, so it never
+ * names an order: its payment is counted as matching none.
+ */
+function orderNamed(found: Session): string | null {
+  const reference = found.client_reference_id
+  if (reference === null || found.metadata?.order_id !== reference || !isUsd(found.currency)) return null
+  return reference
+}
 
 /** Stripe's address as the order keeps one: the street lines, then "City, ST 10001", then the country unless US. */
 export function addressText(from: z.infer<typeof address> | null | undefined): string {
@@ -92,7 +112,7 @@ function paidOf(found: Session): PaidSession | null {
   return {
     sessionId: found.id,
     paymentIntentId: found.payment_intent,
-    orderId: found.client_reference_id,
+    orderId: orderNamed(found),
     amountCents: found.amount_total,
     taxCents: taxed ? found.total_details!.amount_tax : null,
     email: emailOf(found),
@@ -108,7 +128,9 @@ function paidOf(found: Session): PaidSession | null {
  * - `charge.refunded` → `refund`, with the charge's amount_refunded (its total refunded so far);
  * - `charge.dispute.created` → `dispute`;
  * - anything else, a session not in payment mode, or one missing a field needed → `ignore`.
- * A paid session naming no order is still a payment (for no order); the later events need the order named.
+ * A session names its order only when it is one the app made (orderNamed: client_reference_id equal to
+ * metadata.order_id, in USD); any other is for no order, recorded as matching none. A charge's event not in USD
+ * is `unmatched`.
  */
 export function effectOf(event: StripeEvent): Effect {
   const object = event.data.object
@@ -120,10 +142,11 @@ export function effectOf(event: StripeEvent): Effect {
       const parsed = session.safeParse(object)
       if (!parsed.success || parsed.data.mode !== 'payment') return IGNORE
       const found = parsed.data
-      const { id: sessionId, payment_intent: paymentIntentId, client_reference_id: orderId } = found
-      if (event.type === 'checkout.session.expired') return orderId === null ? IGNORE : { kind: 'expired', sessionId, orderId }
+      const { id: sessionId, payment_intent: paymentIntentId } = found
+      const orderId = orderNamed(found)
+      if (event.type === 'checkout.session.expired') return { kind: 'expired', sessionId, orderId }
       if (event.type === 'checkout.session.async_payment_failed') {
-        return orderId === null || paymentIntentId === null ? IGNORE : { kind: 'fail', sessionId, paymentIntentId, orderId }
+        return paymentIntentId === null ? IGNORE : { kind: 'fail', sessionId, paymentIntentId, orderId }
       }
       if (event.type === 'checkout.session.completed' && found.payment_status === 'unpaid') {
         return paymentIntentId === null ? IGNORE : { kind: 'pending', sessionId, paymentIntentId, orderId }
@@ -135,11 +158,13 @@ export function effectOf(event: StripeEvent): Effect {
     case 'charge.refunded': {
       const parsed = charge.safeParse(object)
       if (!parsed.success || parsed.data.payment_intent === null) return IGNORE
+      if (!isUsd(parsed.data.currency)) return { kind: 'unmatched' }
       return { kind: 'refund', chargeId: parsed.data.id, paymentIntentId: parsed.data.payment_intent, refundedCents: parsed.data.amount_refunded }
     }
     case 'charge.dispute.created': {
       const parsed = dispute.safeParse(object)
       if (!parsed.success || parsed.data.payment_intent === null) return IGNORE
+      if (!isUsd(parsed.data.currency)) return { kind: 'unmatched' }
       return { kind: 'dispute', disputeId: parsed.data.id, paymentIntentId: parsed.data.payment_intent }
     }
     default:

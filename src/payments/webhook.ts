@@ -120,6 +120,8 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
       return run(refundBatch(row, effect), deps)
     case 'dispute':
       return run(disputeBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }), deps)
+    case 'unmatched':
+      return run(recordOnly(row, 'no_order'), deps)
     case 'ignore':
       return run(recordOnly(row, 'ignored'), deps)
   }

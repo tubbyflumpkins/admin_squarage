@@ -24,7 +24,9 @@ const session = (over: Record<string, unknown> = {}) => ({
   mode: 'payment',
   status: 'complete',
   payment_status: 'paid',
+  currency: 'usd',
   client_reference_id: ORDER,
+  metadata: { order_id: ORDER },
   payment_intent: 'pi_unitInvented',
   amount_total: 105_000,
   total_details: { amount_discount: 0, amount_shipping: 5_000, amount_tax: 0 },
@@ -135,23 +137,25 @@ describe('the later checkout events', () => {
     })
   })
 
-  test('with no order named, or a missing id, they are ignore', () => {
-    expect(effectOf(event('checkout.session.async_payment_failed', session({ client_reference_id: null })))).toEqual({ kind: 'ignore' })
-    expect(effectOf(event('checkout.session.expired', session({ client_reference_id: null })))).toEqual({ kind: 'ignore' })
+  test('with no order named they are for no order; with a missing id, ignore', () => {
+    expect(effectOf(event('checkout.session.async_payment_failed', session({ client_reference_id: null })))).toEqual({
+      kind: 'fail', sessionId: 'cs_test_unitInvented', paymentIntentId: 'pi_unitInvented', orderId: null,
+    })
+    expect(effectOf(event('checkout.session.expired', session({ client_reference_id: null })))).toEqual({ kind: 'expired', sessionId: 'cs_test_unitInvented', orderId: null })
     expect(effectOf(event('checkout.session.async_payment_failed', session({ payment_intent: null })))).toEqual({ kind: 'ignore' })
     expect(effectOf(event('checkout.session.expired', session({ id: 7 })))).toEqual({ kind: 'ignore' })
   })
 })
 
 describe('charges', () => {
-  const charge = (over: Record<string, unknown> = {}) => ({ id: 'ch_unitInvented', object: 'charge', amount: 105_000, amount_refunded: 5_000, refunded: false, payment_intent: 'pi_unitInvented', ...over })
+  const charge = (over: Record<string, unknown> = {}) => ({ id: 'ch_unitInvented', object: 'charge', currency: 'usd', amount: 105_000, amount_refunded: 5_000, refunded: false, payment_intent: 'pi_unitInvented', ...over })
 
   test('charge.refunded: refund, with the charge\'s total refunded so far', () => {
     expect(effectOf(event('charge.refunded', charge()))).toEqual({ kind: 'refund', chargeId: 'ch_unitInvented', paymentIntentId: 'pi_unitInvented', refundedCents: 5_000 })
   })
 
   test('charge.dispute.created: dispute, with the payment', () => {
-    const dispute = { id: 'du_unitInvented', object: 'dispute', amount: 105_000, charge: 'ch_unitInvented', payment_intent: 'pi_unitInvented', status: 'needs_response' }
+    const dispute = { id: 'du_unitInvented', object: 'dispute', currency: 'usd', amount: 105_000, charge: 'ch_unitInvented', payment_intent: 'pi_unitInvented', status: 'needs_response' }
     expect(effectOf(event('charge.dispute.created', dispute))).toEqual({ kind: 'dispute', disputeId: 'du_unitInvented', paymentIntentId: 'pi_unitInvented' })
   })
 
@@ -166,4 +170,35 @@ test('anything else is ignore', () => {
   for (const type of ['payment_intent.succeeded', 'charge.dispute.closed', 'refund.created', 'checkout.session.unknown', '']) {
     expect(effectOf(event(type, session()))).toEqual({ kind: 'ignore' })
   }
+})
+
+describe('a session the app did not make names no order', () => {
+  // A Dashboard Payment Link takes client_reference_id from its address, but cannot set metadata: every session
+  // the app makes carries metadata.order_id (session.ts). Read on Checkout.Session.metadata (Checkout/Sessions.d.ts)
+  const types = ['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired']
+  const orderOf = (effect: Effect) => ('paid' in effect ? effect.paid.orderId : 'orderId' in effect ? effect.orderId : 'none')
+
+  test.each([
+    ['no metadata', { metadata: null }],
+    ['empty metadata', { metadata: {} }],
+    ['another order in the metadata', { metadata: { order_id: 'someone-else' } }],
+    ['a currency not USD', { currency: 'eur' }],
+    ['no currency', { currency: null }],
+  ])('%s: the payment is for no order, on every checkout event', (_, over) => {
+    for (const type of types) {
+      const object = session({ ...over, payment_status: type === 'checkout.session.async_payment_succeeded' || type === 'checkout.session.completed' ? 'paid' : 'unpaid' })
+      expect(orderOf(effectOf(event(type, object)))).toBeNull()
+    }
+    expect(orderOf(effectOf(event('checkout.session.completed', session({ ...over, payment_status: 'unpaid' }))))).toBeNull()
+  })
+
+  test('the app\'s own session, metadata and reference agreeing, in USD (any case), names its order', () => {
+    expect(orderOf(effectOf(event('checkout.session.completed', session({ currency: 'USD' }))))).toBe(ORDER)
+  })
+})
+
+test('a charge or a dispute not in USD is for no payment of ours: unmatched', () => {
+  const refund = { id: 'ch_unitInvented', currency: 'eur', amount_refunded: 5_000, payment_intent: 'pi_unitInvented' }
+  expect(effectOf(event('charge.refunded', refund))).toEqual({ kind: 'unmatched' })
+  expect(effectOf(event('charge.dispute.created', { id: 'du_unitInvented', currency: 'gbp', payment_intent: 'pi_unitInvented' }))).toEqual({ kind: 'unmatched' })
 })

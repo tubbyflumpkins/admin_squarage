@@ -248,7 +248,8 @@ export function pendingBatch(event: EventRow, found: { sessionId: string; paymen
  * A bank payment failed: the order is not clearing, forgets this payment and this session, and (not cancelled)
  * gets a task. Not on a paid order, nor one holding another payment (an older failure arriving late: `stale`).
  */
-export function failedBatch(event: EventRow, found: { sessionId: string; paymentIntentId: string; orderId: string }, at: { ownerId: string | null; today: Day }): EventBatch {
+export function failedBatch(event: EventRow, found: { sessionId: string; paymentIntentId: string; orderId: string | null }, at: { ownerId: string | null; today: Day }): EventBatch {
+  if (found.orderId === null) return recordOnly(event, 'no_order')
   const order = { id: found.orderId }
   const outcome = sql`case
     when o.id is null then 'no_order'
@@ -271,7 +272,8 @@ export function failedBatch(event: EventRow, found: { sessionId: string; payment
  * changes nothing a customer pays, and a Pay press that read it stores nothing over its absence (storeSession
  * compares the stored session too).
  */
-export function expiredBatch(event: EventRow, found: { sessionId: string; orderId: string }, at: { ownerId: string | null }): EventBatch {
+export function expiredBatch(event: EventRow, found: { sessionId: string; orderId: string | null }, at: { ownerId: string | null }): EventBatch {
+  if (found.orderId === null) return recordOnly(event, 'no_order')
   const order = { id: found.orderId }
   const outcome = sql`case when o.id is null then 'no_order' when o.stripe_session_id = ${found.sessionId} then 'expired' else 'ignored' end`
   const write = sql`

@@ -21,7 +21,9 @@ const session = (over: Record<string, unknown> = {}) => ({
   object: 'checkout.session',
   mode: 'payment',
   payment_status: 'paid',
+  currency: 'usd',
   client_reference_id: 'e2e-invented-order',
+  metadata: { order_id: 'e2e-invented-order' },
   payment_intent: 'pi_unitInvented',
   amount_total: 50_000,
   total_details: { amount_tax: 0 },
@@ -160,8 +162,8 @@ test('each effect is its own batch, its event row second, after the lock', async
     ['checkout.session.completed', session({ payment_status: 'unpaid' }), 'payment_pending_at'],
     ['checkout.session.async_payment_failed', session({ payment_status: 'unpaid' }), 'A bank payment failed: order #'],
     ['checkout.session.expired', session({ payment_status: 'unpaid', payment_intent: null }), 'stripe_session_id = null'],
-    ['charge.refunded', { id: 'ch_unitInvented', payment_intent: 'pi_unitInvented', amount_refunded: 100 }, 'refunded_cents'],
-    ['charge.dispute.created', { id: 'du_unitInvented', payment_intent: 'pi_unitInvented' }, 'Stripe dispute: order #'],
+    ['charge.refunded', { id: 'ch_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented', amount_refunded: 100 }, 'refunded_cents'],
+    ['charge.dispute.created', { id: 'du_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented' }, 'Stripe dispute: order #'],
   ]
   for (const [type, object, marks] of cases) {
     const { stand, sent } = deps((statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'ignored', number: null }] : [])))
@@ -171,6 +173,21 @@ test('each effect is its own batch, its event row second, after the lock', async
     expect(texts[0].sql).toContain('for update')
     expect(texts[1].sql).toContain('insert into stripe_events')
     expect(texts.map((one) => `${one.sql} ${one.params.join(' ')}`).join('\n')).toContain(marks)
+  }
+})
+
+test('a charge not in USD, and a session the app did not make: recorded as matching no order, one statement, no order touched', async () => {
+  const cases: [string, unknown][] = [
+    ['charge.refunded', { id: 'ch_unitInvented', currency: 'eur', payment_intent: 'pi_unitInvented', amount_refunded: 100 }],
+    ['checkout.session.async_payment_failed', session({ payment_status: 'unpaid', metadata: null })],
+    ['checkout.session.expired', session({ payment_status: 'unpaid', metadata: { order_id: 'someone-else' } })],
+  ]
+  for (const [type, object] of cases) {
+    const { stand, sent } = deps((statements) => [[{ outcome: 'no_order', number: null }], ...statements.slice(1).map(() => [])])
+    const payload = body(type, object)
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    expect(sent[0]).toHaveLength(1)
+    expect(textOf(sent[0][0]).params).toEqual(expect.arrayContaining(['no_order']))
   }
 })
 
