@@ -228,14 +228,20 @@ test.each([
   expect(fake.calls).toEqual([])
 })
 
+// What the details action reads first: the email and delivery as stored (the open session was made with them)
+const storedDetails = [{ customerEmail: '', delivery: 'shipping' }]
+
 test('details save in one statement that renames the project too; an empty email is fine', async () => {
-  fake.results = [{ rows: [{ project_id: 'p1' }] }]
+  fake.results = [storedDetails, { rows: [{ project_id: 'p1' }] }]
   expect(await saveOrderDetails({ ...details, customerEmail: ' ', channel: 'Flea' })).toEqual({ ok: true, data: undefined })
-  expect(fake.calls.map((c) => c.chain[0])).toEqual(['execute'])
+  expect(fake.calls.map((c) => c.chain[0])).toEqual(['select', 'execute'])
 })
 
-test('details for an order that is gone say so', async () => {
-  fake.results = [{ rows: [] }]
+test('details for an order that is gone say so, read first or gone by the write', async () => {
+  fake.results = [[]]
+  expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
+  expect(transactions() + executed().length).toBe(0)
+  fake.results = [storedDetails, { rows: [] }]
   expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
 })
 
@@ -867,7 +873,7 @@ describe('a refusal from the read refreshes the pages, though nothing is written
   })
 
   test('saveOrderDetails, an order that is gone', async () => {
-    fake.results = [{ rows: [] }]
+    fake.results = [[]]
     expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
     expect(revalidatePath).toHaveBeenCalledTimes(1)
   })
@@ -1019,11 +1025,50 @@ describe('the open Stripe session is closed first', () => {
     expect(revalidatePath).toHaveBeenCalled()
   })
 
+  // The open session was made with the order's email (Stripe's receipt goes there) and its delivery (the rate's
+  // name, and whether an address is collected): a change to either closes it first, like the other writers
+  const SAVED_DETAILS = [{ rows: [{ id: 'o1' }] }, { rows: [{ unchanged: 1 }] }, { rows: [] }, { rows: [{ project_id: 'p1' }] }]
+  test.each([
+    ['the email', { customerEmail: 'sarah@example.com' }],
+    ['the delivery', { delivery: 'pickup' }],
+  ])('saveOrderDetails changing %s closes the session first, and the save is conditioned on it', async (_, change) => {
+    vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: OPEN })
+    const expire = stripe('expired')
+    fake.results = [storedDetails, SAVED_DETAILS]
+    expect(await saveOrderDetails({ ...details, ...change })).toEqual({ ok: true, data: undefined })
+    expect(expire).toHaveBeenCalledWith(OPEN)
+    expect(transactions()).toBe(1)
+    const [lock, ...after] = executed()
+    expect(lock).toEqual({ text: LOCK, params: ['o1'] })
+    const [save, ...more] = guardedBy(after, 'o1', OPEN)
+    expect(more).toEqual([])
+    expect(save.text).toMatch(/^with saved as \(update orders set customer_name = \$1, customer_email = \$2, delivery = \$3/)
+  })
+
+  test.each([
+    ['being paid', 'complete' as const, PAYING],
+    ['unreachable', new Error('connection refused'), UNREACHABLE],
+  ])('saveOrderDetails changing the email while Stripe is %s: refused, and nothing is written', async (_, answer, message) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: OPEN })
+    stripe(answer)
+    fake.results = [storedDetails]
+    expect(await saveOrderDetails({ ...details, customerEmail: 'sarah@example.com' })).toEqual({ ok: false, message })
+    expect(transactions() + executed().length).toBe(0)
+  })
+
+  test('saveOrderDetails changing the delivery when a session was stored in between says the order changed', async () => {
+    fake.results = [storedDetails, Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('division by zero'), { code: '22012' }) }))]
+    ;(fake.results[1] as Promise<unknown>).catch(() => {})
+    expect(await saveOrderDetails({ ...details, delivery: 'local_delivery' })).toEqual({ ok: false, message: CHANGED })
+  })
+
   test('the writes that change nothing a customer pays leave the session alone: no Stripe, no guard', async () => {
     vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: OPEN })
     const expire = stripe('expired')
-    fake.results = [{ rows: [{ project_id: 'p1' }] }]
-    expect((await saveOrderDetails(details)).ok).toBe(true)
+    // details with the email and delivery as stored: a name, address or channel change asks Stripe nothing
+    fake.results = [storedDetails, { rows: [{ project_id: 'p1' }] }]
+    expect((await saveOrderDetails({ ...details, customerName: 'Sarah King', address: '1 Main St', channel: 'Flea' })).ok).toBe(true)
     stored(paid())
     fake.results = [answers([{ id: 'o1' }])]
     expect((await markOrderUnpaid({ id: 'o1' })).ok).toBe(true)

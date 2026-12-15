@@ -27,8 +27,8 @@ import { database, fromRead, sendClosedOrder, writeClosedOrder, writeOrder } fro
 // rows as they are (statements.ts). What an action reads before that only chooses the words of a refusal:
 // nothing it read decides what the transaction writes.
 //
-// Stripe (src/payments): a write that changes what a customer would pay (a line, shipping or tax), pays the
-// order, cancels it or deletes it first closes the order's open Checkout Session (closeFirst), and its
+// Stripe (src/payments): a write that changes what a customer would pay (a line, shipping or tax) or what the
+// open session was made with (the email, the delivery), pays the order, cancels it or deletes it first closes the order's open Checkout Session (closeFirst), and its
 // transaction carries the guard that the stored session is still the one closed (writeClosedOrder,
 // sendClosedOrder). Stripe paying right now, or not answering, refuses the change; a session stored in between
 // stops the write ("This order changed. Try again."). The other writes leave the session alone.
@@ -133,12 +133,25 @@ export async function createOrder(input: unknown): Promise<ActionResult<{ id: st
   }
 }
 
-/** The customer: name, email, delivery, address, where the order came from. The project's name follows the name, in the same statement. */
+/**
+ * The customer: name, email, delivery, address, where the order came from. The project's name follows the name,
+ * in the same statement. The order's open Stripe session was made with its email (the receipt goes there) and
+ * its delivery (the rate's name, and whether an address is asked for), so a change to either closes it first and
+ * the save carries its guard, as the other writers do. A name, address or channel change alone asks Stripe
+ * nothing. Whether either changed is read before the save: a session stored after that read is the guard's.
+ */
 export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('orders')
     const data = detailsSchema.parse(input)
-    const result = await database().execute(sql`
+    const store = database()
+    const [before] = await store
+      .select({ customerEmail: orders.customerEmail, delivery: orders.delivery })
+      .from(orders)
+      .where(eq(orders.id, data.id))
+      .limit(1)
+    if (!before) return fromRead(fail(GONE))
+    const save = sql`
       with saved as (
         update orders set customer_name = ${data.customerName}, customer_email = ${data.customerEmail}, delivery = ${data.delivery},
           address = ${data.address}, channel = ${data.channel}, updated_at = now()
@@ -151,9 +164,19 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
         returning projects.id
       )
       select project_id from saved
-    `)
+    `
+    let saved: Record<string, unknown>[]
+    if (before.customerEmail !== data.customerEmail || before.delivery !== data.delivery) {
+      const shut = await closeFirst(data.id)
+      if ('refusal' in shut) return fail(shut.refusal)
+      const answers = await sendClosedOrder(data.id, [save], shut.closed)
+      if (!answers) return fail(CHANGED)
+      saved = answers[0]
+    } else {
+      saved = (await store.execute(save)).rows
+    }
     // Nothing saved: the order is gone, and the page that asked still shows it
-    if (result.rows.length === 0) return fromRead(fail(GONE))
+    if (saved.length === 0) return fromRead(fail(GONE))
     revalidateOffice()
     return ok()
   } catch (error) {
