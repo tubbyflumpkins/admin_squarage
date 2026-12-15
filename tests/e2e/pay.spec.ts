@@ -1,11 +1,14 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { addLine, orderWrite } from '@/orders/statements'
 import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_RETRY } from '@/payments/payWords'
-import { PAY_TOKEN } from '@/payments/payment'
+import { PAY_TOKEN, personTaskTitle } from '@/payments/payment'
 import { sessionGuard, storeSession } from '@/payments/statements'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { fakeStripe, formOf } from './fakeStripe'
-import { errorsOf, makeOrder, send } from './orders'
+import { card, errorsOf, makeOrder, send } from './orders'
+import { sessionCookie } from './session'
+import { deliver, eventBody, sessionObject, unique, type Payment } from './stripeEvents'
+import { admin } from './users'
 
 // The customer's payment link, signed out, with Stripe stood in by the run's fake (scripts/fakeStripe.ts). The
 // specs never follow the 303 to Stripe: they read its Location. Every order here is named "E2E pay: …" and is
@@ -16,6 +19,7 @@ const PAY = 'E2E pay: '
 const NAME = `${PAY}Invented Customer`
 const EMAIL = 'invented.pay.customer@example.com'
 const ADDRESS = '12 Invented Street\nPortland, OR 97201'
+const EVENT_PREFIX = 'evt_e2ePay'
 const STALE_SESSION = 'cs_test_e2eInventedStaleSession'
 
 test.beforeEach(async () => {
@@ -23,6 +27,7 @@ test.beforeEach(async () => {
 })
 test.afterEach(async () => {
   await deleteOrdersNamed(PAY)
+  await database()`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
 })
 
 /**
@@ -306,4 +311,154 @@ test('the limits: the 61st view in a minute from one address and the 6th Pay are
   const tooMany = await request.post(`/pay/${tokenFor(19)}/checkout`, { headers: { 'x-forwarded-for': payer }, maxRedirects: 0 })
   expect(tooMany.status()).toBe(429)
   expect(await tooMany.text()).toBe('Too many tries. Wait a minute and try again.')
+})
+
+// The whole payment path, Stripe stood in: the parts a person does go through the browser (an admin gets a link
+// on the order's page; the customer opens it and presses Pay, answered with a 303 to the fake's checkout
+// address, read and never followed), and what Stripe would send is a signed event posted to the running server
+// (stripeEvents.ts). Then the order's page, the Schedule and the customer's page say what happened. The
+// customer is a second browser context with no sign-in. Names, ids, emails and addresses are invented.
+
+const WALK_TOTAL = 125_000
+const WALK_WHO = { email: 'invented.walk.customer@example.com', street: '9 Invented Walk' }
+
+/** An order with two lines (1 × $450, 4 × $200) and no link yet: the admin makes the link in the browser. */
+async function unlinkedOrder() {
+  const order = await makeOrder(`${PAY}Walk Customer`)
+  const sql = database()
+  for (const [position, line] of [{ title: `${PAY}Chuck`, quantity: 1, unitCents: 45_000 }, { title: `${PAY}Mateo chair`, quantity: 4, unitCents: 20_000 }].entries()) {
+    await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${crypto.randomUUID()}, ${order.id}, ${position}, ${line.title}, ${line.quantity}, ${line.unitCents})`
+  }
+  return order
+}
+
+/** The admin gets the order's link on its page; the path to it (the link's address is never printed). */
+async function getLink(page: Page, orderId: string): Promise<string> {
+  await page.goto(`/orders/${orderId}`)
+  const link = card(page, 'Payment link')
+  await link.getByRole('button', { name: 'Get payment link' }).click()
+  const field = link.getByRole('textbox')
+  await expect(field).toHaveValue(/\/pay\/[A-Za-z0-9_-]{22}$/)
+  return new URL(await field.inputValue()).pathname
+}
+
+/** The customer's side: a browser with no sign-in, and a client address of its own for the limiter. */
+async function customerPage(browser: Browser, baseURL: string | undefined): Promise<Page> {
+  const context = await browser.newContext({ baseURL, extraHTTPHeaders: from() })
+  return context.newPage()
+}
+
+/** Pay, as the page's form posts it: a 303 to Stripe's checkout address on the fake, not followed. */
+async function pressPay(request: APIRequestContext, path: string) {
+  const response = await request.post(`${path}/checkout`, { headers: from(), maxRedirects: 0 })
+  expect(response.status()).toBe(303)
+  const location = new URL(response.headers()['location'])
+  expect([location.protocol, location.hostname]).toEqual(['https:', 'checkout.stripe.com'])
+}
+
+/** The payment Stripe would report for the session the order holds now. */
+async function paymentFor(orderId: string): Promise<Payment> {
+  const stored = (await database()`select stripe_session_id as session from orders where id = ${orderId}`)[0]?.session as string | null
+  expect(stored, 'Pay kept a session on the order').toMatch(/^cs_/)
+  return { orderId, session: stored!, intent: `pi_e2ePay${unique()}`, amount: WALK_TOTAL }
+}
+
+/** Posts a signed event for a session's payment; 200 is the answer a verified event always gets. */
+async function stripeSays(request: APIRequestContext, type: string, pay: Payment, paymentStatus: 'paid' | 'unpaid') {
+  const event = eventBody(type, sessionObject(pay, paymentStatus, WALK_WHO), { id: `${EVENT_PREFIX}${unique()}` })
+  expect(await deliver(request, event.body)).toBe(200)
+}
+
+/** The Schedule's rows for this run's order: its two lines, each with a build task, in the To make group. */
+async function expectOnSchedule(page: Page) {
+  await page.goto('/orders/schedule')
+  const toMake = page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: 'To make', exact: true }) })
+  await expect(toMake.getByRole('row').filter({ hasText: `${PAY}Chuck` }).filter({ hasText: `${PAY}Walk Customer` }).first()).toBeVisible()
+  await expect(toMake.getByRole('row').filter({ hasText: `4 × ${PAY}Mateo chair` }).first()).toBeVisible()
+}
+
+test.describe('the whole payment path, with Stripe stood in', () => {
+  test('a card payment: link, page, Pay, the signed completed event, and the order is paid by Stripe with its build tasks', async ({ page, context, browser, baseURL, request }) => {
+    await context.addCookies([await sessionCookie(admin, baseURL)])
+    const errors = errorsOf(page)
+    const order = await unlinkedOrder()
+    const path = await getLink(page, order.id)
+
+    const customer = await customerPage(browser, baseURL)
+    await customer.goto(path)
+    await expect(customer.getByRole('heading', { level: 1 })).toHaveText(`Order #${order.number}`)
+    await expect(customer.getByRole('definition').last()).toHaveText('$1,250.00')
+    await pressPay(request, path)
+
+    await stripeSays(request, 'checkout.session.completed', await paymentFor(order.id), 'paid')
+
+    await page.goto(`/orders/${order.id}`)
+    await expect(card(page, 'Money').getByText(/by Stripe$/)).toBeVisible()
+    await expect(page.getByText('To make', { exact: true }).first()).toBeVisible()
+    await expectOnSchedule(page)
+    await customer.goto(path)
+    await expect(customer.getByText(PAY_PAID)).toBeVisible()
+    await expect(customer.getByRole('button', { name: 'Pay' })).toHaveCount(0)
+    expect(errors).toEqual([])
+    await customer.context().close()
+  })
+
+  test('a bank payment: completed unpaid reads clearing on the order and the page, then async_payment_succeeded pays it', async ({ page, context, browser, baseURL, request }) => {
+    await context.addCookies([await sessionCookie(admin, baseURL)])
+    const errors = errorsOf(page)
+    const order = await unlinkedOrder()
+    const path = await getLink(page, order.id)
+    const customer = await customerPage(browser, baseURL)
+    await pressPay(request, path)
+    const pay = await paymentFor(order.id)
+
+    await stripeSays(request, 'checkout.session.completed', pay, 'unpaid')
+    await page.goto(`/orders/${order.id}`)
+    await expect(page.getByText('Payment clearing', { exact: true }).first()).toBeVisible()
+    await expect(card(page, 'Payment link').getByText(/^A bank payment is clearing\./)).toBeVisible()
+    await customer.goto(path)
+    await expect(customer.getByText(PAY_CLEARING)).toBeVisible()
+    await expect(customer.getByRole('button', { name: 'Pay' })).toHaveCount(0)
+
+    await stripeSays(request, 'checkout.session.async_payment_succeeded', pay, 'paid')
+    await page.goto(`/orders/${order.id}`)
+    await expect(card(page, 'Money').getByText(/by Stripe$/)).toBeVisible()
+    await expect(page.getByText('Payment clearing', { exact: true })).toHaveCount(0)
+    await expectOnSchedule(page)
+    await customer.goto(path)
+    await expect(customer.getByText(PAY_PAID)).toBeVisible()
+    expect(errors).toEqual([])
+    await customer.context().close()
+  })
+
+  test('a bank payment that fails: the order is unpaid again, the failed-payment task is there, and Pay works again', async ({ page, context, browser, baseURL, request }) => {
+    await context.addCookies([await sessionCookie(admin, baseURL)])
+    const errors = errorsOf(page)
+    const order = await unlinkedOrder()
+    const path = await getLink(page, order.id)
+    const customer = await customerPage(browser, baseURL)
+    await pressPay(request, path)
+    const pay = await paymentFor(order.id)
+
+    await stripeSays(request, 'checkout.session.completed', pay, 'unpaid')
+    await customer.goto(path)
+    await expect(customer.getByText(PAY_CLEARING)).toBeVisible()
+
+    await stripeSays(request, 'checkout.session.async_payment_failed', pay, 'unpaid')
+    await page.goto(`/orders/${order.id}`)
+    await expect(page.getByText('Unpaid', { exact: true }).first()).toBeVisible()
+    await expect(page.getByText('Payment clearing', { exact: true })).toHaveCount(0)
+    await expect(card(page, 'Money').getByRole('button', { name: 'Mark paid' })).toBeVisible()
+    await page.goto(`/projects/${order.projectId}`)
+    await expect(page.getByText(personTaskTitle('failed', order.number), { exact: true })).toBeVisible()
+    // No build task went onto the Schedule
+    expect(Number((await database()`select count(t.id)::int as n from order_items i join tasks t on t.id = i.task_id where i.order_id = ${order.id}`)[0].n)).toBe(0)
+
+    await customer.goto(path)
+    await expect(customer.getByText(PAY_CLEARING)).toHaveCount(0)
+    await expect(customer.getByRole('button', { name: 'Pay' })).toBeVisible()
+    await pressPay(request, path)
+    expect(errors).toEqual([])
+    await customer.context().close()
+  })
 })

@@ -1,21 +1,18 @@
-import { createHmac } from 'node:crypto'
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
 import { orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
 import { personTaskTitle } from '@/payments/payment'
 import { storeSession } from '@/payments/statements'
 import { leadTimeDaysOf } from '@/settings/values'
-import { E2E_WEBHOOK_SECRET } from '../../scripts/e2eEnv'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { card, errorsOf, makeOrder, send } from './orders'
 import { sessionCookie } from './session'
+import { deliver, eventBody as eventBodyOf, sessionObject as sessionObjectOf, signed, unique, type Payment } from './stripeEvents'
 import { admin } from './users'
 
-// Stripe's webhook on the run's server, against the tests' database: every event is signed here with the run's
-// invented secret (E2E_WEBHOOK_SECRET), by Stripe's documented scheme (docs.stripe.com/webhooks, "verify
-// manually": t=<seconds>,v1=<HMAC-SHA256 of "t.body">), since a spec cannot import the SDK's own helper (only
-// src/payments/stripe.ts may, and it is server-only); the server verifies each with the SDK. Orders, lines and
+// Stripe's webhook on the run's server, against the tests' database: every event is signed with the run's
+// invented secret (stripeEvents.ts) and the server verifies each with the SDK. Orders, lines and
 // tasks are "E2E webhook: …", event ids "evt_e2eWebhook…"; both are deleted after each test. Ids, emails and
 // addresses are invented.
 
@@ -32,46 +29,13 @@ test.afterEach(async () => {
   await database()`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
 })
 
-const unique = () => crypto.randomUUID().replace(/-/g, '')
 const eventId = () => `${EVENT_PREFIX}${unique()}`
 
-/** Stripe's signature header for a body, at a time (seconds; now by default), with a secret (the run's by default). */
-function signed(body: string, at = Math.floor(Date.now() / 1000), secret = E2E_WEBHOOK_SECRET): string {
-  return `t=${at},v1=${createHmac('sha256', secret).update(`${at}.${body}`).digest('hex')}`
-}
+/** An event's body as Stripe sends it, with an id of this spec's own when none is given. */
+const eventBody = (type: string, object: Record<string, unknown>, over: { id?: string; livemode?: boolean } = {}) => eventBodyOf(type, object, { ...over, id: over.id ?? eventId() })
 
-/** Posts an event as Stripe would, signed (or with the header given); the status it answers. */
-async function deliver(request: APIRequestContext, body: string, signature = signed(body)): Promise<number> {
-  const response = await request.post('/api/stripe/webhook', { data: body, headers: { 'content-type': 'application/json', 'stripe-signature': signature } })
-  return response.status()
-}
-
-/** An event's body as Stripe sends it (a snapshot event at the pinned API version). */
-function eventBody(type: string, object: Record<string, unknown>, over: { id?: string; livemode?: boolean } = {}): { id: string; body: string } {
-  const id = over.id ?? eventId()
-  const body = JSON.stringify({ id, object: 'event', api_version: '2026-11-18.endive', created: Math.floor(Date.now() / 1000), livemode: over.livemode ?? false, pending_webhooks: 1, request: null, type, data: { object } })
-  return { id, body }
-}
-
-type Payment = { orderId: string | null; session: string; intent: string; amount: number; tax?: number }
-
-/** A Checkout Session as its events carry it (the fields events.ts reads, and some it does not). */
-const sessionObject = (pay: Payment, paymentStatus: 'paid' | 'unpaid', status = 'complete') => ({
-  id: pay.session,
-  object: 'checkout.session',
-  mode: 'payment',
-  status,
-  payment_status: paymentStatus,
-  currency: 'usd',
-  client_reference_id: pay.orderId,
-  metadata: { order_id: pay.orderId },
-  payment_intent: pay.intent,
-  amount_total: pay.amount,
-  total_details: { amount_discount: 0, amount_shipping: 0, amount_tax: pay.tax ?? 0 },
-  automatic_tax: { enabled: pay.tax !== undefined, status: pay.tax !== undefined ? 'complete' : null, liability: null, provider: null },
-  customer_details: { email: EMAIL, address: null, name: 'Invented Person' },
-  collected_information: { shipping_details: { name: 'Invented Person', address: { line1: STREET, line2: null, city: 'Testville', state: 'NY', postal_code: '10001', country: 'US' } } },
-})
+/** A Checkout Session as its events carry it. */
+const sessionObject = (pay: Payment, paymentStatus: 'paid' | 'unpaid', status = 'complete') => sessionObjectOf(pay, paymentStatus, { email: EMAIL, street: STREET }, status)
 
 const completed = (pay: Payment, paymentStatus: 'paid' | 'unpaid' = 'paid', id?: string) => eventBody('checkout.session.completed', sessionObject(pay, paymentStatus), { id })
 const succeeded = (pay: Payment) => eventBody('checkout.session.async_payment_succeeded', sessionObject(pay, 'paid'))
