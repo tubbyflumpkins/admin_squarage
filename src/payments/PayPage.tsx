@@ -23,7 +23,7 @@ export function PayFrame({ title, children }: { title: string; children: ReactNo
     <main className="flex min-h-screen justify-center px-4 py-10 sm:py-16">
       <div className="flex w-full max-w-md flex-col gap-8">
         <div className="flex justify-center">
-          <Logo instanceId="pay" still admin={false} />
+          <Logo instanceId="pay" still word="Squarage" />
         </div>
         <Card>
           <PageHeader title={title} />

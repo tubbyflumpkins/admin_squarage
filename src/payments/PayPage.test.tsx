@@ -25,6 +25,8 @@ const pay = () => screen.queryByRole('button', { name: 'Pay' })
 test('an open order: the tiles, Order #N as the one h1, each line, shipping, tax, the total, and one Pay button posting to the checkout', () => {
   render(<PayPage view={open} note={null} action={ACTION} />)
   expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument()
+  // The studio's name, written out beside the mark
+  expect(screen.getByText('Squarage')).toBeVisible()
   expect(screen.queryByText('Admin')).toBeNull()
   expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['Order #1042'])
   const lines = screen.getAllByRole('listitem').map((item) => item.textContent)
