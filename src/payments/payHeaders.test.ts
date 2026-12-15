@@ -1,6 +1,6 @@
 import nextConfig from '../../next.config'
 
-test("a payment link and its Pay button send no referrer and ask not to be indexed, after the app's own headers", async () => {
+test("a payment link and its form's checkout route send no referrer and ask not to be indexed, after the app's own headers", async () => {
   const rules = await nextConfig.headers!()
   const pay = rules.findIndex((rule) => rule.source === '/pay/:path*')
   expect(pay).toBeGreaterThan(rules.findIndex((rule) => rule.source === '/:path*'))

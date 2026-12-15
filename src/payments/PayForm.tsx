@@ -1,0 +1,107 @@
+'use client'
+
+import { EmbeddedCheckout, EmbeddedCheckoutProvider } from '@stripe/react-stripe-js'
+import type { Stripe } from '@stripe/stripe-js'
+import { loadStripe } from '@stripe/stripe-js/pure'
+import { useEffect, useState } from 'react'
+import Notice from '@/kit/Notice'
+import Text from '@/kit/Text'
+import { PAY_LOADING, PAY_RETRY } from './payWords'
+
+// Stripe's embedded Checkout on the customer's page (/pay/[token]): the order's payment form, in Stripe's frame,
+// on the studio's own page. Card details go only to Stripe. The one file that imports Stripe's browser packages
+// (scripts/stripeImports.ts holds that, and that only the pay page imports this file). Stripe.js itself is loaded
+// from js.stripe.com by `@stripe/stripe-js/pure`, only when the form mounts (never bundled, never on another page).
+// Nothing here logs or shows the client secret.
+
+/** What the checkout route answered: the secret to mount the form with, or the words to show instead. */
+type Fetched = { clientSecret: string } | { problem: string }
+
+/**
+ * Asks the checkout route (POST `endpoint`) for the order's session: its client secret, or the route's words
+ * (`{ problem }`, on a 200 or a 429). Anything else, a network failure included, is PAY_RETRY.
+ */
+export async function fetchClientSecret(endpoint: string): Promise<Fetched> {
+  try {
+    const response = await fetch(endpoint, { method: 'POST', cache: 'no-store', credentials: 'same-origin' })
+    const body = (await response.json()) as { clientSecret?: unknown; problem?: unknown }
+    if (response.ok && typeof body.clientSecret === 'string' && body.clientSecret !== '') return { clientSecret: body.clientSecret }
+    if (typeof body.problem === 'string' && body.problem !== '') return { problem: body.problem }
+  } catch {
+    // Unreachable, or not JSON: the same words as a failure on the server's side
+  }
+  return { problem: PAY_RETRY }
+}
+
+// One ask in flight per endpoint: React mounts an effect twice in development, and two asks at once with no
+// session stored would each make one (one keep loses and says try again). Both mounts share the one answer.
+const asking = new Map<string, Promise<Fetched>>()
+function askOnce(endpoint: string): Promise<Fetched> {
+  let answer = asking.get(endpoint)
+  if (!answer) {
+    answer = fetchClientSecret(endpoint).finally(() => asking.delete(endpoint))
+    asking.set(endpoint, answer)
+  }
+  return answer
+}
+
+// Stripe.js once per page for its key: loadStripe adds the one script tag and hands back the same Stripe
+const loaded = new Map<string, Promise<Stripe | null>>()
+function stripeFor(publishableKey: string): Promise<Stripe | null> {
+  let stripe = loaded.get(publishableKey)
+  if (!stripe) {
+    stripe = loadStripe(publishableKey)
+    loaded.set(publishableKey, stripe)
+  }
+  return stripe
+}
+
+/**
+ * The payment form, mounted by itself as the page loads: a quiet line while the client secret is fetched, then
+ * Stripe's form, or the route's words when there is no form (paid meanwhile, a payment being confirmed, too many
+ * tries, try again). `standIn` (the browser tests only, embeddedStandIn in stripe.ts): a plain stand-in in place
+ * of Stripe's frame, saying a client secret was fetched (never the secret), and Stripe.js is never loaded.
+ * Fetched with the route's answer, then the provider is given it as `clientSecret`: a refusal is then shown in
+ * the page's own words rather than thrown inside Stripe's provider.
+ */
+export default function PayForm({ endpoint, publishableKey, standIn }: { endpoint: string; publishableKey: string | null; standIn: boolean }) {
+  const [fetched, setFetched] = useState<Fetched | null>(null)
+
+  useEffect(() => {
+    let live = true
+    void askOnce(endpoint).then((answer) => {
+      if (live) setFetched(answer)
+    })
+    return () => {
+      live = false
+    }
+  }, [endpoint])
+
+  if (fetched === null) {
+    return (
+      <div className="flex min-h-40 items-center justify-center" aria-busy="true">
+        <Text size="sm" tone="muted">
+          {PAY_LOADING}
+        </Text>
+      </div>
+    )
+  }
+  if ('problem' in fetched) return <Notice tone="neutral">{fetched.problem}</Notice>
+  if (standIn) {
+    return (
+      <div data-pay-form="stand-in" className="flex min-h-40 items-center justify-center">
+        <Text size="sm" tone="muted">
+          Payment form stand-in. A client secret was fetched.
+        </Text>
+      </div>
+    )
+  }
+  if (!publishableKey) return <Notice tone="neutral">{PAY_RETRY}</Notice>
+  return (
+    <div data-pay-form="stripe" className="w-full">
+      <EmbeddedCheckoutProvider stripe={stripeFor(publishableKey)} options={{ clientSecret: fetched.clientSecret }}>
+        <EmbeddedCheckout className="w-full" />
+      </EmbeddedCheckoutProvider>
+    </div>
+  )
+}

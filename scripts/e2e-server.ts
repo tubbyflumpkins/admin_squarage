@@ -9,7 +9,9 @@
  * DATABASE_URL set to the tests' own database (e2eDatabaseUrl, which refuses the copy); Next's own reading of
  * .env.local never replaces a variable already set, so nothing in the run reads the copy. The same way the run has no
  * photo store and an invented photo host (e2eEnv.ts), whatever .env.local holds, and a fake Stripe (fakeStripe.ts),
- * started here on 127.0.0.1 before the server and stopped with it.
+ * started here on 127.0.0.1 before the server and stopped with it. A second `next start` of the same build, on
+ * E2E_NO_PUBLISHABLE_PORT with the publishable key blank, serves the one spec that needs it missing; it is up
+ * before the main server starts, and stopped with it.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -17,7 +19,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
 import { e2eDatabaseUrl } from './e2eDatabase'
-import { E2E_FAKE_STRIPE_PORT, E2E_STORE_ENV, E2E_STRIPE_ENV } from './e2eEnv'
+import { E2E_FAKE_STRIPE_PORT, E2E_NO_PUBLISHABLE_PORT, E2E_STORE_ENV, E2E_STRIPE_ENV } from './e2eEnv'
 import { startFakeStripe } from './fakeStripe'
 import { safeErrorLine } from './migrations'
 
@@ -47,11 +49,13 @@ function removeOutput() {
 // process group, then a kill 10 seconds later). The build is synchronous, so a signal during it is handled once
 // it ends (it was signalled too); with no server yet, stopping is removing the folder and going.
 let server: ReturnType<typeof spawn> | null = null
+let keyless: ReturnType<typeof spawn> | null = null
 let fakeStripe: Awaited<ReturnType<typeof startFakeStripe>> | null = null
 let stopping = false
 function stop() {
   if (stopping) return
   stopping = true
+  keyless?.kill('SIGKILL')
   if (server) {
     // Killed outright: `next start` would wait for open connections before exiting, past Playwright's limit
     server.kill('SIGKILL')
@@ -87,8 +91,29 @@ try {
   process.exit(1)
 }
 
+keyless = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_NO_PUBLISHABLE_PORT)], {
+  cwd: root,
+  stdio: 'inherit',
+  env: { ...env, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}` },
+})
+keyless.on('exit', () => {
+  if (!stopping) console.error('The second e2e server (no publishable key) stopped.')
+})
+// Up before the main server, so Playwright (which waits only for the main one) finds both
+for (let tries = 0; ; tries++) {
+  const up = await fetch(`http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}/login`).then((r) => r.ok, () => false)
+  if (up) break
+  if (tries >= 120 || stopping) {
+    console.error(`The second e2e server did not start on ${E2E_NO_PUBLISHABLE_PORT}.`)
+    stop()
+    break
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500))
+}
+
 server = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_PORT)], { cwd: root, stdio: 'inherit', env })
 server.on('exit', (code) => {
+  keyless?.kill('SIGKILL')
   fakeStripe?.close()
   removeOutput()
   process.exit(stopping ? 0 : (code ?? 1))

@@ -4,7 +4,7 @@ import { todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
 import { countUnmatchedPayments, webhookHealth } from '@/payments/queries'
 import StripeCard from '@/payments/StripeCard'
-import { paymentsMode, taxPickupLocation, taxReadiness } from '@/payments/stripe'
+import { paymentsMode, publishableKeyProblem, taxPickupLocation, taxReadiness } from '@/payments/stripe'
 import LeadTimeCard from '@/settings/LeadTimeCard'
 import { getBuildOwnerId, getLeadTimeDays, getStripeSettings, listUsers } from '@/settings/queries'
 import UsersCard from '@/settings/UsersCard'
@@ -42,6 +42,7 @@ export default async function SettingsPage() {
             webhook={{ secretSet, ...health }}
             today={todayInStudio()}
             taxReadiness={tax}
+            publishableKey={publishableKeyProblem()}
           />
         </div>
       </div>

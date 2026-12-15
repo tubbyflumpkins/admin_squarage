@@ -6,8 +6,8 @@ import { DELIVERIES, PAID_VIAS } from '@/orders/order'
 import { orders, stripeEvents } from '@/db/schema'
 import { getStripeSettings } from '@/settings/queries'
 import { PAY_TOKEN, payAddress, type Outcome } from './payment'
-import { requireSiteBaseUrl } from './site'
-import { payments } from './stripe'
+import { requirePayBaseUrl } from './site'
+import { payments, publishableKeyProblem } from './stripe'
 import { payViewOf, type PayOrder, type PayView } from './view'
 
 const NO_ORDER: Outcome = 'no_order'
@@ -60,15 +60,15 @@ export async function storedSessionOf(orderId: string): Promise<{ sessionId: str
 }
 
 /**
- * The order's payment link as its whole address on this site's own base (payAddress, siteBaseUrl), or null when
+ * The order's payment link as its whole address on the payment link base (payAddress, payBaseUrl), or null when
  * it has none (or there is no such order). The one read of a token for a page: the order's page, guarded by
  * `orders`, hands it to the Payment link card as its own prop. Never put it on Order or any other type the
- * pages share. Throws with no NEXTAUTH_URL.
+ * pages share. Throws with no base (requirePayBaseUrl).
  */
 export async function payLinkOf(orderId: string): Promise<string | null> {
   if (!db) throw new Error('No database: the order cannot be read.')
   const [row] = await db.select({ token: orders.payToken }).from(orders).where(eq(orders.id, orderId)).limit(1)
-  return row?.token ? payAddress(requireSiteBaseUrl(), row.token) : null
+  return row?.token ? payAddress(requirePayBaseUrl(), row.token) : null
 }
 
 /** An order found by its pay token, as the checkout reads it: the order, the marker its new session is kept by, the session stored. */
@@ -139,12 +139,14 @@ export async function readPayOrder(token: string): Promise<PayRead | null> {
 }
 
 /**
- * What a customer's payment link shows (payViewOf): closed, and nothing read, with payments off; otherwise the
+ * What a customer's payment link shows (payViewOf): closed, and nothing read, with payments off or the publishable
+ * key missing or of the other mode (publishableKeyProblem); otherwise the
  * order the token finds, with the Stripe Tax switch the checkout uses. No name, email or address is on it. A
  * failed read throws a plain error with fixed words, never the query's (which hold the token).
  */
 export async function getPayView(token: string): Promise<PayView> {
-  if (!payments()) return payViewOf(null, { tax: false }, false)
+  // Payments off, or no publishable key of the secret key's mode (no form could mount): the calm closed page
+  if (!payments() || publishableKeyProblem() !== null) return payViewOf(null, { tax: false }, false)
   let found: [PayRead | null, { tax: boolean }]
   try {
     found = await Promise.all([readPayOrder(token), getStripeSettings()])

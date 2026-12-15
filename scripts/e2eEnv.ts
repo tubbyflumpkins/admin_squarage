@@ -20,7 +20,17 @@ export const E2E_WEBHOOK_SECRET = 'whsec_' + 'e2eInventedNotARealSigningSecret'
 export const E2E_STRIPE_KEY = 'sk_test_' + 'e2eInventedNotARealKey'
 // The studio's pickup tax location is invented too (not a secret, but the run must never take the sandbox's).
 export const E2E_TAX_PICKUP_LOCATION = 'taxloc_' + 'e2eInventedPickupPlace'
+// The publishable key is invented too (public by design, so not a secret, but the run must never take the
+// sandbox's). STRIPE_API_BASE pointing at the fake also makes the pay page mount a stand-in in place of Stripe's
+// form (embeddedStandIn, stripe.ts), so no page of the run loads Stripe.js.
+export const E2E_PUBLISHABLE_KEY = 'pk_test_' + 'e2eInventedPublishableKey'
+// A second server on the same build, with the publishable key blank (set, so Next's reading of .env.local keeps
+// it blank): the pay page's calm closed state while the key is missing (pay.spec.ts). Started by e2e-server.ts.
+export const E2E_NO_PUBLISHABLE_PORT = 3103
 export const E2E_STRIPE_ENV = {
+  NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: E2E_PUBLISHABLE_KEY,
+  // Never the studio's public site: links and Stripe's return come back to the run's own server
+  PAY_LINK_BASE: '',
   STRIPE_SECRET_KEY: E2E_STRIPE_KEY,
   STRIPE_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET,
   STRIPE_API_BASE: E2E_FAKE_STRIPE,

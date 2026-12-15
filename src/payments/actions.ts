@@ -15,7 +15,7 @@ import { orderFromLink } from './links'
 import { newPayToken, payAddress } from './payment'
 import { payLinkOf } from './queries'
 import { linkProblem } from './rules'
-import { requireSiteBaseUrl } from './site'
+import { requirePayBaseUrl } from './site'
 import { clearPayToken, newOrderPaid, setPayToken, stopWaiting } from './statements'
 import { payments } from './stripe'
 
@@ -23,7 +23,7 @@ import { payments } from './stripe'
 // whose address is /pay/<token>. Get payment link makes one, New link replaces it (the old address finds
 // nothing), Turn off link clears it. Each first closes the order's open Checkout Session (closeFirst), and its
 // write is an order write behind the order's lock and the session's guard (writeClosedOrder). The token reaches
-// the admin only as the whole address these answer (on this site's own base, siteBaseUrl) and the order page's
+// the admin only as the whole address these answer (on the payment link base, payBaseUrl) and the order page's
 // own read; never log it.
 
 const NOT_CONNECTED = 'Payments are not connected yet.'
@@ -38,7 +38,7 @@ const byId = z.object({ id: z.string().min(1).max(255) })
  * token. True: this token takes the place of any.
  */
 async function makeLink(id: string, replace: boolean): Promise<ActionResult<{ address: string }>> {
-  const base = requireSiteBaseUrl()
+  const base = requirePayBaseUrl()
   const [order, settings] = await Promise.all([getOrder(id), getStripeSettings()])
   if (!order) return fromRead(fail(GONE))
   // The rule first: a paid or cancelled order that still holds a token hands back no link

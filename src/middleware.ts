@@ -5,7 +5,7 @@ import { clientIp } from '@/email-capture/request'
 import { TOO_MANY_TRIES, payLimits } from '@/payments/limits'
 
 // The customer's payment link page is counted here, the one place its 429 can be answered (a page cannot set
-// its status): 60 views a minute per address, per running instance. Its Pay button is counted by its own route.
+// its status): 60 views a minute per address, per running instance. Its payment form's ask is counted by its own route.
 const limits = payLimits()
 const isPayPage = (pathname: string, method: string) => (method === 'GET' || method === 'HEAD') && (pathname === '/pay' || pathname.startsWith('/pay/'))
 

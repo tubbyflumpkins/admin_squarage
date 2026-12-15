@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
 import { refusalOf } from './refusal'
-import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, eventReader, payments, paymentsMode, taxReadiness, testSignatureHeader, taxPickupLocation } from './stripe'
+import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -40,7 +40,12 @@ beforeEach(() => {
 })
 
 const env = (more: Record<string, string | undefined> = {}) => ({ STRIPE_SECRET_KEY: TEST_KEY, STRIPE_API_BASE: base, ...more })
-const session = (status: string) => ({ id: 'cs_test_abc123', object: 'checkout.session', status, url: status === 'open' ? 'https://checkout.stripe.com/c/pay/cs_test_abc123' : null })
+const SECRET_OF = 'cs_test_abc123_secret_unitInvented'
+/** A session as Stripe answers it: embedded, so no url, and a client secret. */
+const session = (status: string, over: Record<string, unknown> = {}) => ({
+  id: 'cs_test_abc123', object: 'checkout.session', status, ui_mode: 'embedded_page', url: null, client_secret: SECRET_OF,
+  return_url: 'https://admin.example.com/pay/AbCdEfGhIjKlMnOpQrStUv?note=back', automatic_tax: { enabled: false, status: null }, expires_at: 1_765_800_000, ...over,
+})
 const missing = { status: 404, body: { error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such checkout.session' } } }
 const notExpirable = { status: 400, body: { error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status of open can be expired.' } } }
 
@@ -125,14 +130,20 @@ const settings = { tax: false }
 const at = { baseUrl: 'https://admin.example.com', token: 'AbCdEfGhIjKlMnOpQrStUv', now: new Date('2026-12-14T18:00:00Z') }
 
 describe('createSession', () => {
-  test('posts the request at the pinned version and hands back the id and the address', async () => {
+  test('posts the embedded request at the pinned version and hands back the id and the client secret', async () => {
     answer = () => ({ status: 200, body: session('open') })
     const made = await payments(env())!.createSession(sessionRequest(order, settings, at))
-    expect(made).toEqual({ id: 'cs_test_abc123', url: 'https://checkout.stripe.com/c/pay/cs_test_abc123' })
+    expect(made).toEqual({ id: 'cs_test_abc123', clientSecret: SECRET_OF })
     const [post] = seen
     expect(post).toMatchObject({ method: 'POST', path: '/v1/checkout/sessions', version: STRIPE_API_VERSION })
     const form = new URLSearchParams(post.body)
     expect(form.get('mode')).toBe('payment')
+    expect(form.get('ui_mode')).toBe('embedded_page')
+    expect(form.get('return_url')).toBe('https://admin.example.com/pay/AbCdEfGhIjKlMnOpQrStUv?note=back')
+    expect(form.has('success_url')).toBe(false)
+    expect(form.has('cancel_url')).toBe(false)
+    expect(form.has('redirect_on_completion')).toBe(false)
+    expect(form.get('branding_settings[background_color]')).toBe('#fffaf4')
     expect(form.get('line_items[0][price_data][unit_amount]')).toBe('9000')
     // No list of payment methods: the account's settings decide
     expect([...form.keys()].filter((key) => /payment_method_(types|configuration|options)/.test(key))).toEqual([])
@@ -140,9 +151,79 @@ describe('createSession', () => {
     expect(form.get('payment_intent_data[metadata][order_id]')).toBe('order-1')
   })
 
-  test('a session with no address is an error, not a link to nowhere', async () => {
-    answer = () => ({ status: 200, body: { ...session('open'), url: null } })
-    await expect(payments(env())!.createSession(sessionRequest(order, settings, at))).rejects.toThrow()
+  test('a session with no client secret is an error, not a form that cannot mount', async () => {
+    answer = () => ({ status: 200, body: session('open', { client_secret: null }) })
+    await expect(payments(env())!.createSession(sessionRequest(order, settings, at))).rejects.toThrow('no client secret')
+    // Let go at once, not left open for 23 hours
+    expect(seen.map((r) => [r.method, r.path])).toEqual([['POST', '/v1/checkout/sessions'], ['POST', '/v1/checkout/sessions/cs_test_abc123/expire']])
+  })
+})
+
+describe('readSession', () => {
+  test('reads the session (GET) and hands back what the reuse rule needs', async () => {
+    answer = () => ({ status: 200, body: session('open', { automatic_tax: { enabled: true, status: 'requires_location_inputs' } }) })
+    expect(await payments(env())!.readSession('cs_test_abc123')).toEqual({
+      status: 'open', clientSecret: SECRET_OF, returnUrl: 'https://admin.example.com/pay/AbCdEfGhIjKlMnOpQrStUv?note=back', automaticTax: true, expiresAt: 1_765_800_000,
+    })
+    expect(seen.map((r) => [r.method, r.path, r.version])).toEqual([['GET', '/v1/checkout/sessions/cs_test_abc123', STRIPE_API_VERSION]])
+  })
+
+  test('complete and expired say so; a hosted session (an old one) has no client secret to reuse', async () => {
+    answer = () => ({ status: 200, body: session('complete') })
+    expect((await payments(env())!.readSession('cs_test_abc123')).status).toBe('complete')
+    answer = () => ({ status: 200, body: session('open', { ui_mode: 'hosted_page', client_secret: null, url: 'https://checkout.stripe.com/c/pay/cs_test_abc123' }) })
+    expect(await payments(env())!.readSession('cs_test_abc123')).toMatchObject({ status: 'open', clientSecret: null })
+  })
+
+  test('one Stripe has never heard of is gone; Stripe failing throws; anything but a session id is refused before a request', async () => {
+    answer = () => missing
+    expect(await payments(env())!.readSession('cs_test_nope')).toEqual({ status: 'gone', clientSecret: null, returnUrl: null, automaticTax: false, expiresAt: null })
+    answer = () => ({ status: 401, body: { error: { type: 'invalid_request_error', message: 'Invalid API Key provided' } } })
+    await expect(payments(env())!.readSession('cs_test_abc123')).rejects.toThrow()
+    seen = []
+    await expect(payments(env())!.readSession('cs_test_a/../../v1/x')).rejects.toThrow('Not a Checkout Session id.')
+    expect(seen).toEqual([])
+  })
+})
+
+describe('the publishable key', () => {
+  const PK_TEST = 'pk_test_' + 'unitInventedPublishable'
+  const PK_LIVE = 'pk_live_' + 'unitInventedPublishable'
+
+  test('right when set, shaped as one, and of the secret key\'s mode; it is then the key the page mounts the form with', () => {
+    expect(publishableKeyProblem({ STRIPE_SECRET_KEY: 'sk_test_x', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ` ${PK_TEST} ` })).toBeNull()
+    expect(publishableKey({ STRIPE_SECRET_KEY: 'sk_test_x', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ` ${PK_TEST} ` })).toBe(PK_TEST)
+    expect(publishableKeyProblem({ STRIPE_SECRET_KEY: 'rk_live_x', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: PK_LIVE })).toBeNull()
+  })
+
+  test('missing when unset or blank; mismatch for the other mode or anything not a publishable key; no key there is null', () => {
+    expect(publishableKeyProblem({ STRIPE_SECRET_KEY: 'sk_test_x' })).toBe('missing')
+    expect(publishableKeyProblem({ STRIPE_SECRET_KEY: 'sk_test_x', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '  ' })).toBe('missing')
+    expect(publishableKeyProblem({ STRIPE_SECRET_KEY: 'sk_test_x', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: PK_LIVE })).toBe('mismatch')
+    expect(publishableKeyProblem({ STRIPE_SECRET_KEY: 'sk_live_x', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: PK_TEST })).toBe('mismatch')
+    for (const wrong of ['sk_test_x', 'pk_test_', 'pk_test_a b', 'whatever']) {
+      expect(publishableKeyProblem({ STRIPE_SECRET_KEY: 'sk_test_x', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: wrong }), wrong).toBe('mismatch')
+      expect(publishableKey({ STRIPE_SECRET_KEY: 'sk_test_x', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: wrong })).toBeNull()
+    }
+    expect(publishableKeyProblem({})).toBeNull()
+    expect(publishableKeyProblem({ STRIPE_SECRET_KEY: 'nonsense' })).toBeNull()
+    expect(publishableKey({ NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: PK_TEST })).toBeNull()
+  })
+})
+
+describe("the browser tests' stand-in", () => {
+  test('on only where STRIPE_API_BASE is honoured: a test key, a 127.0.0.1 address, outside production', () => {
+    expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'http://127.0.0.1:3102' })).toBe(true)
+    expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'sk_test_x' })).toBe(false)
+    expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'http://localhost:3102' })).toBe(false)
+    expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://api.stripe.com' })).toBe(false)
+  })
+
+  test('never with a live key, and never on Vercel Production, whatever else is set', () => {
+    expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_API_BASE: 'http://127.0.0.1:3102' })).toBe(false)
+    expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'rk_live_x', STRIPE_API_BASE: 'http://127.0.0.1:3102' })).toBe(false)
+    expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'http://127.0.0.1:3102', VERCEL_ENV: 'production' })).toBe(false)
+    expect(embeddedStandIn({ STRIPE_API_BASE: 'http://127.0.0.1:3102' })).toBe(false)
   })
 })
 
@@ -334,6 +415,6 @@ describe('eventReader', () => {
   })
 
   test('payments() no longer reads events: there is one way, eventReader', () => {
-    expect(Object.keys(payments({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: SECRET })!).sort()).toEqual(['createSession', 'expireSession'])
+    expect(Object.keys(payments({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: SECRET })!).sort()).toEqual(['createSession', 'expireSession', 'readSession'])
   })
 })

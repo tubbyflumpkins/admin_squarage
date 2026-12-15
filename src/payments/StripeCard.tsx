@@ -12,7 +12,7 @@ import Toggle from '@/kit/Toggle'
 import type { ActionResult } from '@/lib/result'
 import { useAction } from '@/lib/useAction'
 import { saveStripeTax } from '@/settings/actions'
-import type { PaymentsMode, TaxReadiness } from './stripe'
+import type { PaymentsMode, PublishableKeyProblem, TaxReadiness } from './stripe'
 
 const STATES = {
   off: { label: 'Not connected', tone: 'neutral' },
@@ -79,7 +79,8 @@ const TAX_LINES: Record<TaxReadiness, string | null> = {
  * Checkout Session reads, a line saying payment methods are Stripe's, and how many Stripe payments matched no order (the line is not drawn at 0). With a key
  * set, whether Stripe's messages can reach admin: a missing signing secret in red, when the last message came,
  * and how many came from the wrong mode (not drawn at 0), and under the tax switch whether Stripe Tax is ready
- * (`taxReadiness`, read by the Settings page alone; null with no key: nothing said). The secret itself is never shown.
+ * (`taxReadiness`, read by the Settings page alone; null with no key: nothing said). With a test or live key, a
+ * publishable key missing or of the other mode in red (the customer's page is closed until it is right). The secret itself is never shown.
  */
 export default function StripeCard({
   mode,
@@ -89,6 +90,7 @@ export default function StripeCard({
   webhook,
   today,
   taxReadiness = null,
+  publishableKey = null,
 }: {
   mode: PaymentsMode
   tax: boolean
@@ -98,6 +100,8 @@ export default function StripeCard({
   webhook: WebhookHealth
   today: Day
   taxReadiness?: TaxReadiness | null
+  /** What is wrong with NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY beside the secret key (publishableKeyProblem), or null. */
+  publishableKey?: PublishableKeyProblem | null
 }) {
   const state = STATES[mode]
   const keySet = mode !== 'off'
@@ -112,6 +116,11 @@ export default function StripeCard({
         {mode === 'invalid' && (
           <Text size="sm" tone="danger">
             The Stripe key does not look right.
+          </Text>
+        )}
+        {(mode === 'test' || mode === 'live') && publishableKey !== null && (
+          <Text size="sm" tone="danger">
+            {publishableKey === 'missing' ? 'The publishable key is missing.' : 'The publishable key does not match the secret key.'}
           </Text>
         )}
         {keySet && !webhook.secretSet && (

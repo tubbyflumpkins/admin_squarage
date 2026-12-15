@@ -195,7 +195,8 @@ test('a bank payment that fails after completed leaves the order unpaid with a w
   expect(await personTasks(order.projectId)).toEqual([personTaskTitle('failed', order.number)])
   expect(await eventRow(fail.id)).toMatchObject({ outcome: 'failed' })
   await page.goto(`/pay/${token}`)
-  await expect(page.getByRole('button', { name: 'Pay' })).toBeVisible()
+  // The payment form is back (the run's stand-in for Stripe's frame)
+  await expect(page.locator('[data-pay-form="stand-in"]')).toBeVisible()
 
   // A completed event for that session arriving late does not put it back to clearing; a second failure adds no task
   const late = completed(order.pay, 'unpaid')

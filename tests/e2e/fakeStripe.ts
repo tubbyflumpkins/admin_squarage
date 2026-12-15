@@ -17,9 +17,15 @@ export const fakeStripe = {
   /** Every Stripe call since the last reset. */
   calls: async () => (await control('requests')) as FakeCall[],
   /** What the next calls answer, until reset. */
-  answer: (next: { create?: 'ok' | 'error' | 'elsewhere'; expire?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean }) => control('answer', next),
+  answer: (next: { create?: 'ok' | 'error' | 'nosecret'; expire?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean }) => control('answer', next),
   /** A session the fake holds, made by it or invented. */
   session: (id: string, status: 'open' | 'complete' | 'expired') => control('sessions', { id, status }),
+  /** A session's client secret as the fake holds it (read straight from it, as Stripe's GET answers; recorded as a call). */
+  clientSecretOf: async (id: string): Promise<string | null> => {
+    const response = await fetch(`${E2E_FAKE_STRIPE}/v1/checkout/sessions/${id}`)
+    expect(response.ok, `the fake Stripe holds ${id.slice(-6)}`).toBe(true)
+    return ((await response.json()) as { client_secret: string | null }).client_secret
+  },
 }
 
 /** A call's form as an object (the SDK's form-encoded body, `line_items[0][quantity]` and so on). */

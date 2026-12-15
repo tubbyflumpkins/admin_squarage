@@ -2,10 +2,10 @@ import { getTableName, type SQL, type Table } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { getStripeSettings } from '@/settings/queries'
 import { countUnmatchedPayments, getPayView, readPayOrder } from './queries'
-import { payments } from './stripe'
+import { payments, publishableKeyProblem } from './stripe'
 
 vi.mock('@/settings/queries', () => ({ getStripeSettings: vi.fn() }))
-vi.mock('./stripe', () => ({ payments: vi.fn() }))
+vi.mock('./stripe', () => ({ payments: vi.fn(), publishableKeyProblem: vi.fn() }))
 
 // A stand-in database: records the table read and the condition, answers the queued rows
 const read = vi.hoisted(() => ({
@@ -54,6 +54,7 @@ beforeEach(() => {
   read.found = []
   read.fails = null
   vi.mocked(payments).mockReset().mockReturnValue({} as never)
+  vi.mocked(publishableKeyProblem).mockReset().mockReturnValue(null)
   vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false })
 })
 
@@ -147,6 +148,16 @@ describe('getPayView', () => {
     expect(await getPayView(TOKEN)).toEqual({ state: 'closed' })
     expect(read.executed).toEqual([])
     expect(getStripeSettings).not.toHaveBeenCalled()
+  })
+
+  test('the publishable key missing or of the other mode: closed, and nothing is read (no form could mount)', async () => {
+    for (const problem of ['missing', 'mismatch'] as const) {
+      vi.mocked(publishableKeyProblem).mockReturnValue(problem)
+      read.found = [row]
+      expect(await getPayView(TOKEN)).toEqual({ state: 'closed' })
+      expect(read.executed).toEqual([])
+      expect(getStripeSettings).not.toHaveBeenCalled()
+    }
   })
 
   test('the order its token finds, with the Stripe Tax switch, and no customer detail', async () => {

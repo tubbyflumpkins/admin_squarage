@@ -1,5 +1,8 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { totalsOf } from '@/orders/money'
-import { INTEGRATION_IDENTIFIER, PRODUCT_NAME_MAX, STRIPE_LINES_MAX, sessionRequest, stripeLineCount, type SessionOrder } from './session'
+import { BRANDING, INTEGRATION_IDENTIFIER, PRODUCT_NAME_MAX, STRIPE_LINES_MAX, UI_MODE, sessionRequest, stripeLineCount, type SessionOrder } from './session'
 
 const NOW = new Date('2026-12-14T18:00:00Z')
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUv'
@@ -166,22 +169,40 @@ test('the order is named on the session and on the payment; the customer comes b
   expect(request.client_reference_id).toBe('order-1')
   expect(request.metadata).toEqual({ order_id: 'order-1' })
   expect(request.payment_intent_data).toEqual({ metadata: { order_id: 'order-1' } })
-  // Back from paying, the page says the payment is being confirmed; back from cancelling, it offers Pay again
-  expect(request.success_url).toBe(`${BASE}/pay/${TOKEN}?note=back`)
-  expect(request.cancel_url).toBe(`${BASE}/pay/${TOKEN}`)
+  // Embedded: one return address, the link's page saying the payment is being confirmed; no success or cancel address
+  expect(request.return_url).toBe(`${BASE}/pay/${TOKEN}?note=back`)
+  expect(request).not.toHaveProperty('success_url')
+  expect(request).not.toHaveProperty('cancel_url')
+  // Left at Stripe's default, `always`: every method, the delayed ones too, comes back to the page
+  expect(request).not.toHaveProperty('redirect_on_completion')
   // An hour under Stripe's 24-hour most, so a server clock a little ahead of Stripe's is never refused
   expect(request.expires_at).toBe(Math.floor(NOW.getTime() / 1000) + 23 * 60 * 60)
 })
 
-test("every session carries Stripe's label for this integration shape (hosted page, web), and no ui_mode: hosted is the default", () => {
+test("every session is embedded Checkout (Stripe's form on the pay page), branded, with Stripe's label for this integration", () => {
+  expect(UI_MODE).toBe('embedded_page')
   expect(INTEGRATION_IDENTIFIER).toBe('hosted_web_0001')
   for (const settings of [off, { tax: true }]) {
     for (const delivery of ['shipping', 'pickup'] as const) {
       const request = sessionRequest({ ...order, delivery }, settings, at)
+      expect(request.ui_mode).toBe('embedded_page')
       expect(request.integration_identifier).toBe('hosted_web_0001')
-      expect(request).not.toHaveProperty('ui_mode')
+      expect(request.branding_settings).toEqual(BRANDING)
     }
   }
+})
+
+test("the form's branding: the pay page's background and the primary button's colour (the kit's tokens, as hex), rounded, the studio's name, no logo or icon", () => {
+  const css = readFileSync(join(__dirname, '..', 'app', 'globals.css'), 'utf8')
+  const token = (name: string) => new RegExp(`--color-${name}:\\s*(#[0-9A-Fa-f]{6});`).exec(css)?.[1]
+  // The page's background is the body's, bg-cream; Button's primary pill is bg-squarage-green
+  expect(css).toMatch(/body\s*\{[^}]*@apply bg-cream/)
+  expect(readFileSync(join(__dirname, '..', 'kit', 'pillClasses.ts'), 'utf8')).toMatch(/primaryPill = `rounded-full bg-squarage-green /)
+  expect(BRANDING.background_color.toLowerCase()).toBe(token('cream')!.toLowerCase())
+  expect(BRANDING.button_color.toLowerCase()).toBe(token('squarage-green')!.toLowerCase())
+  expect(BRANDING).toEqual({ background_color: expect.stringMatching(/^#[0-9A-Fa-f]{6}$/), button_color: expect.stringMatching(/^#[0-9A-Fa-f]{6}$/), border_style: 'rounded', display_name: 'Squarage' })
+  expect(BRANDING).not.toHaveProperty('logo')
+  expect(BRANDING).not.toHaveProperty('icon')
 })
 
 test('a malformed token, a base that is not http(s), past 100 lines, or an id past 200 characters: refused, not sent', () => {

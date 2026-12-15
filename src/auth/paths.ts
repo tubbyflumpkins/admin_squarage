@@ -4,7 +4,7 @@ export const PUBLIC_PREFIXES: readonly string[] = [
   '/api/auth',
   // The website's welcome-code popup; the route checks its own key
   '/api/email-capture/public/subscribe',
-  // A customer's payment link (/pay/<token>) and its Pay button: they find the order by the token themselves
+  // A customer's payment link (/pay/<token>) and its form's checkout route: they find the order by the token themselves
   '/pay',
   // Stripe's events (stage 5): the route verifies Stripe's signature itself
   '/api/stripe/webhook',

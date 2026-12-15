@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react'
-import Button from '@/kit/Button'
 import Card from '@/kit/Card'
 import Logo from '@/kit/Logo'
 import { formatMoney } from '@/kit/money'
@@ -7,18 +6,23 @@ import Notice from '@/kit/Notice'
 import PageHeader from '@/kit/PageHeader'
 import Receipt from '@/kit/Receipt'
 import Text from '@/kit/Text'
+import TextLink from '@/kit/TextLink'
 import type { PayNote } from './payment'
-import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, TAX_AT_CHECKOUT } from './payWords'
+import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, PAY_SHOW_FORM, TAX_AT_CHECKOUT } from './payWords'
 import type { PayView } from './view'
 
-// The customer's page (/pay/[token]): the studio's tiles, the order, one Pay button. Outside the office: no bar,
-// no session. Server-safe (no hooks): the page, its not-found and its error boundary all draw it. It shows
-// nothing of the customer: a link can be forwarded.
+// The customer's page (/pay/[token]): the studio's tiles, the order, and under it Stripe's payment form (the page
+// hands it in as `form`: PayForm, which only the route's page imports). Outside the office: no bar, no session.
+// Server-safe (no hooks): the page, its not-found and its error boundary all draw it. It shows nothing of the
+// customer: a link can be forwarded. Phone first: one column, narrow enough for 390 px.
 
 const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 
-/** The frame of every customer page: the tiles above one card, narrow enough for a phone, centred on a desktop. */
-export function PayFrame({ title, children }: { title: string; children: ReactNode }) {
+/**
+ * The frame of every customer page: the tiles above one card, narrow enough for a phone, centred on a desktop.
+ * `after`: what sits under the card on the page's own background (the payment form, branded to match it).
+ */
+export function PayFrame({ title, children, after }: { title: string; children: ReactNode; after?: ReactNode }) {
   return (
     <main className="flex min-h-screen justify-center px-4 py-10 sm:py-16">
       <div className="flex w-full max-w-md flex-col gap-8">
@@ -29,13 +33,17 @@ export function PayFrame({ title, children }: { title: string; children: ReactNo
           <PageHeader title={title} />
           <div className="flex flex-col gap-5">{children}</div>
         </Card>
+        {after}
       </div>
     </main>
   )
 }
 
-/** An open order: what it comes to, and Pay (a plain form posting to `action`, the checkout route). */
-function OpenOrder({ view, note, action }: { view: Extract<PayView, { state: 'open' }>; note: PayNote | null; action: string }) {
+/** True when the page says the payment is being confirmed: back from Stripe (`?note=back`) while the order holds a session. */
+const confirming = (view: Extract<PayView, { state: 'open' }>, note: PayNote | null) => note === 'back' && view.sessionStored
+
+/** An open order: what it comes to, and either the confirming note or (an old `?note=retry`) the try-again words. */
+function OpenOrder({ view, note, pagePath }: { view: Extract<PayView, { state: 'open' }>; note: PayNote | null; pagePath: string }) {
   const totals = [
     { label: 'Shipping', amount: money(view.shippingCents) },
     ...(view.taxCents === null ? [] : [{ label: 'Sales tax', amount: money(view.taxCents) }]),
@@ -58,22 +66,16 @@ function OpenOrder({ view, note, action }: { view: Extract<PayView, { state: 'op
           {TAX_AT_CHECKOUT}
         </Text>
       )}
-      {note === 'back' && view.sessionStored ? (
-        <Notice tone="ok">{PAY_CONFIRMING}</Notice>
-      ) : (
+      {confirming(view, note) ? (
         <>
-          {note === 'retry' && <Notice tone="danger">{PAY_RETRY}</Notice>}
-          <form method="post" action={action} className="flex flex-col gap-3">
-            <div className="flex">
-              <Button variant="primary" type="submit">
-                Pay
-              </Button>
-            </div>
-            <Text size="sm" tone="muted">
-              You pay on Stripe&apos;s secure page.
-            </Text>
-          </form>
+          <Notice tone="ok">{PAY_CONFIRMING}</Notice>
+          {/* Stripe sends the customer back here after leaving a payment method's own site too, paid or not */}
+          <Text size="sm">
+            <TextLink href={pagePath}>{PAY_SHOW_FORM}</TextLink>
+          </Text>
         </>
+      ) : (
+        note === 'retry' && <Notice tone="danger">{PAY_RETRY}</Notice>
       )}
     </>
   )
@@ -81,11 +83,13 @@ function OpenOrder({ view, note, action }: { view: Extract<PayView, { state: 'op
 
 /**
  * What the link shows for its order's state. `note` is what the address the customer was sent back to says
- * (`back`: from paying; `retry`: Pay did not get as far as Stripe); it changes only the words, and only on an
- * order still open: paid, clearing and closed say so whatever it is. `back` is honoured only while the order
- * holds a session: with none (it failed, or was let go) the address from history offers Pay again.
+ * (`back`: from Stripe's form; `retry`: an old address from before the form was on the page); it changes only the
+ * words, and only on an order still open: paid, clearing and closed say so whatever it is. `back` is honoured
+ * only while the order holds a session: with none (it failed, or was let go) the address from history shows the
+ * form again. `form` (the payment form) is drawn under an open order, never while it says it is confirming;
+ * `pagePath` is the link's own path, without a note.
  */
-export default function PayPage({ view, note, action }: { view: PayView; note: PayNote | null; action: string }) {
+export default function PayPage({ view, note, form = null, pagePath = '' }: { view: PayView; note: PayNote | null; form?: ReactNode; pagePath?: string }) {
   if (view.state === 'closed') {
     return (
       <PayFrame title="Payment link">
@@ -96,8 +100,8 @@ export default function PayPage({ view, note, action }: { view: PayView; note: P
   const title = `Order #${view.number}`
   if (view.state === 'open') {
     return (
-      <PayFrame title={title}>
-        <OpenOrder view={view} note={note} action={action} />
+      <PayFrame title={title} after={confirming(view, note) ? null : form}>
+        <OpenOrder view={view} note={note} pagePath={pagePath} />
       </PayFrame>
     )
   }

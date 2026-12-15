@@ -119,3 +119,19 @@ test('no pickup location set: one line when the tax switch is on or Stripe Tax i
   rerender(card({ tax: true, taxReadiness: 'ready', pickupLocationSet: true }))
   expect(screen.queryByText(LINE)).toBeNull()
 })
+
+test('the publishable key: said in red when missing or of the other mode, only with a key set; nothing when right', () => {
+  const MISSING = 'The publishable key is missing.'
+  const MISMATCH = 'The publishable key does not match the secret key.'
+  const { rerender } = render(card({ publishableKey: 'missing' }))
+  expect(screen.getByText(MISSING)).toBeInTheDocument()
+  rerender(card({ mode: 'live', publishableKey: 'mismatch' }))
+  expect(screen.getByText(MISMATCH)).toBeInTheDocument()
+  expect(screen.queryByText(MISSING)).toBeNull()
+  rerender(card({ publishableKey: null }))
+  expect(screen.queryByText(MISSING)).toBeNull()
+  expect(screen.queryByText(MISMATCH)).toBeNull()
+  // No key: nothing to match, the card says Not connected and nothing of the publishable key
+  rerender(card({ mode: 'off', publishableKey: 'missing' }))
+  expect(screen.queryByText(MISSING)).toBeNull()
+})

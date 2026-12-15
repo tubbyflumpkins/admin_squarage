@@ -1,7 +1,6 @@
 // @vitest-environment node
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { isCheckoutAddress } from '@/payments/checkout'
 import { sessionRequest } from '@/payments/session'
 import { payments, taxReadiness, type Payments } from '@/payments/stripe'
 import { E2E_STRIPE_KEY } from './e2eEnv'
@@ -33,14 +32,18 @@ const request = sessionRequest(
   { baseUrl: 'http://127.0.0.1:3101', token: 'e2eInventedPayTokenAAA', now: new Date() },
 )
 
-test("a session is made on Stripe's Checkout, and the call is there to read", async () => {
+test('an embedded session is made with a client secret, read back as it was made, and the call is there to read', async () => {
   const made = await stripe.createSession(request)
   expect(made.id).toMatch(/^cs_test_fake/)
-  expect(isCheckoutAddress(made.url)).toBe(true)
+  expect(made.clientSecret).toMatch(new RegExp(`^${made.id}_secret_fake`))
   const calls = (await control('requests')) as FakeCall[]
   expect(calls).toHaveLength(1)
   expect(calls[0].path).toBe('/v1/checkout/sessions')
-  expect(Object.fromEntries(calls[0].form)).toMatchObject({ mode: 'payment', integration_identifier: 'hosted_web_0001', client_reference_id: 'order-1', 'line_items[0][price_data][unit_amount]': '500' })
+  expect(Object.fromEntries(calls[0].form)).toMatchObject({ mode: 'payment', ui_mode: 'embedded_page', integration_identifier: 'hosted_web_0001', client_reference_id: 'order-1', 'line_items[0][price_data][unit_amount]': '500' })
+  expect(await stripe.readSession(made.id)).toEqual({ status: 'open', clientSecret: made.clientSecret, returnUrl: request.return_url, automaticTax: false, expiresAt: request.expires_at })
+  await stripe.expireSession(made.id)
+  expect((await stripe.readSession(made.id)).status).toBe('expired')
+  expect((await stripe.readSession('cs_test_e2eInventedNever')).status).toBe('gone')
 })
 
 test('expire: open is expired, complete says so, one it never made is gone, and an expired one stays expired', async () => {
@@ -52,13 +55,13 @@ test('expire: open is expired, complete says so, one it never made is gone, and 
   expect(await stripe.expireSession('cs_test_e2eInventedNever')).toBe('gone')
 })
 
-test('told to fail, it fails at once (no retry), and told elsewhere it hands back an address off Checkout', async () => {
+test('told to fail, it fails at once (no retry), and told nosecret it makes a session with no client secret', async () => {
   await control('answer', { create: 'error', expire: 'error' })
   await expect(stripe.createSession(request)).rejects.toThrow()
   await expect(stripe.expireSession('cs_test_e2eInventedAny')).rejects.toThrow()
   expect(((await control('requests')) as FakeCall[]).length).toBe(2)
-  await control('answer', { create: 'elsewhere', expire: 'ok' })
-  expect(isCheckoutAddress((await stripe.createSession(request)).url)).toBe(false)
+  await control('answer', { create: 'nosecret', expire: 'ok' })
+  await expect(stripe.createSession(request)).rejects.toThrow('no client secret')
 })
 
 test("Stripe Tax's two reads: ready by default; told pending, not set up; told no registration, none; told to fail, unknown", async () => {

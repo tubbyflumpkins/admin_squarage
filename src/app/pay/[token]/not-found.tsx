@@ -5,5 +5,5 @@ export const metadata: Metadata = { title: 'Squarage', referrer: 'no-referrer', 
 
 /** A payment link that is not active, for whatever reason: the calm words, answered 404. */
 export default function PayLinkNotFound() {
-  return <PayPage view={{ state: 'closed' }} note={null} action="" />
+  return <PayPage view={{ state: 'closed' }} note={null} />
 }

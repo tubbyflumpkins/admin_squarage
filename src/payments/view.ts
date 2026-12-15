@@ -32,7 +32,7 @@ const CLOSED: PayView = { state: 'closed' }
  * The view of an order found by its pay token. Closed, and nothing else, for no order (a token that never
  * existed, was replaced or is malformed), a cancelled order, payments off (`connected` false), and an unpaid
  * order linkProblem now refuses (no line, under 50 cents, too large, too many lines). The settings are the ones
- * the checkout builds its session with, so the page never offers what Pay would refuse.
+ * the checkout builds its session with, so the page never offers a form the checkout would refuse.
  */
 export function payViewOf(order: PayOrder | null, settings: { tax: boolean }, connected: boolean, sessionStored = false): PayView {
   if (!order || !connected || order.cancelled) return CLOSED

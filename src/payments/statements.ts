@@ -12,7 +12,7 @@ import { STRIPE_LINES_MAX } from './session'
 // The Neon HTTP driver holds no lock across the call to Stripe, so an order write that must first close the
 // order's open session is compare-and-set: closeOpenSession (close.ts) reads the stored session and asks Stripe
 // to expire it; then the write's own transaction carries sessionGuard, right after the order's lock. If the
-// stored session is no longer the one that was closed (a customer pressed Pay in between), the guard fails the
+// stored session is no longer the one that was closed (the customer's page asked for its form in between), the guard fails the
 // whole transaction and nothing is written; the action says "This order changed. Try again."
 
 /**
@@ -88,7 +88,7 @@ export function clearPayToken(orderId: string): SQL {
  * The order's new open Checkout Session, kept only if the order is still as the checkout read it: its link is
  * this token, its `updated_at` is `marker` (read as text, so no precision is lost; every write of lines,
  * shipping or tax moves it, through clearSession) and its stored session is still `read` (null: none). One
- * statement, so it is all or nothing; a Pay press in between, or any change to what is paid, makes it take
+ * statement, so it is all or nothing; a checkout in between, or any change to what is paid, makes it take
  * nothing, and the checkout expires the session it made. It leaves `updated_at` alone: a session kept changes
  * nothing a customer pays. Answers the order's id when it took.
  */
@@ -99,6 +99,20 @@ export function storeSession(orderId: string, at: { token: string; marker: strin
       and o.updated_at = ${at.marker}::timestamptz
       and o.stripe_session_id is not distinct from ${at.read}::text
     returning o.id`
+}
+
+/**
+ * Whether the order still holds the open session `read` as the checkout read it: its link is this token, its
+ * `updated_at` is `marker` and its stored session is `read`. The compare storeSession makes, as a read: the
+ * checkout hands an open session back only when the order has not changed since. Answers the order's id when it
+ * holds.
+ */
+export function sessionStill(orderId: string, at: { token: string; marker: string; read: string }): SQL {
+  return sql`
+    select o.id from orders o
+    where o.id = ${orderId} and o.pay_token = ${at.token}
+      and o.updated_at = ${at.marker}::timestamptz
+      and o.stripe_session_id = ${at.read}`
 }
 
 // The Stripe webhook's SQL (webhook.ts sends it). Each event is one batch: its row in stripe_events and its
@@ -206,7 +220,7 @@ const holdsNoPayment = sql`coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refund
  * as the tax when it worked it out. On an order it pays (`paid`, `paid_differs`), and on one it should not have
  * been taken from (STRAY) only while that holds no Stripe money (holdsNoPayment). A payment other than the one
  * the order held replaces it whole: what was refunded of the old one is not this one's (null). Moves
- * `updated_at`, so a Pay press that read the order before this takes nothing (storeSession).
+ * `updated_at`, so a checkout that read the order before this takes nothing (storeSession).
  */
 function setPaidSession(eventId: string, paid: PaidSession, created: number, orderId: string): SQL {
   return sql`
@@ -310,9 +324,9 @@ export function failedBatch(event: EventRow, found: { sessionId: string; payment
 }
 
 /**
- * A session expired: forgotten if it is the one the order holds (the customer's page then offers Pay, not
+ * A session expired: forgotten if it is the one the order holds (the customer's page then shows the form, not
  * "confirming"); any other is `ignored`. It leaves `updated_at` alone, as storeSession does: a session going
- * changes nothing a customer pays, and a Pay press that read it stores nothing over its absence (storeSession
+ * changes nothing a customer pays, and a checkout that read it stores nothing over its absence (storeSession
  * compares the stored session too).
  */
 export function expiredBatch(event: EventRow, found: { sessionId: string; orderId: string | null }, at: { ownerId: string | null }): EventBatch {

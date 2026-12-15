@@ -29,7 +29,7 @@ vi.mock('@/settings/queries', () => ({ getStripeSettings: vi.fn(), getBuildOwner
 vi.mock('./linkQueries', () => ({ orderOfLink: vi.fn(), paidLinkRows: vi.fn() }))
 vi.mock('./queries', () => ({ storedSessionOf: vi.fn(), payLinkOf: vi.fn() }))
 // This site's own address (NEXTAUTH_URL), the one base a link and Stripe's return addresses are built on
-vi.mock('./site', () => ({ requireSiteBaseUrl: () => 'https://admin.example.test' }))
+vi.mock('./site', () => ({ requirePayBaseUrl: () => 'https://admin.example.test' }))
 vi.mock('./stripe', () => ({ payments: vi.fn() }))
 
 // A stand-in database: each statement handed to it is recorded, and each batch awaited takes the next queued
@@ -121,7 +121,7 @@ function stripe(answer: 'expired' | 'complete' | 'gone' | Error = 'expired') {
     if (answer instanceof Error) throw answer
     return answer
   })
-  const standIn: Payments = { expireSession, createSession: vi.fn() }
+  const standIn: Payments = { expireSession, createSession: vi.fn(), readSession: vi.fn() }
   vi.mocked(payments).mockReturnValue(standIn)
   return expireSession
 }

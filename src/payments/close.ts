@@ -5,7 +5,7 @@ import { payments, type Payments } from './stripe'
 
 // Closing the order's open Checkout Session before an order write, so a customer can never pay a total the
 // order no longer has. Stripe is asked first; the write that follows carries sessionGuard (statements.ts), so
-// a session stored in between (a customer pressing Pay) stops the write instead of being left open.
+// a session stored in between (the customer's page asking for its form) stops the write instead of being left open.
 
 export const PAYING = 'This order is being paid right now. Try again in a minute.'
 export const STRIPE_UNREACHABLE = 'Stripe could not be reached. Try again.'

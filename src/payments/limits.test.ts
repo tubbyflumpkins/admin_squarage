@@ -11,34 +11,33 @@ test('the words a refused visitor reads', () => {
 
 test('a refusal says which limit it met and how long is left, in whole seconds', () => {
   const limits = payLimits()
-  for (let i = 0; i < 5; i++) limits.checkout('ip-a', TOKEN, 1_000)
-  expect(limits.checkout('ip-a', TOKEN, 31_000)).toEqual({ words: TOO_MANY_TRIES, retryAfterSeconds: 30 })
-  for (let i = 0; i < 15; i++) limits.checkout(`ip-${i}`, TOKEN, 1_000)
-  expect(limits.checkout('ip-z', TOKEN, 1_000 + 20 * MINUTE + 500)).toEqual({ words: TOO_MANY_TRIES_HOUR, retryAfterSeconds: 40 * 60 })
+  for (let i = 0; i < 5; i++) limits.checkout('ip-a', 1_000)
+  expect(limits.checkout('ip-a', 31_000)).toEqual({ words: TOO_MANY_TRIES, retryAfterSeconds: 30 })
+  for (let i = 0; i < 20; i++) limits.newSession(TOKEN, 1_000)
+  expect(limits.newSession(TOKEN, 1_000 + 20 * MINUTE + 500)).toEqual({ words: TOO_MANY_TRIES_HOUR, retryAfterSeconds: 40 * 60 })
 })
 
 test('Pay: five a minute from one address, then refused until the minute is out', () => {
   const limits = payLimits()
-  for (let i = 0; i < 5; i++) expect(limits.checkout('ip-a', TOKEN, 1_000 + i)).toBeNull()
-  expect(limits.checkout('ip-a', OTHER, 2_000)).not.toBeNull()
-  expect(limits.checkout('ip-b', TOKEN, 2_000)).toBeNull()
-  expect(limits.checkout('ip-a', TOKEN, 1_001 + MINUTE)).toBeNull()
+  for (let i = 0; i < 5; i++) expect(limits.checkout('ip-a', 1_000 + i)).toBeNull()
+  expect(limits.checkout('ip-a', 2_000)).not.toBeNull()
+  expect(limits.checkout('ip-b', 2_000)).toBeNull()
+  expect(limits.checkout('ip-a', 1_001 + MINUTE)).toBeNull()
 })
 
-test('Pay: twenty an hour for one link, from any number of addresses', () => {
+test('new sessions: twenty an hour for one link, then refused until the hour is out; another link is apart', () => {
   const limits = payLimits()
-  for (let i = 0; i < 20; i++) expect(limits.checkout(`ip-${i}`, TOKEN, 1_000)).toBeNull()
-  expect(limits.checkout('ip-new', TOKEN, 2_000)).not.toBeNull()
-  expect(limits.checkout('ip-new', OTHER, 2_000)).toBeNull()
-  expect(limits.checkout('ip-newer', TOKEN, 1_000 + 59 * MINUTE)).not.toBeNull()
-  expect(limits.checkout('ip-newer', TOKEN, 1_001 + 60 * MINUTE)).toBeNull()
+  for (let i = 0; i < 20; i++) expect(limits.newSession(TOKEN, 1_000)).toBeNull()
+  expect(limits.newSession(TOKEN, 2_000)).not.toBeNull()
+  expect(limits.newSession(OTHER, 2_000)).toBeNull()
+  expect(limits.newSession(TOKEN, 1_000 + 59 * MINUTE)).not.toBeNull()
+  expect(limits.newSession(TOKEN, 1_001 + 60 * MINUTE)).toBeNull()
 })
 
-test('an address refused for its own count does not use up the link\'s', () => {
+test('the address and the link are counted apart', () => {
   const limits = payLimits()
-  for (let i = 0; i < 5; i++) limits.checkout('ip-a', `e2eInventedPayToken${i}xx`, 1_000)
-  for (let i = 0; i < 10; i++) expect(limits.checkout('ip-a', TOKEN, 2_000)).not.toBeNull()
-  for (let i = 0; i < 20; i++) expect(limits.checkout(`ip-${i}`, TOKEN, 3_000)).toBeNull()
+  for (let i = 0; i < 10; i++) limits.checkout('ip-a', 1_000)
+  for (let i = 0; i < 20; i++) expect(limits.newSession(TOKEN, 1_000)).toBeNull()
 })
 
 test('the page: sixty a minute from one address', () => {
@@ -52,5 +51,5 @@ test('the page: sixty a minute from one address', () => {
 test('the page and Pay are counted apart', () => {
   const limits = payLimits()
   for (let i = 0; i < 60; i++) limits.page('ip-a', 1_000)
-  expect(limits.checkout('ip-a', TOKEN, 1_000)).toBeNull()
+  expect(limits.checkout('ip-a', 1_000)).toBeNull()
 })

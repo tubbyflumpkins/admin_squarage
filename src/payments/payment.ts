@@ -51,7 +51,7 @@ export function payPath(token: string, note?: PayNote): string {
   return note ? `/pay/${token}?note=${note}` : `/pay/${token}`
 }
 
-/** A payment link's whole address on this site's own base (siteBaseUrl): what an admin copies, and Stripe returns to. */
+/** A payment link's whole address on the payment link base (payBaseUrl): what an admin copies, and Stripe returns to. */
 export function payAddress(baseUrl: string, token: string, note?: PayNote): string {
   return new URL(payPath(token, note), baseUrl).toString()
 }

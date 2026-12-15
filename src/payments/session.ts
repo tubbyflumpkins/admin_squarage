@@ -28,12 +28,32 @@ const SHIPPING_TAX_CODE = 'txcd_92010001'
 export const PRODUCT_TAX_CODE = 'txcd_99999999'
 
 /**
- * Stripe's label for how this app takes payment, on every session: `hosted_web_0001`, a hosted Checkout page
- * reached from a web page (the "integration shape" Stripe's implementation planner gave, 2026-12-15). Stripe
- * groups sessions by it; it changes nothing the customer sees. `ui_mode` is not sent: its default is the
- * hosted page (SessionCreateParams.ui_mode, "Defaults to `hosted_page`").
+ * Stripe's label for how this app takes payment, on every session: `hosted_web_0001`, the "integration shape"
+ * Stripe's implementation planner gave (2026-12-15), kept as it was when the page moved to embedded Checkout (the
+ * embedded round's brief: the label unchanged). Stripe groups sessions by it; it changes nothing the customer sees.
  */
 export const INTEGRATION_IDENTIFIER = 'hosted_web_0001'
+
+/**
+ * Embedded Checkout: Stripe's form in a frame on the customer's own page (SessionCreateParams.ui_mode,
+ * `embedded_page`: "displayed as an embedded form on your website"; the hosted page is `hosted_page`, the default).
+ */
+export const UI_MODE = 'embedded_page'
+
+/**
+ * How Stripe's form looks on the pay page (SessionCreateParams.branding_settings; "not allowed if ui_mode is
+ * `elements`", so allowed here): the page's own background (the kit's `--color-cream`, the body's colour, which the
+ * form sits on below the order's card), the primary button's colour (`--color-squarage-green`, Button's primary
+ * pill), rounded borders, and the studio's name. Stripe wants hex: session.test.ts pins both to
+ * src/app/globals.css so they cannot drift apart. No logo or icon. The font is Stripe's default: Neue Haas
+ * Grotesk is not among Stripe's fonts.
+ */
+export const BRANDING = {
+  background_color: '#fffaf4',
+  button_color: '#4A9B4E',
+  border_style: 'rounded',
+  display_name: 'Squarage',
+} as const
 
 /** What sessionRequest reads of an order. The pay token is not on it: it is passed apart, and never on a type a page holds. */
 export type SessionOrder = Pick<Order, 'id' | 'customerEmail' | 'delivery' | 'shippingCents' | 'taxCents'> & {
@@ -71,8 +91,9 @@ export type SessionRequest = {
   client_reference_id: string
   metadata: { order_id: string }
   payment_intent_data: { metadata: { order_id: string } }
-  success_url: string
-  cancel_url: string
+  ui_mode: typeof UI_MODE
+  branding_settings: typeof BRANDING
+  return_url: string
   expires_at: number
 }
 
@@ -92,13 +113,15 @@ function productName(title: string): string {
 }
 
 /**
- * The Checkout Session for an order, built fresh each time the customer presses Pay. One line per order line;
+ * The Checkout Session for an order, built fresh whenever the pay page needs a new one (checkout.ts). One line per order line;
  * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup); tax off, the
  * typed tax as a last "Sales tax" line; tax on, Stripe works it out, every amount is before tax and every product
  * line carries PRODUCT_TAX_CODE (a pickup with the studio's tax location set: in tax_details, with that location). Stripe's label for the integration (INTEGRATION_IDENTIFIER) on every one. No list
- * of payment methods: the Stripe account's payment method settings decide what the customer is offered. The order's id names the session and its payment; the customer comes
- * back to the link's page either way (from paying with `?note=back`, so it says the payment is being confirmed);
- * the session lasts SESSION_SECONDS from `now`.
+ * of payment methods: the Stripe account's payment method settings decide what the customer is offered. The order's id names the session and its payment.
+ * Embedded (UI_MODE, BRANDING): the form sits on the link's page, and Stripe sends the customer back to that page
+ * with `?note=back` (`return_url`: after paying, by every method, as `redirect_on_completion` is left at its
+ * default `always`, and after leaving a payment method's own site), so it says the payment is being confirmed.
+ * The session lasts SESSION_SECONDS from `now`.
  *
  * Throws (nothing is sent) for a token that is not a pay token, a base address that is not http(s), past 100
  * lines, or an id longer than Stripe keeps.
@@ -131,8 +154,7 @@ export function sessionRequest(
   if (!settings.tax && order.taxCents > 0) lineItems.push(line('Sales tax', order.taxCents, 1))
   if (stripeLineCount(order, settings) > STRIPE_LINES_MAX) throw new Error('Stripe takes at most 100 lines.')
 
-  const back = payAddress(base.toString(), at.token)
-  const paid = payAddress(base.toString(), at.token, 'back')
+  const back = payAddress(base.toString(), at.token, 'back')
   const email = order.customerEmail.trim()
   return {
     mode: 'payment',
@@ -154,8 +176,9 @@ export function sessionRequest(
     client_reference_id: order.id,
     metadata: { order_id: order.id },
     payment_intent_data: { metadata: { order_id: order.id } },
-    success_url: paid,
-    cancel_url: back,
+    ui_mode: UI_MODE,
+    branding_settings: BRANDING,
+    return_url: back,
     expires_at: Math.floor(at.now.getTime() / 1000) + SESSION_SECONDS,
   }
 }

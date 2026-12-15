@@ -38,9 +38,24 @@ export interface EventReader {
   read(rawBody: string, signature: string): StripeEvent
 }
 
+/**
+ * A stored session as Stripe has it now (readSession): its status (`gone`: Stripe has no such session), its client
+ * secret (an embedded session's, while Stripe gives one; null otherwise, as for an old hosted session), the address
+ * it returns the customer to, whether Stripe works out its tax, and when it expires (seconds since 1970).
+ */
+export type StoredSession = {
+  status: 'open' | 'complete' | 'expired' | 'gone'
+  clientSecret: string | null
+  returnUrl: string | null
+  automaticTax: boolean
+  expiresAt: number | null
+}
+
 export interface Payments {
-  /** Makes a Checkout Session; its id and the address to send the customer to. */
-  createSession(request: SessionRequest): Promise<{ id: string; url: string }>
+  /** Makes an embedded Checkout Session; its id and the client secret the customer's page mounts it with. */
+  createSession(request: SessionRequest): Promise<{ id: string; clientSecret: string }>
+  /** Reads a session (GET /v1/checkout/sessions/:id), to reuse it while it is open. Throws when Stripe cannot be asked. */
+  readSession(id: string): Promise<StoredSession>
   /**
    * Closes a session so it can no longer be paid. `expired`: closed now, or already; `complete`: it has been paid
    * (or a bank payment is on its way); `gone`: Stripe has no such session. Throws when Stripe cannot be asked.
@@ -121,9 +136,34 @@ export function payments(env: Env = process.env): Payments | null {
   return {
     async createSession(request) {
       const params: Stripe.Checkout.SessionCreateParams = request
-      const session = await client(env).checkout.sessions.create(params)
-      if (!session.url) throw new Error('Stripe made a session with no address.')
-      return { id: session.id, url: session.url }
+      const stripe = client(env)
+      const session = await stripe.checkout.sessions.create(params)
+      if (!session.client_secret) {
+        // No form could mount it: let it go (best effort) rather than leave an open session no one holds
+        await stripe.checkout.sessions.expire(session.id).catch(() => {})
+        throw new Error('Stripe made a session with no client secret.')
+      }
+      return { id: session.id, clientSecret: session.client_secret }
+    },
+
+    async readSession(id) {
+      if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
+      let session: Stripe.Checkout.Session
+      try {
+        session = await client(env).checkout.sessions.retrieve(id)
+      } catch (error) {
+        if (isMissing(error)) return { status: 'gone', clientSecret: null, returnUrl: null, automaticTax: false, expiresAt: null }
+        throw error
+      }
+      // A status this API version does not name counts as expired: never handed back, never taken as paid
+      const status: StoredSession['status'] = session.status === 'open' ? 'open' : session.status === 'complete' ? 'complete' : 'expired'
+      return {
+        status,
+        clientSecret: session.ui_mode === 'embedded_page' ? session.client_secret : null,
+        returnUrl: session.return_url ?? null,
+        automaticTax: session.automatic_tax?.enabled === true,
+        expiresAt: typeof session.expires_at === 'number' ? session.expires_at : null,
+      }
     },
 
     async expireSession(id) {
@@ -149,6 +189,46 @@ export function payments(env: Env = process.env): Payments | null {
       throw new Error('Stripe would not expire an open session.')
     },
   }
+}
+
+/** A publishable key (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY): public by design, it only lets a page mount Stripe's form. */
+const PUBLISHABLE_KEY = /^pk_(test|live)_[A-Za-z0-9]{1,250}$/
+
+/** What is wrong with the publishable key beside the secret key: `missing` (unset or blank), `mismatch` (another mode, or not a publishable key). */
+export type PublishableKeyProblem = 'missing' | 'mismatch'
+
+/**
+ * The publishable key's problem, or null when it is right: set, shaped as one, and of the secret key's own mode
+ * (pk_test_ beside a test key, pk_live_ beside a live one). Null too with payments off or invalid (no key to match:
+ * the card says that first). While it has a problem the customer's page shows its calm closed state and Pay makes
+ * no session. Read from `env` at run time, never inlined into a bundle.
+ */
+export function publishableKeyProblem(env: Env = process.env): PublishableKeyProblem | null {
+  const mode = paymentsMode(env)
+  if (mode !== 'test' && mode !== 'live') return null
+  const key = env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.trim() ?? ''
+  if (key === '') return 'missing'
+  const shaped = PUBLISHABLE_KEY.exec(key)
+  return shaped && shaped[1] === mode ? null : 'mismatch'
+}
+
+/** The publishable key the customer's page mounts Stripe's form with, or null while publishableKeyProblem has one (or payments are off). */
+export function publishableKey(env: Env = process.env): string | null {
+  const mode = paymentsMode(env)
+  if ((mode !== 'test' && mode !== 'live') || publishableKeyProblem(env) !== null) return null
+  return env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY!.trim()
+}
+
+/**
+ * The browser tests' one seam: true only when STRIPE_API_BASE is honoured (clientOptions: a test key, outside
+ * production, an http://127.0.0.1:<port> address), so the customer's page mounts a plain stand-in in place of
+ * Stripe's form and never loads Stripe.js. A live key, or VERCEL_ENV production, can never switch it on.
+ */
+export function embeddedStandIn(env: Env = process.env): boolean {
+  if (paymentsMode(env) !== 'test' || env.VERCEL_ENV === 'production') return false
+  const local = LOCAL_BASE.exec(env.STRIPE_API_BASE?.trim() ?? '')
+  const port = local ? Number(local[1]) : 0
+  return port >= 1 && port <= 65_535
 }
 
 /** A Stripe tax location's id: `taxloc_` and letters, digits or underscores. */

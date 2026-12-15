@@ -1,20 +1,22 @@
 import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { addLine, orderWrite } from '@/orders/statements'
-import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_RETRY } from '@/payments/payWords'
+import { PAY_CHANGED, PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_LOADING, PAY_PAID, PAY_RETRY, PAY_SHOW_FORM } from '@/payments/payWords'
 import { PAY_TOKEN, personTaskTitle } from '@/payments/payment'
-import { sessionGuard, storeSession } from '@/payments/statements'
+import { sessionGuard, sessionStill, storeSession } from '@/payments/statements'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
-import { E2E_TAX_PICKUP_LOCATION } from '../../scripts/e2eEnv'
+import { E2E_NO_PUBLISHABLE_PORT, E2E_TAX_PICKUP_LOCATION } from '../../scripts/e2eEnv'
 import { fakeStripe, formOf } from './fakeStripe'
 import { card, errorsOf, makeOrder, send } from './orders'
 import { sessionCookie } from './session'
 import { deliver, eventBody, sessionObject, unique, type Payment } from './stripeEvents'
 import { admin } from './users'
 
-// The customer's payment link, signed out, with Stripe stood in by the run's fake (scripts/fakeStripe.ts). The
-// specs never follow the 303 to Stripe: they read its Location. Every order here is named "E2E pay: …" and is
-// deleted after each test; its tokens and session ids are invented. Each request carries an address of its own
-// (x-forwarded-for, which the limiter keys on), so the limits are met only where a test means to meet them.
+// The customer's payment link, signed out, with Stripe stood in by the run's fake (scripts/fakeStripe.ts). The page
+// mounts the payment form by itself; in this run the server tells it to mount a plain stand-in in place of Stripe's
+// frame (embeddedStandIn: STRIPE_API_BASE points at the fake), so no page loads Stripe.js: every request to
+// *.stripe.com is aborted and counted (noStripe), and the count must stay 0. Every order here is named "E2E pay: …"
+// and is deleted after each test; its tokens, session ids and client secrets are invented. Each request carries an
+// address of its own (x-forwarded-for, which the limiter keys on), so the limits are met only where a test means to.
 
 const PAY = 'E2E pay: '
 const NAME = `${PAY}Invented Customer`
@@ -58,16 +60,36 @@ async function open(page: Page, path: string) {
   await page.setExtraHTTPHeaders(from())
   return page.goto(path)
 }
-const pay = (request: APIRequestContext, token: string) => request.post(`/pay/${token}/checkout`, { headers: from(), maxRedirects: 0 })
+/** The page asking for its form (POST /pay/<token>/checkout), as PayForm does: the status and the JSON answer. */
+async function ask(request: APIRequestContext, token: string, base = '') {
+  const response = await request.post(`${base}/pay/${token}/checkout`, { headers: from(), maxRedirects: 0 })
+  return { status: response.status(), body: (await response.json()) as { clientSecret?: string; problem?: string }, headers: response.headers() }
+}
+/** The stand-in the run's page mounts in place of Stripe's frame, once a client secret was fetched. */
+const standIn = (page: Page) => page.locator('[data-pay-form="stand-in"]')
+const STAND_IN_WORDS = 'Payment form stand-in. A client secret was fetched.'
+/** Every request the page makes to Stripe, aborted: Stripe.js and its frames must never load in this run. */
+async function noStripe(page: Page): Promise<string[]> {
+  const asked: string[] = []
+  await page.route(/^https:\/\/([a-z0-9-]+\.)*stripe\.com\//, (route) => {
+    asked.push(new URL(route.request().url()).hostname)
+    return route.abort()
+  })
+  return asked
+}
+/** The fake's calls, as `METHOD path`. */
+const callsSaid = async () => (await fakeStripe.calls()).map((call) => `${call.method} ${call.path}`)
 
 test('the tokens below are the shape of real ones', () => {
   for (const n of [1, 999]) expect(tokenFor(n)).toMatch(PAY_TOKEN)
 })
 
-test('an open link: the order and one Pay button, nothing of the customer, no referrer, never stored, not indexed', async ({ page }) => {
+test('an open link: the order, then the payment form under it by itself (no button), one embedded session asked for with the return address; nothing of the customer, never stored, not indexed', async ({ page, baseURL }) => {
   const errors = errorsOf(page)
+  const stripeAsked = await noStripe(page)
   const token = tokenFor(1)
   const order = await linkedOrder(token)
+  const before = await storedOf(order.id)
   const response = (await open(page, `/pay/${token}`))!
   expect(response.status()).toBe(200)
   const headers = response.headers()
@@ -81,66 +103,88 @@ test('an open link: the order and one Pay button, nothing of the customer, no re
   await expect(page.getByRole('img', { name: 'Squarage' })).toBeVisible()
   await expect(page.getByRole('listitem')).toHaveText([`${PAY}Chuck$450.00`, `${PAY}Mateo chair4 × $200.00$800.00`])
   await expect(page.getByRole('definition')).toHaveText(['$125.00', '$0.00', '$1,375.00'])
-  await expect(page.getByRole('button')).toHaveCount(1)
-  const button = page.getByRole('button', { name: 'Pay' })
-  await expect(button).toBeVisible()
-  // A plain form to the checkout route: the browser's own POST, no script needed
-  const form = page.locator('form', { has: button })
-  await expect(form).toHaveAttribute('method', 'post')
-  await expect(form).toHaveAttribute('action', `/pay/${token}/checkout`)
+  // The form area, mounted by itself: no Pay button, no form to post, no jump to another site
+  await expect(standIn(page)).toHaveText(STAND_IN_WORDS)
+  await expect(page.getByText(PAY_LOADING)).toHaveCount(0)
+  await expect(page.getByRole('button')).toHaveCount(0)
+  await expect(page.locator('form')).toHaveCount(0)
+  expect(new URL(page.url()).pathname).toBe(`/pay/${token}`)
 
-  // Nothing of the customer, in what shows or in the page's markup
-  const html = await page.content()
-  for (const detail of ['Invented Customer', EMAIL, '12 Invented Street', 'Portland', order.id]) expect(html).not.toContain(detail)
-  // No office: no bar, no sign-in
-  await expect(page.getByRole('navigation')).toHaveCount(0)
-  // Opening the page makes no session
-  expect(await fakeStripe.calls()).toEqual([])
-  expect(errors).toEqual([])
-})
-
-test('Pay makes a session from the order, keeps it, and sends the customer to Stripe; a second Pay closes the first', async ({ request, baseURL }) => {
-  const token = tokenFor(2)
-  const order = await linkedOrder(token)
-  const before = await storedOf(order.id)
-
-  const first = await pay(request, token)
-  expect(first.status()).toBe(303)
-  const location = new URL(first.headers()['location'])
-  expect([location.protocol, location.hostname]).toEqual(['https:', 'checkout.stripe.com'])
-  expect(first.headers()['cache-control']).toBe('no-store')
-  expect(first.headers()['referrer-policy']).toBe('no-referrer')
-
+  // One embedded session, built from the order, returning to this page with the note
   const calls = await fakeStripe.calls()
   expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(['POST /v1/checkout/sessions'])
   const sent = formOf(calls[0])
   expect(sent).toMatchObject({
     mode: 'payment',
+    ui_mode: 'embedded_page',
+    return_url: `${baseURL}/pay/${token}?note=back`,
+    'branding_settings[background_color]': '#fffaf4',
+    'branding_settings[display_name]': 'Squarage',
     client_reference_id: order.id,
     'metadata[order_id]': order.id,
     customer_email: EMAIL,
     'line_items[0][price_data][product_data][name]': `${PAY}Chuck`,
     'line_items[1][quantity]': '4',
     'shipping_options[0][shipping_rate_data][fixed_amount][amount]': '12500',
-    success_url: `${baseURL}/pay/${token}?note=back`,
-    cancel_url: `${baseURL}/pay/${token}`,
   })
+  for (const gone of ['success_url', 'cancel_url', 'redirect_on_completion']) expect(sent).not.toHaveProperty(gone)
   // 23 hours from now, by this machine's clock
   const hours = (Number(sent.expires_at) - Date.now() / 1000) / 3600
   expect(hours).toBeGreaterThan(22.9)
   expect(hours).toBeLessThanOrEqual(23)
-  // The session the customer was sent to is the one the order keeps; nothing else of the order moved
+  // The order keeps that session; nothing else of it moved
   const kept = await storedOf(order.id)
-  expect(location.pathname.endsWith(kept.session!)).toBe(true)
+  expect(kept.session).toMatch(/^cs_test_fake/)
   expect(kept.marker).toBe(before.marker)
 
-  const second = await pay(request, token)
-  expect(second.status()).toBe(303)
-  const again = await fakeStripe.calls()
-  expect(again.map((call) => `${call.method} ${call.path}`)).toEqual(['POST /v1/checkout/sessions', `POST /v1/checkout/sessions/${kept.session}/expire`, 'POST /v1/checkout/sessions'])
-  const now = await storedOf(order.id)
-  expect(now.session).not.toBe(kept.session)
-  expect(new URL(second.headers()['location']).pathname.endsWith(now.session!)).toBe(true)
+  // Nothing of the customer, and not the client secret, in what shows or in the page's markup
+  const html = await page.content()
+  for (const detail of ['Invented Customer', EMAIL, '12 Invented Street', 'Portland', order.id, kept.session!]) expect(html).not.toContain(detail)
+  expect(html).not.toContain((await fakeStripe.clientSecretOf(kept.session!))!)
+  // No office: no bar, no sign-in. And Stripe.js was never loaded
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+  expect(stripeAsked).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('a reload hands back the same open session: read at Stripe, not made again, the order untouched', async ({ page }) => {
+  const token = tokenFor(2)
+  const order = await linkedOrder(token)
+  await open(page, `/pay/${token}`)
+  await expect(standIn(page)).toBeVisible()
+  const first = await storedOf(order.id)
+  await page.reload()
+  await expect(standIn(page)).toBeVisible()
+  expect(await callsSaid()).toEqual(['POST /v1/checkout/sessions', `GET /v1/checkout/sessions/${first.session}`])
+  expect(await storedOf(order.id)).toEqual(first)
+})
+
+test('the checkout route answers JSON: the client secret, the same one again while the session is open, and a new one once the order changed', async ({ request }) => {
+  const token = tokenFor(3)
+  const order = await linkedOrder(token)
+  const made = await ask(request, token)
+  expect(made.status).toBe(200)
+  expect(made.headers['content-type']).toContain('application/json')
+  expect(made.headers['cache-control']).toBe('no-store')
+  expect(made.headers['referrer-policy']).toBe('no-referrer')
+  const kept = await storedOf(order.id)
+  expect(Object.keys(made.body)).toEqual(['clientSecret'])
+
+  // Asked again with the session open and the order as it was: the same secret, read at Stripe, nothing made or written
+  const same = await ask(request, token)
+  expect(same.body).toEqual(made.body)
+  expect(await callsSaid()).toEqual(['POST /v1/checkout/sessions', `GET /v1/checkout/sessions/${kept.session}`])
+  expect(await storedOf(order.id)).toEqual(kept)
+  expect(made.body.clientSecret).toBe(await fakeStripe.clientSecretOf(kept.session!))
+
+  // A line added (the guarded write, which forgets the session and moves the marker): the next ask makes a new one
+  await send(orderWrite(order.id, addLine({ id: crypto.randomUUID(), orderId: order.id, title: `${PAY}Green`, unitCents: 6_050 }), null, sessionGuard(order.id, kept.session)))
+  await fakeStripe.reset()
+  const after = await ask(request, token)
+  expect(after.body.clientSecret).toMatch(/_secret_/)
+  expect(after.body.clientSecret).not.toBe(made.body.clientSecret)
+  expect(await callsSaid()).toEqual(['POST /v1/checkout/sessions'])
+  expect((await storedOf(order.id)).session).not.toBe(kept.session)
 })
 
 test("with Stripe Tax on, a pickup's session names the studio's tax location on every product line; a shipped order's does not", async ({ request }) => {
@@ -151,8 +195,8 @@ test("with Stripe Tax on, a pickup's session names the studio's tax location on 
     const pickup = await linkedOrder(tokenFor(20))
     await database()`update orders set delivery = 'pickup' where id = ${pickup.id}`
     await linkedOrder(tokenFor(21))
-    expect((await pay(request, tokenFor(20))).status()).toBe(303)
-    expect((await pay(request, tokenFor(21))).status()).toBe(303)
+    expect((await ask(request, tokenFor(20))).body.clientSecret).toMatch(/_secret_/)
+    expect((await ask(request, tokenFor(21))).body.clientSecret).toMatch(/_secret_/)
     const [atStudio, byAddress] = (await fakeStripe.calls()).filter((call) => call.path === '/v1/checkout/sessions').map(formOf)
     for (const line of [0, 1]) {
       expect(atStudio).toMatchObject({
@@ -162,7 +206,7 @@ test("with Stripe Tax on, a pickup's session names the studio's tax location on 
       expect(atStudio).not.toHaveProperty(`line_items[${line}][price_data][product_data][tax_code]`)
       expect(byAddress).toMatchObject({ [`line_items[${line}][price_data][product_data][tax_code]`]: 'txcd_99999999' })
     }
-    expect(atStudio).toMatchObject({ 'automatic_tax[enabled]': 'true' })
+    expect(atStudio).toMatchObject({ 'automatic_tax[enabled]': 'true', ui_mode: 'embedded_page' })
     expect(atStudio).not.toHaveProperty('shipping_address_collection[allowed_countries][0]')
     expect(JSON.stringify(byAddress)).not.toContain(E2E_TAX_PICKUP_LOCATION)
   } finally {
@@ -171,54 +215,68 @@ test("with Stripe Tax on, a pickup's session names the studio's tax location on 
   }
 })
 
-test('back from Stripe and not yet paid: thanks, confirming, no Pay; and Pay while a payment lands says the same', async ({ page, request }) => {
-  const token = tokenFor(3)
+test('back from Stripe and not yet paid: thanks, confirming, no form, a way back to it; and asking while a payment lands says the same', async ({ page, request }) => {
+  const token = tokenFor(4)
   const order = await linkedOrder(token)
-  // The success address from history with no session stored (it failed, or was let go): Pay again, no confirming
+  // The return address from history with no session stored (it failed, or was let go): the form, no confirming
   await open(page, `/pay/${token}?note=back`)
-  await expect(page.getByRole('button', { name: 'Pay' })).toBeVisible()
+  await expect(standIn(page)).toBeVisible()
   await expect(page.getByText(PAY_CONFIRMING)).toHaveCount(0)
 
   await database()`update orders set stripe_session_id = ${STALE_SESSION} where id = ${order.id}`
+  await fakeStripe.reset()
   await open(page, `/pay/${token}?note=back`)
   await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Pay' })).toHaveCount(0)
-  // The page says nothing of the session it knows of
+  await expect(standIn(page)).toHaveCount(0)
+  await expect(page.getByText(PAY_LOADING)).toHaveCount(0)
+  // Confirming asks nothing of Stripe, and says nothing of the session it knows of
+  expect(await fakeStripe.calls()).toEqual([])
   expect(await page.content()).not.toContain(STALE_SESSION)
+  await expect(page.getByRole('link', { name: PAY_SHOW_FORM })).toHaveAttribute('href', `/pay/${token}`)
 
   await fakeStripe.session(STALE_SESSION, 'complete')
-  const pressed = await pay(request, token)
-  expect([pressed.status(), pressed.headers()['location']]).toEqual([303, `/pay/${token}?note=back`])
-  expect((await fakeStripe.calls()).map((call) => call.path)).toEqual([`/v1/checkout/sessions/${STALE_SESSION}/expire`, `/v1/checkout/sessions/${STALE_SESSION}`])
+  const asked = await ask(request, token)
+  expect([asked.status, asked.body]).toEqual([200, { problem: PAY_CONFIRMING }])
+  expect(await callsSaid()).toEqual([`GET /v1/checkout/sessions/${STALE_SESSION}`])
   expect((await storedOf(order.id)).session).toBe(STALE_SESSION)
+  // The way back to the form: the plain page, whose form area then says the same words
+  await page.getByRole('link', { name: PAY_SHOW_FORM }).click()
+  await expect(page).toHaveURL(new RegExp(`/pay/${token}$`))
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  await expect(standIn(page)).toHaveCount(0)
 })
 
-test('Stripe failing, or a session not on Checkout: back to the page to try again, and the order as it was', async ({ page, request }) => {
-  const token = tokenFor(4)
+test('Stripe failing, or a session with no client secret: try again, the session let go, and the order as it was', async ({ page, request }) => {
+  const token = tokenFor(5)
   const order = await linkedOrder(token)
   const before = await storedOf(order.id)
 
   await fakeStripe.answer({ create: 'error' })
-  const failed = await pay(request, token)
-  expect([failed.status(), failed.headers()['location']]).toEqual([303, `/pay/${token}?note=retry`])
+  const failed = await ask(request, token)
+  expect([failed.status, failed.body]).toEqual([200, { problem: PAY_RETRY }])
   expect(await storedOf(order.id)).toEqual(before)
+  // The page says the same where the form would be
+  await open(page, `/pay/${token}`)
+  await expect(page.getByText(PAY_RETRY)).toBeVisible()
+  await expect(standIn(page)).toHaveCount(0)
 
   await fakeStripe.reset()
-  await fakeStripe.answer({ create: 'elsewhere' })
-  const elsewhere = await pay(request, token)
-  expect([elsewhere.status(), elsewhere.headers()['location']]).toEqual([303, `/pay/${token}?note=retry`])
-  const calls = await fakeStripe.calls()
-  // The session made off Checkout is expired at once, never kept
-  expect(calls.map((call) => call.path)).toEqual(['/v1/checkout/sessions', expect.stringMatching(/^\/v1\/checkout\/sessions\/cs_test_fake\w+\/expire$/)])
+  await fakeStripe.answer({ create: 'nosecret' })
+  const secretless = await ask(request, token)
+  expect(secretless.body).toEqual({ problem: PAY_RETRY })
+  // The session made with no secret is expired at once, never kept
+  expect(await callsSaid()).toEqual(['POST /v1/checkout/sessions', expect.stringMatching(/^POST \/v1\/checkout\/sessions\/cs_test_fake\w+\/expire$/)])
   expect(await storedOf(order.id)).toEqual(before)
 
+  // An old address saying retry: the words, and the form under them
+  await fakeStripe.reset()
   await open(page, `/pay/${token}?note=retry`)
   await expect(page.getByRole('alert').filter({ hasText: PAY_RETRY })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Pay' })).toBeVisible()
+  await expect(standIn(page)).toBeVisible()
 })
 
-test('the keep is compare-and-set on the real database: by the marker read as text, and nothing once a line changed', async () => {
-  const token = tokenFor(5)
+test('the keep and the reuse are compare-and-set on the real database: by the marker read as text, and nothing once a line changed', async () => {
+  const token = tokenFor(6)
   const order = await linkedOrder(token)
   const read = await storedOf(order.id)
   // The marker read as text round-trips exactly (microseconds included): the keep takes with it
@@ -226,19 +284,23 @@ test('the keep is compare-and-set on the real database: by the marker read as te
   // A second keep from the same read: the stored session is no longer the one read, so it takes nothing
   expect((await send([storeSession(order.id, { token, marker: read.marker, read: null }, 'cs_test_e2eInventedKeptTwice')]))[0]).toHaveLength(0)
   expect((await storedOf(order.id)).session).toBe('cs_test_e2eInventedKeptOnce')
-
-  // A line added (the guarded write, closing that session) moves the marker: a keep from before it takes nothing
+  // The reuse's compare holds while the order is as read
   const now = await storedOf(order.id)
+  expect((await send([sessionStill(order.id, { token, marker: now.marker, read: 'cs_test_e2eInventedKeptOnce' })]))[0]).toHaveLength(1)
+  expect((await send([sessionStill(order.id, { token: tokenFor(7), marker: now.marker, read: 'cs_test_e2eInventedKeptOnce' })]))[0]).toHaveLength(0)
+
+  // A line added (the guarded write, closing that session) moves the marker: a keep or a reuse from before it takes nothing
   await send(orderWrite(order.id, addLine({ id: crypto.randomUUID(), orderId: order.id, title: `${PAY}Green`, unitCents: 6_050 }), null, sessionGuard(order.id, now.session)))
   const after = await storedOf(order.id)
   expect(after.marker).not.toBe(now.marker)
   expect((await send([storeSession(order.id, { token, marker: now.marker, read: null }, 'cs_test_e2eInventedStale')]))[0]).toHaveLength(0)
+  expect((await send([sessionStill(order.id, { token, marker: now.marker, read: 'cs_test_e2eInventedKeptOnce' })]))[0]).toHaveLength(0)
   // A keep for another link takes nothing either
-  expect((await send([storeSession(order.id, { token: tokenFor(6), marker: after.marker, read: null }, 'cs_test_e2eInventedOther')]))[0]).toHaveLength(0)
+  expect((await send([storeSession(order.id, { token: tokenFor(7), marker: after.marker, read: null }, 'cs_test_e2eInventedOther')]))[0]).toHaveLength(0)
   expect((await storedOf(order.id)).session).toBeNull()
 })
 
-test('a link that never existed, a malformed one, a replaced one, one turned off and a cancelled order all answer alike: 404 and the calm words', async ({ page, request }) => {
+test('a link that never existed, a malformed one, a replaced one, one turned off and a cancelled order all answer alike: 404 and the calm words, no form', async ({ page, request }) => {
   const errors = errorsOf(page)
   const replaced = await linkedOrder(tokenFor(7))
   await database()`update orders set pay_token = ${tokenFor(8)} where id = ${replaced.id}`
@@ -257,22 +319,24 @@ test('a link that never existed, a malformed one, a replaced one, one turned off
     expect(response.headers()['x-robots-tag']).toBe('noindex, nofollow')
     await expect(page.getByText(PAY_CLOSED)).toBeVisible()
     await expect(page.getByRole('button')).toHaveCount(0)
+    await expect(standIn(page)).toHaveCount(0)
     bodies.push(await page.locator('main').innerText())
 
-    const pressed = await pay(request, token)
-    expect([pressed.status(), pressed.headers()['location']]).toEqual([303, `/pay/${token}`])
+    const asked = await ask(request, token)
+    expect([asked.status, asked.body]).toEqual([200, { problem: PAY_CHANGED }])
   }
   // The same words, whatever the reason
   expect(new Set(bodies).size).toBe(1)
   expect(bodies[0]).not.toMatch(/#\d/)
-  // The new token works; nothing asked Stripe
+  expect(await fakeStripe.calls()).toEqual([])
+  // The new token works
   await open(page, `/pay/${tokenFor(8)}`)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${replaced.number}`)
-  expect(await fakeStripe.calls()).toEqual([])
+  await expect(standIn(page)).toBeVisible()
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
 
-test('a stray payment landing on an order that already has a link: the page is the calm closed one and Pay makes no session, until it is refunded in full', async ({ page, request }) => {
+test('a stray payment landing on an order that already has a link: the page is the calm closed one and asking makes no session, until it is refunded in full', async ({ page, request }) => {
   const errors = errorsOf(page)
   const token = tokenFor(30)
   const order = await linkedOrder(token)
@@ -283,9 +347,8 @@ test('a stray payment landing on an order that already has a link: the page is t
     const response = (await open(page, `/pay/${token}`))!
     expect(response.status()).toBe(404)
     await expect(page.getByText(PAY_CLOSED)).toBeVisible()
-    await expect(page.getByRole('button')).toHaveCount(0)
-    const pressed = await pay(request, token)
-    expect([pressed.status(), pressed.headers()['location']]).toEqual([303, `/pay/${token}`])
+    await expect(standIn(page)).toHaveCount(0)
+    expect((await ask(request, token)).body).toEqual({ problem: PAY_CHANGED })
   }
   expect(await fakeStripe.calls()).toEqual([])
   expect((await storedOf(order.id)).session).toBeNull()
@@ -293,11 +356,11 @@ test('a stray payment landing on an order that already has a link: the page is t
   // Refunded in full: Stripe holds nothing, and the link works again
   await database()`update orders set refunded_cents = 125000 where id = ${order.id}`
   await open(page, `/pay/${token}`)
-  await expect(page.getByRole('button', { name: 'Pay' })).toBeVisible()
+  await expect(standIn(page)).toBeVisible()
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
 
-test('a paid order and one whose bank payment is clearing say so, with no Pay', async ({ page, request }) => {
+test('a paid order and one whose bank payment is clearing say so, with no form', async ({ page, request }) => {
   const paid = await linkedOrder(tokenFor(13))
   await database()`update orders set paid_day = current_date, paid_via = 'cash', due_day = current_date + 30 where id = ${paid.id}`
   const clearing = await linkedOrder(tokenFor(14))
@@ -309,8 +372,9 @@ test('a paid order and one whose bank payment is clearing say so, with no Pay', 
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${number}`)
     await expect(page.getByText(words)).toBeVisible()
     await expect(page.getByRole('button')).toHaveCount(0)
-    const pressed = await pay(request, token)
-    expect([pressed.status(), pressed.headers()['location']]).toEqual([303, `/pay/${token}`])
+    await expect(standIn(page)).toHaveCount(0)
+    await expect(page.getByText(PAY_LOADING)).toHaveCount(0)
+    expect((await ask(request, token)).body).toEqual({ problem: PAY_CHANGED })
   }
   expect(await fakeStripe.calls()).toEqual([])
 })
@@ -327,7 +391,7 @@ test("two links never show each other's order", async ({ page }) => {
   await expect(page.getByText('Only on A')).toHaveCount(0)
 })
 
-test('on a phone, 390px wide: nothing scrolls sideways and Pay is reachable', async ({ page }) => {
+test('on a phone, 390px wide: nothing scrolls sideways and the form is under the order, on the screen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const token = tokenFor(17)
   await linkedOrder(token, [
@@ -335,25 +399,28 @@ test('on a phone, 390px wide: nothing scrolls sideways and Pay is reachable', as
     { title: `${PAY}Chuck`, quantity: 1, unitCents: 45_000 },
   ])
   await open(page, `/pay/${token}`)
-  const button = page.getByRole('button', { name: 'Pay' })
-  await expect(button).toBeVisible()
+  const form = standIn(page)
+  await expect(form).toBeVisible()
   // The studio's name is on screen too
   const name = (await page.getByText('Squarage', { exact: true }).boundingBox())!
   expect(name.x).toBeGreaterThanOrEqual(0)
   expect(name.x + name.width).toBeLessThanOrEqual(390)
   const width = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }))
   expect(width.scroll).toBeLessThanOrEqual(width.client)
-  await button.scrollIntoViewIfNeeded()
-  await expect(button).toBeInViewport()
-  const box = (await button.boundingBox())!
+  await form.scrollIntoViewIfNeeded()
+  await expect(form).toBeInViewport()
+  const box = (await form.boundingBox())!
   expect(box.x).toBeGreaterThanOrEqual(0)
   expect(box.x + box.width).toBeLessThanOrEqual(390)
+  // Under the order's card, not inside it
+  const cardBox = (await page.locator('section').first().boundingBox())!
+  expect(box.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height)
   // The amounts stay on the screen beside the long title
   const amount = (await page.getByText('$3,701.00').boundingBox())!
   expect(amount.x + amount.width).toBeLessThanOrEqual(390)
 })
 
-test('the limits: the 61st view in a minute from one address and the 6th Pay are refused with 429 and the words', async ({ request }) => {
+test('the limits: the 61st view in a minute from one address and the 6th ask are refused with 429 and the words', async ({ request }) => {
   const viewer = freshAddress()
   for (let i = 0; i < 60; i++) expect((await request.get(`/pay/${tokenFor(18)}`, { headers: { 'x-forwarded-for': viewer } })).status()).toBe(404)
   const refused = await request.get(`/pay/${tokenFor(18)}`, { headers: { 'x-forwarded-for': viewer } })
@@ -361,15 +428,54 @@ test('the limits: the 61st view in a minute from one address and the 6th Pay are
   expect(await refused.text()).toBe('Too many tries. Wait a minute and try again.')
 
   const payer = freshAddress()
-  for (let i = 0; i < 5; i++) expect((await request.post(`/pay/${tokenFor(19)}/checkout`, { headers: { 'x-forwarded-for': payer }, maxRedirects: 0 })).status()).toBe(303)
-  const tooMany = await request.post(`/pay/${tokenFor(19)}/checkout`, { headers: { 'x-forwarded-for': payer }, maxRedirects: 0 })
+  for (let i = 0; i < 5; i++) expect((await request.post(`/pay/${tokenFor(19)}/checkout`, { headers: { 'x-forwarded-for': payer } })).status()).toBe(200)
+  const tooMany = await request.post(`/pay/${tokenFor(19)}/checkout`, { headers: { 'x-forwarded-for': payer } })
   expect(tooMany.status()).toBe(429)
-  expect(await tooMany.text()).toBe('Too many tries. Wait a minute and try again.')
+  expect(await tooMany.json()).toEqual({ problem: 'Too many tries. Wait a minute and try again.' })
+})
+
+test("the link's hourly limit counts new sessions only: handing back the open one is free; the 21st new one in an hour is refused", async ({ request }) => {
+  const token = tokenFor(22)
+  const order = await linkedOrder(token)
+  const first = await ask(request, token)
+  // Thirty more asks while the session is open: each hands it back, none counted
+  for (let i = 0; i < 30; i++) expect((await ask(request, token)).body).toEqual(first.body)
+  expect((await callsSaid()).filter((call) => call === 'POST /v1/checkout/sessions')).toHaveLength(1)
+  // Nineteen more new sessions (each made after the last one expired at Stripe): twenty in all, then refused
+  for (let i = 0; i < 19; i++) {
+    await fakeStripe.session((await storedOf(order.id)).session!, 'expired')
+    expect((await ask(request, token)).body.clientSecret).toMatch(/_secret_/)
+  }
+  await fakeStripe.session((await storedOf(order.id)).session!, 'expired')
+  const refused = await ask(request, token)
+  expect([refused.status, refused.body]).toEqual([429, { problem: 'Too many tries. Try again in an hour.' }])
+  expect(Number(refused.headers['retry-after'])).toBeGreaterThan(3500)
+  expect((await callsSaid()).filter((call) => call === 'POST /v1/checkout/sessions')).toHaveLength(20)
+})
+
+test('the publishable key missing (the second server, the same build, the key blank): the calm closed page, no form, and no session made', async ({ page, request }) => {
+  const errors = errorsOf(page)
+  const base = `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`
+  const token = tokenFor(23)
+  const order = await linkedOrder(token)
+  const response = (await open(page, `${base}/pay/${token}`))!
+  expect(response.status()).toBe(404)
+  await expect(page.getByText(PAY_CLOSED)).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Payment link')
+  await expect(standIn(page)).toHaveCount(0)
+  expect((await ask(request, token, base)).body).toEqual({ problem: PAY_CHANGED })
+  expect(await fakeStripe.calls()).toEqual([])
+  expect((await storedOf(order.id)).session).toBeNull()
+  // The same order on the run's own server, with its key: open, with its form
+  await open(page, `/pay/${token}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${order.number}`)
+  await expect(standIn(page)).toBeVisible()
+  expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
 
 // The whole payment path, Stripe stood in: the parts a person does go through the browser (an admin gets a link
-// on the order's page; the customer opens it and presses Pay, answered with a 303 to the fake's checkout
-// address, read and never followed), and what Stripe would send is a signed event posted to the running server
+// on the order's page; the customer opens it and the form mounts by itself, the stand-in in place of Stripe's
+// frame, its session kept on the order), and what Stripe would send is a signed event posted to the running server
 // (stripeEvents.ts). Then the order's page, the Schedule and the customer's page say what happened. The
 // customer is a second browser context with no sign-in. Names, ids, emails and addresses are invented.
 
@@ -408,28 +514,22 @@ test.afterEach(async () => {
   await Promise.all(customerContexts.splice(0).map((context) => context.close()))
 })
 
-/**
- * Presses Pay in the customer's browser. The browser must never load Stripe: its requests to checkout.stripe.com
- * are aborted, and the 303 the app answers with is read from the response (its Location is Stripe's checkout address).
- */
-async function clickPay(customer: Page) {
-  await customer.route('https://checkout.stripe.com/**', (route) => route.abort())
-  const answer = customer.waitForResponse((response) => response.url().endsWith('/checkout') && response.request().method() === 'POST')
-  const toStripe = customer.waitForRequest((request) => new URL(request.url()).hostname === 'checkout.stripe.com')
-  await customer.getByRole('button', { name: 'Pay' }).click()
-  const response = await answer
-  expect(response.status()).toBe(303)
-  const location = new URL(response.headers()['location'])
-  expect([location.protocol, location.hostname]).toEqual(['https:', 'checkout.stripe.com'])
-  await toStripe
+/** The customer opens the link: the order, then the form by itself (the stand-in), and never a request to Stripe. */
+async function openToPay(customer: Page, path: string) {
+  const stripeAsked = await noStripe(customer)
+  const answer = customer.waitForResponse((response) => response.url().endsWith(`${path}/checkout`) && response.request().method() === 'POST')
+  await customer.goto(path)
+  expect((await answer).status()).toBe(200)
+  await expect(standIn(customer)).toHaveText(STAND_IN_WORDS)
+  await expect(customer.getByRole('button')).toHaveCount(0)
+  expect(stripeAsked).toEqual([])
 }
 
-/** Pay, as the page's form posts it: a 303 to Stripe's checkout address on the fake, not followed. */
-async function pressPay(request: APIRequestContext, path: string) {
-  const response = await request.post(`${path}/checkout`, { headers: from(), maxRedirects: 0 })
-  expect(response.status()).toBe(303)
-  const location = new URL(response.headers()['location'])
-  expect([location.protocol, location.hostname]).toEqual(['https:', 'checkout.stripe.com'])
+/** The form's ask, as the page makes it: a client secret for a session kept on the order. */
+async function askToPay(request: APIRequestContext, path: string) {
+  const response = await request.post(`${path}/checkout`, { headers: from() })
+  expect(response.status()).toBe(200)
+  expect(((await response.json()) as { clientSecret?: string }).clientSecret).toMatch(/_secret_/)
 }
 
 /** The payment Stripe would report for the session the order holds now. */
@@ -456,17 +556,16 @@ async function expectOnSchedule(page: Page) {
 }
 
 test.describe('the whole payment path, with Stripe stood in', () => {
-  test('a card payment: link, page, Pay, the signed completed event, and the order is paid by Stripe with its build tasks', async ({ page, context, browser, baseURL, request }) => {
+  test('a card payment: link, page and its form, the signed completed event, and the order is paid by Stripe with its build tasks', async ({ page, context, browser, baseURL, request }) => {
     await context.addCookies([await sessionCookie(admin, baseURL)])
     const errors = errorsOf(page)
     const order = await unlinkedOrder()
     const path = await getLink(page, order.id)
 
     const customer = await customerPage(browser, baseURL)
-    await customer.goto(path)
+    await openToPay(customer, path)
     await expect(customer.getByRole('heading', { level: 1 })).toHaveText(`Order #${order.number}`)
     await expect(customer.getByRole('definition').last()).toHaveText('$1,250.00')
-    await clickPay(customer)
 
     await stripeSays(request, 'checkout.session.completed', await paymentFor(order.id), 'paid', 'paid')
 
@@ -474,9 +573,10 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     await expect(card(page, 'Money').getByText(/by Stripe$/)).toBeVisible()
     await expect(page.getByText('To make', { exact: true }).first()).toBeVisible()
     await expectOnSchedule(page)
-    await customer.goto(path)
+    // Back from Stripe's form, as its return address brings the customer: paid, no form
+    await customer.goto(`${path}?note=back`)
     await expect(customer.getByText(PAY_PAID)).toBeVisible()
-    await expect(customer.getByRole('button', { name: 'Pay' })).toHaveCount(0)
+    await expect(standIn(customer)).toHaveCount(0)
     expect(errors).toEqual([])
   })
 
@@ -486,7 +586,7 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     const order = await unlinkedOrder()
     const path = await getLink(page, order.id)
     const customer = await customerPage(browser, baseURL)
-    await pressPay(request, path)
+    await askToPay(request, path)
     const pay = await paymentFor(order.id)
 
     await stripeSays(request, 'checkout.session.completed', pay, 'unpaid', 'pending')
@@ -495,7 +595,7 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     await expect(card(page, 'Payment link').getByText(/^A bank payment is clearing\./)).toBeVisible()
     await customer.goto(path)
     await expect(customer.getByText(PAY_CLEARING)).toBeVisible()
-    await expect(customer.getByRole('button', { name: 'Pay' })).toHaveCount(0)
+    await expect(standIn(customer)).toHaveCount(0)
 
     await stripeSays(request, 'checkout.session.async_payment_succeeded', pay, 'paid', 'paid')
     await page.goto(`/orders/${order.id}`)
@@ -507,13 +607,13 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     expect(errors).toEqual([])
   })
 
-  test('a bank payment that fails: the order is unpaid again, the failed-payment task is there, and Pay works again', async ({ page, context, browser, baseURL, request }) => {
+  test('a bank payment that fails: the order is unpaid again, the failed-payment task is there, and the form is back', async ({ page, context, browser, baseURL, request }) => {
     await context.addCookies([await sessionCookie(admin, baseURL)])
     const errors = errorsOf(page)
     const order = await unlinkedOrder()
     const path = await getLink(page, order.id)
     const customer = await customerPage(browser, baseURL)
-    await pressPay(request, path)
+    await askToPay(request, path)
     const pay = await paymentFor(order.id)
 
     await stripeSays(request, 'checkout.session.completed', pay, 'unpaid', 'pending')
@@ -530,10 +630,8 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     // No build task went onto the Schedule
     expect(Number((await database()`select count(t.id)::int as n from order_items i join tasks t on t.id = i.task_id where i.order_id = ${order.id}`)[0].n)).toBe(0)
 
-    await customer.goto(path)
+    await openToPay(customer, path)
     await expect(customer.getByText(PAY_CLEARING)).toHaveCount(0)
-    await expect(customer.getByRole('button', { name: 'Pay' })).toBeVisible()
-    await pressPay(request, path)
     expect(errors).toEqual([])
   })
 })

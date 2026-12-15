@@ -2,24 +2,32 @@ import 'server-only'
 import type { SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { getStripeSettings } from '@/settings/queries'
-import type { PayNote } from './payment'
+import type { Refusal } from './limits'
 import { readPayOrder, type PayRead } from './queries'
 import { refusalOf } from './refusal'
 import { linkProblem } from './rules'
-import { sessionRequest } from './session'
-import { storeSession } from './statements'
-import { siteBaseUrl } from './site'
-import { payments, taxPickupLocation, type Payments } from './stripe'
+import { sessionRequest, type SessionRequest } from './session'
+import { sessionStill, storeSession } from './statements'
+import { payBaseUrl } from './site'
+import { payments, publishableKeyProblem, taxPickupLocation, type Payments, type StoredSession } from './stripe'
 
-// What the customer's Pay button does (POST /pay/[token]/checkout). The Neon HTTP driver holds no lock across
-// the call to Stripe, so it is compare-and-set: read the order by its token, with its marker (updated_at) and
-// its stored session; close that session; make a new one at Stripe; keep it only if the order is still as it
-// was read (storeSession, one statement). If anything moved in between, the new session is expired and the
-// customer is sent back to the page to press Pay again. Never log the token or a session's address; an order
-// is named by its number, a session by its id's last 6 characters.
+// What the customer's page asks for when it loads (POST /pay/[token]/checkout): the client secret of the order's
+// one open embedded Checkout Session, which the page mounts Stripe's form with. The Neon HTTP driver holds no lock
+// across a call to Stripe, so it is compare-and-set: read the order by its token, with its marker (updated_at)
+// and its stored session. A stored session still open, made for the order as it is now, is handed back again
+// (reuse: no new session, nothing written, not counted against the link's hourly limit). Otherwise: close the
+// stored session, make a new one at Stripe, and keep it only if the order is still as it was read (storeSession,
+// one statement); if anything moved in between, the new session is expired and the page says to reload. Never
+// log the token or a client secret; an order is named by its number, a session by its id's last 6 characters.
 
-/** Where the customer goes: on to Stripe's page at `stripe`, or back to the link's page with a note for it (or none). */
-export type CheckoutAnswer = { stripe: string } | { page: PayNote | null }
+/** Why there is no form to show, for the page's words: nothing to pay here now, a payment being confirmed, or try again. */
+export type CheckoutProblem = 'closed' | 'confirming' | 'retry'
+
+/**
+ * What the page is answered: the client secret to mount the form with (`reused` when it is the order's open
+ * session handed back again), a problem, or the link's hourly limit of new sessions met.
+ */
+export type CheckoutAnswer = { clientSecret: string; reused: boolean } | { problem: CheckoutProblem } | { refused: Refusal }
 
 export type CheckoutDeps = {
   payments: Payments | null
@@ -28,25 +36,19 @@ export type CheckoutDeps = {
   settings: () => Promise<{ tax: boolean; pickupLocation: string | null }>
   /** Sends one statement; its rows. */
   store: (statement: SQL) => Promise<unknown[]>
-  /** This site's address, for Stripe to send the customer back to (siteBaseUrl: NEXTAUTH_URL). */
+  /** The base Stripe sends the customer back to (payBaseUrl: PAY_LINK_BASE, else NEXTAUTH_URL). */
   baseUrl: string | undefined
+  /** Null if a new session may be made for this link (it is counted: payLimits().newSession), or the refusal. */
+  mayMakeSession: () => Refusal | null
   now: Date
 }
 
-/** Stripe's hosted Checkout, and nowhere else: https on checkout.stripe.com. The customer is sent only there. */
-export function isCheckoutAddress(url: string): boolean {
-  try {
-    const parsed = new URL(url)
-    return parsed.protocol === 'https:' && parsed.hostname === 'checkout.stripe.com' && parsed.port === '' && parsed.username === '' && parsed.password === ''
-  } catch {
-    return false
-  }
-}
+/** A stored session is handed back again only with at least this long left before Stripe expires it: 30 minutes. */
+export const REUSE_MIN_SECONDS = 30 * 60
 
-const BACK: CheckoutAnswer = { page: 'back' }
-const RETRY: CheckoutAnswer = { page: 'retry' }
-/** Nothing to pay here: the page itself says why (paid, clearing, or the calm closed words). */
-const PAGE: CheckoutAnswer = { page: null }
+const CLOSED: CheckoutAnswer = { problem: 'closed' }
+const CONFIRMING: CheckoutAnswer = { problem: 'confirming' }
+const RETRY: CheckoutAnswer = { problem: 'retry' }
 
 const named = (sessionId: string) => `…${sessionId.slice(-6)}`
 const why = (error: unknown) => (error instanceof Error ? error.name : 'unknown error')
@@ -61,42 +63,84 @@ async function letGo(stripe: Payments, sessionId: string, number: number) {
 }
 
 /**
+ * Whether a stored session may be handed back for `request`: open, embedded (it has a client secret), returning
+ * the customer to the same address, with Stripe Tax as the switch is now (the switch does not close sessions),
+ * and not about to expire. Lines, shipping, tax and the link itself close the stored session when they change.
+ */
+function reusable(found: StoredSession, request: SessionRequest, now: Date): found is StoredSession & { clientSecret: string } {
+  return (
+    found.status === 'open' &&
+    found.clientSecret !== null &&
+    found.returnUrl === request.return_url &&
+    found.automaticTax === (request.automatic_tax?.enabled === true) &&
+    found.expiresAt !== null &&
+    found.expiresAt - now.getTime() / 1000 >= REUSE_MIN_SECONDS
+  )
+}
+
+/**
  * The checkout for the order whose link is `token`. Payments off, no order, or an order linkProblem refuses
- * (paid, cancelled, clearing, nothing to pay): back to the page, which says why. The stored session complete at
- * Stripe (someone is paying): back with `back` ("we are confirming your payment"). Stripe not answering, a
- * session that cannot be made, an address that is not Stripe's Checkout, or an order that changed after it
- * was read: back with `retry`, and the order as it was. Only a session kept on the order sends the customer on.
+ * (paid, cancelled, clearing, nothing to pay): `closed`. The stored session complete at Stripe (someone is
+ * paying): `confirming`. The stored session open and made for the order as it is (reusable, and the order
+ * unchanged since it was read: sessionStill): its client secret again. Otherwise a new session, if the link's
+ * hourly limit allows (else `refused`). Stripe not answering, a session that cannot be made, or an order that
+ * changed after it was read: `retry`, and the order as it was.
  */
 export async function checkout(token: string, deps: CheckoutDeps): Promise<CheckoutAnswer> {
   const stripe = deps.payments
-  if (!stripe) return PAGE
+  if (!stripe) return CLOSED
   const [read, settings] = await Promise.all([deps.read(token), deps.settings()])
-  if (!read) return PAGE
+  if (!read) return CLOSED
   const { order, marker, sessionId } = read
-  if (linkProblem(order, settings) !== null) return PAGE
+  if (linkProblem(order, settings) !== null) return CLOSED
+
+  let request: SessionRequest
+  try {
+    if (!deps.baseUrl) throw new Error('No base address: NEXTAUTH_URL is unset, or PAY_LINK_BASE is not an https origin.')
+    request = sessionRequest(order, settings, { baseUrl: deps.baseUrl, token, now: deps.now })
+  } catch (error) {
+    console.error(`Pay: order #${order.number}: no session request could be built: ${why(error)}`)
+    return RETRY
+  }
+
+  if (sessionId !== null) {
+    let found: StoredSession
+    try {
+      found = await stripe.readSession(sessionId)
+    } catch (error) {
+      console.error(`Pay: order #${order.number}: Stripe did not answer for session ${named(sessionId)}: ${why(error)}`)
+      return RETRY
+    }
+    if (found.status === 'complete') return CONFIRMING
+    if (reusable(found, request, deps.now)) {
+      try {
+        const still = await deps.store(sessionStill(order.id, { token, marker, read: sessionId }))
+        return still.length === 1 ? { clientSecret: found.clientSecret, reused: true } : RETRY
+      } catch (error) {
+        console.error(`Pay: order #${order.number}: the order could not be read again: ${why(error)}`)
+        return RETRY
+      }
+    }
+  }
+
+  const refused = deps.mayMakeSession()
+  if (refused) return { refused }
 
   if (sessionId !== null) {
     try {
-      if ((await stripe.expireSession(sessionId)) === 'complete') return BACK
+      if ((await stripe.expireSession(sessionId)) === 'complete') return CONFIRMING
     } catch (error) {
       console.error(`Pay: order #${order.number}: Stripe did not close session ${named(sessionId)}: ${why(error)}`)
       return RETRY
     }
   }
 
-  let made: { id: string; url: string }
+  let made: { id: string; clientSecret: string }
   try {
-    if (!deps.baseUrl) throw new Error('No NEXTAUTH_URL: there is no address for Stripe to send the customer back to.')
-    made = await stripe.createSession(sessionRequest(order, settings, { baseUrl: deps.baseUrl, token, now: deps.now }))
+    made = await stripe.createSession(request)
   } catch (error) {
     // What kind of refusal (Stripe's error type, code, param, HTTP status), never Stripe's message or the request
     console.error(`Pay: order #${order.number}: no Stripe session was made: ${refusalOf(error)}`)
-    return RETRY
-  }
-
-  if (!isCheckoutAddress(made.url)) {
-    console.error(`Pay: order #${order.number}: Stripe's session ${named(made.id)} is not on Stripe's Checkout`)
-    await letGo(stripe, made.id, order.number)
     return RETRY
   }
 
@@ -112,20 +156,24 @@ export async function checkout(token: string, deps: CheckoutDeps): Promise<Check
     await letGo(stripe, made.id, order.number)
     return RETRY
   }
-  return { stripe: made.url }
+  return { clientSecret: made.clientSecret, reused: false }
 }
 
-/** The checkout's dependencies on this server: its Stripe, its database, NEXTAUTH_URL, the clock. */
-export function liveCheckoutDeps(): CheckoutDeps {
+/**
+ * The checkout's dependencies on this server: its Stripe (none while the publishable key is missing or of the
+ * other mode: the page could not mount the form), its database, the payment link base, the link's limit, the clock.
+ */
+export function liveCheckoutDeps(mayMakeSession: () => Refusal | null): CheckoutDeps {
   return {
-    payments: payments(),
+    payments: publishableKeyProblem() === null ? payments() : null,
     read: readPayOrder,
     settings: async () => ({ ...(await getStripeSettings()), pickupLocation: taxPickupLocation() }),
     store: async (statement) => {
       if (!db) throw new Error('No database: the order cannot be saved.')
       return (await db.execute(statement)).rows
     },
-    baseUrl: siteBaseUrl(),
+    baseUrl: payBaseUrl(),
+    mayMakeSession,
     now: new Date(),
   }
 }
