@@ -201,7 +201,8 @@ test('with Stripe Tax: the tax becomes what Stripe worked out, and the total is 
   await database()`update orders set tax_cents = 999 where id = ${order.id}`
   const paid = completed({ ...order.pay, amount: TOTAL + 11_094, tax: 11_094 })
   expect(await deliver(request, paid.body)).toBe(200)
-  expect(await orderRow(order.id)).toMatchObject({ via: 'stripe', tax: 11_094, took: TOTAL + 11_094 })
+  // The order had no email: Stripe's fills it
+  expect(await orderRow(order.id)).toMatchObject({ via: 'stripe', tax: 11_094, took: TOTAL + 11_094, email: EMAIL })
   expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid' })
 })
 
