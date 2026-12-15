@@ -75,9 +75,13 @@ export function reconcileBuildTasks(orderId: string, ownerId: string | null): [S
   ]
 }
 
-/** One order write, whole: the lock, the write, the reconcile. The write's answer is the second of the batch. */
-export function orderWrite(orderId: string, write: SQL, ownerId: string | null): [SQL, SQL, SQL, SQL] {
-  return [lockOrder(orderId), write, ...reconcileBuildTasks(orderId, ownerId)]
+/**
+ * One order write, whole: the lock, the write, the reconcile. A write that closed the order's open Stripe
+ * session first carries `guard` (sessionGuard, src/payments/statements.ts) right after the lock. The write's
+ * answer follows the lock and the guard.
+ */
+export function orderWrite(orderId: string, write: SQL, ownerId: string | null, guard: readonly SQL[] = []): SQL[] {
+  return [lockOrder(orderId), ...guard, write, ...reconcileBuildTasks(orderId, ownerId)]
 }
 
 /** The lines of the order `o` added up, as a bigint, leaving out the line `except` when given. */
@@ -121,6 +125,17 @@ export function unpayOrder(orderId: string): SQL {
           and (not (it.state = 'to_build' or (it.from_stock and it.state = 'ready')) or t.completed_at is not null)
       )
     returning o.id`
+}
+
+/**
+ * Deletes an order that is not paid (its lines cascade), then its project (its tasks and links cascade) only
+ * if no order points at it. The first answers the order's id when it went.
+ */
+export function deleteOrderRows(orderId: string, projectId: string): [SQL, SQL] {
+  return [
+    sql`delete from orders where id = ${orderId} and paid_day is null returning id`,
+    sql`delete from projects where id = ${projectId} and not exists (select 1 from orders o where o.project_id = ${projectId})`,
+  ]
 }
 
 /** Cancels an order, once. Returns its id when this call cancelled it. */

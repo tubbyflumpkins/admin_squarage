@@ -1,0 +1,66 @@
+import 'server-only'
+import { storedSessionOf } from './queries'
+import { payments, type Payments } from './stripe'
+
+// Closing the order's open Checkout Session before an order write, so a customer can never pay a total the
+// order no longer has. Stripe is asked first; the write that follows carries sessionGuard (statements.ts), so
+// a session stored in between (a customer pressing Pay) stops the write instead of being left open.
+
+export const PAYING = 'This order is being paid right now. Try again in a minute.'
+export const STRIPE_UNREACHABLE = 'Stripe could not be reached. Try again.'
+export const ORDER_CHANGED = 'This order changed. Try again.'
+
+/**
+ * What closing the order's session found: `none` (it had none, or the order is gone), `closed` (Stripe expired
+ * it, or had already, or has no such session), `paying` (Stripe says it is complete: a payment is landing) or
+ * `unreachable` (Stripe did not answer). The id is the session it read, for the write to be conditioned on.
+ */
+export type ClosedSession = { outcome: 'none'; sessionId: null } | { outcome: 'closed' | 'paying' | 'unreachable'; sessionId: string }
+
+/** A session named by its id's last 6 characters, as the logs name one. */
+const named = (sessionId: string) => `…${sessionId.slice(-6)}`
+
+/**
+ * Reads the order's stored session and, if there is one, asks Stripe to expire it. Asks Stripe nothing when
+ * there is none. With payments off (`payments` null) a session was never made, so the answer is `none`; one
+ * stored all the same (the key since taken away) cannot be closed, so it is `unreachable`, never `none`: the
+ * write must not go ahead with a session that may still be paid. Clears nothing: the caller's write does.
+ */
+export async function closeOpenSession(orderId: string, stripe: Payments | null): Promise<ClosedSession> {
+  const sessionId = (await storedSessionOf(orderId))?.sessionId ?? null
+  if (sessionId === null) return { outcome: 'none', sessionId: null }
+  if (!stripe) return { outcome: 'unreachable', sessionId }
+  try {
+    const answer = await stripe.expireSession(sessionId)
+    return { outcome: answer === 'complete' ? 'paying' : 'closed', sessionId }
+  } catch (error) {
+    console.error(`Stripe did not close session ${named(sessionId)}: ${error instanceof Error ? error.name : 'unknown error'}`)
+    return { outcome: 'unreachable', sessionId }
+  }
+}
+
+/**
+ * closeOpenSession through this server's Stripe, as an action wants it: the session to condition its write on
+ * (`closed`, null when there was none), or the refusal to answer with, having written nothing.
+ */
+export async function closeFirst(orderId: string): Promise<{ closed: string | null } | { refusal: string }> {
+  const { outcome, sessionId } = await closeOpenSession(orderId, payments())
+  if (outcome === 'paying') return { refusal: PAYING }
+  if (outcome === 'unreachable') return { refusal: STRIPE_UNREACHABLE }
+  return { closed: sessionId }
+}
+
+/**
+ * Sends a transaction that carries sessionGuard for `closed`. Its answer, or null when the guard stopped it:
+ * the transaction failed and the order's stored session is no longer `closed`, so nothing was written and the
+ * action says ORDER_CHANGED. Any other failure is thrown on.
+ */
+export async function sendGuarded<Answer>(orderId: string, closed: string | null, send: () => Promise<Answer>): Promise<Answer | null> {
+  try {
+    return await send()
+  } catch (error) {
+    const now = await storedSessionOf(orderId)
+    if (now && now.sessionId !== closed) return null
+    throw error
+  }
+}

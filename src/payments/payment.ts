@@ -15,3 +15,8 @@ export function newPayToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
+
+/** A payment link's address on this site, from its token: the customer's page (/pay/[token]). */
+export function payPath(token: string): string {
+  return `/pay/${token}`
+}

@@ -1,20 +1,21 @@
 'use server'
 
-import { and, eq, isNull, sql, type SQL } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
-import { db } from '@/db'
 import { catalogVariants, orderItems, orders, projects } from '@/db/schema'
 import { compareDays, isDay, todayInStudio, type Day } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
-import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
+import { ORDER_CHANGED as CHANGED, closeFirst } from '@/payments/close'
+import { getLeadTimeDays } from '@/settings/queries'
 import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
 import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
 import { getBuildOrder, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
-import { addLine, cancelOrderRow, linesOf, lockOrder, orderWrite, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
+import { addLine, cancelOrderRow, deleteOrderRows, linesOf, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
+import { database, fromRead, sendClosedOrder, writeClosedOrder, writeOrder } from './write'
 
 // Every action here is the orders section's (admin only). An order owns its project from the moment it is
 // made: the project's name is always `Order <number> · <customer name>`, written here in SQL because the
@@ -25,6 +26,12 @@ import { addLine, cancelOrderRow, linesOf, lockOrder, orderWrite, payOrder, proj
 // (writeOrder): the order's row locked, its own guarded write, then the build tasks reconciled in SQL from the
 // rows as they are (statements.ts). What an action reads before that only chooses the words of a refusal:
 // nothing it read decides what the transaction writes.
+//
+// Stripe (src/payments): a write that changes what a customer would pay (a line, shipping or tax), pays the
+// order, cancels it or deletes it first closes the order's open Checkout Session (closeFirst), and its
+// transaction carries the guard that the stored session is still the one closed (writeClosedOrder,
+// sendClosedOrder). Stripe paying right now, or not answering, refuses the change; a session stored in between
+// stops the write ("This order changed. Try again."). The other writes leave the session alone.
 
 const GONE = 'That order is gone.'
 const ITEM_GONE = 'That item is gone.'
@@ -92,39 +99,6 @@ const paidSchema = z.object({
 const dueSchema = z.object({ id, dueDay: z.string({ error: 'Pick a day.' }).refine(isDay, 'Pick a real day.') })
 const stateSchema = z.object({ id, state: z.enum(ITEM_STATES, { error: 'Pick a state.' }) })
 
-function database() {
-  if (!db) throw new Error('No database: the order cannot be saved.')
-  return db
-}
-
-type Row = Record<string, unknown>
-
-/**
- * One transaction on one order: its row locked, this write, then its build tasks reconciled, owned by whoever
- * build tasks go to now. Hands back the write's rows. The pages are refreshed whatever the batch's promise
- * does: whatever the write took, the transaction has committed by the time it answers, and when its answer is
- * lost (the promise rejects) it may have committed all the same.
- */
-async function writeOrder(orderId: string, write: SQL): Promise<Row[]> {
-  const store = database()
-  const [lock, ...rest] = orderWrite(orderId, write, await getBuildOwnerId())
-  try {
-    const [, answer] = (await store.batch([store.execute(lock), ...rest.map((statement) => store.execute(statement))])) as { rows: Row[] }[]
-    return answer.rows
-  } finally {
-    revalidateOffice()
-  }
-}
-
-/**
- * An answer worded from the read alone, with nothing written: the page that asked is showing something that is
- * no longer so (a second tab still offering Mark paid on a paid order), so the pages are refreshed before it is
- * told. Hands the answer back.
- */
-function fromRead<Answer extends ActionResult<unknown>>(answer: Answer): Answer {
-  revalidateOffice()
-  return answer
-}
 
 /** Whether the order is still there: what a write that changed nothing tells apart (gone, or too much). */
 async function orderExists(orderId: string): Promise<boolean> {
@@ -190,28 +164,24 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
 /**
  * Shipping and tax. Refused when the total would pass what an order can hold (checked in the write itself).
  * One transaction behind the order's lock, as every order write is, so the lines the check adds up are the ones
- * there when it runs: a line being added at the same moment waits, or is counted. No line changes, so there is
- * no reconcile.
+ * there when it runs: a line being added at the same moment waits, or is counted. The order's open Stripe
+ * session is closed first, and the transaction carries its guard. No line changes, so there is no reconcile.
  */
 export async function saveOrderMoney(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('orders')
     const data = moneySchema.parse(input)
-    const store = database()
+    const shut = await closeFirst(data.id)
+    if ('refusal' in shut) return fail(shut.refusal)
     const save = sql`
       update orders o set shipping_cents = ${data.shippingCents}, tax_cents = ${data.taxCents}, updated_at = now()
       where o.id = ${data.id} and ${data.shippingCents}::bigint + ${data.taxCents}::bigint + ${linesOf()} <= ${MAX_ORDER_CENTS}
       returning o.id
     `
-    let answers: { rows: Row[] }[]
-    try {
-      answers = (await store.batch([store.execute(lockOrder(data.id)), store.execute(save)])) as { rows: Row[] }[]
-    } finally {
-      // As writeOrder: committed by the time it answers, and perhaps committed when its answer is lost
-      revalidateOffice()
-    }
-    const [, result] = answers
-    if (result.rows.length === 0) return fail((await orderExists(data.id)) ? TOO_MUCH : GONE)
+    const answers = await sendClosedOrder(data.id, [save], shut.closed)
+    if (!answers) return fail(CHANGED)
+    const [saved] = answers
+    if (saved.length === 0) return fail((await orderExists(data.id)) ? TOO_MUCH : GONE)
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -236,8 +206,11 @@ export async function addOrderItem(input: unknown): Promise<ActionResult<{ id: s
     await requireSectionForAction('orders')
     const picked = typeof input === 'object' && input !== null && 'variantId' in input
     const data = picked ? pickedItemSchema.parse(input) : addItemSchema.parse(input)
+    const shut = await closeFirst(data.orderId)
+    if ('refusal' in shut) return fail(shut.refusal)
     const newId = crypto.randomUUID()
-    const added = await writeOrder(data.orderId, addLine({ id: newId, ...data }))
+    const added = await writeClosedOrder(data.orderId, addLine({ id: newId, ...data }), shut.closed)
+    if (!added) return fail(CHANGED)
     if (added.length === 0) {
       if (!(await orderExists(data.orderId))) return fail(GONE)
       if ('variantId' in data && !(await variantExists(data.variantId))) return fail(PRODUCT_GONE)
@@ -262,7 +235,10 @@ export async function updateOrderItem(input: unknown): Promise<ActionResult> {
     // Only for the order's id, to lock it: a line never moves to another order
     const order = await getBuildOrder({ itemId: data.id })
     if (!order) return fromRead(fail(ITEM_GONE))
-    const saved = await writeOrder(order.id, saveLine(data))
+    const shut = await closeFirst(order.id)
+    if ('refusal' in shut) return fail(shut.refusal)
+    const saved = await writeClosedOrder(order.id, saveLine(data), shut.closed)
+    if (!saved) return fail(CHANGED)
     if (saved.length === 0) {
       const [line] = await database().select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.id, data.id)).limit(1)
       return fail(line ? TOO_MUCH : ITEM_GONE)
@@ -284,7 +260,11 @@ export async function removeOrderItem(input: unknown): Promise<ActionResult> {
     const order = await getBuildOrder({ itemId: data.id })
     if (!order) return fromRead(ok())
     if (order.paidDay !== null && order.items.length === 1) return fromRead(fail(LAST_ITEM))
-    const [removed] = await writeOrder(order.id, removeLine(data.id))
+    const shut = await closeFirst(order.id)
+    if ('refusal' in shut) return fail(shut.refusal)
+    const removing = await writeClosedOrder(order.id, removeLine(data.id), shut.closed)
+    if (!removing) return fail(CHANGED)
+    const [removed] = removing
     // Not removed and still there: it had become the paid order's last line
     if (Number(removed?.gone) === 0 && (await getBuildOrder({ itemId: data.id }))) return fail(LAST_ITEM)
     return ok()
@@ -315,7 +295,11 @@ export async function markOrderPaid(input: unknown): Promise<ActionResult> {
     const problem = payProblem(order)
     if (!order || problem) return fromRead(fail(problem ?? GONE))
     const dueDay = dueDayFor(data.paidDay, await getLeadTimeDays())
-    const [answer] = await writeOrder(order.id, payOrder({ id: order.id, paidDay: data.paidDay, paidVia: data.paidVia, dueDay }))
+    const shut = await closeFirst(order.id)
+    if ('refusal' in shut) return fail(shut.refusal)
+    const paying = await writeClosedOrder(order.id, payOrder({ id: order.id, paidDay: data.paidDay, paidVia: data.paidVia, dueDay }), shut.closed)
+    if (!paying) return fail(CHANGED)
+    const [answer] = paying
     // Not paid by this call: the order changed after it was read. It is read again to say how
     if (Number(answer?.paid) !== 1) return fail(payProblem(await getBuildOrder({ orderId: data.id })) ?? SAVE_FAILED)
     return ok()
@@ -430,7 +414,10 @@ export async function cancelOrder(input: unknown): Promise<ActionResult> {
     const order = await getBuildOrder({ orderId: data.id })
     if (!order) return fromRead(fail(GONE))
     if (order.cancelled) return fromRead(ok())
-    const cancelled = await writeOrder(order.id, cancelOrderRow(order.id))
+    const shut = await closeFirst(order.id)
+    if ('refusal' in shut) return fail(shut.refusal)
+    const cancelled = await writeClosedOrder(order.id, cancelOrderRow(order.id), shut.closed)
+    if (!cancelled) return fail(CHANGED)
     // Taken by nothing: cancelled by another call (fine), or deleted
     if (cancelled.length === 0 && !(await orderExists(data.id))) return fail(GONE)
     return ok()
@@ -442,7 +429,8 @@ export async function cancelOrder(input: unknown): Promise<ActionResult> {
 /**
  * Deletes an order that is not paid, with its project (and so the project's tasks and links), in one
  * transaction: the order first, since its project cannot go from under it. A paid order is cancelled instead;
- * one marked not paid after all can be deleted. Paid in the meantime, nothing is deleted.
+ * one marked not paid after all can be deleted. Paid in the meantime, nothing is deleted. The order's open
+ * Stripe session is closed first, and the transaction takes the order's lock and carries the session's guard.
  */
 export async function deleteOrder(input: unknown): Promise<ActionResult> {
   try {
@@ -452,17 +440,15 @@ export async function deleteOrder(input: unknown): Promise<ActionResult> {
     const [order] = await store.select({ projectId: orders.projectId, paidDay: orders.paidDay }).from(orders).where(eq(orders.id, data.id)).limit(1)
     if (!order) return fromRead(fail(GONE))
     if (order.paidDay !== null) return fromRead(fail(PAID))
-    const [deleted] = await store.batch([
-      store.delete(orders).where(and(eq(orders.id, data.id), isNull(orders.paidDay))).returning({ id: orders.id }),
-      store
-        .delete(projects)
-        .where(and(eq(projects.id, order.projectId), sql`not exists (select 1 from orders o where o.project_id = ${order.projectId})`)),
-    ])
+    const shut = await closeFirst(data.id)
+    if ('refusal' in shut) return fail(shut.refusal)
+    const answers = await sendClosedOrder(data.id, deleteOrderRows(data.id, order.projectId), shut.closed)
+    if (!answers) return fail(CHANGED)
+    const [deleted] = answers
     if (deleted.length === 0) {
       const [still] = await store.select({ paidDay: orders.paidDay }).from(orders).where(eq(orders.id, data.id)).limit(1)
-      return fromRead(fail(still ? PAID : GONE))
+      return fail(still ? PAID : GONE)
     }
-    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
