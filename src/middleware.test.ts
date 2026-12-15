@@ -107,3 +107,25 @@ describe('the path asked for, handed to the page', () => {
     expect(forwarded(res)).toBe('/projects')
   })
 })
+
+const from = (path: string, address: string, method = 'GET') => new NextRequest(new URL(path, SITE), { method, headers: { 'x-forwarded-for': address } })
+
+test("a customer's payment link is public: signed out, it passes without reading the token", async () => {
+  signedOut()
+  passes(await middleware(from('/pay/e2eInventedPayTokenAAA', '192.0.2.1')))
+  passes(await middleware(from('/pay/e2eInventedPayTokenAAA/checkout', '192.0.2.1', 'POST')))
+  expect(getToken).not.toHaveBeenCalled()
+})
+
+test('the pay page: sixty views a minute from one address, then 429 with the words, never stored', async () => {
+  signedOut()
+  for (let i = 0; i < 60; i++) passes(await middleware(from('/pay/e2eInventedPayTokenAAA', '192.0.2.10')))
+  const refused = await middleware(from('/pay/e2eInventedPayTokenBBB', '192.0.2.10'))
+  expect(refused.status).toBe(429)
+  expect(await refused.text()).toBe('Too many tries. Wait a minute and try again.')
+  expect(refused.headers.get('cache-control')).toBe('no-store')
+  // Another address is its own count; Pay is counted by its route, not here; other pages are not counted
+  passes(await middleware(from('/pay/e2eInventedPayTokenAAA', '192.0.2.11')))
+  passes(await middleware(from('/pay/e2eInventedPayTokenAAA/checkout', '192.0.2.10', 'POST')))
+  passes(await middleware(from('/login', '192.0.2.10')))
+})

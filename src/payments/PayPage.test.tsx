@@ -1,0 +1,119 @@
+import { render, screen } from '@testing-library/react'
+import PayPage, { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, TAX_AT_CHECKOUT } from './PayPage'
+import { payViewOf, type PayOrder, type PayView } from './view'
+
+beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))
+afterEach(() => vi.unstubAllGlobals())
+
+const ACTION = '/pay/e2eInventedPayTokenAAA/checkout'
+const open: PayView = {
+  state: 'open',
+  number: 1042,
+  lines: [
+    { title: 'Tiled side table', quantity: 2, unitCents: 45_000 },
+    { title: 'Warped shelf', quantity: 1, unitCents: 185_050 },
+  ],
+  shippingCents: 12_500,
+  taxCents: 4_180,
+  totalCents: 291_730,
+}
+
+const pay = () => screen.queryByRole('button', { name: 'Pay' })
+
+test('an open order: the tiles, Order #N as the one h1, each line, shipping, tax, the total, and one Pay button posting to the checkout', () => {
+  render(<PayPage view={open} note={null} action={ACTION} />)
+  expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument()
+  expect(screen.queryByText('Admin')).toBeNull()
+  expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['Order #1042'])
+  const lines = screen.getAllByRole('listitem').map((item) => item.textContent)
+  expect(lines).toEqual(['Tiled side table2 × $450.00$900.00', 'Warped shelf$1,850.50'])
+  expect(screen.getAllByRole('term').map((t) => t.textContent)).toEqual(['Shipping', 'Sales tax', 'Total'])
+  expect(screen.getAllByRole('definition').map((d) => d.textContent)).toEqual(['$125.00', '$41.80', '$2,917.30'])
+  const button = pay()!
+  expect(button).toHaveAttribute('type', 'submit')
+  const form = button.closest('form')!
+  expect(form).toHaveAttribute('method', 'post')
+  expect(form).toHaveAttribute('action', ACTION)
+  expect(screen.getAllByRole('button')).toHaveLength(1)
+})
+
+test('with Stripe Tax on: no tax line, the total is before tax, and it says tax is worked out at checkout', () => {
+  render(<PayPage view={{ ...open, taxCents: null, totalCents: 287_550 }} note={null} action={ACTION} />)
+  expect(screen.getAllByRole('term').map((t) => t.textContent)).toEqual(['Shipping', 'Total before tax'])
+  expect(screen.getByText(TAX_AT_CHECKOUT)).toBeInTheDocument()
+})
+
+test('back from Stripe and not yet paid: thanks and confirming, no Pay', () => {
+  render(<PayPage view={open} note="back" action={ACTION} />)
+  expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
+  expect(pay()).toBeNull()
+})
+
+test('Pay did not get as far as Stripe: it says so, and Pay is there again', () => {
+  render(<PayPage view={open} note="retry" action={ACTION} />)
+  expect(screen.getByRole('alert')).toHaveTextContent(PAY_RETRY)
+  expect(pay()).toBeInTheDocument()
+})
+
+test.each([
+  ['paid', PAY_PAID],
+  ['clearing', PAY_CLEARING],
+  ['refunded', PAY_REFUNDED],
+] as const)('%s: the number and the words, no lines and no Pay, whatever the note', (state, words) => {
+  for (const note of [null, 'back', 'retry'] as const) {
+    const { unmount } = render(<PayPage view={{ state, number: 1042 }} note={note} action={ACTION} />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Order #1042' })).toBeInTheDocument()
+    expect(screen.getByText(words)).toBeInTheDocument()
+    expect(screen.queryByText(PAY_CONFIRMING)).toBeNull()
+    expect(screen.queryAllByRole('listitem')).toEqual([])
+    expect(pay()).toBeNull()
+    unmount()
+  }
+})
+
+test('closed: the calm words, no number, nothing else', () => {
+  for (const note of [null, 'back', 'retry'] as const) {
+    const { container, unmount } = render(<PayPage view={{ state: 'closed' }} note={note} action={ACTION} />)
+    expect(screen.getByText(PAY_CLOSED)).toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/#|\$/)
+    expect(screen.queryAllByRole('button')).toEqual([])
+    unmount()
+  }
+})
+
+test('the page shows no customer detail: the order\'s name, email and address never reach it', () => {
+  const order = {
+    id: 'order-1',
+    number: 1042,
+    customerName: 'Invented Customer Name',
+    customerEmail: 'invented.customer@example.com',
+    address: '12 Invented Street\nPortland, OR',
+    delivery: 'shipping',
+    shippingCents: 12_500,
+    taxCents: 0,
+    paidDay: null,
+    paidVia: null,
+    cancelled: false,
+    paymentPendingAt: null,
+    stripePaidCents: null,
+    refundedCents: null,
+    items: [{ title: 'Tiled side table', quantity: 1, unitCents: 45_000 }],
+  } satisfies PayOrder & { customerName: string; address: string }
+  for (const shape of [order, { ...order, paidDay: '2026-12-01' as const, paidVia: 'cash' as const }, { ...order, paymentPendingAt: new Date() }, { ...order, cancelled: true }]) {
+    const { container, unmount } = render(<PayPage view={payViewOf(shape, { tax: false }, true)} note={null} action={ACTION} />)
+    const text = container.textContent ?? ''
+    for (const detail of ['Invented Customer Name', 'invented.customer@example.com', '12 Invented Street', 'Portland', 'order-1']) expect(text).not.toContain(detail)
+    unmount()
+  }
+})
+
+test('two orders never show each other\'s: each view is its own order\'s lines and number', () => {
+  const a = { ...open, number: 1, lines: [{ title: 'Only on A', quantity: 1, unitCents: 100 }], totalCents: 12_600 + 4_180 }
+  const b = { ...open, number: 2, lines: [{ title: 'Only on B', quantity: 1, unitCents: 200 }] }
+  const { container, rerender } = render(<PayPage view={a} note={null} action={ACTION} />)
+  expect(container.textContent).toContain('Only on A')
+  rerender(<PayPage view={b} note={null} action={ACTION} />)
+  expect(container.textContent).toContain('Only on B')
+  expect(container.textContent).not.toContain('Only on A')
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order #2')
+})

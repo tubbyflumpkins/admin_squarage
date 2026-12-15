@@ -24,6 +24,14 @@ const SECURITY_HEADERS = [
 // the route's own header too, so both take the one string from drawingPolicy.ts); X-Frame-Options still refuses framing.
 const DRAWINGS = ['/presets/:file*', '/products/designs/:id/thumb']
 
+// A customer's payment link (/pay/<token>) and its Pay button: the address carries the token, so nothing it leads
+// to is told where the visitor came from, and no search engine keeps it. Later than SECURITY_HEADERS, so its
+// Referrer-Policy wins. Cache-Control is the page's own (dynamic, so no-store) and the route's.
+const PAY_HEADERS = [
+  { key: 'Referrer-Policy', value: 'no-referrer' },
+  { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+]
+
 // The photo store's public host (NEXT_PUBLIC_PHOTO_HOST, never written here). The image optimizer may fetch from it
 // alone, https, under /catalog/; Photo asks the optimizer only for an address there. Unset: nothing is allowed, and
 // Photo draws every address as it is (slower, never broken).
@@ -35,7 +43,11 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   images: { remotePatterns: photoPatterns(PHOTO_HOST) },
   async headers() {
-    return [{ source: '/:path*', headers: SECURITY_HEADERS }, ...DRAWINGS.map((source) => ({ source, headers: [{ key: 'Content-Security-Policy', value: DRAWING_POLICY }] }))]
+    return [
+      { source: '/:path*', headers: SECURITY_HEADERS },
+      ...DRAWINGS.map((source) => ({ source, headers: [{ key: 'Content-Security-Policy', value: DRAWING_POLICY }] })),
+      { source: '/pay/:path*', headers: PAY_HEADERS },
+    ]
   },
   // The React that Next 15.5 carries drops a wake-up that lands mid-render, and a refreshed page then shows its
   // old data until the next click. The loader carries React 19.3's fix into it (scripts/reactPingBackport.cjs

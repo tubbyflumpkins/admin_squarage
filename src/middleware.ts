@@ -1,6 +1,13 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { getToken } from 'next-auth/jwt'
 import { REQUEST_PATH_HEADER, isPublicPath, loginUrlFor } from '@/auth/paths'
+import { clientIp } from '@/email-capture/request'
+import { TOO_MANY_TRIES, payLimits } from '@/payments/limits'
+
+// The customer's payment link page is counted here, the one place its 429 can be answered (a page cannot set
+// its status): 60 views a minute per address, per running instance. Its Pay button is counted by its own route.
+const limits = payLimits()
+const isPayPage = (pathname: string, method: string) => (method === 'GET' || method === 'HEAD') && (pathname === '/pay' || pathname.startsWith('/pay/'))
 
 async function isSignedIn(request: NextRequest): Promise<boolean> {
   try {
@@ -24,6 +31,10 @@ function onward(request: NextRequest): NextResponse {
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
+
+  if (isPayPage(pathname, request.method) && !limits.page(clientIp(request.headers), Date.now())) {
+    return new NextResponse(TOO_MANY_TRIES, { status: 429, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '60' } })
+  }
 
   // /login is public and always let through: a signed token may name a user whose row is gone, and only the
   // page can read the row. It sends a real user on to the page asked for (src/app/login/page.tsx)

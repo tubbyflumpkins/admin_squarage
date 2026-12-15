@@ -11,5 +11,5 @@ test("next.config.ts sets that same policy on both drawing paths, after the app'
   expect(policyOf('/:path*')).toBe("frame-ancestors 'none'")
   expect(policyOf('/presets/:file*')).toBe(DRAWING_POLICY)
   expect(policyOf('/products/designs/:id/thumb')).toBe(DRAWING_POLICY)
-  expect(rules.map((rule) => rule.source)).toEqual(['/:path*', '/presets/:file*', '/products/designs/:id/thumb'])
+  expect(rules.map((rule) => rule.source)).toEqual(['/:path*', '/presets/:file*', '/products/designs/:id/thumb', '/pay/:path*'])
 })
