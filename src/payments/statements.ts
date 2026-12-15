@@ -1,6 +1,8 @@
 import { sql, type SQL } from 'drizzle-orm'
-import { linesOf } from '@/orders/statements'
-import { MIN_CHARGE_CENTS } from './payment'
+import type { Day } from '@/kit/days'
+import { linesOf, orderWrite, payOrder } from '@/orders/statements'
+import type { PaidSession } from './events'
+import { MIN_CHARGE_CENTS, PERSON_TASKS, type Outcome } from './payment'
 import { LINK_MAX_CENTS } from './rules'
 import { STRIPE_LINES_MAX } from './session'
 
@@ -77,4 +79,226 @@ export function storeSession(orderId: string, at: { token: string; marker: strin
       and o.updated_at = ${at.marker}::timestamptz
       and o.stripe_session_id is not distinct from ${at.read}::text
     returning o.id`
+}
+
+// The Stripe webhook's SQL (webhook.ts sends it). Each event is one batch: its row in stripe_events and its
+// effect, all or nothing.
+//
+// The order's row is locked first (lockOrder, or lockPaidOrder for a charge's event), so two events for one order
+// run one after another and each sees what the other left. Then recordEvent inserts the event's row `on conflict
+// do nothing`, with its outcome worked out in the same statement from the order as it is behind the lock, and
+// divides by the number of rows it inserted: an event already recorded (a second delivery, or two at once, the
+// second waiting on the lock and then on the row) makes it divide by zero, so the whole batch fails and nothing
+// else in it is written. webhook.ts knows that failure by its code (22012, DUPLICATE in webhook.ts) and answers
+// 200. Every statement after it then reads the outcome back from the row (`recordedAs`) and writes only for the
+// outcomes it acts on: so the decision is taken once, in SQL, behind the lock, and is what the row says.
+
+/** An event's row: its id, type and the id of the object it is about (ids, the type and the outcome only: nothing of a customer's). */
+export type EventRow = { id: string; type: string; objectId: string }
+
+/** Which order an event is about: by its id (a checkout event's client_reference_id), or by the payment it was paid with (a charge's). */
+export type EventOrder = { id: string } | { paymentIntentId: string }
+
+const orderIs = (key: EventOrder) => ('id' in key ? sql`o.id = ${key.id}` : sql`o.stripe_payment_intent_id = ${key.paymentIntentId}`)
+
+/** The order paid with this payment, locked until the transaction ends (as lockOrder locks one by its id). */
+export function lockPaidOrder(paymentIntentId: string): SQL {
+  return sql`select o.id from orders o where o.stripe_payment_intent_id = ${paymentIntentId} for update`
+}
+
+/**
+ * The event's row, inserted only if it is not there, with the order it is about (`order`, or none: null) and its
+ * outcome: a fixed one, or `outcome` worked out from that order as the row `o` (all of whose columns are null
+ * when there is no such order). Answers `outcome` and the order's `number`, and fails the batch (division by
+ * zero) when the row was there already: nothing after it is written.
+ */
+export function recordEvent(event: EventRow, order: EventOrder | null, outcome: SQL | Outcome): SQL {
+  const decided = typeof outcome === 'string' ? sql`${outcome}::varchar` : outcome
+  return sql`
+    with recorded as (
+      insert into stripe_events (id, type, object_id, order_id, outcome)
+      select ${event.id}, ${event.type}, ${event.objectId}, o.id, ${decided}
+      from (select 1) one left join orders o on ${order ? orderIs(order) : sql`false`}
+      on conflict (id) do nothing
+      returning outcome, order_id
+    )
+    select (select r.outcome from recorded r) as outcome,
+      (select o.number from orders o where o.id = (select r.order_id from recorded r)) as number,
+      1 / (select count(*)::int from recorded) as recorded`
+}
+
+/** True when this batch recorded the event `eventId` with one of `outcomes` (the batch fails before here if it recorded nothing). */
+export function recordedAs(eventId: string, outcomes: readonly Outcome[]): SQL {
+  return sql`exists (select 1 from stripe_events e where e.id = ${eventId} and e.outcome in (${sql.join(outcomes.map((one) => sql`${one}`), sql`, `)}))`
+}
+
+const PAYS: readonly Outcome[] = ['paid', 'paid_differs']
+/** A payment that should not have been taken, recorded on the order (if it holds no other) with a refund task. */
+const STRAY: readonly Outcome[] = ['cancelled', 'paid_by_hand', 'no_items']
+
+/**
+ * A task for a person in the order's project, titled PERSON_TASKS[kind] and the order's number, owned by `ownerId`,
+ * due `today`, only when the event was recorded with one of `outcomes`, and only if the project has no task of
+ * that title: at most one per order, decided here behind the order's lock.
+ */
+export function personTask(eventId: string, order: EventOrder, kind: keyof typeof PERSON_TASKS, outcomes: readonly Outcome[], at: { ownerId: string | null; today: Day }, also: SQL = sql``): SQL {
+  const title = sql`${PERSON_TASKS[kind]}::text || o.number`
+  return sql`
+    insert into tasks (id, title, owner_id, due_day, project_id)
+    select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, o.project_id
+    from orders o
+    where ${orderIs(order)} and ${recordedAs(eventId, outcomes)}${also}
+      and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title = ${title})`
+}
+
+/** Seconds since 1970 (an event's `created`) as a timestamptz. */
+const instant = (seconds: number) => sql`to_timestamp(${seconds}::double precision)`
+
+/**
+ * A paid session's outcome for the order `o` (by client_reference_id), behind its lock: no order; this payment
+ * already on it (the other event of one payment); cancelled; paid already, by Stripe (another payment) or by
+ * hand; no line to pay; or paid, `paid_differs` when Stripe took other than the order's total, the total with
+ * Stripe Tax's amount in place of the typed tax when Stripe worked it out.
+ */
+function paidOutcome(paid: PaidSession): SQL {
+  return sql`case
+    when o.id is null then 'no_order'
+    when o.stripe_payment_intent_id = ${paid.paymentIntentId} and o.stripe_paid_cents is not null then 'already_paid'
+    when o.cancelled_at is not null then 'cancelled'
+    when o.paid_day is not null and o.paid_via = 'stripe' then 'paid_twice'
+    when o.paid_day is not null then 'paid_by_hand'
+    when not exists (select 1 from order_items i where i.order_id = o.id) then 'no_items'
+    when o.shipping_cents::bigint + coalesce(${paid.taxCents}::int, o.tax_cents) + ${linesOf()} <> ${paid.amountCents} then 'paid_differs'
+    else 'paid' end`
+}
+
+/**
+ * The paid session on the order: the payment, what Stripe took and when, no bank payment clearing and no open
+ * session (it is complete), the email and the address only where the order has none, and Stripe Tax's amount
+ * as the tax when it worked it out. On an order it pays (`paid`, `paid_differs`), and on one it should not have
+ * been taken from (STRAY) only while that holds no Stripe payment yet. Moves `updated_at`, so a Pay press that
+ * read the order before this takes nothing (storeSession).
+ */
+function setPaidSession(eventId: string, paid: PaidSession, created: number, orderId: string): SQL {
+  return sql`
+    update orders o set
+      stripe_payment_intent_id = ${paid.paymentIntentId}, stripe_paid_cents = ${paid.amountCents}, stripe_paid_at = ${instant(created)},
+      payment_pending_at = null, stripe_session_id = null,
+      customer_email = case when o.customer_email = '' then ${paid.email} else o.customer_email end,
+      address = case when o.address = '' then ${paid.address} else o.address end,
+      tax_cents = case when ${recordedAs(eventId, PAYS)} then coalesce(${paid.taxCents}::int, o.tax_cents) else o.tax_cents end,
+      updated_at = now()
+    where o.id = ${orderId}
+      and (${recordedAs(eventId, PAYS)} or (${recordedAs(eventId, STRAY)} and o.stripe_paid_cents is null))`
+}
+
+/** What paying an order from Stripe needs beyond the session: the day paid and due, who build tasks go to, today. */
+export type PayAt = { created: number; paidDay: Day; dueDay: Day; ownerId: string | null; today: Day }
+
+/**
+ * A batch and where in it recordEvent's answer is (its `outcome` and the order's `number`).
+ */
+export type EventBatch = { statements: SQL[]; recordAt: number }
+
+/** An event recorded with a fixed outcome, and nothing else (ignored, no order named, the wrong mode). */
+export function recordOnly(event: EventRow, outcome: Outcome): EventBatch {
+  return { statements: [recordEvent(event, null, outcome)], recordAt: 0 }
+}
+
+/**
+ * A paid session, whole (fulfilPaidSession): the order's lock, the event recorded with its outcome, the session
+ * on the order, a refund task for a payment where it should not be, then payOrder (paid via `stripe`, only for an
+ * outcome that pays) and the reconcile of its build tasks: orderWrite, the same statements as paying by hand.
+ * No order named: the event alone, `no_order`.
+ */
+export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt): EventBatch {
+  if (paid.orderId === null) return recordOnly(event, 'no_order')
+  const order = { id: paid.orderId }
+  const guard = [
+    recordEvent(event, order, paidOutcome(paid)),
+    setPaidSession(event.id, paid, at.created, paid.orderId),
+    personTask(event.id, order, 'refund', [...STRAY, 'paid_twice'], at),
+  ]
+  const pay = payOrder({ id: paid.orderId, paidDay: at.paidDay, paidVia: 'stripe', dueDay: at.dueDay }, recordedAs(event.id, PAYS))
+  return { statements: orderWrite(paid.orderId, pay, at.ownerId, guard), recordAt: 1 }
+}
+
+/**
+ * A bank payment started (completed, unpaid): the order is clearing since the event, with the payment's id, and
+ * holds no open session (it is complete). Not on an order this payment already paid (its success came first),
+ * one whose session's failure came first (`stale`), a cancelled or a paid one.
+ */
+export function pendingBatch(event: EventRow, found: { sessionId: string; paymentIntentId: string; orderId: string | null }, at: { created: number; ownerId: string | null }): EventBatch {
+  if (found.orderId === null) return recordOnly(event, 'no_order')
+  const outcome = sql`case
+    when o.id is null then 'no_order'
+    when o.stripe_payment_intent_id = ${found.paymentIntentId} and o.stripe_paid_cents is not null then 'already_paid'
+    when exists (select 1 from stripe_events f where f.object_id = ${found.sessionId} and f.type = 'checkout.session.async_payment_failed') then 'stale'
+    when o.cancelled_at is not null then 'cancelled'
+    when o.paid_day is not null then 'already_paid'
+    else 'pending' end`
+  const write = sql`
+    update orders o set payment_pending_at = ${instant(at.created)}, stripe_payment_intent_id = ${found.paymentIntentId},
+      stripe_session_id = null, updated_at = now()
+    where o.id = ${found.orderId} and ${recordedAs(event.id, ['pending'])}`
+  return { statements: orderWrite(found.orderId, write, at.ownerId, [recordEvent(event, { id: found.orderId }, outcome)]), recordAt: 1 }
+}
+
+/**
+ * A bank payment failed: the order is not clearing, forgets this payment and this session, and (not cancelled)
+ * gets a task. Not on a paid order, nor one holding another payment (an older failure arriving late: `stale`).
+ */
+export function failedBatch(event: EventRow, found: { sessionId: string; paymentIntentId: string; orderId: string }, at: { ownerId: string | null; today: Day }): EventBatch {
+  const order = { id: found.orderId }
+  const outcome = sql`case
+    when o.id is null then 'no_order'
+    when o.paid_day is not null then 'already_paid'
+    when o.stripe_payment_intent_id is not null and o.stripe_payment_intent_id <> ${found.paymentIntentId} then 'stale'
+    else 'failed' end`
+  const write = sql`
+    update orders o set payment_pending_at = null,
+      stripe_payment_intent_id = case when o.stripe_payment_intent_id = ${found.paymentIntentId} then null else o.stripe_payment_intent_id end,
+      stripe_session_id = case when o.stripe_session_id = ${found.sessionId} then null else o.stripe_session_id end,
+      updated_at = now()
+    where o.id = ${found.orderId} and ${recordedAs(event.id, ['failed'])}`
+  const task = personTask(event.id, order, 'failed', ['failed'], at, sql` and o.cancelled_at is null`)
+  return { statements: orderWrite(found.orderId, write, at.ownerId, [recordEvent(event, order, outcome), task]), recordAt: 1 }
+}
+
+/**
+ * A session expired: forgotten if it is the one the order holds (the customer's page then offers Pay, not
+ * "confirming"); any other is `ignored`. It leaves `updated_at` alone, as storeSession does: a session going
+ * changes nothing a customer pays, and a Pay press that read it stores nothing over its absence (storeSession
+ * compares the stored session too).
+ */
+export function expiredBatch(event: EventRow, found: { sessionId: string; orderId: string }, at: { ownerId: string | null }): EventBatch {
+  const order = { id: found.orderId }
+  const outcome = sql`case when o.id is null then 'no_order' when o.stripe_session_id = ${found.sessionId} then 'expired' else 'ignored' end`
+  const write = sql`
+    update orders o set stripe_session_id = null
+    where o.id = ${found.orderId} and o.stripe_session_id = ${found.sessionId} and ${recordedAs(event.id, ['expired'])}`
+  return { statements: orderWrite(found.orderId, write, at.ownerId, [recordEvent(event, order, outcome)]), recordAt: 1 }
+}
+
+/**
+ * A charge refunded: the order paid with its payment holds the charge's total refunded so far, never lowered (an
+ * older event arriving late is `stale`). No line or build task changes, so it is the lock and the write alone.
+ */
+export function refundBatch(event: EventRow, found: { paymentIntentId: string; refundedCents: number }): EventBatch {
+  const order = { paymentIntentId: found.paymentIntentId }
+  const outcome = sql`case when o.id is null then 'no_order' when coalesce(o.refunded_cents, 0) >= ${found.refundedCents} then 'stale' else 'refunded' end`
+  const write = sql`
+    update orders o set refunded_cents = ${found.refundedCents}, updated_at = now()
+    where o.stripe_payment_intent_id = ${found.paymentIntentId} and ${recordedAs(event.id, ['refunded'])}`
+  return { statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), write], recordAt: 1 }
+}
+
+/** A dispute: a task on the order paid with its payment, once. */
+export function disputeBatch(event: EventRow, found: { paymentIntentId: string }, at: { ownerId: string | null; today: Day }): EventBatch {
+  const order = { paymentIntentId: found.paymentIntentId }
+  const outcome = sql`case when o.id is null then 'no_order' else 'disputed' end`
+  return {
+    statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), personTask(event.id, order, 'dispute', ['disputed'], at)],
+    recordAt: 1,
+  }
 }

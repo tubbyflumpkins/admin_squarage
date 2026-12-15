@@ -54,3 +54,19 @@ export function payPath(token: string, note?: PayNote): string {
 export function payAddress(baseUrl: string, token: string, note?: PayNote): string {
   return new URL(payPath(token, note), baseUrl).toString()
 }
+
+/**
+ * The tasks the webhook adds for a person, in the order's project, each at most once per order: the title is
+ * this and the order's number. A payment Stripe took where it should not have, a bank payment that failed, a
+ * dispute.
+ */
+export const PERSON_TASKS = {
+  refund: 'Refund a Stripe payment: order #',
+  failed: 'A bank payment failed: order #',
+  dispute: 'Stripe dispute: order #',
+} as const
+
+/** A person's task for an order: "Refund a Stripe payment: order #12". */
+export function personTaskTitle(kind: keyof typeof PERSON_TASKS, orderNumber: number): string {
+  return `${PERSON_TASKS[kind]}${orderNumber}`
+}
