@@ -45,8 +45,9 @@ function priceOf(link: CustomLink): string {
  * Labs' customer links on the Orders page: one row per link, newest first, the newest five until Show all.
  * A paid link with no order has Add to orders (secondary: the page's primary is New order); one that has an
  * order links to it. Open labs goes to labs' orders page, shown only when LABS_URL names labs (`labsAddress`).
+ * `links` null: they could not be read, and the card says so (the rest of the Orders page stands).
  */
-export default function CustomLinksCard({ links, labsAddress, today }: { links: readonly CustomLink[]; labsAddress: string | null; today: Day }) {
+export default function CustomLinksCard({ links, labsAddress, today }: { links: readonly CustomLink[] | null; labsAddress: string | null; today: Day }) {
   const toast = useToast()
   const [showAll, setShowAll] = useState(false)
   const [adding, setAdding] = useState<string | null>(null)
@@ -60,6 +61,23 @@ export default function CustomLinksCard({ links, labsAddress, today }: { links: 
     else toast.show(result.message, 'danger')
   }
 
+  const action = labsAddress ? (
+    <Text as="span" size="sm">
+      <TextLink href={labsAddress} tone="default" external>
+        Open labs
+      </TextLink>
+    </Text>
+  ) : undefined
+  if (links === null) {
+    return (
+      <Card title="Customer links" action={action}>
+        <Text size="sm" tone="danger">
+          Labs&apos; links could not be read.
+        </Text>
+      </Card>
+    )
+  }
+
   const rows = showAll ? links : links.slice(0, LINKS_SHOWN)
   const more = links.length - LINKS_SHOWN
   // A paid link sold before this card (carried over from the old tracker, or typed in) has no token on its
@@ -68,15 +86,7 @@ export default function CustomLinksCard({ links, labsAddress, today }: { links: 
   return (
     <Card
       title="Customer links"
-      action={
-        labsAddress ? (
-          <Text as="span" size="sm">
-            <TextLink href={labsAddress} tone="default" external>
-              Open labs
-            </TextLink>
-          </Text>
-        ) : undefined
-      }
+      action={action}
     >
       {offersAdd && (
         <div className="mb-2">

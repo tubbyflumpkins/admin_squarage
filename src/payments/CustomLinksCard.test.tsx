@@ -20,7 +20,7 @@ const link = (n: number, over: Partial<CustomLink> = {}): CustomLink => ({
   ...over,
 })
 
-function card(links: CustomLink[], labsAddress: string | null = null) {
+function card(links: CustomLink[] | null, labsAddress: string | null = null) {
   return (
     <ToastProvider>
       <CustomLinksCard links={links} labsAddress={labsAddress} today={TODAY} />
@@ -134,4 +134,12 @@ test('Open labs only when labs\' address is known, to its orders page in a new t
 test('no links: says so', () => {
   render(card([]))
   expect(screen.getByText('No customer links yet.')).toBeInTheDocument()
+})
+
+test('links that could not be read: the card says so quietly, and offers nothing', () => {
+  render(card(null, 'https://labs.example.test/orders'))
+  expect(screen.getByRole('heading', { level: 3, name: 'Customer links' })).toBeInTheDocument()
+  expect(screen.getByText("Labs' links could not be read.")).toBeInTheDocument()
+  expect(screen.queryByText('No customer links yet.')).toBeNull()
+  expect(screen.queryByRole('button')).toBeNull()
 })

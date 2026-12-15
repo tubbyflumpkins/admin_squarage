@@ -12,7 +12,9 @@ export const metadata: Metadata = { title: 'Orders · Squarage Admin' }
 
 export default async function OrdersPage() {
   await requireSection('orders')
-  const [rows, links] = await Promise.all([listOrders(), listCustomLinks()])
+  // Labs owns shared_designs: a read that fails (labs changed the table, say) leaves the orders standing, and the
+  // card says its links could not be read. listCustomLinks has logged its one line already
+  const [rows, links] = await Promise.all([listOrders(), listCustomLinks().catch(() => null)])
   const today = todayInStudio()
   return (
     <>
