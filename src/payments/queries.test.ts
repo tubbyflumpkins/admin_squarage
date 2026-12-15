@@ -57,13 +57,16 @@ beforeEach(() => {
   vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false, bank: true })
 })
 
-test('counts the recorded Stripe events whose payment matched no order', async () => {
+test('counts the payments that matched no order, once each: by the session, whichever of its paying events was recorded', async () => {
   read.rows = [{ count: 3 }]
   expect(await countUnmatchedPayments()).toBe(3)
   expect(read.from).toBe('stripe_events')
+  // count(distinct object_id): a bank payment's completed and async_payment_succeeded share their session's id
+  const counted = new PgDialect().sqlToQuery(read.columns.count as SQL)
+  expect(counted.sql).toBe('count(distinct "stripe_events"."object_id")::int')
   const where = new PgDialect().sqlToQuery(read.where as SQL)
-  expect(where.sql).toBe('"stripe_events"."outcome" = $1')
-  expect(where.params).toEqual(['no_order'])
+  expect(where.sql).toBe('("stripe_events"."outcome" = $1 and "stripe_events"."type" in ($2, $3))')
+  expect(where.params).toEqual(['no_order', 'checkout.session.completed', 'checkout.session.async_payment_succeeded'])
 })
 
 test('none is 0', async () => {

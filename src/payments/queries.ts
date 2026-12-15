@@ -1,5 +1,5 @@
 import 'server-only'
-import { count, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
 import { DELIVERIES, PAID_VIAS } from '@/orders/order'
@@ -11,15 +11,23 @@ import { payments } from './stripe'
 import { payViewOf, type PayOrder, type PayView } from './view'
 
 const NO_ORDER: Outcome = 'no_order'
+/** The events that carry a payment: a session paid (completed, or a bank payment's later success). */
+const PAYING_EVENTS = ['checkout.session.completed', 'checkout.session.async_payment_succeeded']
 
 /**
- * How many Stripe payments matched no order: the recorded events whose outcome is `no_order`. Settings shows it
- * (0 hides the line). Throws with no database or a failed read, as the settings reads do.
+ * How many Stripe payments matched no order: the sessions (object_id; a checkout event's is its session's id)
+ * whose paying event was recorded `no_order`, each once, so a bank payment's completed and its later success
+ * count as one. A refund or dispute for an unknown payment (object_id a charge's or dispute's id) is not a
+ * payment and is not counted. Settings shows it (0 hides the line). Throws with no database or a failed read, as
+ * the settings reads do.
  */
 export async function countUnmatchedPayments(): Promise<number> {
   if (!db) throw new Error('No database: the Stripe events cannot be read.')
-  const [row] = await db.select({ count: count() }).from(stripeEvents).where(eq(stripeEvents.outcome, NO_ORDER))
-  return row?.count ?? 0
+  const [row] = await db
+    .select({ count: sql<number>`count(distinct ${stripeEvents.objectId})::int` })
+    .from(stripeEvents)
+    .where(and(eq(stripeEvents.outcome, NO_ORDER), inArray(stripeEvents.type, PAYING_EVENTS)))
+  return Number(row?.count ?? 0)
 }
 
 /**
