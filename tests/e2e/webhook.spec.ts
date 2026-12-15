@@ -3,7 +3,7 @@ import { addDays, todayInStudio } from '@/kit/days'
 import { cancelOrderRow, deleteOrderRows, orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
 import { personTaskTitle } from '@/payments/payment'
-import { storeSession } from '@/payments/statements'
+import { stopWaiting, storeSession } from '@/payments/statements'
 import { leadTimeDaysOf } from '@/settings/values'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { card, errorsOf, makeOrder, send } from './orders'
@@ -518,3 +518,45 @@ test('a bank payment clearing, then the order cancelled: its later success is a 
   expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refund', order.number)])
 })
 
+test('a clearing order marked paid by hand is no longer clearing, so not paid after all leaves it unpaid; its later success lands as a stray payment', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
+  const today = todayInStudio()
+  await send(orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null))
+  expect(await orderRow(order.id)).toMatchObject({ paid: today, via: 'cash', pending: false, intent: order.pay.intent })
+  const success = succeeded(order.pay)
+  expect(await deliver(request, success.body)).toBe(200)
+  expect(await eventRow(success.id)).toMatchObject({ outcome: 'paid_by_hand' })
+  expect(await orderRow(order.id)).toMatchObject({ paid: today, via: 'cash', pending: false, took: TOTAL })
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refund', order.number)])
+
+  // Paid by hand while clearing, then not paid after all: it does not read clearing again
+  const other = await orderToPay()
+  expect(await deliver(request, completed(other.pay, 'unpaid').body)).toBe(200)
+  await send(orderWrite(other.id, payOrder({ id: other.id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null))
+  expect(await unpay(other.id)).toEqual([{ id: other.id }])
+  expect(await orderRow(other.id)).toMatchObject({ paid: null, pending: false })
+})
+
+test('Stop waiting: the order no longer reads clearing, and the payment stays; a late success still pays it, a late failure is still recorded', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
+  expect((await send(orderWrite(order.id, stopWaiting(order.id), null)))[1]).toEqual([{ id: order.id }])
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, pending: false, intent: order.pay.intent, took: null })
+  const success = succeeded(order.pay)
+  expect(await deliver(request, success.body)).toBe(200)
+  expect(await eventRow(success.id)).toMatchObject({ outcome: 'paid' })
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', pending: false, intent: order.pay.intent, took: TOTAL })
+  expect(await buildTasks(order.id)).toBe(2)
+
+  const other = await orderToPay()
+  expect(await deliver(request, completed(other.pay, 'unpaid').body)).toBe(200)
+  expect((await send(orderWrite(other.id, stopWaiting(other.id), null)))[1]).toEqual([{ id: other.id }])
+  // Again: not clearing, so it takes nothing
+  expect((await send(orderWrite(other.id, stopWaiting(other.id), null)))[1]).toEqual([])
+  const fail = failed(other.pay)
+  expect(await deliver(request, fail.body)).toBe(200)
+  expect(await eventRow(fail.id)).toMatchObject({ outcome: 'failed' })
+  expect(await orderRow(other.id)).toMatchObject({ paid: null, pending: false, intent: null })
+  expect(await personTasks(other.projectId)).toEqual([personTaskTitle('failed', other.number)])
+})

@@ -7,7 +7,7 @@ import { fail, ok, type ActionResult } from '@/lib/result'
 import { getOrder } from '@/orders/queries'
 import { dueDayFor } from '@/orders/rules'
 import { addLine, newOrderRows, payOrder, saveLine } from '@/orders/statements'
-import { fromRead, writeClosedOrder, writeNewOrder } from '@/orders/write'
+import { fromRead, writeClosedOrder, writeNewOrder, writeOrder } from '@/orders/write'
 import { getLeadTimeDays, getStripeSettings } from '@/settings/queries'
 import { ORDER_CHANGED, closeFirst } from './close'
 import { orderOfLink, paidLinkRows } from './linkQueries'
@@ -16,7 +16,7 @@ import { newPayToken, payAddress } from './payment'
 import { payLinkOf } from './queries'
 import { linkProblem } from './rules'
 import { requireSiteBaseUrl } from './site'
-import { clearPayToken, newOrderPaid, setPayToken } from './statements'
+import { clearPayToken, newOrderPaid, setPayToken, stopWaiting } from './statements'
 import { payments } from './stripe'
 
 // The payment link on an order (the orders section's, admin only). One link per order: a token on the order,
@@ -99,6 +99,25 @@ export async function removePayLink(input: unknown): Promise<ActionResult> {
     const written = await writeClosedOrder(id, clearPayToken(id), shut.closed)
     if (!written) return fail(ORDER_CHANGED)
     return written.length === 0 ? fail(GONE) : ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * Stop waiting: a bank payment that is clearing is no longer waited for (its failure never came, say), so the
+ * order reads unpaid and may have a new link. Only `payment_pending_at` is cleared (stopWaiting), behind the
+ * order's lock with its reconcile, as every order write; the payment stays recorded, so a late success still
+ * pays the order and a late failure is still recorded. Asks nothing of Stripe. Fine on an order not clearing.
+ */
+export async function stopWaitingForPayment(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const { id } = byId.parse(input)
+    const stopped = await writeOrder(id, stopWaiting(id))
+    if (stopped.length > 0) return ok()
+    // Not clearing: already as asked, or gone
+    return (await getOrder(id)) ? ok() : fail(GONE)
   } catch (error) {
     return failureOf(error)
   }

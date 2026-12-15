@@ -5,7 +5,7 @@ import { AccessError, requireSectionForAction } from '@/auth/access'
 import type { Order } from '@/orders/order'
 import { getOrder } from '@/orders/queries'
 import { getBuildOwnerId, getLeadTimeDays, getStripeSettings } from '@/settings/queries'
-import { addLinkToOrders, createPayLink, removePayLink, replacePayLink } from './actions'
+import { addLinkToOrders, createPayLink, removePayLink, replacePayLink, stopWaitingForPayment } from './actions'
 import { orderOfLink, paidLinkRows } from './linkQueries'
 import type { LinkPaidRow } from './links'
 import { PAY_TOKEN } from './payment'
@@ -330,6 +330,38 @@ describe.each(acts)('%s and the open session', (_, act) => {
     fake.results = [stopped]
     expect(await act({ id: 'o1' })).toEqual({ ok: false, message: 'This order changed. Try again.' })
     expect(transactions()).toBe(1)
+  })
+})
+
+describe('stopWaitingForPayment: no longer waiting for a bank payment', () => {
+  test('clears payment_pending_at alone, behind the order\'s lock with its reconcile, asking Stripe nothing', async () => {
+    const expire = stripe()
+    fake.results = [[{ rows: [{ id: 'o1' }] }, { rows: [{ id: 'o1' }] }, { rows: [] }, { rows: [{ made: 0 }] }]]
+    expect(await stopWaitingForPayment({ id: 'o1' })).toEqual({ ok: true, data: undefined })
+    expect(transactions()).toBe(1)
+    const [lock, write, remove, make, ...more] = executed()
+    expect(more).toEqual([])
+    expect(lock).toEqual({ text: LOCK, params: ['o1'] })
+    expect(write).toEqual({ text: 'update orders set payment_pending_at = null, updated_at = now() where id = $1 and payment_pending_at is not null returning id', params: ['o1'] })
+    expect(remove.text).toMatch(/^delete from tasks t using order_items it, orders o where o.id = \$1 /)
+    expect(make.text).toMatch(/^with claimed as \(update order_items it set task_id/)
+    expect(expire).not.toHaveBeenCalled()
+  })
+
+  test('an order not clearing is already as asked; one that is gone says so', async () => {
+    fake.results = [[{ rows: [{ id: 'o1' }] }, { rows: [] }, { rows: [] }, { rows: [{ made: 0 }] }]]
+    expect(await stopWaitingForPayment({ id: 'o1' })).toEqual({ ok: true, data: undefined })
+    vi.mocked(getOrder).mockResolvedValue(null)
+    fake.results = [[{ rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ made: 0 }] }]]
+    expect(await stopWaitingForPayment({ id: 'o1' })).toEqual({ ok: false, message: 'That order is gone.' })
+  })
+
+  test('guarded by orders, and an id that is not one is refused before anything is touched', async () => {
+    vi.mocked(requireSectionForAction).mockRejectedValueOnce(new AccessError(403))
+    expect((await stopWaitingForPayment({ id: 'o1' })).ok).toBe(false)
+    expect(requireSectionForAction).toHaveBeenCalledWith('orders')
+    expect((await stopWaitingForPayment({ id: '' })).ok).toBe(false)
+    expect(wroteAnything()).toBe(false)
   })
 })
 

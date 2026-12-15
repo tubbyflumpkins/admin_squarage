@@ -13,6 +13,7 @@ import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
+import { stopWaitingForPayment } from '@/payments/actions'
 import { strayPayment, stripeDifference } from '@/payments/rules'
 import { saveOrderMoney, setOrderDueDay } from './actions'
 import { totalsOf } from './money'
@@ -101,10 +102,45 @@ function DueDayForm({ orderId, dueDay, onClose }: { orderId: string; dueDay: Day
   )
 }
 
+export const STOP_WAITING_ASK = 'Stop waiting for this bank payment? If it arrives later, the order is still marked paid.'
+
+/**
+ * Stop waiting, beside Mark paid on an order whose bank payment is clearing: a quiet button that asks first in a
+ * dialog (STOP_WAITING_ASK). Confirmed, the order no longer reads clearing; a refusal shows in the dialog.
+ */
+function StopWaiting({ orderId }: { orderId: string }) {
+  const [asking, setAsking] = useState(false)
+  const close = () => setAsking(false)
+  const stop = useAction(stopWaitingForPayment, { onDone: close })
+  return (
+    <>
+      <Button onClick={() => setAsking(true)}>Stop waiting</Button>
+      <Dialog open={asking} onClose={() => !stop.busy && close()} title="Stop waiting">
+        {asking && (
+          <>
+            <DialogBody>
+              <Text>{STOP_WAITING_ASK}</Text>
+              {stop.message && <Notice tone="danger">{stop.message}</Notice>}
+            </DialogBody>
+            <DialogActions>
+              <Button onClick={close} disabled={stop.busy}>
+                Keep waiting
+              </Button>
+              <Button onClick={() => void stop.run({ id: orderId })} busy={stop.busy}>
+                Stop waiting
+              </Button>
+            </DialogActions>
+          </>
+        )}
+      </Dialog>
+    </>
+  )
+}
+
 /**
  * The order's money: the lines added up, shipping, tax and the total; Edit opens shipping and tax. Under them,
  * whether it is paid. Not paid, the one primary button marks it paid (asking first while a bank payment is
- * clearing). Paid, it says when and how ("Dec 5 by Stripe"), what Stripe refunded of its payment, and when it is
+ * clearing, when a quiet Stop waiting sits beside it). Paid, it says when and how ("Dec 5 by Stripe"), what Stripe refunded of its payment, and when it is
  * due, with the due day changed in place. A cancelled order offers neither. Money Stripe took that is not
  * the order's payment (strayPayment: paid another way, or cancelled) and not yet all refunded is said in red,
  * with what is still to refund once part of it was: a person refunds it in Stripe. On an order Stripe paid, an
@@ -160,10 +196,11 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
           </div>
         )}
         {!paid && !order.cancelled && (
-          <div>
+          <div className="flex flex-wrap gap-2">
             <Button variant="primary" onClick={() => setPaying(true)}>
               Mark paid
             </Button>
+            {clearing && <StopWaiting orderId={order.id} />}
           </div>
         )}
       </div>

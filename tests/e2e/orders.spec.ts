@@ -785,6 +785,19 @@ test("Stripe's states, from rows written straight in: a clearing order in Unpaid
   await asking.getByRole('button', { name: 'Keep waiting' }).click()
   await expect(asking).toBeHidden()
   expect((await paidOf(clearing.id)).paid).toBeNull()
+  // While it clears it cannot be deleted: the menu offers Cancel order alone
+  await page.getByRole('button', { name: 'Order actions' }).click()
+  await expect(page.getByRole('menuitem')).toHaveText(['Cancel order'])
+  await page.keyboard.press('Escape')
+  // Stop waiting asks, then the order reads Unpaid
+  await card(page, 'Money').getByRole('button', { name: 'Stop waiting' }).click()
+  const stopping = page.getByRole('dialog', { name: 'Stop waiting' })
+  await expect(stopping.getByText('Stop waiting for this bank payment? If it arrives later, the order is still marked paid.')).toBeVisible()
+  await stopping.getByRole('button', { name: 'Stop waiting' }).click()
+  await expect(stopping).toBeHidden()
+  await expect(page.locator('header', { has: page.getByRole('heading', { level: 1 }) }).getByText('Unpaid', { exact: true })).toBeVisible()
+  expect((await sql`select payment_pending_at from orders where id = ${clearing.id}`)[0].payment_pending_at).toBeNull()
+  await expect(card(page, 'Money').getByRole('button', { name: 'Stop waiting' })).toHaveCount(0)
   expect(errors).toEqual([])
 })
 

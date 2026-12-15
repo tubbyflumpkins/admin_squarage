@@ -465,7 +465,7 @@ describe('markOrderPaid', () => {
     expect(await markOrderPaid(pay)).toEqual({ ok: true, data: undefined })
     const statement = written()
     expect(statement.text).toBe(
-      "with paid as (update orders o set paid_day = $1, paid_via = $2, due_day = $3, updated_at = now() where o.id = $4 and o.paid_day is null and o.cancelled_at is null and exists (select 1 from order_items i where i.order_id = o.id) returning o.id), stocked as (update order_items it set state = 'ready', updated_at = now() from paid where it.order_id = paid.id and it.from_stock and it.state in ('to_build', 'building') returning it.id) select count(*)::int as paid from paid",
+      "with paid as (update orders o set paid_day = $1, paid_via = $2, due_day = $3, payment_pending_at = null, updated_at = now() where o.id = $4 and o.paid_day is null and o.cancelled_at is null and exists (select 1 from order_items i where i.order_id = o.id) returning o.id), stocked as (update order_items it set state = 'ready', updated_at = now() from paid where it.order_id = paid.id and it.from_stock and it.state in ('to_build', 'building') returning it.id) select count(*)::int as paid from paid",
     )
     expect(statement.params).toEqual(['2026-12-05', 'transfer', '2027-01-04', 'o1'])
     expect(revalidatePath).toHaveBeenCalled()

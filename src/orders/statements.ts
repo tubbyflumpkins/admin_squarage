@@ -120,8 +120,10 @@ export function linesOf(except?: string): SQL {
 }
 
 /**
- * Marks an order paid: only while it is not paid, not cancelled and has a line. A line from stock still to
- * build or being built becomes ready, only on the order this statement paid. Answers `paid`: 1 when this call
+ * Marks an order paid: only while it is not paid, not cancelled and has a line. A bank payment clearing is
+ * cleared with it (paid by hand anyway, the order then never reads clearing again; the payment stays recorded,
+ * so its success lands as a stray payment). A line from stock still to build or being built becomes ready, only
+ * on the order this statement paid. Answers `paid`: 1 when this call
  * paid it, 0 when it took nothing (a second press, another tab). The build tasks are the reconcile's.
  * `onlyIf`, a condition of the caller's added to the WHERE: the Stripe webhook's, that its event was recorded
  * as one that pays (src/payments/statements.ts). Marking paid by hand has none.
@@ -130,7 +132,7 @@ export function payOrder(order: { id: string; paidDay: Day; paidVia: PaidVia; du
   const also = onlyIf ? sql` and ${onlyIf}` : sql``
   return sql`
     with paid as (
-      update orders o set paid_day = ${order.paidDay}, paid_via = ${order.paidVia}, due_day = ${order.dueDay}, updated_at = now()
+      update orders o set paid_day = ${order.paidDay}, paid_via = ${order.paidVia}, due_day = ${order.dueDay}, payment_pending_at = null, updated_at = now()
       where o.id = ${order.id} and o.paid_day is null and o.cancelled_at is null
         and exists (select 1 from order_items i where i.order_id = o.id)${also}
       returning o.id

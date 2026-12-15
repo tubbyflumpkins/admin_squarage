@@ -11,6 +11,7 @@ import OrderList from './OrderList'
 import type { OrderItem, OrderSummary } from './order'
 import type { ScheduleRow } from './queries'
 import ScheduleList from './ScheduleList'
+import { stopWaitingForPayment } from '@/payments/actions'
 
 vi.mock('./actions', () => ({
   createOrder: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock('./actions', () => ({
   cancelOrder: vi.fn(),
   setItemState: vi.fn(),
 }))
+vi.mock('@/payments/actions', () => ({ stopWaitingForPayment: vi.fn() }))
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => router }))
 
@@ -590,8 +592,36 @@ test('on a clearing order Mark paid asks first; only once that is answered is th
   expect(markOrderPaid).toHaveBeenCalledWith({ id: 'o1', paidDay: TODAY, paidVia: 'transfer' })
 })
 
+test('on a clearing order a quiet Stop waiting asks first; Keep waiting does nothing, Stop waiting stops it', async () => {
+  vi.mocked(stopWaitingForPayment).mockResolvedValue({ ok: true, data: undefined })
+  render(<MoneyCard order={money({ paymentPendingAt: new Date('2026-12-08T18:00:00Z') })} today={TODAY} />)
+  // One primary on the card: Mark paid
+  expect(screen.getByRole('button', { name: 'Stop waiting' })).not.toHaveClass('bg-squarage-green')
+  expect(screen.getByRole('button', { name: 'Mark paid' })).toHaveClass('bg-squarage-green')
+  await userEvent.click(screen.getByRole('button', { name: 'Stop waiting' }))
+  const asking = screen.getByRole('dialog', { name: 'Stop waiting' })
+  expect(within(asking).getByText('Stop waiting for this bank payment? If it arrives later, the order is still marked paid.')).toBeInTheDocument()
+  await userEvent.click(within(asking).getByRole('button', { name: 'Keep waiting' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(stopWaitingForPayment).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'Stop waiting' }))
+  await userEvent.click(within(screen.getByRole('dialog', { name: 'Stop waiting' })).getByRole('button', { name: 'Stop waiting' }))
+  expect(stopWaitingForPayment).toHaveBeenCalledWith({ id: 'o1' })
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+test('a refused Stop waiting says why in its dialog', async () => {
+  vi.mocked(stopWaitingForPayment).mockResolvedValue({ ok: false, message: 'That order is gone.' })
+  render(<MoneyCard order={money({ paymentPendingAt: new Date('2026-12-08T18:00:00Z') })} today={TODAY} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Stop waiting' }))
+  const asking = screen.getByRole('dialog', { name: 'Stop waiting' })
+  await userEvent.click(within(asking).getByRole('button', { name: 'Stop waiting' }))
+  expect(await within(asking).findByText('That order is gone.')).toBeInTheDocument()
+})
+
 test('an order not clearing goes straight to the day and how', async () => {
   render(<MoneyCard order={money()} today={TODAY} />)
+  expect(screen.queryByRole('button', { name: 'Stop waiting' })).toBeNull()
   await userEvent.click(screen.getByRole('button', { name: 'Mark paid' }))
   expect(within(screen.getByRole('dialog')).getByLabelText('How')).toBeInTheDocument()
   expect(screen.queryByText(/A bank payment is clearing/)).toBeNull()

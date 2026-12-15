@@ -68,6 +68,15 @@ export function setPayToken(orderId: string, token: string, opts: { replace: boo
     returning o.pay_token`
 }
 
+/**
+ * Stop waiting for a bank payment: the order no longer reads clearing, and nothing else changes. The payment
+ * stays recorded (`stripe_payment_intent_id`), so its success arriving later still pays the order and its
+ * failure is still recorded. Answers the order's id when it was clearing.
+ */
+export function stopWaiting(orderId: string): SQL {
+  return sql`update orders set payment_pending_at = null, updated_at = now() where id = ${orderId} and payment_pending_at is not null returning id`
+}
+
 /** The link turned off: the order has no token, so its old address finds nothing. Answers the order's id when it is there. */
 export function clearPayToken(orderId: string): SQL {
   return sql`update orders set pay_token = null, updated_at = now() where id = ${orderId} returning id`
