@@ -19,6 +19,13 @@ const REFERENCE_MAX = 200
 export const SESSION_SECONDS = 23 * 60 * 60
 /** Stripe's tax code for shipping (create page, shipping_rate_data.tax_code). */
 const SHIPPING_TAX_CODE = 'txcd_92010001'
+/**
+ * Stripe's tax code for every product line with Stripe Tax on: `txcd_99999999`, "General - Tangible Goods" ("A
+ * physical good that can be moved or touched", docs.stripe.com/tax/tax-codes; performance location optional).
+ * Sent on each line because a sandbox's default product tax code is `txcd_10000000`, electronically supplied
+ * services, which would tax furniture as a digital service (the real-Stripe proof, 2026-12-15).
+ */
+export const PRODUCT_TAX_CODE = 'txcd_99999999'
 
 /** What sessionRequest reads of an order. The pay token is not on it: it is passed apart, and never on a type a page holds. */
 export type SessionOrder = Pick<Order, 'id' | 'customerEmail' | 'delivery' | 'shippingCents' | 'taxCents'> & {
@@ -28,7 +35,7 @@ export type SessionOrder = Pick<Order, 'id' | 'customerEmail' | 'delivery' | 'sh
 type TaxBehavior = { tax_behavior?: 'exclusive' }
 
 export type SessionLineItem = {
-  price_data: { currency: 'usd'; unit_amount: number; product_data: { name: string } } & TaxBehavior
+  price_data: { currency: 'usd'; unit_amount: number; product_data: { name: string; tax_code?: string } } & TaxBehavior
   quantity: number
 }
 
@@ -76,7 +83,8 @@ function productName(title: string): string {
 /**
  * The Checkout Session for an order, built fresh each time the customer presses Pay. One line per order line;
  * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup); tax off, the
- * typed tax as a last "Sales tax" line; tax on, Stripe works it out and every amount is before tax. Card always,
+ * typed tax as a last "Sales tax" line; tax on, Stripe works it out, every amount is before tax and every product
+ * line carries PRODUCT_TAX_CODE. Card always,
  * ACH Direct Debit with the bank switch. The order's id names the session and its payment; the customer comes
  * back to the link's page either way (from paying with `?note=back`, so it says the payment is being confirmed);
  * the session lasts SESSION_SECONDS from `now`.
@@ -95,8 +103,9 @@ export function sessionRequest(
   if (order.id.length > REFERENCE_MAX) throw new Error('The order id is too long for Stripe.')
 
   const before = settings.tax ? ({ tax_behavior: 'exclusive' } as const) : {}
+  const taxCode = settings.tax ? { tax_code: PRODUCT_TAX_CODE } : {}
   const line = (name: string, unitCents: number, quantity: number): SessionLineItem => ({
-    price_data: { currency: 'usd', unit_amount: unitCents, product_data: { name: productName(name) }, ...before },
+    price_data: { currency: 'usd', unit_amount: unitCents, product_data: { name: productName(name), ...taxCode }, ...before },
     quantity,
   })
   const lineItems = order.items.map((item) => line(item.title, item.unitCents, item.quantity))

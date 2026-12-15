@@ -56,6 +56,21 @@ test('tax on: Stripe works it out, so no tax line, and the typed prices are befo
   expect(charged(request)).toBe(totalsOf({ ...order, taxCents: 0 }).totalCents)
 })
 
+test('tax on: every product line carries Stripe\'s code for general tangible goods; the shipping rate keeps its own', () => {
+  const request = sessionRequest(order, { tax: true, bank: false }, at)
+  expect(request.line_items.map((line) => line.price_data.product_data)).toEqual([
+    { name: 'Tiled side table', tax_code: 'txcd_99999999' },
+    { name: 'Warped shelf', tax_code: 'txcd_99999999' },
+  ])
+  expect(request.shipping_options[0].shipping_rate_data.tax_code).toBe('txcd_92010001')
+})
+
+test('tax off: no tax code on any line, the Sales tax line included, nor on the shipping rate', () => {
+  const request = sessionRequest(order, off, at)
+  for (const line of request.line_items) expect(line.price_data.product_data).not.toHaveProperty('tax_code')
+  expect(request.shipping_options[0].shipping_rate_data).not.toHaveProperty('tax_code')
+})
+
 test('shipping and local delivery collect a US address; pickup collects none', () => {
   expect(sessionRequest(order, off, at).shipping_address_collection).toEqual({ allowed_countries: ['US'] })
   const local = sessionRequest({ ...order, delivery: 'local_delivery' }, off, at)
