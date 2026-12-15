@@ -1,0 +1,138 @@
+import 'server-only'
+import Stripe from 'stripe'
+import type { SessionRequest } from './session'
+
+// The one file that talks to Stripe, and the only importer of the `stripe` package (scripts/stripeImports.ts
+// holds that). Everything else takes the Payments interface, so every test stands it in. Never log a key, a
+// signing secret or a session's address from here.
+
+/** The API version every request is made at (the version stripe@23.3.0 was built for). */
+export const STRIPE_API_VERSION = '2026-11-18.endive' satisfies Stripe.LatestApiVersion
+
+/** A webhook body whose signature does not verify (wrong secret, changed body, too old, missing), or that is not an event. */
+export class BadSignature extends Error {
+  constructor() {
+    super('The Stripe signature did not verify.')
+    this.name = 'BadSignature'
+  }
+}
+
+/** An event, as readEvent hands it on: the handler checks `data.object` itself (with zod) before reading a field. */
+export type StripeEvent = { id: string; type: string; created: number; data: { object: unknown } }
+
+export interface Payments {
+  /** Makes a Checkout Session; its id and the address to send the customer to. */
+  createSession(request: SessionRequest): Promise<{ id: string; url: string }>
+  /**
+   * Closes a session so it can no longer be paid. `expired`: closed now, or already; `complete`: it has been paid
+   * (or a bank payment is on its way); `gone`: Stripe has no such session. Throws when Stripe cannot be asked.
+   */
+  expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
+  /** The event in a webhook body, after verifying its signature with STRIPE_WEBHOOK_SECRET. Throws BadSignature. */
+  readEvent(rawBody: string, signature: string): StripeEvent
+}
+
+/** The environment read here: STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_API_BASE, VERCEL_ENV. */
+type Env = { [name: string]: string | undefined }
+
+const TEST_KEY = /^(?:sk|rk)_test_/
+/** The browser tests' fake Stripe: plain http on this machine, a port, nothing else. */
+const LOCAL_BASE = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/?$/
+
+/** A Checkout Session's id as Stripe writes them (cs_test_…, cs_live_…). */
+const SESSION_ID = /^cs_[A-Za-z0-9_]{1,250}$/
+
+const keyOf = (env: Env) => env.STRIPE_SECRET_KEY?.trim() ?? ''
+
+/** off with no key; test for a test key (sk_test_, rk_test_); live for any other. */
+export function paymentsMode(env: Env = process.env): 'off' | 'test' | 'live' {
+  const key = keyOf(env)
+  return key === '' ? 'off' : TEST_KEY.test(key) ? 'test' : 'live'
+}
+
+/**
+ * The key and the SDK's options. Outside production only a test key is taken: anything else throws, before any
+ * call. STRIPE_API_BASE (an http://127.0.0.1:<port> address) points the SDK at the browser tests' fake, but only
+ * with a test key and never in production; otherwise it is ignored.
+ */
+export function clientOptions(env: Env = process.env): { key: string; options: Stripe.StripeConfig } {
+  const key = keyOf(env)
+  const production = env.VERCEL_ENV === 'production'
+  const test = TEST_KEY.test(key)
+  if (!test && !production) throw new Error('Only a Stripe test key is used outside production.')
+  const options: Stripe.StripeConfig = { apiVersion: STRIPE_API_VERSION }
+  const local = test && !production ? LOCAL_BASE.exec(env.STRIPE_API_BASE?.trim() ?? '') : null
+  const port = local ? Number(local[1]) : 0
+  if (port >= 1 && port <= 65_535) Object.assign(options, { host: '127.0.0.1', port, protocol: 'http' })
+  return { key, options }
+}
+
+// The client, made once for a key and its options (tests change them; a server never does)
+let made: { signature: string; stripe: Stripe } | null = null
+function client(env: Env): Stripe {
+  const { key, options } = clientOptions(env)
+  const signature = JSON.stringify([key, options])
+  if (made?.signature !== signature) made = { signature, stripe: new Stripe(key, options) }
+  return made.stripe
+}
+
+function isStripeError(error: unknown): error is { type: string; statusCode?: number; code?: string } {
+  return error instanceof Stripe.errors.StripeError
+}
+
+/** Stripe's answer for a session it does not have. */
+function isMissing(error: unknown): boolean {
+  return isStripeError(error) && error.type === 'StripeInvalidRequestError' && (error.code === 'resource_missing' || error.statusCode === 404)
+}
+
+/** Payments through Stripe, or null when STRIPE_SECRET_KEY is unset. The key is checked at each call, before it is made. */
+export function payments(env: Env = process.env): Payments | null {
+  if (keyOf(env) === '') return null
+  return {
+    async createSession(request) {
+      const params: Stripe.Checkout.SessionCreateParams = request
+      const session = await client(env).checkout.sessions.create(params)
+      if (!session.url) throw new Error('Stripe made a session with no address.')
+      return { id: session.id, url: session.url }
+    },
+
+    async expireSession(id) {
+      if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
+      const stripe = client(env)
+      try {
+        await stripe.checkout.sessions.expire(id)
+        return 'expired'
+      } catch (error) {
+        if (isMissing(error)) return 'gone'
+        // Only an open session can be expired (docs.stripe.com/api/checkout/sessions/expire): ask what it is now
+        if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
+      }
+      let status: Stripe.Checkout.Session.Status | null
+      try {
+        status = (await stripe.checkout.sessions.retrieve(id)).status
+      } catch (error) {
+        if (isMissing(error)) return 'gone'
+        throw error
+      }
+      if (status === 'complete') return 'complete'
+      if (status === 'expired') return 'expired'
+      throw new Error('Stripe would not expire an open session.')
+    },
+
+    readEvent(rawBody, signature) {
+      const secret = env.STRIPE_WEBHOOK_SECRET?.trim()
+      if (!secret) throw new Error('No STRIPE_WEBHOOK_SECRET: Stripe events cannot be verified.')
+      let event: unknown
+      try {
+        event = Stripe.webhooks.constructEvent(rawBody, signature, secret)
+      } catch {
+        throw new BadSignature()
+      }
+      const { id, type, created, data } = (event ?? {}) as Partial<StripeEvent>
+      if (typeof id !== 'string' || typeof type !== 'string' || typeof created !== 'number' || !data || typeof data !== 'object' || !('object' in data)) {
+        throw new BadSignature()
+      }
+      return { id, type, created, data: { object: data.object } }
+    },
+  }
+}

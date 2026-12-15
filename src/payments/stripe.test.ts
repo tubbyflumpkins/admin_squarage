@@ -1,0 +1,197 @@
+// @vitest-environment node
+import { createHmac } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { sessionRequest } from './session'
+import { BadSignature, STRIPE_API_VERSION, clientOptions, payments, paymentsMode } from './stripe'
+
+// Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
+// hook), which records each request and answers as the create and expire pages document.
+
+const TEST_KEY = 'sk_test_unit'
+type Seen = { method: string; path: string; version: string | undefined; body: string }
+let server: Server
+let base: string
+let seen: Seen[] = []
+let answer: (request: Seen) => { status: number; body: unknown }
+
+beforeAll(async () => {
+  server = createServer((request: IncomingMessage, response) => {
+    let body = ''
+    request.on('data', (chunk) => (body += chunk))
+    request.on('end', () => {
+      const one = { method: request.method ?? '', path: request.url ?? '', version: request.headers['stripe-version'] as string | undefined, body }
+      seen.push(one)
+      const { status, body: reply } = answer(one)
+      response.writeHead(status, { 'content-type': 'application/json', 'request-id': 'req_unit' })
+      response.end(JSON.stringify(reply))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+})
+afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())))
+beforeEach(() => {
+  seen = []
+  answer = () => ({ status: 500, body: { error: { type: 'api_error', message: 'unexpected' } } })
+})
+
+const env = (more: Record<string, string | undefined> = {}) => ({ STRIPE_SECRET_KEY: TEST_KEY, STRIPE_API_BASE: base, ...more })
+const session = (status: string) => ({ id: 'cs_test_abc123', object: 'checkout.session', status, url: status === 'open' ? 'https://checkout.stripe.com/c/pay/cs_test_abc123' : null })
+const missing = { status: 404, body: { error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such checkout.session' } } }
+const notExpirable = { status: 400, body: { error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status of open can be expired.' } } }
+
+describe('mode and key', () => {
+  test('no key: payments are off and there is no client', () => {
+    expect(paymentsMode({})).toBe('off')
+    expect(paymentsMode({ STRIPE_SECRET_KEY: '' })).toBe('off')
+    expect(payments({})).toBeNull()
+    expect(payments({ STRIPE_SECRET_KEY: '  ' })).toBeNull()
+  })
+
+  test('the mode is the key’s prefix: test for sk_test_ and rk_test_, live for anything else', () => {
+    expect(paymentsMode({ STRIPE_SECRET_KEY: 'sk_test_x' })).toBe('test')
+    expect(paymentsMode({ STRIPE_SECRET_KEY: 'rk_test_x' })).toBe('test')
+    expect(paymentsMode({ STRIPE_SECRET_KEY: 'sk_live_x' })).toBe('live')
+    expect(paymentsMode({ STRIPE_SECRET_KEY: 'rk_live_x' })).toBe('live')
+  })
+
+  test('outside production a key that is not a test key throws before any call', async () => {
+    for (const key of ['sk_live_x', 'rk_live_x', 'pk_test_x', 'whatever']) {
+      for (const VERCEL_ENV of [undefined, 'preview', 'development']) {
+        expect(() => clientOptions({ STRIPE_SECRET_KEY: key, VERCEL_ENV })).toThrow('Only a Stripe test key is used outside production.')
+        const client = payments({ STRIPE_SECRET_KEY: key, VERCEL_ENV, STRIPE_API_BASE: base })!
+        await expect(client.createSession(sessionRequest(order, settings, at))).rejects.toThrow('Only a Stripe test key')
+        await expect(client.expireSession('cs_test_abc123')).rejects.toThrow('Only a Stripe test key')
+      }
+    }
+    expect(seen).toEqual([])
+  })
+
+  test('in production any key is taken, and the API version is pinned', () => {
+    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production' })).toEqual({ key: 'sk_live_x', options: { apiVersion: STRIPE_API_VERSION } })
+    expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY })).toEqual({ key: TEST_KEY, options: { apiVersion: STRIPE_API_VERSION } })
+    expect(STRIPE_API_VERSION).toBe('2026-11-18.endive')
+  })
+})
+
+describe('STRIPE_API_BASE, the browser tests’ stand-in', () => {
+  test('with a test key outside production, an http://127.0.0.1:<port> address points the SDK there', () => {
+    expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toEqual({
+      apiVersion: STRIPE_API_VERSION,
+      host: '127.0.0.1',
+      port: 4242,
+      protocol: 'http',
+    })
+    expect(clientOptions({ STRIPE_SECRET_KEY: 'rk_test_x', STRIPE_API_BASE: 'http://127.0.0.1:4242/', VERCEL_ENV: 'preview' }).options).toMatchObject({ host: '127.0.0.1' })
+  })
+
+  test('ignored in production, with a live key, and for any other address', () => {
+    const ignored = (more: Record<string, string>) => expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, ...more }).options).toEqual({ apiVersion: STRIPE_API_VERSION })
+    ignored({ STRIPE_API_BASE: 'http://127.0.0.1:4242', VERCEL_ENV: 'production' })
+    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production', STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toEqual({ apiVersion: STRIPE_API_VERSION })
+    for (const STRIPE_API_BASE of ['', 'https://127.0.0.1:4242', 'http://localhost:4242', 'http://evil.example:80', 'http://127.0.0.1', 'http://127.0.0.1:4242/v1', 'http://127.0.0.1:99999', 'http://user@127.0.0.1:4242']) {
+      ignored({ STRIPE_API_BASE })
+    }
+  })
+})
+
+const order = { id: 'order-1', customerEmail: '', delivery: 'pickup' as const, shippingCents: 0, taxCents: 0, items: [{ title: 'Stool', quantity: 1, unitCents: 9_000 }] }
+const settings = { tax: false, bank: true }
+const at = { baseUrl: 'https://admin.example.com', token: 'AbCdEfGhIjKlMnOpQrStUv', now: new Date('2026-12-14T18:00:00Z') }
+
+describe('createSession', () => {
+  test('posts the request at the pinned version and hands back the id and the address', async () => {
+    answer = () => ({ status: 200, body: session('open') })
+    const made = await payments(env())!.createSession(sessionRequest(order, settings, at))
+    expect(made).toEqual({ id: 'cs_test_abc123', url: 'https://checkout.stripe.com/c/pay/cs_test_abc123' })
+    const [post] = seen
+    expect(post).toMatchObject({ method: 'POST', path: '/v1/checkout/sessions', version: STRIPE_API_VERSION })
+    const form = new URLSearchParams(post.body)
+    expect(form.get('mode')).toBe('payment')
+    expect(form.get('line_items[0][price_data][unit_amount]')).toBe('9000')
+    expect(form.get('allowed_payment_method_types[1]')).toBe('us_bank_account')
+    expect(form.get('metadata[order_id]')).toBe('order-1')
+    expect(form.get('payment_intent_data[metadata][order_id]')).toBe('order-1')
+  })
+
+  test('a session with no address is an error, not a link to nowhere', async () => {
+    answer = () => ({ status: 200, body: { ...session('open'), url: null } })
+    await expect(payments(env())!.createSession(sessionRequest(order, settings, at))).rejects.toThrow()
+  })
+})
+
+describe('expireSession', () => {
+  test('an open session is expired', async () => {
+    answer = () => ({ status: 200, body: session('expired') })
+    expect(await payments(env())!.expireSession('cs_test_abc123')).toBe('expired')
+    expect(seen.map((r) => [r.method, r.path])).toEqual([['POST', '/v1/checkout/sessions/cs_test_abc123/expire']])
+  })
+
+  test('one Stripe will not expire is looked up: complete says so, already expired is expired', async () => {
+    for (const [status, outcome] of [['complete', 'complete'], ['expired', 'expired']] as const) {
+      seen = []
+      answer = (r) => (r.method === 'POST' ? notExpirable : { status: 200, body: session(status) })
+      expect(await payments(env())!.expireSession('cs_test_abc123')).toBe(outcome)
+      expect(seen.map((r) => [r.method, r.path])).toEqual([
+        ['POST', '/v1/checkout/sessions/cs_test_abc123/expire'],
+        ['GET', '/v1/checkout/sessions/cs_test_abc123'],
+      ])
+    }
+  })
+
+  test('a session Stripe has never heard of is gone', async () => {
+    answer = () => missing
+    expect(await payments(env())!.expireSession('cs_test_nope')).toBe('gone')
+  })
+
+  test('still open after refusing, or Stripe failing: it throws, so the change waits', async () => {
+    answer = (r) => (r.method === 'POST' ? notExpirable : { status: 200, body: session('open') })
+    await expect(payments(env())!.expireSession('cs_test_abc123')).rejects.toThrow()
+    answer = () => ({ status: 401, body: { error: { type: 'invalid_request_error', message: 'Invalid API Key provided' } } })
+    await expect(payments(env())!.expireSession('cs_test_abc123')).rejects.toThrow()
+  })
+
+  test('anything but a Checkout Session id is refused before a request', async () => {
+    for (const id of ['cs_test_a/../../v1/x', 'pi_123', '', 'cs_test_a?x=1', `cs_${'a'.repeat(256)}`]) {
+      await expect(payments(env())!.expireSession(id)).rejects.toThrow('Not a Checkout Session id.')
+    }
+    expect(seen).toEqual([])
+  })
+})
+
+describe('readEvent', () => {
+  const SECRET = 'whsec_unit_secret'
+  const body = JSON.stringify({ id: 'evt_123456', object: 'event', type: 'checkout.session.completed', created: 1_765_000_000, data: { object: { id: 'cs_test_abc123' } } })
+  // Stripe's scheme (docs.stripe.com/webhooks, "verify manually"): t=<seconds>,v1=<HMAC-SHA256 of "t.body">
+  const sign = (payload: string, secret = SECRET, at = Math.floor(Date.now() / 1000)) =>
+    `t=${at},v1=${createHmac('sha256', secret).update(`${at}.${payload}`).digest('hex')}`
+  const reader = () => payments(env({ STRIPE_WEBHOOK_SECRET: SECRET }))!
+
+  test('a signed event is read', () => {
+    expect(reader().readEvent(body, sign(body))).toEqual({ id: 'evt_123456', type: 'checkout.session.completed', created: 1_765_000_000, data: { object: { id: 'cs_test_abc123' } } })
+  })
+
+  test.each([
+    ['another secret', () => [body, sign(body, 'whsec_other')]],
+    ['a changed body', () => [body.replace('evt_123456', 'evt_654321'), sign(body)]],
+    ['an old signature', () => [body, sign(body, SECRET, Math.floor(Date.now() / 1000) - 301)]],
+    ['no signature', () => [body, '']],
+    ['nonsense', () => [body, 'not a signature']],
+  ])('refused as BadSignature: %s', (_, make) => {
+    const [payload, header] = make()
+    expect(() => reader().readEvent(payload, header)).toThrow(BadSignature)
+  })
+
+  test('signed, but not an event: BadSignature too', () => {
+    for (const payload of ['not json', JSON.stringify({ object: 'event' }), JSON.stringify({ id: 'evt_1', type: 'x', created: 1 })]) {
+      expect(() => reader().readEvent(payload, sign(payload))).toThrow(BadSignature)
+    }
+  })
+
+  test('with no signing secret it throws, but not as a bad signature: the server is not set up', () => {
+    const client = payments(env())!
+    expect(() => client.readEvent(body, sign(body))).toThrow('No STRIPE_WEBHOOK_SECRET')
+    expect(() => client.readEvent(body, sign(body))).not.toThrow(BadSignature)
+  })
+})
