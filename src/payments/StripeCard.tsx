@@ -11,7 +11,7 @@ import { useToast } from '@/kit/Toast'
 import Toggle from '@/kit/Toggle'
 import type { ActionResult } from '@/lib/result'
 import { useAction } from '@/lib/useAction'
-import { savePayByBank, saveStripeTax } from '@/settings/actions'
+import { saveStripeTax } from '@/settings/actions'
 import type { PaymentsMode, TaxReadiness } from './stripe'
 
 const STATES = {
@@ -75,8 +75,8 @@ const TAX_LINES: Record<TaxReadiness, string | null> = {
 }
 
 /**
- * Payments on Settings: whether Stripe is connected (no key, a test key, a live key, or a key that is not one), the two switches a new
- * Checkout Session reads, and how many Stripe payments matched no order (the line is not drawn at 0). With a key
+ * Payments on Settings: whether Stripe is connected (no key, a test key, a live key, or a key that is not one), the tax switch a new
+ * Checkout Session reads, a line saying payment methods are Stripe's, and how many Stripe payments matched no order (the line is not drawn at 0). With a key
  * set, whether Stripe's messages can reach admin: a missing signing secret in red, when the last message came,
  * and how many came from the wrong mode (not drawn at 0), and under the tax switch whether Stripe Tax is ready
  * (`taxReadiness`, read by the Settings page alone; null with no key: nothing said). The secret itself is never shown.
@@ -84,7 +84,6 @@ const TAX_LINES: Record<TaxReadiness, string | null> = {
 export default function StripeCard({
   mode,
   tax,
-  bank,
   unmatched,
   webhook,
   today,
@@ -92,7 +91,6 @@ export default function StripeCard({
 }: {
   mode: PaymentsMode
   tax: boolean
-  bank: boolean
   unmatched: number
   webhook: WebhookHealth
   today: Day
@@ -148,13 +146,9 @@ export default function StripeCard({
             {taxLine}
           </Text>
         )}
-        <Switch
-          label="Customers may pay by bank"
-          hint="A bank payment costs 0.8%, at most $5. It takes about four business days to clear."
-          stored={bank}
-          save={savePayByBank}
-          said={(on) => (on ? 'Customers may pay by card or bank.' : 'Customers pay by card only.')}
-        />
+        <Text size="sm" tone="muted">
+          Payment methods are switched on and off in Stripe.
+        </Text>
       </div>
     </Card>
   )

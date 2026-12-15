@@ -29,7 +29,7 @@ beforeEach(async () => {
 
 const request = sessionRequest(
   { id: 'order-1', customerEmail: '', delivery: 'pickup', shippingCents: 0, taxCents: 0, items: [{ title: 'Pin', quantity: 1, unitCents: 500 }] },
-  { tax: false, bank: false },
+  { tax: false },
   { baseUrl: 'http://127.0.0.1:3101', token: 'e2eInventedPayTokenAAA', now: new Date() },
 )
 

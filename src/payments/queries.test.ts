@@ -54,7 +54,7 @@ beforeEach(() => {
   read.found = []
   read.fails = null
   vi.mocked(payments).mockReset().mockReturnValue({} as never)
-  vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false, bank: true })
+  vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false })
 })
 
 test('counts the payments that matched no order, once each: by the session, whichever of its paying events was recorded', async () => {
@@ -155,7 +155,7 @@ describe('getPayView', () => {
     expect(view).toEqual({ state: 'open', number: 1042, lines: [{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }], shippingCents: 12_500, taxCents: 0, totalCents: 102_500, sessionStored: true })
     expect(JSON.stringify(view)).not.toContain('cs_test_')
     expect(JSON.stringify(view)).not.toContain('buyer@example.com')
-    vi.mocked(getStripeSettings).mockResolvedValue({ tax: true, bank: true })
+    vi.mocked(getStripeSettings).mockResolvedValue({ tax: true })
     expect(await getPayView(TOKEN)).toMatchObject({ taxCents: null })
     read.found = [{ ...row, stripe_session_id: null }]
     expect(await getPayView(TOKEN)).toMatchObject({ sessionStored: false })

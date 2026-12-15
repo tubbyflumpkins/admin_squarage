@@ -4,7 +4,7 @@ import { INTEGRATION_IDENTIFIER, PRODUCT_NAME_MAX, STRIPE_LINES_MAX, sessionRequ
 const NOW = new Date('2026-12-14T18:00:00Z')
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUv'
 const BASE = 'https://admin.example.com'
-const off = { tax: false, bank: false }
+const off = { tax: false }
 
 const order: SessionOrder = {
   id: 'order-1',
@@ -48,7 +48,7 @@ test('tax off with no tax typed: no tax line', () => {
 })
 
 test('tax on: Stripe works it out, so no tax line, and the typed prices are before tax', () => {
-  const request = sessionRequest(order, { tax: true, bank: false }, at)
+  const request = sessionRequest(order, { tax: true }, at)
   expect(request.automatic_tax).toEqual({ enabled: true })
   expect(request.line_items.map((line) => line.price_data.product_data.name)).toEqual(['Tiled side table', 'Warped shelf'])
   for (const line of request.line_items) expect(line.price_data.tax_behavior).toBe('exclusive')
@@ -57,7 +57,7 @@ test('tax on: Stripe works it out, so no tax line, and the typed prices are befo
 })
 
 test('tax on: every product line carries Stripe\'s code for general tangible goods; the shipping rate keeps its own', () => {
-  const request = sessionRequest(order, { tax: true, bank: false }, at)
+  const request = sessionRequest(order, { tax: true }, at)
   expect(request.line_items.map((line) => line.price_data.product_data)).toEqual([
     { name: 'Tiled side table', tax_code: 'txcd_99999999' },
     { name: 'Warped shelf', tax_code: 'txcd_99999999' },
@@ -103,9 +103,15 @@ test('a title past Stripe’s limit is cut to it, never through a character', ()
   expect(Array.from(emoji.line_items[0].price_data.product_data.name)).toEqual(Array(5_000).fill('🪑'))
 })
 
-test('the bank switch adds ACH Direct Debit to cards', () => {
-  expect(sessionRequest(order, off, at).allowed_payment_method_types).toEqual(['card'])
-  expect(sessionRequest(order, { tax: false, bank: true }, at).allowed_payment_method_types).toEqual(['card', 'us_bank_account'])
+test("no list of payment methods: Stripe's own settings decide what the customer is offered", () => {
+  for (const settings of [off, { tax: true }]) {
+    for (const delivery of ['shipping', 'pickup', 'local_delivery'] as const) {
+      const request = sessionRequest({ ...order, delivery }, settings, at) as Record<string, unknown>
+      for (const key of ['allowed_payment_method_types', 'payment_method_types', 'excluded_payment_method_types', 'payment_method_configuration', 'payment_method_options']) {
+        expect(request).not.toHaveProperty(key)
+      }
+    }
+  }
 })
 
 test('the email goes in only when the order has one', () => {
@@ -128,7 +134,7 @@ test('the order is named on the session and on the payment; the customer comes b
 
 test("every session carries Stripe's label for this integration shape (hosted page, web), and no ui_mode: hosted is the default", () => {
   expect(INTEGRATION_IDENTIFIER).toBe('hosted_web_0001')
-  for (const settings of [off, { tax: true, bank: true }]) {
+  for (const settings of [off, { tax: true }]) {
     for (const delivery of ['shipping', 'pickup'] as const) {
       const request = sessionRequest({ ...order, delivery }, settings, at)
       expect(request.integration_identifier).toBe('hosted_web_0001')

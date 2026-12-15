@@ -5,9 +5,11 @@
 export const LEAD_TIME_KEY = 'lead_time_days'
 /** The settings row that names who an order's build tasks go to; saveBuildOwner writes the same key. */
 export const BUILD_OWNER_KEY = 'build_owner_id'
-/** The Stripe switches (stage 5): whether Stripe works out the tax, and whether a customer may pay by bank. */
+/**
+ * The Stripe switch (stage 5): whether Stripe works out the tax. (A `pay_by_bank` row may still be in the table
+ * from before 2026-12-15: nothing reads it. Payment methods are switched on and off in Stripe.)
+ */
 export const STRIPE_TAX_KEY = 'stripe_tax'
-export const PAY_BY_BANK_KEY = 'pay_by_bank'
 /** How a switch is stored: exactly one of these. */
 export const SWITCH_ON = 'true'
 export const SWITCH_OFF = 'false'
@@ -30,9 +32,4 @@ function switchOf(stored: string | null | undefined, unset: boolean): boolean {
 /** Whether Stripe works out the tax. Off unless stored on: it collects nothing until the studio's registrations are in Stripe. */
 export function stripeTaxOn(stored: string | null | undefined): boolean {
   return switchOf(stored, false)
-}
-
-/** Whether a customer may pay by bank (ACH Direct Debit). On unless stored off. */
-export function payByBankOn(stored: string | null | undefined): boolean {
-  return switchOf(stored, true)
 }

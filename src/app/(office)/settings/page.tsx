@@ -37,7 +37,6 @@ export default async function SettingsPage() {
           <StripeCard
             mode={paymentsMode()}
             tax={stripe.tax}
-            bank={stripe.bank}
             unmatched={unmatched}
             webhook={{ secretSet, ...health }}
             today={todayInStudio()}

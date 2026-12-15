@@ -11,7 +11,7 @@ import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { taxReadiness } from '@/payments/stripe'
-import { BUILD_OWNER_KEY, LEAD_TIME_KEY, PAY_BY_BANK_KEY, STRIPE_TAX_KEY } from './queries'
+import { BUILD_OWNER_KEY, LEAD_TIME_KEY, STRIPE_TAX_KEY } from './queries'
 import { SWITCH_OFF, SWITCH_ON } from './values'
 import { passwordUpdate } from './passwordStatement'
 import { roleUpdate } from './roleStatement'
@@ -186,7 +186,7 @@ export async function saveBuildOwner(input: unknown): Promise<ActionResult> {
   }
 }
 
-/** One upsert of a switch: on or off, stored as the words stripeTaxOn and payByBankOn read. Its caller is guarded. */
+/** One upsert of a switch: on or off, stored as the words stripeTaxOn reads. Its caller is guarded. */
 async function storeSwitch(key: string, input: unknown): Promise<ActionResult> {
   const { on } = switchSchema.parse(input)
   const value = on ? SWITCH_ON : SWITCH_OFF
@@ -220,16 +220,6 @@ export async function saveStripeTax(input: unknown): Promise<ActionResult> {
       if (readiness === 'unknown') return fail(TAX_NOT_CHECKED)
     }
     return await storeSwitch(STRIPE_TAX_KEY, input)
-  } catch (error) {
-    return failureOf(error)
-  }
-}
-
-/** Whether a customer may pay a payment link by bank, ACH Direct Debit (pay_by_bank). A session made later reads it. */
-export async function savePayByBank(input: unknown): Promise<ActionResult> {
-  try {
-    await requireSectionForAction('settings')
-    return await storeSwitch(PAY_BY_BANK_KEY, input)
   } catch (error) {
     return failureOf(error)
   }

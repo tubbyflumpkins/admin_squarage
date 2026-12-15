@@ -3,7 +3,8 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 import { requireSectionForAction, AccessError } from '@/auth/access'
 import { taxReadiness } from '@/payments/stripe'
-import { addUser, changeOwnPassword, resetUserPassword, saveBuildOwner, saveLeadTime, savePayByBank, saveStripeTax, setUserRole } from './actions'
+import * as actions from './actions'
+import { addUser, changeOwnPassword, resetUserPassword, saveBuildOwner, saveLeadTime, saveStripeTax, setUserRole } from './actions'
 
 vi.mock('@/auth/access', () => {
   class AccessError extends Error {
@@ -99,7 +100,6 @@ describe('who may', () => {
       saveLeadTime({ days: 31 }),
       saveBuildOwner({ userId: 'u2' }),
       saveStripeTax({ on: true }),
-      savePayByBank({ on: false }),
     ])
     for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
     expect(fake.calls).toEqual([])
@@ -368,9 +368,12 @@ describe('saveBuildOwner', () => {
   })
 })
 
+test('there is no bank switch to save any more: payment methods are switched in Stripe', () => {
+  expect(Object.keys(actions)).not.toContain('savePayByBank')
+})
+
 describe.each([
   ['saveStripeTax', saveStripeTax, 'stripe_tax'],
-  ['savePayByBank', savePayByBank, 'pay_by_bank'],
 ] as const)('%s', (_, save, key) => {
   test('on and off are each one upsert of the switch, stored as the words its reader takes', async () => {
     for (const [on, value] of [[true, 'true'], [false, 'false']] as const) {

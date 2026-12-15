@@ -64,7 +64,6 @@ export type SessionRequest = {
   shipping_options: SessionShippingOption[]
   shipping_address_collection?: { allowed_countries: ['US'] }
   customer_email?: string
-  allowed_payment_method_types: ('card' | 'us_bank_account')[]
   automatic_tax?: { enabled: true }
   client_reference_id: string
   metadata: { order_id: string }
@@ -93,8 +92,8 @@ function productName(title: string): string {
  * The Checkout Session for an order, built fresh each time the customer presses Pay. One line per order line;
  * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup); tax off, the
  * typed tax as a last "Sales tax" line; tax on, Stripe works it out, every amount is before tax and every product
- * line carries PRODUCT_TAX_CODE. Stripe's label for the integration (INTEGRATION_IDENTIFIER) on every one. Card always,
- * ACH Direct Debit with the bank switch. The order's id names the session and its payment; the customer comes
+ * line carries PRODUCT_TAX_CODE. Stripe's label for the integration (INTEGRATION_IDENTIFIER) on every one. No list
+ * of payment methods: the Stripe account's payment method settings decide what the customer is offered. The order's id names the session and its payment; the customer comes
  * back to the link's page either way (from paying with `?note=back`, so it says the payment is being confirmed);
  * the session lasts SESSION_SECONDS from `now`.
  *
@@ -103,7 +102,7 @@ function productName(title: string): string {
  */
 export function sessionRequest(
   order: SessionOrder,
-  settings: { tax: boolean; bank: boolean },
+  settings: { tax: boolean },
   at: { baseUrl: string; token: string; now: Date },
 ): SessionRequest {
   if (!PAY_TOKEN.test(at.token)) throw new Error('Not a pay token.')
@@ -140,7 +139,6 @@ export function sessionRequest(
     ],
     ...(order.delivery === 'pickup' ? {} : { shipping_address_collection: { allowed_countries: ['US'] } }),
     ...(email ? { customer_email: email } : {}),
-    allowed_payment_method_types: settings.bank ? ['card', 'us_bank_account'] : ['card'],
     ...(settings.tax ? { automatic_tax: { enabled: true } } : {}),
     client_reference_id: order.id,
     metadata: { order_id: order.id },

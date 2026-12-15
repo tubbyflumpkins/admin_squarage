@@ -24,7 +24,7 @@ export type CheckoutAnswer = { stripe: string } | { page: PayNote | null }
 export type CheckoutDeps = {
   payments: Payments | null
   read: (token: string) => Promise<PayRead | null>
-  settings: () => Promise<{ tax: boolean; bank: boolean }>
+  settings: () => Promise<{ tax: boolean }>
   /** Sends one statement; its rows. */
   store: (statement: SQL) => Promise<unknown[]>
   /** This site's address, for Stripe to send the customer back to (siteBaseUrl: NEXTAUTH_URL). */

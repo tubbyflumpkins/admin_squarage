@@ -119,7 +119,7 @@ test("the admin's own row offers Change password, never a role change or a reset
   await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible()
 })
 
-test('the Payments card: the run has an invented test key (the fake Stripe), so it reads Test mode, with both switches', async ({ page, context, baseURL }) => {
+test('the Payments card: the run has an invented test key (the fake Stripe), so it reads Test mode, with the tax switch and no bank switch', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
   await page.goto('/settings')
@@ -130,7 +130,8 @@ test('the Payments card: the run has an invented test key (the fake Stripe), so 
   await expect(page.getByText(/The signing secret is missing/)).toHaveCount(0)
   await expect(page.getByText(/^(Last message from Stripe: .+|No message from Stripe yet\.)$/)).toBeVisible()
   await expect(page.getByRole('switch', { name: 'Stripe works out sales tax' })).toBeVisible()
-  await expect(page.getByRole('switch', { name: 'Customers may pay by bank' })).toBeVisible()
+  await expect(page.getByRole('switch', { name: 'Customers may pay by bank' })).toHaveCount(0)
+  await expect(page.getByText('Payment methods are switched on and off in Stripe.')).toBeVisible()
   expect(errors).toEqual([])
 })
 

@@ -112,7 +112,7 @@ describe('STRIPE_API_BASE, the browser tests’ stand-in', () => {
 })
 
 const order = { id: 'order-1', customerEmail: '', delivery: 'pickup' as const, shippingCents: 0, taxCents: 0, items: [{ title: 'Stool', quantity: 1, unitCents: 9_000 }] }
-const settings = { tax: false, bank: true }
+const settings = { tax: false }
 const at = { baseUrl: 'https://admin.example.com', token: 'AbCdEfGhIjKlMnOpQrStUv', now: new Date('2026-12-14T18:00:00Z') }
 
 describe('createSession', () => {
@@ -125,7 +125,8 @@ describe('createSession', () => {
     const form = new URLSearchParams(post.body)
     expect(form.get('mode')).toBe('payment')
     expect(form.get('line_items[0][price_data][unit_amount]')).toBe('9000')
-    expect(form.get('allowed_payment_method_types[1]')).toBe('us_bank_account')
+    // No list of payment methods: the account's settings decide
+    expect([...form.keys()].filter((key) => /payment_method_(types|configuration|options)/.test(key))).toEqual([])
     expect(form.get('metadata[order_id]')).toBe('order-1')
     expect(form.get('payment_intent_data[metadata][order_id]')).toBe('order-1')
   })

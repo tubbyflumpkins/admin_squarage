@@ -3,9 +3,9 @@ import { asc, eq, inArray } from 'drizzle-orm'
 import { roleOf, type Role } from '@/auth/roles'
 import { db } from '@/db'
 import { settings, users } from '@/db/schema'
-import { BUILD_OWNER_KEY, LEAD_TIME_KEY, PAY_BY_BANK_KEY, STRIPE_TAX_KEY, leadTimeDaysOf, payByBankOn, stripeTaxOn } from './values'
+import { BUILD_OWNER_KEY, LEAD_TIME_KEY, STRIPE_TAX_KEY, leadTimeDaysOf, stripeTaxOn } from './values'
 
-export { BUILD_OWNER_KEY, LEAD_TIME_KEY, PAY_BY_BANK_KEY, STRIPE_TAX_KEY } from './values'
+export { BUILD_OWNER_KEY, LEAD_TIME_KEY, STRIPE_TAX_KEY } from './values'
 
 /** A person who can sign in, as Settings lists them. Never their password hash. */
 export interface UserSummary {
@@ -57,17 +57,16 @@ export async function getBuildOwnerId(): Promise<string | null> {
 }
 
 /**
- * The Stripe switches, both in one read: `tax` (stripe_tax, off when unset) and `bank` (pay_by_bank, on when
- * unset); a value that is neither stored word reads as the default. Throws with no database or a failed read,
- * as the lead time does.
+ * The Stripe switch: `tax` (stripe_tax, off when unset; a value that is neither stored word reads as off). Payment
+ * methods are not the app's: they are switched in Stripe. Throws with no database or a failed read, as the lead
+ * time does.
  */
-export async function getStripeSettings(): Promise<{ tax: boolean; bank: boolean }> {
+export async function getStripeSettings(): Promise<{ tax: boolean }> {
   if (!db) throw new Error('No database: the settings cannot be read.')
   const rows = await db
     .select({ key: settings.key, value: settings.value })
     .from(settings)
-    .where(inArray(settings.key, [STRIPE_TAX_KEY, PAY_BY_BANK_KEY]))
-    .limit(2)
-  const stored = (key: string) => rows.find((row) => row.key === key)?.value
-  return { tax: stripeTaxOn(stored(STRIPE_TAX_KEY)), bank: payByBankOn(stored(PAY_BY_BANK_KEY)) }
+    .where(inArray(settings.key, [STRIPE_TAX_KEY]))
+    .limit(1)
+  return { tax: stripeTaxOn(rows.find((row) => row.key === STRIPE_TAX_KEY)?.value) }
 }

@@ -131,23 +131,24 @@ test('the build owner with no database throws, as the lead time does', async () 
   await expect(getBuildOwnerId()).rejects.toThrow()
 })
 
-// The Stripe switches: both read in one query, each by its own reader
+// The Stripe Tax switch (the bank switch is gone: payment methods are Stripe's)
 
-test('the Stripe switches unset: tax off, bank on', async () => {
-  expect(await getStripeSettings()).toEqual({ tax: false, bank: true })
+test('the Stripe switch unset: tax off', async () => {
+  expect(await getStripeSettings()).toEqual({ tax: false })
 })
 
 test('the Stripe switches as stored, flipped from their defaults', async () => {
+  // The old pay_by_bank row is left in the table and no longer read
   table.rows = [{ key: 'stripe_tax', value: 'true' }, { key: 'pay_by_bank', value: 'false' }]
-  expect(await getStripeSettings()).toEqual({ tax: true, bank: false })
+  expect(await getStripeSettings()).toEqual({ tax: true })
   const [query] = table.selected
   expect(query.from).toBe('settings')
   expect(Object.keys(query.columns).sort()).toEqual(['key', 'value'])
 })
 
 test('a Stripe switch holding junk reads as its default', async () => {
-  table.rows = [{ key: 'stripe_tax', value: 'yes' }, { key: 'pay_by_bank', value: 'no' }]
-  expect(await getStripeSettings()).toEqual({ tax: false, bank: true })
+  table.rows = [{ key: 'stripe_tax', value: 'yes' }]
+  expect(await getStripeSettings()).toEqual({ tax: false })
 })
 
 test('the Stripe switches with no database, or a failed read, throw', async () => {

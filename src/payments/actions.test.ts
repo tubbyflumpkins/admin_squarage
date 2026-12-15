@@ -136,7 +136,7 @@ beforeEach(() => {
   vi.mocked(revalidatePath).mockClear()
   vi.mocked(requireSectionForAction).mockReset().mockResolvedValue(admin)
   vi.mocked(getOrder).mockReset().mockResolvedValue(order())
-  vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false, bank: true })
+  vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false })
   vi.mocked(getBuildOwnerId).mockReset().mockResolvedValue(null)
   vi.mocked(storedSessionOf).mockReset().mockResolvedValue({ sessionId: null })
   vi.mocked(payLinkOf).mockReset().mockResolvedValue(null)
@@ -200,7 +200,7 @@ describe.each(makers)('%s', (_, act) => {
 
   test('past 100 lines counts the typed tax as Stripe does: with Stripe Tax on, 100 lines and a typed tax may have a link', async () => {
     vi.mocked(getOrder).mockResolvedValue(order({ items: lines(100), taxCents: 500 }))
-    vi.mocked(getStripeSettings).mockResolvedValue({ tax: true, bank: true })
+    vi.mocked(getStripeSettings).mockResolvedValue({ tax: true })
     fake.results = [answers([{ pay_token: 'x' }])]
     expect((await act({ id: 'o1' })).ok).toBe(true)
     expect(written().params).toContain(true)

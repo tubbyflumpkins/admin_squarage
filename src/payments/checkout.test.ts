@@ -59,7 +59,7 @@ beforeEach(() => {
   deps = {
     payments: stripe,
     read: vi.fn(),
-    settings: vi.fn(async () => ({ tax: false, bank: true })),
+    settings: vi.fn(async () => ({ tax: false })),
     store: vi.fn(async (statement: SQL) => {
       stored.push(statement)
       return [{ id: order.id }]
@@ -101,7 +101,7 @@ test('an open order with no session: one made from the order, kept by the marker
   expect(await checkout(TOKEN, deps)).toEqual({ stripe: URL_OF_MADE })
   expect(deps.read).toHaveBeenCalledWith(TOKEN)
   expect(stripe.expireSession).not.toHaveBeenCalled()
-  expect(stripe.createSession.mock.calls).toEqual([[sessionRequest(order, { tax: false, bank: true }, { baseUrl: BASE, token: TOKEN, now: NOW })]])
+  expect(stripe.createSession.mock.calls).toEqual([[sessionRequest(order, { tax: false }, { baseUrl: BASE, token: TOKEN, now: NOW })]])
   expect(stored).toHaveLength(1)
   const kept = query(stored[0])
   expect(kept.sql).toContain('update orders o set stripe_session_id = $1')
