@@ -17,8 +17,17 @@ export class BadSignature extends Error {
   }
 }
 
-/** An event, as readEvent hands it on: the handler checks `data.object` itself (with zod) before reading a field. */
-export type StripeEvent = { id: string; type: string; created: number; data: { object: unknown } }
+/**
+ * An event, as the event reader hands it on: the handler checks `data.object` itself (with zod) before reading a
+ * field. `livemode`: Stripe's own word on whether it is a live event (Event.livemode).
+ */
+export type StripeEvent = { id: string; type: string; created: number; livemode: boolean; data: { object: unknown } }
+
+/** Reads a webhook body. Needs only the signing secret, never the API key. */
+export interface EventReader {
+  /** The event in a webhook body, after verifying its signature. Throws BadSignature. */
+  read(rawBody: string, signature: string): StripeEvent
+}
 
 export interface Payments {
   /** Makes a Checkout Session; its id and the address to send the customer to. */
@@ -28,11 +37,9 @@ export interface Payments {
    * (or a bank payment is on its way); `gone`: Stripe has no such session. Throws when Stripe cannot be asked.
    */
   expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
-  /** The event in a webhook body, after verifying its signature with STRIPE_WEBHOOK_SECRET. Throws BadSignature. */
-  readEvent(rawBody: string, signature: string): StripeEvent
 }
 
-/** The environment read here: STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_API_BASE, VERCEL_ENV. */
+/** The environment read here: STRIPE_SECRET_KEY, STRIPE_API_BASE, VERCEL_ENV (payments); STRIPE_WEBHOOK_SECRET (eventReader). */
 type Env = { [name: string]: string | undefined }
 
 const TEST_KEY = /^(?:sk|rk)_test_/
@@ -132,21 +139,39 @@ export function payments(env: Env = process.env): Payments | null {
       if (status === 'expired') return 'expired'
       throw new Error('Stripe would not expire an open session.')
     },
+  }
+}
 
-    readEvent(rawBody, signature) {
-      const secret = env.STRIPE_WEBHOOK_SECRET?.trim()
-      if (!secret) throw new Error('No STRIPE_WEBHOOK_SECRET: Stripe events cannot be verified.')
+/**
+ * The webhook's reader, from STRIPE_WEBHOOK_SECRET alone (no API key needed), or null when no secret is set: the
+ * route then reads nothing and answers 500, so Stripe retries once it is set. The signature is checked by the
+ * SDK (`webhooks.constructEvent`, its default tolerance of 300 seconds) over the raw body, before anything is
+ * parsed; a body that verifies but is not an event is a BadSignature too. Never logs the secret.
+ */
+export function eventReader(env: Env = process.env): EventReader | null {
+  const secret = env.STRIPE_WEBHOOK_SECRET?.trim()
+  if (!secret) return null
+  return {
+    read(rawBody, signature) {
       let event: unknown
       try {
         event = Stripe.webhooks.constructEvent(rawBody, signature, secret)
       } catch {
         throw new BadSignature()
       }
-      const { id, type, created, data } = (event ?? {}) as Partial<StripeEvent>
-      if (typeof id !== 'string' || typeof type !== 'string' || typeof created !== 'number' || !data || typeof data !== 'object' || !('object' in data)) {
-        throw new BadSignature()
-      }
-      return { id, type, created, data: { object: data.object } }
+      const { id, type, created, livemode, data } = (event ?? {}) as Partial<StripeEvent>
+      if (typeof id !== 'string' || typeof type !== 'string' || typeof created !== 'number' || typeof livemode !== 'boolean') throw new BadSignature()
+      if (!data || typeof data !== 'object' || !('object' in data)) throw new BadSignature()
+      return { id, type, created, livemode, data: { object: data.object } }
     },
   }
+}
+
+/**
+ * A Stripe-Signature header for `payload` signed with `secret` at `timestamp` (seconds; now by default), by the
+ * SDK's own test helper (`webhooks.generateTestHeaderString`). For tests only, which sign their own events with a
+ * secret they own: nothing in the app signs anything.
+ */
+export function testSignatureHeader(payload: string, secret: string, timestamp?: number): string {
+  return Stripe.webhooks.generateTestHeaderString({ payload, secret, ...(timestamp === undefined ? {} : { timestamp }) })
 }

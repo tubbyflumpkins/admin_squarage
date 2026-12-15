@@ -41,7 +41,6 @@ function standIn(): StandIn {
   return {
     createSession: vi.fn(async () => ({ id: MADE, url: URL_OF_MADE })),
     expireSession: vi.fn(async () => 'expired' as const),
-    readEvent: vi.fn(),
   }
 }
 

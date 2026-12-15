@@ -15,7 +15,6 @@ function standIn(answer: 'expired' | 'complete' | 'gone' | Error): Payments & { 
       return answer
     }),
     createSession: vi.fn(),
-    readEvent: vi.fn(),
   }
 }
 

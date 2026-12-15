@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
-import { BadSignature, STRIPE_API_VERSION, clientOptions, payments, paymentsMode } from './stripe'
+import { BadSignature, STRIPE_API_VERSION, clientOptions, eventReader, payments, paymentsMode, testSignatureHeader } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -171,38 +171,53 @@ describe('expireSession', () => {
   })
 })
 
-describe('readEvent', () => {
+describe('eventReader', () => {
   const SECRET = 'whsec_unit_secret'
-  const body = JSON.stringify({ id: 'evt_123456', object: 'event', type: 'checkout.session.completed', created: 1_765_000_000, data: { object: { id: 'cs_test_abc123' } } })
+  const event = { id: 'evt_123456', object: 'event', type: 'checkout.session.completed', created: 1_765_000_000, livemode: false, data: { object: { id: 'cs_test_abc123' } } }
+  const body = JSON.stringify(event)
   // Stripe's scheme (docs.stripe.com/webhooks, "verify manually"): t=<seconds>,v1=<HMAC-SHA256 of "t.body">
   const sign = (payload: string, secret = SECRET, at = Math.floor(Date.now() / 1000)) =>
     `t=${at},v1=${createHmac('sha256', secret).update(`${at}.${payload}`).digest('hex')}`
-  const reader = () => payments(env({ STRIPE_WEBHOOK_SECRET: SECRET }))!
+  const reader = () => eventReader({ STRIPE_WEBHOOK_SECRET: SECRET })!
 
-  test('a signed event is read', () => {
-    expect(reader().readEvent(body, sign(body))).toEqual({ id: 'evt_123456', type: 'checkout.session.completed', created: 1_765_000_000, data: { object: { id: 'cs_test_abc123' } } })
+  test('a signed event is read, from the signing secret alone: no API key is needed', () => {
+    expect(reader().read(body, sign(body))).toEqual({ id: 'evt_123456', type: 'checkout.session.completed', created: 1_765_000_000, livemode: false, data: { object: { id: 'cs_test_abc123' } } })
+    expect(eventReader({ STRIPE_WEBHOOK_SECRET: SECRET, STRIPE_SECRET_KEY: 'sk_live_x' })!.read(body, sign(body)).id).toBe('evt_123456')
+  })
+
+  test('a live event says so', () => {
+    const live = JSON.stringify({ ...event, livemode: true })
+    expect(reader().read(live, sign(live)).livemode).toBe(true)
+  })
+
+  test("the SDK's own test signature is one it reads, now and at a time given", () => {
+    expect(reader().read(body, testSignatureHeader(body, SECRET)).id).toBe('evt_123456')
+    const at = Math.floor(Date.now() / 1000) - 10
+    expect(testSignatureHeader(body, SECRET, at)).toBe(sign(body, SECRET, at))
   })
 
   test.each([
     ['another secret', () => [body, sign(body, 'whsec_other')]],
     ['a changed body', () => [body.replace('evt_123456', 'evt_654321'), sign(body)]],
-    ['an old signature', () => [body, sign(body, SECRET, Math.floor(Date.now() / 1000) - 301)]],
+    ['an old signature (past the 300 seconds the SDK allows)', () => [body, sign(body, SECRET, Math.floor(Date.now() / 1000) - 301)]],
     ['no signature', () => [body, '']],
     ['nonsense', () => [body, 'not a signature']],
   ])('refused as BadSignature: %s', (_, make) => {
     const [payload, header] = make()
-    expect(() => reader().readEvent(payload, header)).toThrow(BadSignature)
+    expect(() => reader().read(payload, header)).toThrow(BadSignature)
   })
 
   test('signed, but not an event: BadSignature too', () => {
-    for (const payload of ['not json', JSON.stringify({ object: 'event' }), JSON.stringify({ id: 'evt_1', type: 'x', created: 1 })]) {
-      expect(() => reader().readEvent(payload, sign(payload))).toThrow(BadSignature)
-    }
+    const notEvents = ['not json', JSON.stringify({ object: 'event' }), JSON.stringify({ id: 'evt_1', type: 'x', created: 1, livemode: false }), JSON.stringify({ ...event, livemode: 'no' })]
+    for (const payload of notEvents) expect(() => reader().read(payload, sign(payload))).toThrow(BadSignature)
   })
 
-  test('with no signing secret it throws, but not as a bad signature: the server is not set up', () => {
-    const client = payments(env())!
-    expect(() => client.readEvent(body, sign(body))).toThrow('No STRIPE_WEBHOOK_SECRET')
-    expect(() => client.readEvent(body, sign(body))).not.toThrow(BadSignature)
+  test('with no signing secret there is no reader', () => {
+    expect(eventReader({})).toBeNull()
+    expect(eventReader({ STRIPE_WEBHOOK_SECRET: '  ', STRIPE_SECRET_KEY: 'sk_test_x' })).toBeNull()
+  })
+
+  test('payments() no longer reads events: there is one way, eventReader', () => {
+    expect(Object.keys(payments({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: SECRET })!).sort()).toEqual(['createSession', 'expireSession'])
   })
 })

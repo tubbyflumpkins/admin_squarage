@@ -946,7 +946,7 @@ describe('the open Stripe session is closed first', () => {
       if (answer instanceof Error) throw answer
       return answer
     })
-    const standIn: Payments = { expireSession, createSession: vi.fn(), readEvent: vi.fn() }
+    const standIn: Payments = { expireSession, createSession: vi.fn() }
     vi.mocked(payments).mockReturnValue(standIn)
     return expireSession
   }
