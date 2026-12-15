@@ -182,7 +182,7 @@ export async function addLinkToOrders(input: unknown): Promise<ActionResult<{ id
       if (!refusedBy(error, '23505', SHARE_TAKEN)) throw error
       // Pressed twice at once: the other press made the order, and this transaction wrote nothing
       const winner = await orderOfLink(token)
-      if (winner) return ok({ ...winner, already: true })
+      if (winner) return fromRead(ok({ ...winner, already: true }))
       throw error
     }
     const now = await orderOfLink(token)

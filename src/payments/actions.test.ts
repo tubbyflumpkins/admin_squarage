@@ -472,6 +472,8 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
     fake.results = [taken]
     expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'first', number: 41, already: true } })
     expect(transactions()).toBe(1)
+    // Worded from a read after the failed batch, so the pages are refreshed again then (fromRead), as the first press's are
+    expect(revalidatePath).toHaveBeenCalledTimes(2)
   })
 
   test('any other failure is not taken for the race: a plain refusal, the error logged by name only', async () => {
