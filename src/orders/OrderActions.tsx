@@ -10,6 +10,7 @@ import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import { useAction } from '@/lib/useAction'
 import { useGuardedClose, useHoldOpen, type CloseGuard } from '@/lib/useCloseGuard'
+import { STRIPE_HOLDS_PAYMENT } from '@/payments/rules'
 import { cancelOrder, deleteOrder, markOrderUnpaid } from './actions'
 
 /** Asks before deleting, and says what goes. Once Delete is confirmed the dialog stays until the order is gone. */
@@ -59,28 +60,35 @@ function ConfirmCancel({ orderId, onClose, guard }: { orderId: string; onClose: 
 /**
  * Says what marking an order not paid clears before the second press: the paid day, how it was paid and a due
  * day set by hand, and every open build task with whatever was typed on it. Once confirmed the dialog stays
- * until it is done; a refusal (work has started) shows in it.
+ * until it is done; a refusal (work has started) shows in it. While Stripe holds the order's money
+ * (`stripeHolds`) it says to refund it in Stripe first, and offers nothing but to keep it as paid.
  */
-function ConfirmUnpay({ orderId, onClose, guard }: { orderId: string; onClose: () => void; guard: CloseGuard }) {
+function ConfirmUnpay({ orderId, stripeHolds, onClose, guard }: { orderId: string; stripeHolds: boolean; onClose: () => void; guard: CloseGuard }) {
   const unpay = useAction(markOrderUnpaid, { onDone: onClose })
   useHoldOpen(guard, unpay.busy)
   return (
     <>
       <DialogBody>
-        <Text>The paid day and the due day are cleared. Its build tasks are removed.</Text>
+        {stripeHolds ? (
+          <Notice tone="danger">{STRIPE_HOLDS_PAYMENT}</Notice>
+        ) : (
+          <Text>The paid day and the due day are cleared. Its build tasks are removed.</Text>
+        )}
         {unpay.message && <Notice tone="danger">{unpay.message}</Notice>}
       </DialogBody>
       <DialogActions>
         <Button onClick={onClose} disabled={unpay.busy}>
           Keep as paid
         </Button>
-        <ConfirmButton
-          label="Not paid after all"
-          confirmLabel="Mark not paid?"
-          tone="plain"
-          onConfirm={() => void unpay.run({ id: orderId })}
-          busy={unpay.busy}
-        />
+        {!stripeHolds && (
+          <ConfirmButton
+            label="Not paid after all"
+            confirmLabel="Mark not paid?"
+            tone="plain"
+            onConfirm={() => void unpay.run({ id: orderId })}
+            busy={unpay.busy}
+          />
+        )}
       </DialogActions>
     </>
   )
@@ -88,10 +96,21 @@ function ConfirmUnpay({ orderId, onClose, guard }: { orderId: string; onClose: (
 
 /**
  * The order page's menu. A paid order can be marked not paid after all, asked first in a dialog (refused once
- * work has started, said there). Any order not yet cancelled can be cancelled, for good. Only an order not paid
- * can be deleted. A cancelled order that was paid has nothing left to offer, so no menu.
+ * work has started, or while Stripe holds its money, said there). Any order not yet cancelled can be cancelled,
+ * for good. Only an order not paid can be deleted. A cancelled order that was paid has nothing left to offer,
+ * so no menu.
  */
-export default function OrderActions({ orderId, paid, cancelled }: { orderId: string; paid: boolean; cancelled: boolean }) {
+export default function OrderActions({
+  orderId,
+  paid,
+  cancelled,
+  stripeHolds = false,
+}: {
+  orderId: string
+  paid: boolean
+  cancelled: boolean
+  stripeHolds?: boolean
+}) {
   const [asking, setAsking] = useState<'delete' | 'cancel' | 'unpay' | null>(null)
   const stop = () => setAsking(null)
   const { guard, requestClose } = useGuardedClose(stop)
@@ -112,7 +131,7 @@ export default function OrderActions({ orderId, paid, cancelled }: { orderId: st
         {asking === 'cancel' && <ConfirmCancel orderId={orderId} onClose={stop} guard={guard} />}
       </Dialog>
       <Dialog open={asking === 'unpay'} onClose={requestClose} title="Mark this order not paid?">
-        {asking === 'unpay' && <ConfirmUnpay orderId={orderId} onClose={stop} guard={guard} />}
+        {asking === 'unpay' && <ConfirmUnpay orderId={orderId} stripeHolds={stripeHolds} onClose={stop} guard={guard} />}
       </Dialog>
     </>
   )

@@ -1,5 +1,5 @@
 import { MAX_ORDER_CENTS } from '@/orders/money'
-import { LINK_MAX_CENTS, linkProblem, strayPayment, stripeDifference } from './rules'
+import { LINK_MAX_CENTS, linkProblem, strayPayment, stripeDifference, stripeHolds } from './rules'
 
 const open = {
   paidDay: null,
@@ -103,4 +103,12 @@ describe('stripeDifference', () => {
     expect(stripeDifference({ ...stripePaid, stripePaidCents: 1, cancelled: true })).toBeNull()
     expect(stripeDifference({ ...stripePaid, stripePaidCents: null })).toBeNull()
   })
+})
+
+test('stripeHolds: Stripe took money and has not refunded all of it', () => {
+  expect(stripeHolds({ stripePaidCents: null, refundedCents: null })).toBe(false)
+  expect(stripeHolds({ stripePaidCents: 125_000, refundedCents: null })).toBe(true)
+  expect(stripeHolds({ stripePaidCents: 125_000, refundedCents: 25_000 })).toBe(true)
+  expect(stripeHolds({ stripePaidCents: 125_000, refundedCents: 125_000 })).toBe(false)
+  expect(stripeHolds({ stripePaidCents: 0, refundedCents: null })).toBe(false)
 })

@@ -41,6 +41,17 @@ export function linkProblem(order: LinkOrder, settings: { tax: boolean }): strin
   return null
 }
 
+export const STRIPE_HOLDS_PAYMENT = 'Stripe took this payment. Refund it in Stripe first.'
+
+/**
+ * Whether Stripe holds money of this order: it took some and has not refunded all of it. Such an order is not
+ * marked not paid after all (STRIPE_HOLDS_PAYMENT; unpayOrder holds the same rule in its WHERE: change both
+ * together), nor deleted. Refunded in full, it holds none.
+ */
+export function stripeHolds(order: Pick<Order, 'stripePaidCents' | 'refundedCents'>): boolean {
+  return (order.stripePaidCents ?? 0) > (order.refundedCents ?? 0)
+}
+
 /**
  * Money Stripe took on an order whose payment is not Stripe's: the order was paid another way (or is not paid),
  * or it is cancelled. What it took, what of that was refunded, and what is left to refund. Null when Stripe took

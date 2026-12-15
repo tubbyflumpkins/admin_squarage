@@ -14,6 +14,7 @@ import { getOrder } from '@/orders/queries'
 import { STATUS_LABELS, STATUS_TONES, orderStatus } from '@/orders/rules'
 import PayLinkCard from '@/payments/PayLinkCard'
 import { payLinkOf } from '@/payments/queries'
+import { stripeHolds } from '@/payments/rules'
 import { payments } from '@/payments/stripe'
 import ProjectLinks from '@/projects/ProjectLinks'
 import ProjectNotes from '@/projects/ProjectNotes'
@@ -59,7 +60,12 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
         actions={
           <>
             <Pill tone={STATUS_TONES[status]}>{STATUS_LABELS[status]}</Pill>
-            <OrderActions orderId={order.id} paid={order.paidDay !== null} cancelled={order.cancelled} />
+            <OrderActions
+              orderId={order.id}
+              paid={order.paidDay !== null}
+              cancelled={order.cancelled}
+              stripeHolds={stripeHolds(order)}
+            />
           </>
         }
       >

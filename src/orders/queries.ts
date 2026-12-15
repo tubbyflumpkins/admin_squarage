@@ -99,6 +99,9 @@ export type BuildOrder = {
   paidDay: Day | null
   dueDay: Day | null
   cancelled: boolean
+  /** What Stripe took of the order, and what it refunded (stripeHolds): to word the refusals of Not paid after all. */
+  stripePaidCents: number | null
+  refundedCents: number | null
   items: BuildItem[]
 }
 
@@ -113,7 +116,15 @@ export async function getBuildOrder(by: { orderId: string } | { itemId: string }
   const orderId = 'orderId' in by ? sql`${by.orderId}` : sql`(select line.order_id from order_items line where line.id = ${by.itemId})`
   const [[order], items] = await Promise.all([
     store
-      .select({ id: orders.id, projectId: orders.projectId, paidDay: orders.paidDay, dueDay: orders.dueDay, cancelledAt: orders.cancelledAt })
+      .select({
+        id: orders.id,
+        projectId: orders.projectId,
+        paidDay: orders.paidDay,
+        dueDay: orders.dueDay,
+        cancelledAt: orders.cancelledAt,
+        stripePaidCents: orders.stripePaidCents,
+        refundedCents: orders.refundedCents,
+      })
       .from(orders)
       .where(sql`${orders.id} = ${orderId}`)
       .limit(1),

@@ -346,13 +346,87 @@ test('the run has a signing secret: an unsigned GET is not a webhook', async ({ 
   expect(await deliver(request, '{}', signed('{}'))).toBe(400)
 })
 
-test('paid by Stripe, then marked not paid after all: a late event of the same payment does not pay it again', async ({ request }) => {
+/** Not paid after all, as the action sends it (the lock, unpayOrder, the reconcile): the order's id when it took. */
+const unpay = async (orderId: string) => (await send(orderWrite(orderId, unpayOrder(orderId), null)))[1]
+
+test('not paid after all is refused while Stripe holds the payment, after a part refund too; refunded in full, it is allowed', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  expect(await unpay(order.id)).toEqual([])
+  expect(await deliver(request, refunded(order.pay.intent, 25_000).body)).toBe(200)
+  expect(await unpay(order.id)).toEqual([])
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe' })
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await deliver(request, refunded(order.pay.intent, TOTAL).body)).toBe(200)
+  expect(await unpay(order.id)).toEqual([{ id: order.id }])
+  // The refunded payment stays recorded on the order: a late event of it must find it (below)
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, via: null, intent: order.pay.intent, took: TOTAL, tookAt: true, refunded: TOTAL })
+  expect(await buildTasks(order.id)).toBe(0)
+})
+
+test('paid, refunded in full, not paid after all, then paid again by card: the new payment is recorded whole, and a late refund of the old one changes nothing', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  expect(await deliver(request, refunded(order.pay.intent, TOTAL).body)).toBe(200)
+  expect(await unpay(order.id)).toEqual([{ id: order.id }])
+
+  const again = { ...order.pay, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}` }
+  const paid = completed(again)
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid', order: order.id })
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', intent: again.intent, took: TOTAL, tookAt: true, refunded: null, pending: false })
+  expect(await buildTasks(order.id)).toBe(2)
+
+  // The old payment's refund arriving late finds no order: it holds the new payment now
+  const late = refunded(order.pay.intent, TOTAL)
+  expect(await deliver(request, late.body)).toBe(200)
+  expect(await eventRow(late.id)).toMatchObject({ outcome: 'no_order' })
+  expect(await orderRow(order.id)).toMatchObject({ intent: again.intent, took: TOTAL, refunded: null })
+  // A part refund of the new payment is the new payment's
+  const part = refunded(again.intent, 25_000)
+  expect(await deliver(request, part.body)).toBe(200)
+  expect(await eventRow(part.id)).toMatchObject({ outcome: 'refunded' })
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', refunded: 25_000 })
+})
+
+test('paid, refunded in full, not paid after all, then paid again by bank: clearing, then its success pays; clearing, then its failure leaves it unpaid', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  expect(await deliver(request, refunded(order.pay.intent, TOTAL).body)).toBe(200)
+  expect(await unpay(order.id)).toEqual([{ id: order.id }])
+
+  const bank = { ...order.pay, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}` }
+  expect(await deliver(request, completed(bank, 'unpaid').body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, pending: true, intent: bank.intent, took: null, tookAt: false, refunded: null })
+  const success = succeeded(bank)
+  expect(await deliver(request, success.body)).toBe(200)
+  expect(await eventRow(success.id)).toMatchObject({ outcome: 'paid' })
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', pending: false, intent: bank.intent, took: TOTAL, tookAt: true, refunded: null })
+  expect(await buildTasks(order.id)).toBe(2)
+
+  // The same again on a second order, but the bank payment fails
+  const other = await orderToPay()
+  expect(await deliver(request, completed(other.pay).body)).toBe(200)
+  expect(await deliver(request, refunded(other.pay.intent, TOTAL).body)).toBe(200)
+  expect(await unpay(other.id)).toEqual([{ id: other.id }])
+  const failing = { ...other.pay, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}` }
+  expect(await deliver(request, completed(failing, 'unpaid').body)).toBe(200)
+  const fail = failed(failing)
+  expect(await deliver(request, fail.body)).toBe(200)
+  expect(await eventRow(fail.id)).toMatchObject({ outcome: 'failed' })
+  expect(await orderRow(other.id)).toMatchObject({ paid: null, pending: false, intent: null, took: null, tookAt: false, refunded: null })
+  expect(await buildTasks(other.id)).toBe(0)
+  expect(await personTasks(other.projectId)).toEqual([personTaskTitle('failed', other.number)])
+})
+
+test('paid by Stripe, refunded in full, then marked not paid after all: a late event of the same payment does not pay it again', async ({ request }) => {
   const order = await orderToPay()
   expect(await deliver(request, completed(order.pay).body)).toBe(200)
   expect(await buildTasks(order.id)).toBe(2)
-  await send(orderWrite(order.id, unpayOrder(order.id), null))
+  expect(await deliver(request, refunded(order.pay.intent, TOTAL).body)).toBe(200)
+  expect(await unpay(order.id)).toEqual([{ id: order.id }])
   const before = await orderRow(order.id)
-  expect(before).toMatchObject({ paid: null, via: null, took: TOTAL, intent: order.pay.intent })
+  expect(before).toMatchObject({ paid: null, via: null, took: TOTAL, refunded: TOTAL, intent: order.pay.intent })
   expect(await buildTasks(order.id)).toBe(0)
 
   const late = succeeded(order.pay)
@@ -414,3 +488,4 @@ test('a clearing bank payment that fails on an order since paid by hand: no long
   expect(await deliver(request, failed(order.pay).body)).toBe(200)
   expect(await personTasks(order.projectId)).toEqual([personTaskTitle('failed', order.number)])
 })
+

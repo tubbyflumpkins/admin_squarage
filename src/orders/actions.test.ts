@@ -135,7 +135,9 @@ function again() {
 const line = (over: Partial<BuildItem> = {}): BuildItem => ({
   id: 'i1', title: 'Chuck', quantity: 1, fromStock: false, state: 'to_build', taskId: null, taskOpen: null, ...over,
 })
-const unpaid = (over: Partial<BuildOrder> = {}): BuildOrder => ({ id: 'o1', projectId: 'p1', paidDay: null, dueDay: null, cancelled: false, items: [line()], ...over })
+const unpaid = (over: Partial<BuildOrder> = {}): BuildOrder => ({
+  id: 'o1', projectId: 'p1', paidDay: null, dueDay: null, cancelled: false, stripePaidCents: null, refundedCents: null, items: [line()], ...over,
+})
 const paid = (over: Partial<BuildOrder> = {}): BuildOrder => unpaid({ paidDay: '2026-12-05', dueDay: '2027-01-04', ...over })
 /** What the order reads as, read after read (the last one from then on). */
 function stored(...reads: (BuildOrder | null)[]) {
@@ -522,7 +524,7 @@ describe('markOrderUnpaid', () => {
     expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: true, data: undefined })
     const update = written('o1', 'u-build', 'unguarded')
     expect(update.text).toBe(
-      "update orders o set paid_day = null, paid_via = null, due_day = null, updated_at = now() where o.id = $1 and o.paid_day is not null and o.cancelled_at is null and not exists (select 1 from order_items it left join tasks t on t.id = it.task_id where it.order_id = o.id and (not (it.state = 'to_build' or (it.from_stock and it.state = 'ready')) or t.completed_at is not null)) returning o.id",
+      "update orders o set paid_day = null, paid_via = null, due_day = null, updated_at = now() where o.id = $1 and o.paid_day is not null and o.cancelled_at is null and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0) and not exists (select 1 from order_items it left join tasks t on t.id = it.task_id where it.order_id = o.id and (not (it.state = 'to_build' or (it.from_stock and it.state = 'ready')) or t.completed_at is not null)) returning o.id",
     )
     expect(update.params).toEqual(['o1'])
   })
@@ -536,6 +538,28 @@ describe('markOrderUnpaid', () => {
     stored(paid({ items: [line({ id: 'i0' }), started] }))
     expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Work has started. Cancel the order instead.' })
     expect(fake.calls).toEqual([])
+  })
+
+  test.each([
+    ['all of it', { stripePaidCents: 125_000, refundedCents: null }],
+    ['part of it refunded', { stripePaidCents: 125_000, refundedCents: 25_000 }],
+  ])('Stripe holds the payment (%s): refused in its own words, nothing written', async (_, money) => {
+    stored(paid(money))
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Stripe took this payment. Refund it in Stripe first.' })
+    expect(fake.calls).toEqual([])
+  })
+
+  test('a Stripe payment refunded in full: allowed, and the write carries the same rule', async () => {
+    stored(paid({ stripePaidCents: 125_000, refundedCents: 125_000 }))
+    fake.results = [answers([{ id: 'o1' }])]
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: true, data: undefined })
+    expect(written('o1', 'u-build', 'unguarded').text).toContain('and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0)')
+  })
+
+  test('Stripe took a payment in the meantime: the write took nothing, and it says so', async () => {
+    stored(paid(), paid({ stripePaidCents: 125_000 }))
+    fake.results = [answers([])]
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Stripe took this payment. Refund it in Stripe first.' })
   })
 
   test('work started in the meantime: the write took nothing, and it says so', async () => {

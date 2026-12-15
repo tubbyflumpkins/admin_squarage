@@ -182,11 +182,18 @@ function paidOutcome(paid: PaidSession): SQL {
 }
 
 /**
+ * The order `o` holds no Stripe money: none was taken, or all it took was refunded. An order holding a payment
+ * refunded in full may take a new one in its place (paid again after "Not paid after all", or a second stray).
+ */
+const holdsNoPayment = sql`coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0)`
+
+/**
  * The paid session on the order: the payment, what Stripe took and when, no bank payment clearing and no open
  * session (it is complete), the email and the address only where the order has none, and Stripe Tax's amount
  * as the tax when it worked it out. On an order it pays (`paid`, `paid_differs`), and on one it should not have
- * been taken from (STRAY) only while that holds no Stripe payment yet. Moves `updated_at`, so a Pay press that
- * read the order before this takes nothing (storeSession).
+ * been taken from (STRAY) only while that holds no Stripe money (holdsNoPayment). A payment other than the one
+ * the order held replaces it whole: what was refunded of the old one is not this one's (null). Moves
+ * `updated_at`, so a Pay press that read the order before this takes nothing (storeSession).
  */
 function setPaidSession(eventId: string, paid: PaidSession, created: number, orderId: string): SQL {
   return sql`
@@ -195,10 +202,11 @@ function setPaidSession(eventId: string, paid: PaidSession, created: number, ord
       payment_pending_at = null, stripe_session_id = null,
       customer_email = case when o.customer_email = '' then ${paid.email} else o.customer_email end,
       address = case when o.address = '' then ${paid.address} else o.address end,
+      refunded_cents = case when o.stripe_payment_intent_id is distinct from ${paid.paymentIntentId} then null else o.refunded_cents end,
       tax_cents = case when ${recordedAs(eventId, PAYS)} then coalesce(${paid.taxCents}::int, o.tax_cents) else o.tax_cents end,
       updated_at = now()
     where o.id = ${orderId}
-      and (${recordedAs(eventId, PAYS)} or (${recordedAs(eventId, STRAY)} and o.stripe_paid_cents is null))`
+      and (${recordedAs(eventId, PAYS)} or (${recordedAs(eventId, STRAY)} and ${holdsNoPayment}))`
 }
 
 /** What paying an order from Stripe needs beyond the session: the day paid and due, who build tasks go to, today. */
@@ -234,7 +242,9 @@ export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt):
 
 /**
  * A bank payment started (completed, unpaid): the order is clearing since the event, with the payment's id, and
- * holds no open session (it is complete). Not on an order this payment already paid (its success came first),
+ * holds no open session (it is complete). A payment other than the one the order held replaces it whole: what
+ * Stripe took, when, and what was refunded of the old one (an order "not paid after all" once its payment was
+ * refunded in full) are cleared, so its success is not taken for the old payment's (`already_paid`). Not on an order this payment already paid (its success came first),
  * one whose session's failure came first (`stale`), a cancelled or a paid one.
  */
 export function pendingBatch(event: EventRow, found: { sessionId: string; paymentIntentId: string; orderId: string | null }, at: { created: number; ownerId: string | null }): EventBatch {
@@ -246,8 +256,12 @@ export function pendingBatch(event: EventRow, found: { sessionId: string; paymen
     when o.cancelled_at is not null then 'cancelled'
     when o.paid_day is not null then 'already_paid'
     else 'pending' end`
+  const other = sql`o.stripe_payment_intent_id is distinct from ${found.paymentIntentId}`
   const write = sql`
     update orders o set payment_pending_at = ${instant(at.created)}, stripe_payment_intent_id = ${found.paymentIntentId},
+      stripe_paid_cents = case when ${other} then null else o.stripe_paid_cents end,
+      stripe_paid_at = case when ${other} then null else o.stripe_paid_at end,
+      refunded_cents = case when ${other} then null else o.refunded_cents end,
       stripe_session_id = null, updated_at = now()
     where o.id = ${found.orderId} and ${recordedAs(event.id, ['pending'])}`
   return { statements: orderWrite(found.orderId, write, at.ownerId, [recordEvent(event, { id: found.orderId }, outcome)]), recordAt: 1 }

@@ -279,6 +279,18 @@ test('Not paid after all takes two presses in its dialog, and only the second ma
   await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
+test('while Stripe holds the payment, Not paid after all says to refund it in Stripe first, and offers only Keep as paid', async () => {
+  render(<OrderActions orderId="o1" paid cancelled={false} stripeHolds />)
+  await menuItems()
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Not paid after all' }))
+  const dialog = screen.getByRole('dialog', { name: 'Mark this order not paid?' })
+  expect(within(dialog).getByText('Stripe took this payment. Refund it in Stripe first.')).toBeInTheDocument()
+  expect(within(dialog).queryByRole('button', { name: 'Not paid after all' })).toBeNull()
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Keep as paid' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(markOrderUnpaid).not.toHaveBeenCalled()
+})
+
 test('a refused Not paid after all says why in the dialog, which stays; nothing is said in a toast', async () => {
   vi.mocked(markOrderUnpaid).mockResolvedValue({ ok: false, message: 'Work has started. Cancel the order instead.' })
   render(actions(true))

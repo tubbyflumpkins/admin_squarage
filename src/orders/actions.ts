@@ -9,6 +9,7 @@ import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { ORDER_CHANGED as CHANGED, closeFirst } from '@/payments/close'
+import { STRIPE_HOLDS_PAYMENT, stripeHolds } from '@/payments/rules'
 import { getLeadTimeDays } from '@/settings/queries'
 import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
 import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
@@ -325,13 +326,16 @@ export async function markOrderPaid(input: unknown): Promise<ActionResult> {
 function unpayRefusal(order: BuildOrder | null): string | null {
   if (!order) return GONE
   if (order.cancelled) return CANCELLED
-  return order.paidDay === null ? null : unpayProblem(order.items)
+  if (order.paidDay === null) return null
+  if (stripeHolds(order)) return STRIPE_HOLDS_PAYMENT
+  return unpayProblem(order.items)
 }
 
 /**
  * Not paid after all: clears the paid day, how and the due day, and the reconcile removes the open build tasks.
- * Only while nothing has started (unpayProblem; the same rule is in the write's own WHERE). After that the
- * order is cancelled instead.
+ * Only while nothing has started (unpayProblem) and Stripe holds none of its money (stripeHolds: what it took is
+ * refunded in full first); both rules are in the write's own WHERE. After work has started the order is
+ * cancelled instead.
  */
 export async function markOrderUnpaid(input: unknown): Promise<ActionResult> {
   try {

@@ -145,12 +145,16 @@ export function payOrder(order: { id: string; paidDay: Day; paidVia: PaidVia; du
 
 /**
  * Not paid after all: clears the paid day, how and the due day, only while nothing has started (unpayProblem,
- * in SQL: change both together). Returns the order's id when it took.
+ * in SQL: change both together) and Stripe holds none of the order's money (stripeHolds, src/payments/rules.ts:
+ * all it took refunded). The Stripe columns stay: a late event of a payment refunded in full must still find it
+ * (`already_paid`), and a new payment replaces them whole (src/payments/statements.ts). Returns the order's id
+ * when it took.
  */
 export function unpayOrder(orderId: string): SQL {
   return sql`
     update orders o set paid_day = null, paid_via = null, due_day = null, updated_at = now()
     where o.id = ${orderId} and o.paid_day is not null and o.cancelled_at is null
+      and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0)
       and not exists (
         select 1 from order_items it left join tasks t on t.id = it.task_id
         where it.order_id = o.id
