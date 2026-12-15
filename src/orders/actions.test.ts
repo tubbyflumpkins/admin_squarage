@@ -140,7 +140,7 @@ const unpaid = (over: Partial<BuildOrder> = {}): BuildOrder => ({
 })
 const paid = (over: Partial<BuildOrder> = {}): BuildOrder => unpaid({ paidDay: '2026-12-05', dueDay: '2027-01-04', ...over })
 /** The row deleteOrder reads: unpaid, and Stripe holding nothing of it, unless said. */
-const deletable = (over: Record<string, unknown> = {}) => ({ projectId: 'p1', paidDay: null, paymentPendingAt: null, stripePaidCents: null, refundedCents: null, ...over })
+const deletable = (over: Record<string, unknown> = {}) => ({ projectId: 'p1', paidDay: null, paymentPendingAt: null, stripePaymentWaiting: false, stripePaidCents: null, refundedCents: null, ...over })
 /** What the order reads as, read after read (the last one from then on). */
 function stored(...reads: (BuildOrder | null)[]) {
   const mock = vi.mocked(getBuildOrder).mockReset()
@@ -409,7 +409,7 @@ test('an unpaid order is deleted with its project in one transaction, behind its
   expect(lock).toEqual({ text: LOCK, params: ['o1'] })
   expect(guardedBy(after, 'o1', null)).toEqual([
     {
-      text: 'delete from orders where id = $1 and paid_day is null and payment_pending_at is null and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0) returning id',
+      text: 'delete from orders where id = $1 and paid_day is null and payment_pending_at is null and not (stripe_payment_intent_id is not null and stripe_paid_cents is null) and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0) returning id',
       params: ['o1'],
     },
     { text: 'delete from projects where id = $1 and not exists (select 1 from orders o where o.project_id = $2)', params: ['p1', 'p1'] },
@@ -423,6 +423,7 @@ test('an order paid while it was being deleted is kept, and says so', async () =
 
 test.each([
   ['a bank payment clearing', deletable({ paymentPendingAt: new Date('2026-12-09T15:00:00Z') })],
+  ['a bank payment no longer waited for, that has taken nothing yet', deletable({ stripePaymentWaiting: true })],
   ['Stripe money not refunded', deletable({ stripePaidCents: 125_000 })],
   ['Stripe money part refunded', deletable({ stripePaidCents: 125_000, refundedCents: 25_000 })],
 ])('an order Stripe holds a payment for (%s) is not deleted, and nothing is written', async (_, row) => {

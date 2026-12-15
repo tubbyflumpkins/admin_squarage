@@ -616,6 +616,37 @@ test('Stop waiting: the order no longer reads clearing, and the payment stays; a
   expect(await personTasks(other.projectId)).toEqual([personTaskTitle('failed', other.number)])
 })
 
+test('a bank payment clearing, then Stop waiting: Delete is still refused, and the late success pays the order', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
+  expect((await send(orderWrite(order.id, stopWaiting(order.id), null)))[1]).toEqual([{ id: order.id }])
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, pending: false, intent: order.pay.intent, took: null })
+  // Not clearing any more, but Stripe still holds a payment that has taken nothing yet
+  expect((await send(deleteOrderRows(order.id, order.projectId)))[0]).toEqual([])
+  const success = succeeded(order.pay)
+  expect(await deliver(request, success.body)).toBe(200)
+  expect(await eventRow(success.id)).toMatchObject({ outcome: 'paid', order: order.id })
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', pending: false, intent: order.pay.intent, took: TOTAL })
+  expect(await buildTasks(order.id)).toBe(2)
+})
+
+test('a failed bank payment, an expired session and a card decline leave no Stripe payment on the order: it can be deleted', async ({ request }) => {
+  // A bank payment that failed: the payment is forgotten
+  const failedOne = await orderToPay()
+  expect(await deliver(request, completed(failedOne.pay, 'unpaid').body)).toBe(200)
+  expect(await deliver(request, failed(failedOne.pay).body)).toBe(200)
+  expect(await orderRow(failedOne.id)).toMatchObject({ paid: null, pending: false, intent: null, took: null })
+  expect((await send(deleteOrderRows(failedOne.id, failedOne.projectId)))[0]).toEqual([{ id: failedOne.id }])
+
+  // A session that expired unpaid (a card decline sends no checkout event at all: the session stays stored, no payment)
+  const lapsed = await orderToPay()
+  await database()`update orders set stripe_session_id = ${lapsed.pay.session} where id = ${lapsed.id}`
+  expect(await orderRow(lapsed.id)).toMatchObject({ intent: null, session: lapsed.pay.session })
+  expect(await deliver(request, expired(lapsed.pay).body)).toBe(200)
+  expect(await orderRow(lapsed.id)).toMatchObject({ paid: null, pending: false, intent: null, took: null, session: null })
+  expect((await send(deleteOrderRows(lapsed.id, lapsed.projectId)))[0]).toEqual([{ id: lapsed.id }])
+})
+
 test('Settings says when Stripe last wrote, and counts the messages from the wrong mode', async ({ request, context, page, baseURL }) => {
   const order = await orderToPay()
   const live = eventBody('checkout.session.completed', sessionObject(order.pay, 'paid'), { livemode: true })

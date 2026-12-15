@@ -66,6 +66,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
               cancelled={order.cancelled}
               stripeHolds={stripeHolds(order)}
               clearing={order.paymentPendingAt !== null}
+              stripeWaiting={order.stripePaymentWaiting}
             />
           </>
         }

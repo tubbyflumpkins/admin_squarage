@@ -113,10 +113,12 @@ test('stripeHolds: Stripe took money and has not refunded all of it', () => {
   expect(stripeHolds({ stripePaidCents: 0, refundedCents: null })).toBe(false)
 })
 
-test('stripeKeepsOrder: a bank payment clearing, or money Stripe holds', () => {
-  const none = { paymentPendingAt: null, stripePaidCents: null, refundedCents: null }
+test('stripeKeepsOrder: a bank payment clearing, a payment that has taken nothing yet, or money Stripe holds', () => {
+  const none = { paymentPendingAt: null, stripePaymentWaiting: false, stripePaidCents: null, refundedCents: null }
   expect(stripeKeepsOrder(none)).toBe(false)
   expect(stripeKeepsOrder({ ...none, paymentPendingAt: new Date() })).toBe(true)
+  // Stop waiting pressed: not clearing, but the payment is still Stripe's, and its success must find the order
+  expect(stripeKeepsOrder({ ...none, stripePaymentWaiting: true })).toBe(true)
   expect(stripeKeepsOrder({ ...none, stripePaidCents: 100 })).toBe(true)
   expect(stripeKeepsOrder({ ...none, stripePaidCents: 100, refundedCents: 100 })).toBe(false)
 })

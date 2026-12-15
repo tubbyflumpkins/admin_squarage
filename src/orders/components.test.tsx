@@ -253,6 +253,7 @@ test('an unpaid order can be deleted from its menu, after a second press', async
 
 test.each([
   ['a bank payment clearing', { clearing: true }],
+  ['a Stripe payment that has taken nothing yet (Stop waiting pressed)', { stripeWaiting: true }],
   ['Stripe holding its money', { stripeHolds: true }],
 ])('an unpaid order with %s offers Cancel order, not Delete', async (_, held) => {
   render(<OrderActions orderId="o1" paid={false} cancelled={false} {...held} />)

@@ -15,7 +15,7 @@ import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
 import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
 import { getBuildOrder, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
-import { addLine, cancelOrderRow, deleteOrderRows, linesOf, newOrderRows, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
+import { addLine, cancelOrderRow, deleteOrderRows, linesOf, newOrderRows, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, stripePaymentWaiting, unpayOrder } from './statements'
 import { database, fromRead, sendClosedOrder, writeClosedOrder, writeNewOrder, writeOrder } from './write'
 
 // Every action here is the orders section's (admin only). An order owns its project from the moment it is
@@ -447,7 +447,7 @@ export async function cancelOrder(input: unknown): Promise<ActionResult> {
  * Deletes an order that is not paid, with its project (and so the project's tasks and links), in one
  * transaction: the order first, since its project cannot go from under it. A paid order is cancelled instead;
  * one marked not paid after all can be deleted. Not while Stripe holds a payment for it (a bank payment
- * clearing, or money not all refunded: stripeKeepsOrder; the same rule is in the write's WHERE): it is
+ * clearing, a payment that has taken nothing yet, or money not all refunded: stripeKeepsOrder; the same rule is in the write's WHERE): it is
  * cancelled instead, so a payment that lands later finds it. Paid in the meantime, nothing is deleted. The order's open
  * Stripe session is closed first, and the transaction takes the order's lock and carries the session's guard.
  */
@@ -462,6 +462,7 @@ export async function deleteOrder(input: unknown): Promise<ActionResult> {
           projectId: orders.projectId,
           paidDay: orders.paidDay,
           paymentPendingAt: orders.paymentPendingAt,
+          stripePaymentWaiting,
           stripePaidCents: orders.stripePaidCents,
           refundedCents: orders.refundedCents,
         })

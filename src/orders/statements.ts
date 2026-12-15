@@ -166,14 +166,23 @@ export function unpayOrder(orderId: string): SQL {
 }
 
 /**
+ * Whether the order holds a Stripe payment that has taken nothing yet: its payment id is set and nothing was taken
+ * on it (a bank payment clearing, or one someone stopped waiting for). Read as Order.stripePaymentWaiting, so the
+ * id itself never reaches a page, and held in deleteOrderRows' WHERE. Unqualified columns of `orders`.
+ */
+export const stripePaymentWaiting = sql<boolean>`(stripe_payment_intent_id is not null and stripe_paid_cents is null)`
+
+/**
  * Deletes an order that is not paid (its lines cascade), then its project (its tasks and links cascade) only
- * if no order points at it. Not while Stripe holds a payment for it: a bank payment clearing, or money taken and
- * not all refunded (stripeHolds, src/payments/rules.ts), or its record would go and the payment match no order.
+ * if no order points at it. Not while Stripe holds a payment for it: a bank payment clearing, a payment that has
+ * taken nothing yet (one someone stopped waiting for), or money taken and not all refunded (stripeKeepsOrder,
+ * src/payments/rules.ts: change both together), or its record would go and the payment match no order.
  * The first answers the order's id when it went.
  */
 export function deleteOrderRows(orderId: string, projectId: string): [SQL, SQL] {
   return [
     sql`delete from orders where id = ${orderId} and paid_day is null and payment_pending_at is null
+      and not ${stripePaymentWaiting}
       and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0) returning id`,
     sql`delete from projects where id = ${projectId} and not exists (select 1 from orders o where o.project_id = ${projectId})`,
   ]

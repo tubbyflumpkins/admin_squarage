@@ -58,6 +58,12 @@ export type Order = {
   // Stripe (stage 5), null until Stripe touches the order
   /** Since when a bank payment has been clearing; null when none is. */
   paymentPendingAt: Date | null
+  /**
+   * The order holds a Stripe payment that has taken nothing yet (`stripe_payment_intent_id` set,
+   * `stripe_paid_cents` null): a bank payment clearing, or one someone stopped waiting for. A yes or no: the id
+   * itself is on no type a page holds.
+   */
+  stripePaymentWaiting: boolean
   /** What Stripe took, and when: on an order Stripe paid, or a stray payment on one paid another way. */
   stripePaidCents: number | null
   stripePaidAt: Date | null

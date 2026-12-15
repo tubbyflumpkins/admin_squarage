@@ -54,11 +54,13 @@ export function stripeHolds(order: Pick<Order, 'stripePaidCents' | 'refundedCent
 }
 
 /**
- * Whether an order may not be deleted for Stripe's sake (STRIPE_HOLDS_ORDER): a bank payment is clearing, or
- * Stripe holds its money (stripeHolds). deleteOrderRows holds the same rule in its WHERE: change both together.
+ * Whether an order may not be deleted for Stripe's sake (STRIPE_HOLDS_ORDER): a bank payment is clearing, the
+ * order holds a Stripe payment that has taken nothing yet (`stripePaymentWaiting`: a bank payment someone
+ * stopped waiting for, whose late success must still find the order), or Stripe holds its money (stripeHolds).
+ * deleteOrderRows holds the same rule in its WHERE: change both together.
  */
-export function stripeKeepsOrder(order: Pick<Order, 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents'>): boolean {
-  return order.paymentPendingAt !== null || stripeHolds(order)
+export function stripeKeepsOrder(order: Pick<Order, 'paymentPendingAt' | 'stripePaymentWaiting' | 'stripePaidCents' | 'refundedCents'>): boolean {
+  return order.paymentPendingAt !== null || order.stripePaymentWaiting || stripeHolds(order)
 }
 
 /**

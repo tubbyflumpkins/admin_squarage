@@ -110,7 +110,7 @@ const order = (over: Partial<Order> = {}): Order => ({
   id: 'o1', number: 23, source: 'manual', customerName: 'Sarah K.', customerEmail: '', delivery: 'shipping', address: '', channel: '',
   shippingCents: 0, taxCents: 0, placedDay: '2026-12-08', paidDay: null, paidVia: null, dueDay: null, cancelled: false, projectId: 'p1',
   items: [{ id: 'i1', title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false, state: 'to_build', taskId: null, productId: null }],
-  paymentPendingAt: null, stripePaidCents: null, stripePaidAt: null, refundedCents: null,
+  paymentPendingAt: null, stripePaymentWaiting: false, stripePaidCents: null, stripePaidAt: null, refundedCents: null,
   ...over,
 })
 const lines = (n: number, unitCents = 100) => Array.from({ length: n }, (_, at) => ({ ...order().items[0], id: `i${at}`, unitCents }))

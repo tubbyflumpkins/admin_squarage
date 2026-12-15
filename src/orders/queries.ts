@@ -8,6 +8,7 @@ import { totalsOf } from './money'
 import { countedLines, type CountedOrder, type PaidLine } from './numbers'
 import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
 import { listGroupOf, orderStatus, refundedInFull } from './rules'
+import { stripePaymentWaiting } from './statements'
 
 export type { Order, OrderItem, OrderSummary } from './order'
 
@@ -42,6 +43,7 @@ async function readOrders(orderId?: string): Promise<Order[]> {
         cancelledAt: orders.cancelledAt,
         projectId: orders.projectId,
         paymentPendingAt: orders.paymentPendingAt,
+        stripePaymentWaiting,
         stripePaidCents: orders.stripePaidCents,
         stripePaidAt: orders.stripePaidAt,
         refundedCents: orders.refundedCents,
