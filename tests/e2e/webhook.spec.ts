@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
-import { orderWrite, payOrder } from '@/orders/statements'
+import { orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
 import { personTaskTitle } from '@/payments/payment'
 import { storeSession } from '@/payments/statements'
@@ -324,6 +324,9 @@ test('a dispute adds one task to the order it paid, however many times it comes'
   expect(await deliver(request, disputed(order.pay.intent).body)).toBe(200)
   expect(await personTasks(order.projectId)).toEqual([personTaskTitle('dispute', order.number)])
   expect(await eventRow(first.id)).toMatchObject({ outcome: 'disputed', order: order.id })
+  // A dispute is a task, nothing more: the order stays paid by Stripe, with its build tasks
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', took: TOTAL, refunded: null })
+  expect(await buildTasks(order.id)).toBe(2)
 })
 
 test('an expired session is forgotten only if it is the one the order holds', async ({ request }) => {
@@ -337,6 +340,8 @@ test('an expired session is forgotten only if it is the one the order holds', as
   expect(await deliver(request, own.body)).toBe(200)
   expect(await orderRow(order.id)).toMatchObject({ session: null, paid: null })
   expect(await eventRow(own.id)).toMatchObject({ outcome: 'expired' })
+  expect(await buildTasks(order.id)).toBe(0)
+  expect(await personTasks(order.projectId)).toEqual([])
 })
 
 test('a live event outside production is recorded with its own outcome and touches no order', async ({ request }) => {
@@ -355,6 +360,7 @@ test('a body over 64 KB is refused before it is read further, and nothing is wri
   expect(await deliver(request, paid.body)).toBe(413)
   expect(await eventRow(paid.id)).toBeUndefined()
   expect(await orderRow(order.id)).toMatchObject({ paid: null, took: null })
+  expect(await buildTasks(order.id)).toBe(0)
 })
 
 test('after the paid batch commits, a Pay press that read the order before it keeps no session', async ({ request }) => {
@@ -374,4 +380,73 @@ test('after the paid batch commits, a Pay press that read the order before it ke
 test('the run has a signing secret: an unsigned GET is not a webhook', async ({ request }) => {
   expect((await request.get('/api/stripe/webhook')).status()).toBe(405)
   expect(await deliver(request, '{}', signed('{}'))).toBe(400)
+})
+
+test('paid by Stripe, then marked not paid after all: a late event of the same payment does not pay it again', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  expect(await buildTasks(order.id)).toBe(2)
+  await send(orderWrite(order.id, unpayOrder(order.id), null))
+  const before = await orderRow(order.id)
+  expect(before).toMatchObject({ paid: null, via: null, took: TOTAL, intent: order.pay.intent })
+  expect(await buildTasks(order.id)).toBe(0)
+
+  const late = succeeded(order.pay)
+  expect(await deliver(request, late.body)).toBe(200)
+  expect(await orderRow(order.id)).toEqual(before)
+  expect(await buildTasks(order.id)).toBe(0)
+  expect(await personTasks(order.projectId)).toEqual([])
+  expect(await eventRow(late.id)).toMatchObject({ outcome: 'already_paid', order: order.id })
+})
+
+test('two different sessions both paid for one order: the second pays nothing, changes no Stripe column, and adds one refund task', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const before = await orderRow(order.id)
+  expect(await buildTasks(order.id)).toBe(2)
+
+  const second = { ...order.pay, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}` }
+  const twice = completed(second)
+  expect(await deliver(request, twice.body)).toBe(200)
+  expect(await orderRow(order.id)).toEqual(before)
+  expect(before).toMatchObject({ via: 'stripe', intent: order.pay.intent, took: TOTAL })
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refund', order.number)])
+  expect(await eventRow(twice.id)).toMatchObject({ outcome: 'paid_twice', order: order.id, object: second.session })
+  // Its other event: no second task
+  expect(await deliver(request, succeeded(second).body)).toBe(200)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refund', order.number)])
+})
+
+test('a bank payment started and failed, then a new card session paid: the order is paid by the new payment', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
+  expect(await deliver(request, failed(order.pay).body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, pending: false, intent: null })
+
+  const card = { ...order.pay, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}` }
+  const paid = completed(card)
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', pending: false, intent: card.intent, took: TOTAL, session: null })
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('failed', order.number)])
+  expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid', order: order.id })
+})
+
+test('a clearing bank payment that fails on an order since paid by hand: no longer clearing, still paid by hand, one task', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ pending: true, intent: order.pay.intent })
+  const today = todayInStudio()
+  await send(orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null))
+
+  const fail = failed(order.pay)
+  expect(await deliver(request, fail.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ pending: false, intent: null, paid: today, via: 'cash', took: null })
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('failed', order.number)])
+  expect(await eventRow(fail.id)).toMatchObject({ outcome: 'failed', order: order.id })
+  // The same failure's other delivery path (a second failed event): still one task
+  expect(await deliver(request, failed(order.pay).body)).toBe(200)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('failed', order.number)])
 })
