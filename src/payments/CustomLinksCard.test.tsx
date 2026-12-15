@@ -85,6 +85,14 @@ test('a refusal shows as a toast', async () => {
   expect(await screen.findByText('Labs has no paid day for this link.')).toBeInTheDocument()
 })
 
+test('while a link offers Add to orders, the card asks to check it is not already an order', () => {
+  const { unmount } = render(card([link(1, { state: 'paid' })]))
+  expect(screen.getByText('Check it is not already an order.')).toBeInTheDocument()
+  unmount()
+  render(card([link(1), link(2, { state: 'paid', order: { id: 'o7', number: 41 } })]))
+  expect(screen.queryByText('Check it is not already an order.')).toBeNull()
+})
+
 test('a link with an order links to it, and offers nothing to add', () => {
   render(card([link(1, { state: 'paid', order: { id: 'o7', number: 41 } })]))
   const row = within(rowOf('E2E links: Customer 1'))

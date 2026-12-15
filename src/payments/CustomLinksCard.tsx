@@ -62,6 +62,9 @@ export default function CustomLinksCard({ links, labsAddress, today }: { links: 
 
   const rows = showAll ? links : links.slice(0, LINKS_SHOWN)
   const more = links.length - LINKS_SHOWN
+  // A paid link sold before this card (carried over from the old tracker, or typed in) has no token on its
+  // order, so the card cannot tell it is one: a person checks before adding it again
+  const offersAdd = links.some((link) => link.state === 'paid' && link.order === null)
   return (
     <Card
       title="Customer links"
@@ -75,6 +78,13 @@ export default function CustomLinksCard({ links, labsAddress, today }: { links: 
         ) : undefined
       }
     >
+      {offersAdd && (
+        <div className="mb-2">
+          <Text size="sm" tone="muted">
+            Check it is not already an order.
+          </Text>
+        </div>
+      )}
       <List
         dense
         columns={[
