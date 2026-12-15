@@ -243,6 +243,31 @@ test('a link that never existed, a malformed one, a replaced one, one turned off
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
 
+test('a stray payment landing on an order that already has a link: the page is the calm closed one and Pay makes no session, until it is refunded in full', async ({ page, request }) => {
+  const errors = errorsOf(page)
+  const token = tokenFor(30)
+  const order = await linkedOrder(token)
+  // What the webhook records for a no_items stray: the payment on an unpaid order (lines added back since)
+  await database()`update orders set stripe_payment_intent_id = ${`pi_e2ePayStray${unique()}`}, stripe_paid_cents = 125000, stripe_paid_at = now() where id = ${order.id}`
+  for (const refunded of [null, 25_000]) {
+    await database()`update orders set refunded_cents = ${refunded} where id = ${order.id}`
+    const response = (await open(page, `/pay/${token}`))!
+    expect(response.status()).toBe(404)
+    await expect(page.getByText(PAY_CLOSED)).toBeVisible()
+    await expect(page.getByRole('button')).toHaveCount(0)
+    const pressed = await pay(request, token)
+    expect([pressed.status(), pressed.headers()['location']]).toEqual([303, `/pay/${token}`])
+  }
+  expect(await fakeStripe.calls()).toEqual([])
+  expect((await storedOf(order.id)).session).toBeNull()
+
+  // Refunded in full: Stripe holds nothing, and the link works again
+  await database()`update orders set refunded_cents = 125000 where id = ${order.id}`
+  await open(page, `/pay/${token}`)
+  await expect(page.getByRole('button', { name: 'Pay' })).toBeVisible()
+  expect(errors.filter((error) => !error.includes('404'))).toEqual([])
+})
+
 test('a paid order and one whose bank payment is clearing say so, with no Pay', async ({ page, request }) => {
   const paid = await linkedOrder(tokenFor(13))
   await database()`update orders set paid_day = current_date, paid_via = 'cash', due_day = current_date + 30 where id = ${paid.id}`

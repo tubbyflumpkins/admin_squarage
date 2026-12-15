@@ -11,7 +11,7 @@ afterEach(() => vi.clearAllMocks())
 const TODAY = '2026-12-14'
 const ADDRESS = 'https://admin.example.test/pay/e2eInventedTokenAAAA'
 const order = (over: Partial<ComponentProps<typeof PayLinkCard>['order']> = {}) => ({
-  id: 'o1', paidDay: null, cancelled: false, paymentPendingAt: null, shippingCents: 0, taxCents: 0, items: [{ quantity: 1, unitCents: 45_000 }], ...over,
+  id: 'o1', paidDay: null, cancelled: false, paymentPendingAt: null, stripePaidCents: null, refundedCents: null, shippingCents: 0, taxCents: 0, items: [{ quantity: 1, unitCents: 45_000 }], ...over,
 })
 
 function card(props: Partial<ComponentProps<typeof PayLinkCard>> = {}) {
@@ -78,6 +78,7 @@ test('an order that may not have a link says why, and offers nothing', () => {
     [order({ items: [] }), 'Add an item first.'],
     [order({ items: [{ quantity: 1, unitCents: 49 }] }), 'The total is under 50 cents.'],
     [order({ items: Array.from({ length: 101 }, () => ({ quantity: 1, unitCents: 100 })) }), 'This order has too many items for a payment link.'],
+    [order({ stripePaidCents: 125_000, refundedCents: 25_000 }), 'Stripe holds a payment for this order. Refund it in Stripe first.'],
   ]
   for (const [stored, why] of cases) {
     const { unmount } = render(card({ order: stored, address: ADDRESS }))

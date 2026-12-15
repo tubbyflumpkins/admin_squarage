@@ -49,7 +49,8 @@ export function sessionGuard(orderId: string, closed: string | null): [SQL, SQL]
 
 /**
  * A new payment link's token on the order, only while it may have one: linkProblem in SQL (rules.ts; change
- * both together): not cancelled, not paid, no bank payment clearing, at least one line, a total from
+ * both together): not cancelled, not paid, no bank payment clearing, Stripe holding none of its money (all it
+ * took refunded), at least one line, a total from
  * MIN_CHARGE_CENTS to LINK_MAX_CENTS, and no more Stripe lines than a session takes (stripeLineCount, with the
  * Stripe Tax switch `tax`). `replace` false (Get payment link) takes only an order with no link, so two at once
  * leave one token; true (New link) puts this one in place of any, and the old address finds nothing. Answers
@@ -61,6 +62,7 @@ export function setPayToken(orderId: string, token: string, opts: { replace: boo
     update orders o set pay_token = ${token}, updated_at = now()
     where o.id = ${orderId}${noLinkYet}
       and o.cancelled_at is null and o.paid_day is null and o.payment_pending_at is null
+      and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0)
       and exists (select 1 from order_items i where i.order_id = o.id)
       and o.shipping_cents::bigint + o.tax_cents + ${linesOf()} between ${MIN_CHARGE_CENTS} and ${LINK_MAX_CENTS}
       and (select count(*) from order_items i where i.order_id = o.id)

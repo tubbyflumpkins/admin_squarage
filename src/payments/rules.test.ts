@@ -5,6 +5,8 @@ const open = {
   paidDay: null,
   cancelled: false,
   paymentPendingAt: null,
+  stripePaidCents: null,
+  refundedCents: null,
   shippingCents: 0,
   taxCents: 0,
   items: [{ quantity: 1, unitCents: 45_000 }],
@@ -103,6 +105,15 @@ describe('stripeDifference', () => {
     expect(stripeDifference({ ...stripePaid, stripePaidCents: 1, cancelled: true })).toBeNull()
     expect(stripeDifference({ ...stripePaid, stripePaidCents: null })).toBeNull()
   })
+})
+
+test('linkProblem: no link while Stripe holds money of the order (a stray payment), until it is refunded in full', () => {
+  const HOLDS = 'Stripe holds a payment for this order. Refund it in Stripe first.'
+  expect(linkProblem({ ...open, stripePaidCents: 125_000 }, off)).toBe(HOLDS)
+  expect(linkProblem({ ...open, stripePaidCents: 125_000, refundedCents: 25_000 }, off)).toBe(HOLDS)
+  expect(linkProblem({ ...open, stripePaidCents: 125_000, refundedCents: 125_000 }, off)).toBeNull()
+  // A stray on an order left with no lines: still the money first
+  expect(linkProblem({ ...open, stripePaidCents: 125_000, items: [] }, off)).toBe(HOLDS)
 })
 
 test('stripeHolds: Stripe took money and has not refunded all of it', () => {

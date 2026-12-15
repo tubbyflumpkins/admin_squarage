@@ -57,7 +57,7 @@ test('New link puts a different token in place: the old one finds nothing; Turn 
   expect((await stored(order.id)).pay_token).toBeNull()
 })
 
-test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a paid, cancelled, empty, 49-cent or too large order, or one past 100 Stripe lines, takes no token', async () => {
+test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a paid, cancelled, empty, 49-cent or too large order, or one past 100 Stripe lines, or one where Stripe holds a stray payment, takes no token', async () => {
   const today = todayInStudio()
   const shapes: { name: string; make: (orderId: string) => Promise<void> }[] = [
     { name: 'open', make: async (id) => void (await addTwoLines(id)) },
@@ -85,6 +85,27 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
         await database()`update orders set payment_pending_at = now() where id = ${id}`
       },
     },
+    {
+      name: 'a stray Stripe payment held',
+      make: async (id) => {
+        await addTwoLines(id)
+        await database()`update orders set stripe_payment_intent_id = ${`pi_e2eInventedStray${crypto.randomUUID().slice(0, 8)}`}, stripe_paid_cents = 125000, stripe_paid_at = now() where id = ${id}`
+      },
+    },
+    {
+      name: 'a stray Stripe payment part refunded',
+      make: async (id) => {
+        await addTwoLines(id)
+        await database()`update orders set stripe_payment_intent_id = ${`pi_e2eInventedStray${crypto.randomUUID().slice(0, 8)}`}, stripe_paid_cents = 125000, stripe_paid_at = now(), refunded_cents = 25000 where id = ${id}`
+      },
+    },
+    {
+      name: 'a stray Stripe payment refunded in full',
+      make: async (id) => {
+        await addTwoLines(id)
+        await database()`update orders set stripe_payment_intent_id = ${`pi_e2eInventedStray${crypto.randomUUID().slice(0, 8)}`}, stripe_paid_cents = 125000, stripe_paid_at = now(), refunded_cents = 125000 where id = ${id}`
+      },
+    },
     { name: '$999,999.99', make: async (id) => void (await send(orderWrite(id, addLine({ id: crypto.randomUUID(), orderId: id, title: `${PREFIX}Big`, unitCents: 99_999_999 }), null))) },
     { name: 'a cent past $999,999.99', make: async (id) => void (await send(orderWrite(id, addLine({ id: crypto.randomUUID(), orderId: id, title: `${PREFIX}Big`, unitCents: 100_000_000 }), null))) },
     {
@@ -101,12 +122,14 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
     const order = await makeOrder(`${PREFIX}Link rule, ${shape.name}`)
     await shape.make(order.id)
     // What linkProblem says of the order as stored
-    const [row] = await database()`select paid_day::text as paid, cancelled_at is not null as cancelled, payment_pending_at as pending, shipping_cents, tax_cents from orders where id = ${order.id}`
+    const [row] = await database()`select paid_day::text as paid, cancelled_at is not null as cancelled, payment_pending_at as pending, stripe_paid_cents, refunded_cents, shipping_cents, tax_cents from orders where id = ${order.id}`
     const items = await database()`select quantity, unit_cents from order_items where order_id = ${order.id}`
     const stored = {
       paidDay: row.paid,
       cancelled: row.cancelled,
       paymentPendingAt: row.pending,
+      stripePaidCents: row.stripe_paid_cents,
+      refundedCents: row.refunded_cents,
       shippingCents: row.shipping_cents,
       taxCents: row.tax_cents,
       items: items.map((item) => ({ quantity: item.quantity, unitCents: item.unit_cents })),
@@ -124,6 +147,12 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
   // The switch decides one shape: 100 lines and a typed tax are 101 Stripe lines with it off, 100 with it on
   expect(verdicts).toContain('100 lines and a typed tax, tax off: false')
   expect(verdicts).toContain('100 lines and a typed tax, tax on: true')
+  // Stripe holding a stray payment decides too: held or part refunded, no link; refunded in full, a link
+  for (const tax of ['off', 'on']) {
+    expect(verdicts).toContain(`a stray Stripe payment held, tax ${tax}: false`)
+    expect(verdicts).toContain(`a stray Stripe payment part refunded, tax ${tax}: false`)
+    expect(verdicts).toContain(`a stray Stripe payment refunded in full, tax ${tax}: true`)
+  }
 })
 
 test('a guarded write whose closed session is no longer the stored one writes nothing; the right one clears it and marks the order changed', async () => {
