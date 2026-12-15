@@ -192,7 +192,7 @@ test('Stripe took other than the total: the order is paid all the same, records 
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
   await page.goto(`/orders/${order.id}`)
-  await expect(card(page, 'Money').getByText('Stripe took $1,150.00. The total is $1,250.00.')).toBeVisible()
+  await expect(card(page, 'Money').getByText("Stripe took $1,150.00. The order's total is $1,250.00.")).toBeVisible()
   expect(errors).toEqual([])
 })
 
