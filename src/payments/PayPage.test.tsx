@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
-import PayPage, { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, TAX_AT_CHECKOUT } from './PayPage'
+import PayPage from './PayPage'
+import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, TAX_AT_CHECKOUT } from './payWords'
 import { payViewOf, type PayOrder, type PayView } from './view'
 
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))

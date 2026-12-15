@@ -8,20 +8,12 @@ import PageHeader from '@/kit/PageHeader'
 import Receipt from '@/kit/Receipt'
 import Text from '@/kit/Text'
 import type { PayNote } from './payment'
+import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, TAX_AT_CHECKOUT } from './payWords'
 import type { PayView } from './view'
 
 // The customer's page (/pay/[token]): the studio's tiles, the order, one Pay button. Outside the office: no bar,
 // no session. Server-safe (no hooks): the page, its not-found and its error boundary all draw it. It shows
 // nothing of the customer: a link can be forwarded.
-
-export const PAY_CLOSED = 'This link is not active. Write to us and we will send a new one.'
-export const PAY_PAID = 'This order is paid. Thank you.'
-export const PAY_CLEARING = 'Your bank payment is on its way. It can take a few business days.'
-export const PAY_REFUNDED = 'This order was refunded.'
-export const PAY_CONFIRMING = 'Thank you. We are confirming your payment.'
-export const PAY_RETRY = 'That did not work. Press Pay to try again.'
-export const PAY_FAILED = 'Something went wrong on our side. Try again in a minute.'
-export const TAX_AT_CHECKOUT = 'Tax is worked out at checkout.'
 
 const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 
