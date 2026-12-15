@@ -260,6 +260,13 @@ test('Get payment link on a paid or cancelled order that still holds a token say
   expect(wroteAnything()).toBe(false)
 })
 
+test('the order paid while another Get payment link made its token: the fresh read says paid, not the other one\'s link', async () => {
+  vi.mocked(getOrder).mockResolvedValueOnce(order()).mockResolvedValue(order({ paidDay: '2026-12-10', dueDay: '2027-01-09', paidVia: 'cash' }))
+  vi.mocked(payLinkPathOf).mockResolvedValueOnce(null).mockResolvedValue(EXISTING)
+  fake.results = [answers([])]
+  expect(await createPayLink({ id: 'o1' })).toEqual({ ok: false, message: 'This order is paid.' })
+})
+
 test('two Get payment link at once: the second takes nothing (the write wants no link yet) and hands back the first one\'s', async () => {
   fake.results = [answers([])]
   vi.mocked(payLinkPathOf).mockResolvedValueOnce(null).mockResolvedValue(EXISTING)

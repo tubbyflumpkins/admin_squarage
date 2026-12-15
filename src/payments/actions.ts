@@ -50,8 +50,9 @@ async function makeLink(id: string, replace: boolean): Promise<ActionResult<{ pa
     // Taken by nothing: another Get payment link was first, or the order changed after it was read
     const [now, path] = await Promise.all([getOrder(id), payLinkPathOf(id)])
     if (!now) return fail(GONE)
-    if (!replace && path) return ok({ path })
-    return fail(linkProblem(now, settings) ?? SAVE_FAILED)
+    const why = linkProblem(now, settings)
+    if (why) return fail(why)
+    return !replace && path ? ok({ path }) : fail(SAVE_FAILED)
   }
   return ok({ path: payPath(token) })
 }
