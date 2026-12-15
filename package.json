@@ -12,7 +12,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "e2e": "tsx scripts/e2e.ts",
-    "check": "npm run typecheck && npm run lint && npm run test && tsx scripts/verify-kit-rule.ts && tsx scripts/verify-guards.ts",
+    "check": "npm run typecheck && npm run lint && npm run test && tsx scripts/verify-kit-rule.ts && tsx scripts/verify-guards.ts && tsx scripts/secretScan.ts",
     "migrate": "tsx scripts/migrate.ts",
     "labs:presets": "tsx --tsconfig ../labs/tsconfig.json scripts/labs-presets.ts"
   },

@@ -52,6 +52,7 @@ src/payments/StripeCard.tsx     Settings' Payments card (mode, two switches, unm
 src/payments/limits.ts          the page's and Pay's rate limits (in memory, per server instance)
 src/payments/site.ts            siteBaseUrl: NEXTAUTH_URL, the one base for every link and return address
 scripts/stripeImports.ts        enforces "only stripe.ts imports stripe" (in npm run check)
+scripts/secretScan.ts           fails npm run check on a tracked or staged value that looks like a Stripe secret
 scripts/fakeStripe.ts, tests/e2e/fakeStripe.ts, tests/e2e/stripeEvents.ts, scripts/e2eEnv.ts   the browser run's stand-in
 tests/e2e/pay.spec.ts (customer's page, and the whole walk at its end), webhook.spec.ts, paylink.spec.ts
 migrations/0004_*.sql           orders' Stripe columns, stripe_events
@@ -93,6 +94,7 @@ Environment: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `NEXTAUTH_URL`; `VERC
 
 ## Testing
 
+- **No tracked file holds a value that looks like a Stripe secret** (`sk_`/`rk_` `test_`/`live_`, or `whsec_`, then 16 or more letters or digits): GitHub's secret scanning flagged the run's invented signing secret once. The invented key and secret are each built from the prefix and the rest (`'whsec_' + '…'`) in `scripts/e2eEnv.ts` alone (`E2E_STRIPE_KEY`, `E2E_WEBHOOK_SECRET`), and every other file imports them; a doc names the constant, or writes the prefix apart. `scripts/secretScan.ts` (in `npm run check`) fails on any tracked or staged file that holds one, printing the file and line, never the value; it never reads a git-ignored file. The repo has no git hook mechanism, so nothing runs it at commit time by itself.
 - **Unit and browser tests never call Stripe.** Units pass a stand-in `Payments`; `npm run e2e` points the server at `scripts/fakeStripe.ts` (port 3102) with an invented test key (`scripts/e2eEnv.ts`) and signs its own events with an invented secret (`tests/e2e/stripeEvents.ts`, by Stripe's documented HMAC scheme). The 303 is read, never followed. Rows are `E2E pay: ` / `E2E webhook: ` / `E2E links: `, removed by the spec with their `stripe_events` rows.
 - **`pay.spec.ts`'s last block walks the whole path** (link in the browser, the customer's page, Pay, a signed event, the order, the Schedule, the page) for a card, a bank payment cleared and one failed.
 - **Locally against Stripe's sandbox** is the main test: the dev server at `http://127.0.0.1:3100` on the database copy, the sandbox's test key in `.env.local`, and the Stripe CLI forwarding events to it (not installed here; installing it is the owner's yes). The steps are runbook part B. Stripe's page: docs.stripe.com/webhooks, "Test locally without a registered URL". Notes:

@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { isCheckoutAddress } from '@/payments/checkout'
 import { sessionRequest } from '@/payments/session'
 import { payments, taxReadiness, type Payments } from '@/payments/stripe'
+import { E2E_STRIPE_KEY } from './e2eEnv'
 import { startFakeStripe, type FakeCall } from './fakeStripe'
 
 vi.mock('@/db', () => ({ db: null }))
@@ -19,7 +20,7 @@ const control = (path: string, body?: unknown) =>
 beforeAll(async () => {
   server = await startFakeStripe(0)
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-  stripe = payments({ STRIPE_SECRET_KEY: 'sk_test_e2eInventedNotARealKey', STRIPE_API_BASE: base })!
+  stripe = payments({ STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base })!
 })
 afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())))
 beforeEach(async () => {
@@ -61,7 +62,7 @@ test('told to fail, it fails at once (no retry), and told elsewhere it hands bac
 })
 
 test("Stripe Tax's two reads: ready by default; told pending, not set up; told no registration, none; told to fail, unknown", async () => {
-  const env = { STRIPE_SECRET_KEY: 'sk_test_e2eInventedNotARealKey', STRIPE_API_BASE: base }
+  const env = { STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base }
   expect(await taxReadiness(env)).toBe('ready')
   const paths = ((await control('requests')) as FakeCall[]).map((call) => `${call.method} ${call.path}`).sort()
   expect(paths).toEqual(['GET /v1/tax/registrations', 'GET /v1/tax/settings'])
