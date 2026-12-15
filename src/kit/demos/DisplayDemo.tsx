@@ -14,6 +14,7 @@ import Loading from '../Loading'
 import Logo from '../Logo'
 import Notice from '../Notice'
 import PersonChip from '../PersonChip'
+import Receipt from '../Receipt'
 import Photo from '../Photo'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
@@ -52,6 +53,8 @@ export default function DisplayDemo() {
           <div className="flex flex-col gap-3">
             <Logo instanceId="kit" />
             <Text size="sm" tone="muted">Labs&apos; logo. It rolls in once a page load, then &quot;Admin&quot; fades in. With reduced motion it shows at once.</Text>
+            <Logo instanceId="kit-studio" still admin={false} />
+            <Text size="sm" tone="muted">Without &quot;Admin&quot;: the studio&apos;s tiles alone, on the pages a customer opens.</Text>
           </div>
         </Card>
       </Part>
@@ -312,6 +315,25 @@ export default function DisplayDemo() {
             format={(cents) => formatMoney(cents)}
           />
         </Card>
+      </Part>
+
+      <Part name="Receipt">
+        <div className="max-w-sm">
+          <Card title="Order #1042">
+            <Receipt
+              label="Order #1042"
+              lines={[
+                { key: 'a', title: 'Tiled side table', detail: `2 × ${formatMoney(45_000, { cents: 'always' })}`, amount: formatMoney(90_000, { cents: 'always' }) },
+                { key: 'b', title: 'Warped shelf, walnut, three shelves and a long name that wraps', amount: formatMoney(185_050, { cents: 'always' }) },
+              ]}
+              totals={[
+                { label: 'Shipping', amount: formatMoney(12_500, { cents: 'always' }) },
+                { label: 'Sales tax', amount: formatMoney(4_180, { cents: 'always' }) },
+                { label: 'Total', amount: formatMoney(291_730, { cents: 'always' }), strong: true },
+              ]}
+            />
+          </Card>
+        </div>
       </Part>
 
       <Part name="Facts">

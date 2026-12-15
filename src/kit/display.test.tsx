@@ -39,7 +39,8 @@ test('DisplayDemo shows an external TextLink', () => { render(<DisplayDemo />); 
 test('Text numeric uses tabular figures', () => { render(<><Text numeric>$1,280.00</Text><Text>words</Text></>); expect(screen.getByText('$1,280.00').className).toContain('tabular-nums'); expect(screen.getByText('words').className).not.toContain('tabular-nums') })
 test('DisplayDemo shows a TextLink', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Text link' })).toBeInTheDocument() })
 test('Logo is labs\' logo and "Admin", read as "Squarage Admin"; still, the word shows at once', () => { render(<Logo instanceId="t" still />); expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument(); expect(screen.getByText('Admin')).toHaveStyle({ opacity: '1' }); expect(screen.getByRole('img').parentElement).toHaveTextContent('Admin') })
-test('DisplayDemo shows the logo', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Logo' })).toBeInTheDocument(); expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument() })
+test('Logo without "Admin" is the studio\'s tiles alone, read as "Squarage": the customer\'s pages', () => { render(<Logo instanceId="t" still admin={false} />); expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument(); expect(screen.queryByText('Admin')).toBeNull() })
+test('DisplayDemo shows the logo, with "Admin" and without', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Logo' })).toBeInTheDocument(); expect(screen.getAllByRole('img', { name: 'Squarage' })).toHaveLength(2) })
 
 test('Button sm is a size smaller, every variant one height per size', () => {
   render(<><Button>Cancel</Button><Button variant="primary">Save</Button><Button variant="danger">Delete</Button><Button size="sm">Edit</Button><Button size="sm" variant="primary">Add</Button><Button size="sm" variant="danger">Remove</Button></>)
