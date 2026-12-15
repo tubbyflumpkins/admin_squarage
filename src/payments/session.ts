@@ -1,0 +1,119 @@
+import { DELIVERY_LABELS, type Order, type OrderItem } from '@/orders/order'
+import { PAY_TOKEN } from './payment'
+
+// An order turned into a Stripe Checkout Session request. Pure: no Stripe, no database, no clock of its own.
+// The shapes below are the fields of Stripe's SessionCreateParams this builds (docs.stripe.com/api/checkout/
+// sessions/create, API 2026-11-18.endive); stripe.ts hands the request to the SDK typed as those params, so the
+// typecheck holds every name here to the installed package.
+
+/** Stripe's longest product name (its OpenAPI: line_items.price_data.product_data.name, maxLength 5000). */
+export const PRODUCT_NAME_MAX = 5_000
+/** At most 100 line items in payment mode (create page). */
+const LINE_ITEMS_MAX = 100
+/** client_reference_id is at most 200 characters (create page). */
+const REFERENCE_MAX = 200
+/** How long a session stays open: 24 hours, the longest Stripe allows. */
+const SESSION_SECONDS = 24 * 60 * 60
+/** Stripe's tax code for shipping (create page, shipping_rate_data.tax_code). */
+const SHIPPING_TAX_CODE = 'txcd_92010001'
+
+/** What sessionRequest reads of an order. The pay token is not on it: it is passed apart, and never on a type a page holds. */
+export type SessionOrder = Pick<Order, 'id' | 'customerEmail' | 'delivery' | 'shippingCents' | 'taxCents'> & {
+  items: readonly Pick<OrderItem, 'title' | 'quantity' | 'unitCents'>[]
+}
+
+type TaxBehavior = { tax_behavior?: 'exclusive' }
+
+export type SessionLineItem = {
+  price_data: { currency: 'usd'; unit_amount: number; product_data: { name: string } } & TaxBehavior
+  quantity: number
+}
+
+export type SessionShippingOption = {
+  shipping_rate_data: {
+    type: 'fixed_amount'
+    display_name: string
+    fixed_amount: { amount: number; currency: 'usd' }
+    tax_code?: string
+  } & TaxBehavior
+}
+
+/** A Checkout Session request, as stripe.ts sends it. */
+export type SessionRequest = {
+  mode: 'payment'
+  line_items: SessionLineItem[]
+  shipping_options: SessionShippingOption[]
+  shipping_address_collection?: { allowed_countries: ['US'] }
+  customer_email?: string
+  allowed_payment_method_types: ('card' | 'us_bank_account')[]
+  automatic_tax?: { enabled: true }
+  client_reference_id: string
+  metadata: { order_id: string }
+  payment_intent_data: { metadata: { order_id: string } }
+  success_url: string
+  cancel_url: string
+  expires_at: number
+}
+
+/** A name Stripe takes: cut to PRODUCT_NAME_MAX characters, never through one (code points, so an emoji stays whole). */
+function productName(title: string): string {
+  const characters = Array.from(title)
+  return characters.length > PRODUCT_NAME_MAX ? characters.slice(0, PRODUCT_NAME_MAX).join('') : title
+}
+
+/**
+ * The Checkout Session for an order, built fresh each time the customer presses Pay. One line per order line;
+ * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup); tax off, the
+ * typed tax as a last "Sales tax" line; tax on, Stripe works it out and every amount is before tax. Card always,
+ * ACH Direct Debit with the bank switch. The order's id names the session and its payment; the customer comes
+ * back to the link's page either way; the session lasts 24 hours from `now`.
+ *
+ * Throws (nothing is sent) for a token that is not a pay token, a base address that is not http(s), past 100
+ * lines, or an id longer than Stripe keeps.
+ */
+export function sessionRequest(
+  order: SessionOrder,
+  settings: { tax: boolean; bank: boolean },
+  at: { baseUrl: string; token: string; now: Date },
+): SessionRequest {
+  if (!PAY_TOKEN.test(at.token)) throw new Error('Not a pay token.')
+  const base = new URL(at.baseUrl)
+  if (base.protocol !== 'https:' && base.protocol !== 'http:') throw new Error('The base address is not http(s).')
+  if (order.id.length > REFERENCE_MAX) throw new Error('The order id is too long for Stripe.')
+
+  const before = settings.tax ? ({ tax_behavior: 'exclusive' } as const) : {}
+  const line = (name: string, unitCents: number, quantity: number): SessionLineItem => ({
+    price_data: { currency: 'usd', unit_amount: unitCents, product_data: { name: productName(name) }, ...before },
+    quantity,
+  })
+  const lineItems = order.items.map((item) => line(item.title, item.unitCents, item.quantity))
+  if (!settings.tax && order.taxCents > 0) lineItems.push(line('Sales tax', order.taxCents, 1))
+  if (lineItems.length > LINE_ITEMS_MAX) throw new Error('Stripe takes at most 100 lines.')
+
+  const back = new URL(`/pay/${at.token}`, base).toString()
+  const email = order.customerEmail.trim()
+  return {
+    mode: 'payment',
+    line_items: lineItems,
+    shipping_options: [
+      {
+        shipping_rate_data: {
+          type: 'fixed_amount',
+          display_name: DELIVERY_LABELS[order.delivery],
+          fixed_amount: { amount: order.shippingCents, currency: 'usd' },
+          ...(settings.tax ? { ...before, tax_code: SHIPPING_TAX_CODE } : {}),
+        },
+      },
+    ],
+    ...(order.delivery === 'pickup' ? {} : { shipping_address_collection: { allowed_countries: ['US'] } }),
+    ...(email ? { customer_email: email } : {}),
+    allowed_payment_method_types: settings.bank ? ['card', 'us_bank_account'] : ['card'],
+    ...(settings.tax ? { automatic_tax: { enabled: true } } : {}),
+    client_reference_id: order.id,
+    metadata: { order_id: order.id },
+    payment_intent_data: { metadata: { order_id: order.id } },
+    success_url: back,
+    cancel_url: back,
+    expires_at: Math.floor(at.now.getTime() / 1000) + SESSION_SECONDS,
+  }
+}

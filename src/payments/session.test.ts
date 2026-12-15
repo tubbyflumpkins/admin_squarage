@@ -1,0 +1,119 @@
+import { totalsOf } from '@/orders/money'
+import { PRODUCT_NAME_MAX, sessionRequest, type SessionOrder } from './session'
+
+const NOW = new Date('2026-12-14T18:00:00Z')
+const TOKEN = 'AbCdEfGhIjKlMnOpQrStUv'
+const BASE = 'https://admin.example.com'
+const off = { tax: false, bank: false }
+
+const order: SessionOrder = {
+  id: 'order-1',
+  customerEmail: '',
+  delivery: 'shipping',
+  shippingCents: 12_500,
+  taxCents: 4_180,
+  items: [
+    { title: 'Tiled side table', quantity: 2, unitCents: 45_000 },
+    { title: 'Warped shelf', quantity: 1, unitCents: 185_050 },
+  ],
+}
+
+const at = { baseUrl: BASE, token: TOKEN, now: NOW }
+
+/** What Stripe would charge for a request: every line times its quantity, and the one shipping rate. */
+function charged(request: ReturnType<typeof sessionRequest>): number {
+  const lines = request.line_items.reduce((sum, line) => sum + line.price_data.unit_amount * line.quantity, 0)
+  return lines + request.shipping_options.reduce((sum, option) => sum + option.shipping_rate_data.fixed_amount.amount, 0)
+}
+
+test('tax off: the lines, the shipping and a last Sales tax line add up to the order total', () => {
+  const request = sessionRequest(order, off, at)
+  expect(charged(request)).toBe(totalsOf(order).totalCents)
+  expect(request.mode).toBe('payment')
+  expect(request.line_items).toEqual([
+    { price_data: { currency: 'usd', unit_amount: 45_000, product_data: { name: 'Tiled side table' } }, quantity: 2 },
+    { price_data: { currency: 'usd', unit_amount: 185_050, product_data: { name: 'Warped shelf' } }, quantity: 1 },
+    { price_data: { currency: 'usd', unit_amount: 4_180, product_data: { name: 'Sales tax' } }, quantity: 1 },
+  ])
+  expect(request.shipping_options).toEqual([
+    { shipping_rate_data: { type: 'fixed_amount', display_name: 'Shipping', fixed_amount: { amount: 12_500, currency: 'usd' } } },
+  ])
+  expect(request.automatic_tax).toBeUndefined()
+})
+
+test('tax off with no tax typed: no tax line', () => {
+  const request = sessionRequest({ ...order, taxCents: 0 }, off, at)
+  expect(request.line_items.map((line) => line.price_data.product_data.name)).toEqual(['Tiled side table', 'Warped shelf'])
+  expect(charged(request)).toBe(totalsOf({ ...order, taxCents: 0 }).totalCents)
+})
+
+test('tax on: Stripe works it out, so no tax line, and the typed prices are before tax', () => {
+  const request = sessionRequest(order, { tax: true, bank: false }, at)
+  expect(request.automatic_tax).toEqual({ enabled: true })
+  expect(request.line_items.map((line) => line.price_data.product_data.name)).toEqual(['Tiled side table', 'Warped shelf'])
+  for (const line of request.line_items) expect(line.price_data.tax_behavior).toBe('exclusive')
+  expect(request.shipping_options[0].shipping_rate_data).toMatchObject({ tax_behavior: 'exclusive', tax_code: 'txcd_92010001' })
+  expect(charged(request)).toBe(totalsOf({ ...order, taxCents: 0 }).totalCents)
+})
+
+test('shipping and local delivery collect a US address; pickup collects none', () => {
+  expect(sessionRequest(order, off, at).shipping_address_collection).toEqual({ allowed_countries: ['US'] })
+  const local = sessionRequest({ ...order, delivery: 'local_delivery' }, off, at)
+  expect(local.shipping_address_collection).toEqual({ allowed_countries: ['US'] })
+  expect(local.shipping_options[0].shipping_rate_data.display_name).toBe('Local delivery')
+  const pickup = sessionRequest({ ...order, delivery: 'pickup', shippingCents: 0 }, off, at)
+  expect(pickup.shipping_address_collection).toBeUndefined()
+  expect(pickup.shipping_options[0].shipping_rate_data.display_name).toBe('Pickup')
+})
+
+test('an order with $0 shipping still has its one rate, at 0', () => {
+  const request = sessionRequest({ ...order, shippingCents: 0 }, off, at)
+  expect(request.shipping_options).toEqual([
+    { shipping_rate_data: { type: 'fixed_amount', display_name: 'Shipping', fixed_amount: { amount: 0, currency: 'usd' } } },
+  ])
+  expect(charged(request)).toBe(totalsOf({ ...order, shippingCents: 0 }).totalCents)
+})
+
+test('a 600-character title is sent whole: Stripe takes up to 5,000', () => {
+  const title = 'x'.repeat(600)
+  const request = sessionRequest({ ...order, items: [{ title, quantity: 1, unitCents: 100 }] }, off, at)
+  expect(request.line_items[0].price_data.product_data.name).toBe(title)
+})
+
+test('a title past Stripe’s limit is cut to it, never through a character', () => {
+  expect(PRODUCT_NAME_MAX).toBe(5_000)
+  const long = sessionRequest({ ...order, items: [{ title: 'y'.repeat(5_001), quantity: 1, unitCents: 100 }] }, off, at)
+  expect(long.line_items[0].price_data.product_data.name).toBe('y'.repeat(5_000))
+  const emoji = sessionRequest({ ...order, items: [{ title: '🪑'.repeat(5_001), quantity: 1, unitCents: 100 }] }, off, at)
+  expect(Array.from(emoji.line_items[0].price_data.product_data.name)).toEqual(Array(5_000).fill('🪑'))
+})
+
+test('the bank switch adds ACH Direct Debit to cards', () => {
+  expect(sessionRequest(order, off, at).allowed_payment_method_types).toEqual(['card'])
+  expect(sessionRequest(order, { tax: false, bank: true }, at).allowed_payment_method_types).toEqual(['card', 'us_bank_account'])
+})
+
+test('the email goes in only when the order has one', () => {
+  expect(sessionRequest(order, off, at)).not.toHaveProperty('customer_email')
+  expect(sessionRequest({ ...order, customerEmail: '  ' }, off, at)).not.toHaveProperty('customer_email')
+  expect(sessionRequest({ ...order, customerEmail: ' buyer@example.com ' }, off, at).customer_email).toBe('buyer@example.com')
+})
+
+test('the order is named on the session and on the payment; the customer comes back to the link; it lasts 24 hours', () => {
+  const request = sessionRequest(order, off, { baseUrl: `${BASE}/`, token: TOKEN, now: NOW })
+  expect(request.client_reference_id).toBe('order-1')
+  expect(request.metadata).toEqual({ order_id: 'order-1' })
+  expect(request.payment_intent_data).toEqual({ metadata: { order_id: 'order-1' } })
+  expect(request.success_url).toBe(`${BASE}/pay/${TOKEN}`)
+  expect(request.cancel_url).toBe(`${BASE}/pay/${TOKEN}`)
+  expect(request.expires_at).toBe(Math.floor(NOW.getTime() / 1000) + 24 * 60 * 60)
+})
+
+test('a malformed token, a base that is not http(s), past 100 lines, or an id past 200 characters: refused, not sent', () => {
+  expect(() => sessionRequest(order, off, { ...at, token: '../../x' })).toThrow()
+  expect(() => sessionRequest(order, off, { ...at, baseUrl: 'javascript:alert(1)' })).toThrow()
+  const many = Array.from({ length: 100 }, () => ({ title: 'Leg', quantity: 1, unitCents: 100 }))
+  expect(() => sessionRequest({ ...order, items: many, taxCents: 0 }, off, at)).not.toThrow()
+  expect(() => sessionRequest({ ...order, items: many }, off, at)).toThrow() // the tax line is the 101st
+  expect(() => sessionRequest({ ...order, id: 'i'.repeat(201) }, off, at)).toThrow()
+})
