@@ -1,11 +1,28 @@
 import { getTableName, type SQL, type Table } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { countUnmatchedPayments } from './queries'
+import { getStripeSettings } from '@/settings/queries'
+import { countUnmatchedPayments, getPayView, readPayOrder } from './queries'
+import { payments } from './stripe'
+
+vi.mock('@/settings/queries', () => ({ getStripeSettings: vi.fn() }))
+vi.mock('./stripe', () => ({ payments: vi.fn() }))
 
 // A stand-in database: records the table read and the condition, answers the queued rows
-const read = vi.hoisted(() => ({ connected: true, rows: [] as { count: number }[], from: '', where: null as unknown, columns: {} as Record<string, unknown> }))
+const read = vi.hoisted(() => ({
+  connected: true,
+  rows: [] as { count: number }[],
+  from: '',
+  where: null as unknown,
+  columns: {} as Record<string, unknown>,
+  executed: [] as unknown[],
+  found: [] as Record<string, unknown>[],
+}))
 vi.mock('@/db', () => {
   const db = {
+    execute: async (statement: unknown) => {
+      read.executed.push(statement)
+      return { rows: read.found }
+    },
     select: (columns: Record<string, unknown>) => {
       read.columns = columns
       return {
@@ -31,6 +48,10 @@ vi.mock('@/db', () => {
 beforeEach(() => {
   read.connected = true
   read.rows = []
+  read.executed = []
+  read.found = []
+  vi.mocked(payments).mockReset().mockReturnValue({} as never)
+  vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false, bank: true })
 })
 
 test('counts the recorded Stripe events whose payment matched no order', async () => {
@@ -50,4 +71,91 @@ test('none is 0', async () => {
 test('with no database it throws, as the settings reads do', async () => {
   read.connected = false
   await expect(countUnmatchedPayments()).rejects.toThrow('No database')
+})
+
+const TOKEN = 'e2eInventedPayTokenAAA'
+const row = {
+  id: 'order-1',
+  number: 1042,
+  customer_email: 'buyer@example.com',
+  delivery: 'shipping',
+  shipping_cents: 12_500,
+  tax_cents: 0,
+  paid_day: null,
+  paid_via: null,
+  cancelled: false,
+  pending_ms: null,
+  stripe_paid_cents: null,
+  refunded_cents: null,
+  stripe_session_id: 'cs_test_e2eInventedOpenSession',
+  marker: '2026-12-14 17:00:00.123456+00',
+  items: JSON.stringify([{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }]),
+}
+
+describe('readPayOrder', () => {
+  test('a token that is not a pay token is never looked up', async () => {
+    for (const token of ['', 'short', `${TOKEN}x`, '../../orders/aaaaaaaaaa', "e2eInvented'PayTokenAA"]) expect(await readPayOrder(token)).toBeNull()
+    expect(read.executed).toEqual([])
+  })
+
+  test('one statement by the token: the order, its lines, the marker as text and the stored session', async () => {
+    read.found = [{ ...row, pending_ms: Date.parse('2026-12-10T15:00:00Z') }]
+    const found = await readPayOrder(TOKEN)
+    expect(found).toEqual({
+      order: {
+        id: 'order-1',
+        number: 1042,
+        customerEmail: 'buyer@example.com',
+        delivery: 'shipping',
+        shippingCents: 12_500,
+        taxCents: 0,
+        paidDay: null,
+        paidVia: null,
+        cancelled: false,
+        paymentPendingAt: new Date('2026-12-10T15:00:00Z'),
+        stripePaidCents: null,
+        refundedCents: null,
+        items: [{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }],
+      },
+      marker: '2026-12-14 17:00:00.123456+00',
+      sessionId: 'cs_test_e2eInventedOpenSession',
+    })
+    const query = new PgDialect().sqlToQuery(read.executed[0] as SQL)
+    expect(query.params).toEqual([TOKEN])
+    expect(query.sql).toContain('where o.pay_token = $1')
+    expect(query.sql).toContain('o.updated_at::text as marker')
+    // No name and no address are read
+    expect(query.sql).not.toContain('customer_name')
+    expect(query.sql).not.toContain('address')
+  })
+
+  test('a token that finds nothing is null', async () => {
+    expect(await readPayOrder(TOKEN)).toBeNull()
+  })
+})
+
+describe('getPayView', () => {
+  test('payments off: closed, and nothing is read', async () => {
+    vi.mocked(payments).mockReturnValue(null)
+    read.found = [row]
+    expect(await getPayView(TOKEN)).toEqual({ state: 'closed' })
+    expect(read.executed).toEqual([])
+    expect(getStripeSettings).not.toHaveBeenCalled()
+  })
+
+  test('the order its token finds, with the Stripe Tax switch, and no customer detail', async () => {
+    read.found = [row]
+    const view = await getPayView(TOKEN)
+    expect(view).toEqual({ state: 'open', number: 1042, lines: [{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }], shippingCents: 12_500, taxCents: 0, totalCents: 102_500 })
+    expect(JSON.stringify(view)).not.toContain('buyer@example.com')
+    vi.mocked(getStripeSettings).mockResolvedValue({ tax: true, bank: true })
+    expect(await getPayView(TOKEN)).toMatchObject({ taxCents: null })
+  })
+
+  test('an unknown or malformed token is closed, the same as a cancelled order', async () => {
+    expect(await getPayView(TOKEN)).toEqual({ state: 'closed' })
+    expect(await getPayView('nope')).toEqual({ state: 'closed' })
+    read.found = [{ ...row, cancelled: true }]
+    expect(await getPayView(TOKEN)).toEqual({ state: 'closed' })
+  })
 })

@@ -1,8 +1,13 @@
 import 'server-only'
-import { count, eq } from 'drizzle-orm'
+import { count, eq, sql } from 'drizzle-orm'
+import { z } from 'zod'
 import { db } from '@/db'
+import { DELIVERIES, PAID_VIAS } from '@/orders/order'
 import { orders, stripeEvents } from '@/db/schema'
-import { payPath, type Outcome } from './payment'
+import { getStripeSettings } from '@/settings/queries'
+import { PAY_TOKEN, payPath, type Outcome } from './payment'
+import { payments } from './stripe'
+import { payViewOf, type PayOrder, type PayView } from './view'
 
 const NO_ORDER: Outcome = 'no_order'
 
@@ -36,4 +41,81 @@ export async function payLinkPathOf(orderId: string): Promise<string | null> {
   if (!db) throw new Error('No database: the order cannot be read.')
   const [row] = await db.select({ token: orders.payToken }).from(orders).where(eq(orders.id, orderId)).limit(1)
   return row?.token ? payPath(row.token) : null
+}
+
+/** An order found by its pay token, as the checkout reads it: the order, the marker its new session is kept by, the session stored. */
+export type PayRead = { order: PayOrder; marker: string; sessionId: string | null }
+
+// The one row, checked as it comes back: amounts and states as the schema keeps them
+const payRow = z.object({
+  id: z.string(),
+  number: z.coerce.number().int(),
+  customer_email: z.string(),
+  delivery: z.enum(DELIVERIES),
+  shipping_cents: z.coerce.number().int(),
+  tax_cents: z.coerce.number().int(),
+  paid_day: z.string().nullable(),
+  paid_via: z.enum(PAID_VIAS).nullable(),
+  cancelled: z.boolean(),
+  pending_ms: z.coerce.number().nullable(),
+  stripe_paid_cents: z.coerce.number().int().nullable(),
+  refunded_cents: z.coerce.number().int().nullable(),
+  stripe_session_id: z.string().nullable(),
+  marker: z.string(),
+  items: z.string(),
+})
+const payItems = z.array(z.object({ title: z.string(), quantity: z.number().int(), unitCents: z.number().int() }))
+
+/**
+ * The order whose payment link is this token, with its lines, in one statement (so the lines are the ones of
+ * the order as `marker` stamps it), or null: a token that is not a pay token is never looked up, and one that
+ * finds nothing (never existed, replaced, turned off) is null too. Reads no name and no address; the email is
+ * read only for the Stripe session. Never log the token. Throws with no database or a failed read.
+ */
+export async function readPayOrder(token: string): Promise<PayRead | null> {
+  if (!PAY_TOKEN.test(token)) return null
+  if (!db) throw new Error('No database: the order cannot be read.')
+  const result = await db.execute(sql`
+    select o.id, o.number, o.customer_email, o.delivery, o.shipping_cents, o.tax_cents, o.paid_day::text as paid_day,
+      o.paid_via, o.cancelled_at is not null as cancelled,
+      (extract(epoch from o.payment_pending_at) * 1000)::float8 as pending_ms,
+      o.stripe_paid_cents, o.refunded_cents, o.stripe_session_id, o.updated_at::text as marker,
+      coalesce((
+        select json_agg(json_build_object('title', i.title, 'quantity', i.quantity, 'unitCents', i.unit_cents) order by i.position, i.created_at)
+        from order_items i where i.order_id = o.id
+      ), '[]'::json)::text as items
+    from orders o where o.pay_token = ${token}
+    limit 1`)
+  const [found] = result.rows
+  if (!found) return null
+  const row = payRow.parse(found)
+  return {
+    order: {
+      id: row.id,
+      number: row.number,
+      customerEmail: row.customer_email,
+      delivery: row.delivery,
+      shippingCents: row.shipping_cents,
+      taxCents: row.tax_cents,
+      paidDay: row.paid_day,
+      paidVia: row.paid_via,
+      cancelled: row.cancelled,
+      paymentPendingAt: row.pending_ms === null ? null : new Date(row.pending_ms),
+      stripePaidCents: row.stripe_paid_cents,
+      refundedCents: row.refunded_cents,
+      items: payItems.parse(JSON.parse(row.items)),
+    },
+    marker: row.marker,
+    sessionId: row.stripe_session_id,
+  }
+}
+
+/**
+ * What a customer's payment link shows (payViewOf): closed, and nothing read, with payments off; otherwise the
+ * order the token finds, with the Stripe Tax switch the checkout uses. No name, email or address is on it.
+ */
+export async function getPayView(token: string): Promise<PayView> {
+  if (!payments()) return payViewOf(null, { tax: false }, false)
+  const [read, settings] = await Promise.all([readPayOrder(token), getStripeSettings()])
+  return payViewOf(read?.order ?? null, settings, true)
 }

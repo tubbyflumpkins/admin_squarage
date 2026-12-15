@@ -61,3 +61,20 @@ export function setPayToken(orderId: string, token: string, opts: { replace: boo
 export function clearPayToken(orderId: string): SQL {
   return sql`update orders set pay_token = null, updated_at = now() where id = ${orderId} returning id`
 }
+
+/**
+ * The order's new open Checkout Session, kept only if the order is still as the checkout read it: its link is
+ * this token, its `updated_at` is `marker` (read as text, so no precision is lost; every write of lines,
+ * shipping or tax moves it, through clearSession) and its stored session is still `read` (null: none). One
+ * statement, so it is all or nothing; a Pay press in between, or any change to what is paid, makes it take
+ * nothing, and the checkout expires the session it made. It leaves `updated_at` alone: a session kept changes
+ * nothing a customer pays. Answers the order's id when it took.
+ */
+export function storeSession(orderId: string, at: { token: string; marker: string; read: string | null }, sessionId: string): SQL {
+  return sql`
+    update orders o set stripe_session_id = ${sessionId}
+    where o.id = ${orderId} and o.pay_token = ${at.token}
+      and o.updated_at = ${at.marker}::timestamptz
+      and o.stripe_session_id is not distinct from ${at.read}::text
+    returning o.id`
+}
