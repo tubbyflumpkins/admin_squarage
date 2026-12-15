@@ -4,6 +4,7 @@ import { db } from '@/db'
 import { getStripeSettings } from '@/settings/queries'
 import type { PayNote } from './payment'
 import { readPayOrder, type PayRead } from './queries'
+import { refusalOf } from './refusal'
 import { linkProblem } from './rules'
 import { sessionRequest } from './session'
 import { storeSession } from './statements'
@@ -87,7 +88,8 @@ export async function checkout(token: string, deps: CheckoutDeps): Promise<Check
     if (!deps.baseUrl) throw new Error('No NEXTAUTH_URL: there is no address for Stripe to send the customer back to.')
     made = await stripe.createSession(sessionRequest(order, settings, { baseUrl: deps.baseUrl, token, now: deps.now }))
   } catch (error) {
-    console.error(`Pay: order #${order.number}: no Stripe session was made: ${why(error)}`)
+    // What kind of refusal (Stripe's error type, code, param, HTTP status), never Stripe's message or the request
+    console.error(`Pay: order #${order.number}: no Stripe session was made: ${refusalOf(error)}`)
     return RETRY
   }
 

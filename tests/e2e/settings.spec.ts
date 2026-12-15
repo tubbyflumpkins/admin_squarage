@@ -6,6 +6,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { passwordUpdate } from '@/settings/passwordStatement'
 import { roleUpdate } from '@/settings/roleStatement'
 import { deleteE2EUserEmailed, e2eDatabase as database, e2eDatabaseAddress } from './database'
+import { fakeStripe } from './fakeStripe'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
@@ -131,6 +132,46 @@ test('the Payments card: the run has an invented test key (the fake Stripe), so 
   await expect(page.getByRole('switch', { name: 'Stripe works out sales tax' })).toBeVisible()
   await expect(page.getByRole('switch', { name: 'Customers may pay by bank' })).toBeVisible()
   expect(errors).toEqual([])
+})
+
+test('Stripe Tax on the Payments card: a line says when it is not set up, has no registration or could not be checked; turning it on is refused while not set up', async ({ page, context, baseURL }) => {
+  test.setTimeout(60_000)
+  const [stored] = await database()`select value from settings where key = 'stripe_tax'`
+  const TAX = 'Stripe works out sales tax'
+  try {
+    await database()`insert into settings (key, value, updated_at) values ('stripe_tax', 'false', now()) on conflict (key) do update set value = 'false'`
+    await context.addCookies([await sessionCookie(admin, baseURL)])
+    const errors = errorsOf(page)
+    const lines = page.getByText(/Stripe Tax is not set up yet|Stripe has no tax registration|Could not check Stripe Tax/)
+
+    // Ready (the fake's default): nothing said
+    await fakeStripe.reset()
+    await page.goto('/settings')
+    await expect(page.getByRole('switch', { name: TAX })).toBeVisible()
+    await expect(lines).toHaveCount(0)
+
+    await fakeStripe.answer({ tax: 'active', registration: false })
+    await page.goto('/settings')
+    await expect(page.getByText('Stripe has no tax registration. No tax would be charged.')).toBeVisible()
+
+    await fakeStripe.answer({ tax: 'error' })
+    await page.goto('/settings')
+    await expect(page.getByText('Could not check Stripe Tax.')).toBeVisible()
+
+    await fakeStripe.answer({ tax: 'pending' })
+    await page.goto('/settings')
+    await expect(page.getByText('Stripe Tax is not set up yet. Add your business address in Stripe.')).toBeVisible()
+    // Turning it on is refused, said on the card, and the switch goes back; nothing is stored
+    await page.getByRole('switch', { name: TAX }).click()
+    await expect(page.getByText('Stripe Tax is not set up yet. Add your business address in Stripe first.')).toBeVisible()
+    await expect(page.getByRole('switch', { name: TAX })).toHaveAttribute('aria-checked', 'false')
+    expect((await database()`select value from settings where key = 'stripe_tax'`)[0].value).toBe('false')
+    expect(errors).toEqual([])
+  } finally {
+    await fakeStripe.reset()
+    if (stored === undefined) await database()`delete from settings where key = 'stripe_tax'`
+    else await database()`update settings set value = ${stored.value} where key = 'stripe_tax'`
+  }
 })
 
 test('an admin saves lead time 31, then 30', async ({ page, context, baseURL }) => {

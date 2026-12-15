@@ -94,3 +94,17 @@ test('a key set and no signing secret: said in red; with no key, nothing of mess
   expect(screen.queryByText(/signing secret/)).toBeNull()
   expect(screen.queryByText(/message from Stripe/)).toBeNull()
 })
+
+test('with a key set, a line under the tax switch says whether Stripe Tax is ready; nothing when it is', () => {
+  const { rerender } = render(card({ taxReadiness: 'not_set_up' }))
+  expect(screen.getByText('Stripe Tax is not set up yet. Add your business address in Stripe.')).toBeInTheDocument()
+  rerender(card({ taxReadiness: 'no_registration' }))
+  expect(screen.getByText('Stripe has no tax registration. No tax would be charged.')).toBeInTheDocument()
+  rerender(card({ taxReadiness: 'unknown' }))
+  expect(screen.getByText('Could not check Stripe Tax.')).toBeInTheDocument()
+  rerender(card({ taxReadiness: 'ready' }))
+  expect(screen.queryByText(/Stripe Tax|tax registration/)).toBeNull()
+  // No key: nothing was read, nothing is said
+  rerender(card({ mode: 'off', taxReadiness: null }))
+  expect(screen.queryByText(/Stripe Tax|tax registration/)).toBeNull()
+})

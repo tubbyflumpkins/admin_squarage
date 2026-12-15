@@ -3,17 +3,21 @@
  * starts it on 127.0.0.1, and the run's server is pointed at it by STRIPE_API_BASE with an invented test key
  * (scripts/e2eEnv.ts; src/payments/stripe.ts honours that only with a test key and outside production).
  *
- * It answers the three calls admin makes, as docs.stripe.com documents them:
+ * It answers the five calls admin makes, as docs.stripe.com documents them:
  * - POST /v1/checkout/sessions: a new open session, id `cs_test_fake…`, url on https://checkout.stripe.com/c/pay/…
  * - POST /v1/checkout/sessions/:id/expire: an open one is expired; any other is refused (400); one it never
  *   made is 404 resource_missing
  * - GET /v1/checkout/sessions/:id: the session, or 404
+ * - GET /v1/tax/settings: Stripe Tax's settings, `active` by default (`pending`, with `head_office` missing, when told)
+ * - GET /v1/tax/registrations: the active registrations, one California one by default (none when told)
  *
  * A spec reads and steers it under /__fake/ (fakeStripe in tests/e2e/pay.ts):
  * - GET /__fake/requests: every Stripe call so far, `{ method, path, form }` (the form-encoded body as pairs)
  * - POST /__fake/reset: no calls, no sessions, every answer back to normal
- * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'elsewhere', expire?: 'ok' | 'error' }`: what comes next,
- *   until reset (`elsewhere`: a session whose url is not Stripe's Checkout; `error`: a 500 Stripe says not to retry)
+ * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'elsewhere', expire?: 'ok' | 'error', tax?: 'active' | 'pending' | 'error',
+ *   registration?: boolean }`: what comes next, until reset (`elsewhere`: a session whose url is not Stripe's Checkout;
+ *   `error`: a 500 Stripe says not to retry; `tax`: the tax settings' status, or both tax reads failing;
+ *   `registration` false: no active tax registration)
  * - POST /__fake/sessions `{ id, status }`: a session it holds, made or invented (`open`, `complete`, `expired`)
  * Nothing it holds is real: no key reaches it but the invented one.
  */
@@ -21,13 +25,21 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 type Status = 'open' | 'complete' | 'expired'
 export type FakeCall = { method: string; path: string; form: [string, string][] }
-type State = { calls: FakeCall[]; sessions: Map<string, Status>; create: 'ok' | 'error' | 'elsewhere'; expire: 'ok' | 'error'; made: number }
+type State = {
+  calls: FakeCall[]
+  sessions: Map<string, Status>
+  create: 'ok' | 'error' | 'elsewhere'
+  expire: 'ok' | 'error'
+  tax: 'active' | 'pending' | 'error'
+  registration: boolean
+  made: number
+}
 
 const STATUSES: readonly Status[] = ['open', 'complete', 'expired']
 const SESSION_PATH = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire)?$/
 
 function fresh(): State {
-  return { calls: [], sessions: new Map(), create: 'ok', expire: 'ok', made: 0 }
+  return { calls: [], sessions: new Map(), create: 'ok', expire: 'ok', tax: 'active', registration: true, made: 0 }
 }
 
 function reply(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -40,6 +52,15 @@ const sessionOf = (id: string, status: Status) => ({
   object: 'checkout.session',
   status,
   url: status === 'open' ? `https://checkout.stripe.com/c/pay/${id}` : null,
+})
+/** Stripe Tax's settings as GET /v1/tax/settings answers them (docs.stripe.com/api/tax/settings/retrieve). */
+const taxSettingsOf = (status: 'active' | 'pending') => ({
+  object: 'tax.settings',
+  defaults: { tax_behavior: null, tax_code: 'txcd_10000000' },
+  head_office: status === 'active' ? { address: { country: 'US', state: 'CA', city: null, line1: null, line2: null, postal_code: null } } : null,
+  livemode: false,
+  status,
+  status_details: status === 'active' ? { active: {} } : { pending: { missing_fields: ['head_office'] } },
 })
 const missing = { error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such checkout.session' } }
 const failing = { error: { type: 'api_error', message: 'The fake Stripe was told to fail.' } }
@@ -69,6 +90,8 @@ function control(state: State, request: IncomingMessage, path: string, body: str
   } else if (path === '/__fake/answer') {
     if (asked.create === 'ok' || asked.create === 'error' || asked.create === 'elsewhere') state.create = asked.create
     if (asked.expire === 'ok' || asked.expire === 'error') state.expire = asked.expire
+    if (asked.tax === 'active' || asked.tax === 'pending' || asked.tax === 'error') state.tax = asked.tax
+    if (typeof asked.registration === 'boolean') state.registration = asked.registration
   } else if (path === '/__fake/sessions') {
     if (typeof asked.id !== 'string' || !STATUSES.includes(asked.status as Status)) {
       reply(response, 400, { error: 'id and status (open, complete, expired)' })
@@ -93,6 +116,12 @@ function stripe(state: State, request: IncomingMessage, path: string, response: 
     const session = sessionOf(id, 'open')
     if (state.create === 'elsewhere') session.url = `https://pay.e2e.invalid/c/${id}`
     return reply(response, 200, session)
+  }
+  if (request.method === 'GET' && (path === '/v1/tax/settings' || path === '/v1/tax/registrations')) {
+    if (state.tax === 'error') return reply(response, 500, failing, noRetry)
+    if (path === '/v1/tax/settings') return reply(response, 200, taxSettingsOf(state.tax))
+    const data = state.registration ? [{ id: 'taxreg_fake1', object: 'tax.registration', country: 'US', country_options: { us: { state: 'CA', type: 'state_sales_tax' } }, status: 'active' }] : []
+    return reply(response, 200, { object: 'list', url: '/v1/tax/registrations', has_more: false, data })
   }
   const match = SESSION_PATH.exec(path)
   if (!match) return reply(response, 404, { error: { type: 'invalid_request_error', message: 'The fake Stripe has no such route.' } })

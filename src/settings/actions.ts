@@ -10,6 +10,7 @@ import { settings, users } from '@/db/schema'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
+import { taxReadiness } from '@/payments/stripe'
 import { BUILD_OWNER_KEY, LEAD_TIME_KEY, PAY_BY_BANK_KEY, STRIPE_TAX_KEY } from './queries'
 import { SWITCH_OFF, SWITCH_ON } from './values'
 import { passwordUpdate } from './passwordStatement'
@@ -197,10 +198,20 @@ async function storeSwitch(key: string, input: unknown): Promise<ActionResult> {
   return ok()
 }
 
-/** Whether Stripe works out the tax on a payment link (stripe_tax). A session made later reads it. */
+/** Said when the tax switch is turned on while Stripe's tax settings are not complete. */
+const TAX_NOT_SET_UP = 'Stripe Tax is not set up yet. Add your business address in Stripe first.'
+
+/**
+ * Whether Stripe works out the tax on a payment link (stripe_tax). A session made later reads it. Turning it on
+ * asks Stripe first (taxReadiness) and is refused while Stripe's tax settings are not active: Stripe would refuse
+ * every session. With no registration it is allowed (the card warns no tax would be charged); with no key, or a
+ * read that failed, it is allowed too (the card says it could not check). Turning it off always works.
+ */
 export async function saveStripeTax(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('settings')
+    const { on } = switchSchema.parse(input)
+    if (on && (await taxReadiness()) === 'not_set_up') return fail(TAX_NOT_SET_UP)
     return await storeSwitch(STRIPE_TAX_KEY, input)
   } catch (error) {
     return failureOf(error)

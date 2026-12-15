@@ -12,7 +12,7 @@ import Toggle from '@/kit/Toggle'
 import type { ActionResult } from '@/lib/result'
 import { useAction } from '@/lib/useAction'
 import { savePayByBank, saveStripeTax } from '@/settings/actions'
-import type { PaymentsMode } from './stripe'
+import type { PaymentsMode, TaxReadiness } from './stripe'
 
 const STATES = {
   off: { label: 'Not connected', tone: 'neutral' },
@@ -66,11 +66,20 @@ function Switch({
 /** Whether Stripe's messages reach admin (webhookHealth): the last one's moment, and how many came in the wrong mode. */
 export type WebhookHealth = { secretSet: boolean; lastAt: Date | null; wrongMode: number }
 
+/** What the card says under the tax switch for each answer of taxReadiness; nothing when Stripe Tax is ready. */
+const TAX_LINES: Record<TaxReadiness, string | null> = {
+  ready: null,
+  not_set_up: 'Stripe Tax is not set up yet. Add your business address in Stripe.',
+  no_registration: 'Stripe has no tax registration. No tax would be charged.',
+  unknown: 'Could not check Stripe Tax.',
+}
+
 /**
  * Payments on Settings: whether Stripe is connected (no key, a test key, a live key, or a key that is not one), the two switches a new
  * Checkout Session reads, and how many Stripe payments matched no order (the line is not drawn at 0). With a key
  * set, whether Stripe's messages can reach admin: a missing signing secret in red, when the last message came,
- * and how many came from the wrong mode (not drawn at 0). The secret itself is never shown.
+ * and how many came from the wrong mode (not drawn at 0), and under the tax switch whether Stripe Tax is ready
+ * (`taxReadiness`, read by the Settings page alone; null with no key: nothing said). The secret itself is never shown.
  */
 export default function StripeCard({
   mode,
@@ -79,6 +88,7 @@ export default function StripeCard({
   unmatched,
   webhook,
   today,
+  taxReadiness = null,
 }: {
   mode: PaymentsMode
   tax: boolean
@@ -86,9 +96,11 @@ export default function StripeCard({
   unmatched: number
   webhook: WebhookHealth
   today: Day
+  taxReadiness?: TaxReadiness | null
 }) {
   const state = STATES[mode]
   const keySet = mode !== 'off'
+  const taxLine = taxReadiness === null ? null : TAX_LINES[taxReadiness]
   return (
     <Card title="Payments">
       <div className="flex flex-col gap-4">
@@ -131,6 +143,11 @@ export default function StripeCard({
           save={saveStripeTax}
           said={(on) => (on ? 'Stripe works out the tax.' : 'The typed tax is charged.')}
         />
+        {taxLine && (
+          <Text size="sm" tone={taxReadiness === 'unknown' ? 'muted' : 'danger'}>
+            {taxLine}
+          </Text>
+        )}
         <Switch
           label="Customers may pay by bank"
           hint="A bank payment costs 0.8%, at most $5. It takes about four business days to clear."

@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 import { requireSectionForAction, AccessError } from '@/auth/access'
+import { taxReadiness } from '@/payments/stripe'
 import { addUser, changeOwnPassword, resetUserPassword, saveBuildOwner, saveLeadTime, savePayByBank, saveStripeTax, setUserRole } from './actions'
 
 vi.mock('@/auth/access', () => {
@@ -13,6 +14,8 @@ vi.mock('@/auth/access', () => {
   return { AccessError, requireSectionForAction: vi.fn() }
 })
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+// Stripe Tax's readiness, which turning the tax switch on asks first: ready unless a test says otherwise
+vi.mock('@/payments/stripe', () => ({ taxReadiness: vi.fn(async () => 'ready') }))
 
 // A stand-in database: every query is recorded as the chain of calls that built it, and each one awaited takes
 // the next queued result (an empty list when none is queued). A queued Error is thrown instead.
@@ -388,6 +391,27 @@ describe.each([
       expect(result.ok).toBe(false)
     }
     expect(fake.calls).toEqual([])
+  })
+})
+
+describe('saveStripeTax and Stripe Tax\'s readiness', () => {
+  test('turning it on is refused while Stripe\'s tax settings are not set up, and nothing is written', async () => {
+    vi.mocked(taxReadiness).mockResolvedValueOnce('not_set_up')
+    expect(await saveStripeTax({ on: true })).toEqual({ ok: false, message: 'Stripe Tax is not set up yet. Add your business address in Stripe first.' })
+    expect(writes()).toEqual([])
+  })
+
+  test.each(['ready', 'no_registration', 'unknown', null] as const)('turning it on with Stripe Tax %s is saved (no registration: the card warns)', async (state) => {
+    vi.mocked(taxReadiness).mockResolvedValueOnce(state)
+    expect(await saveStripeTax({ on: true })).toEqual({ ok: true, data: undefined })
+    expect(written(writes()[0])).toMatchObject({ key: 'stripe_tax', value: 'true' })
+  })
+
+  test('turning it off always works, and asks Stripe nothing', async () => {
+    vi.mocked(taxReadiness).mockClear()
+    expect(await saveStripeTax({ on: false })).toEqual({ ok: true, data: undefined })
+    expect(taxReadiness).not.toHaveBeenCalled()
+    expect(written(writes()[0])).toMatchObject({ key: 'stripe_tax', value: 'false' })
   })
 })
 

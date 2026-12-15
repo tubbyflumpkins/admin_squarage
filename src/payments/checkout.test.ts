@@ -82,6 +82,21 @@ afterEach(() => {
 
 const query = (statement: SQL) => new PgDialect().sqlToQuery(statement)
 
+test('a session Stripe refuses is logged by the refusal\'s kind, code, param and HTTP status, never its message', async () => {
+  const refused = Object.assign(new Error('You must have a valid head office address: someone@example.com'), {
+    type: 'StripeInvalidRequestError', rawType: 'invalid_request_error', code: 'parameter_missing', param: 'automatic_tax', statusCode: 400,
+  })
+  stripe.createSession.mockRejectedValue(refused)
+  expect(await checkout(TOKEN, deps)).toEqual({ page: 'retry' })
+  expect(logged.mock.calls).toEqual([
+    ['Pay: order #1042: no Stripe session was made: StripeInvalidRequestError (type invalid_request_error, code parameter_missing, param automatic_tax, HTTP 400)'],
+  ])
+  stripe.createSession.mockRejectedValue(new Error('socket hang up'))
+  logged.mockClear()
+  expect(await checkout(TOKEN, deps)).toEqual({ page: 'retry' })
+  expect(logged.mock.calls).toEqual([['Pay: order #1042: no Stripe session was made: Error']])
+})
+
 test('an open order with no session: one made from the order, kept by the marker, and the customer sent to it', async () => {
   expect(await checkout(TOKEN, deps)).toEqual({ stripe: URL_OF_MADE })
   expect(deps.read).toHaveBeenCalledWith(TOKEN)

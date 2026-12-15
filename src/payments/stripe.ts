@@ -152,6 +152,30 @@ export function payments(env: Env = process.env): Payments | null {
 }
 
 /**
+ * Whether Stripe Tax can work out tax for a session (Settings' Payments card, and turning the tax switch on):
+ * `ready` (tax settings active and at least one active registration), `not_set_up` (the settings are not
+ * `active`: Stripe refuses every session asking for automatic tax, as the head office address is missing),
+ * `no_registration` (active, but no active registration: Stripe would take every session and charge no tax), or
+ * `unknown` (a read failed, or the key guard refused). Null with no key (or one that is not a key): nothing to
+ * read. Two reads, GET /v1/tax/settings and GET /v1/tax/registrations?status=active, with the client's limits
+ * (STRIPE_TIMEOUT_MS, STRIPE_RETRIES). Never throws.
+ */
+export type TaxReadiness = 'ready' | 'not_set_up' | 'no_registration' | 'unknown'
+
+export async function taxReadiness(env: Env = process.env): Promise<TaxReadiness | null> {
+  const mode = paymentsMode(env)
+  if (mode === 'off' || mode === 'invalid') return null
+  try {
+    const stripe = client(env)
+    const [settings, active] = await Promise.all([stripe.tax.settings.retrieve(), stripe.tax.registrations.list({ status: 'active', limit: 1 })])
+    if (settings.status !== 'active') return 'not_set_up'
+    return active.data.length > 0 ? 'ready' : 'no_registration'
+  } catch {
+    return 'unknown'
+  }
+}
+
+/**
  * The webhook's reader, from STRIPE_WEBHOOK_SECRET alone (no API key needed), or null when no secret is set: the
  * route then reads nothing and answers 500, so Stripe retries once it is set. The signature is checked by the
  * SDK (`webhooks.constructEvent`, its default tolerance of 300 seconds) over the raw body, before anything is

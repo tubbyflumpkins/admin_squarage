@@ -3,7 +3,7 @@ import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { isCheckoutAddress } from '@/payments/checkout'
 import { sessionRequest } from '@/payments/session'
-import { payments, type Payments } from '@/payments/stripe'
+import { payments, taxReadiness, type Payments } from '@/payments/stripe'
 import { startFakeStripe, type FakeCall } from './fakeStripe'
 
 vi.mock('@/db', () => ({ db: null }))
@@ -58,4 +58,19 @@ test('told to fail, it fails at once (no retry), and told elsewhere it hands bac
   expect(((await control('requests')) as FakeCall[]).length).toBe(2)
   await control('answer', { create: 'elsewhere', expire: 'ok' })
   expect(isCheckoutAddress((await stripe.createSession(request)).url)).toBe(false)
+})
+
+test("Stripe Tax's two reads: ready by default; told pending, not set up; told no registration, none; told to fail, unknown", async () => {
+  const env = { STRIPE_SECRET_KEY: 'sk_test_e2eInventedNotARealKey', STRIPE_API_BASE: base }
+  expect(await taxReadiness(env)).toBe('ready')
+  const paths = ((await control('requests')) as FakeCall[]).map((call) => `${call.method} ${call.path}`).sort()
+  expect(paths).toEqual(['GET /v1/tax/registrations', 'GET /v1/tax/settings'])
+  await control('answer', { tax: 'pending' })
+  expect(await taxReadiness(env)).toBe('not_set_up')
+  await control('answer', { tax: 'active', registration: false })
+  expect(await taxReadiness(env)).toBe('no_registration')
+  await control('answer', { tax: 'error' })
+  expect(await taxReadiness(env)).toBe('unknown')
+  await control('reset', {})
+  expect(await taxReadiness(env)).toBe('ready')
 })

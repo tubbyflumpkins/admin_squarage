@@ -3,7 +3,8 @@ import { createHmac } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
-import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, clientOptions, eventReader, payments, paymentsMode, testSignatureHeader } from './stripe'
+import { refusalOf } from './refusal'
+import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, clientOptions, eventReader, payments, paymentsMode, taxReadiness, testSignatureHeader } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -132,6 +133,65 @@ describe('createSession', () => {
   test('a session with no address is an error, not a link to nowhere', async () => {
     answer = () => ({ status: 200, body: { ...session('open'), url: null } })
     await expect(payments(env())!.createSession(sessionRequest(order, settings, at))).rejects.toThrow()
+  })
+})
+
+describe('a session Stripe refuses', () => {
+  test('the refusal is told by its kind, code, param and HTTP status, never by Stripe\'s message', async () => {
+    answer = () => ({ status: 400, body: { error: { type: 'invalid_request_error', code: 'parameter_invalid_empty', param: 'customer_email', message: 'You passed an empty string for customer_email: someone@example.com' } } })
+    const error = await payments(env())!.createSession(sessionRequest(order, settings, at)).catch((thrown: unknown) => thrown)
+    const said = refusalOf(error)
+    expect(said).toBe('StripeInvalidRequestError (type invalid_request_error, code parameter_invalid_empty, param customer_email, HTTP 400)')
+    expect(said).not.toContain('someone@example.com')
+    expect(said).not.toContain('empty string')
+  })
+
+  test('the real refusal of the proof (automatic tax with no head office): no code, no param', async () => {
+    answer = () => ({ status: 400, body: { error: { type: 'invalid_request_error', message: 'You must have a valid head office address to enable automatic tax calculation in test mode.' } } })
+    const error = await payments(env())!.createSession(sessionRequest(order, settings, at)).catch((thrown: unknown) => thrown)
+    expect(refusalOf(error)).toBe('StripeInvalidRequestError (type invalid_request_error, HTTP 400)')
+  })
+})
+
+describe('taxReadiness', () => {
+  const taxSettings = (status: string) => ({ status: 200, body: { object: 'tax.settings', status, head_office: null, livemode: false, defaults: { tax_code: 'txcd_10000000' }, status_details: {} } })
+  const registrations = (n: number) => ({
+    status: 200,
+    body: { object: 'list', url: '/v1/tax/registrations', has_more: false, data: Array.from({ length: n }, (_, i) => ({ id: `taxreg_unit${i}`, object: 'tax.registration', country: 'US', status: 'active' })) },
+  })
+  const stripeTax = (status: string, active: number) => (request: Seen) => (request.path.startsWith('/v1/tax/settings') ? taxSettings(status) : registrations(active))
+
+  test('reads the tax settings and the active registrations, at the pinned version', async () => {
+    answer = stripeTax('active', 1)
+    expect(await taxReadiness(env())).toBe('ready')
+    expect(seen.map((r) => `${r.method} ${r.path}`).sort()).toEqual(['GET /v1/tax/registrations?status=active&limit=1', 'GET /v1/tax/settings'])
+    for (const request of seen) expect(request.version).toBe(STRIPE_API_VERSION)
+  })
+
+  test('settings not active: not set up, whatever the registrations; active with none: no registration', async () => {
+    answer = stripeTax('pending', 0)
+    expect(await taxReadiness(env())).toBe('not_set_up')
+    answer = stripeTax('pending', 1)
+    expect(await taxReadiness(env())).toBe('not_set_up')
+    answer = stripeTax('active', 0)
+    expect(await taxReadiness(env())).toBe('no_registration')
+  })
+
+  test('a read that fails is its own answer, never a throw', async () => {
+    answer = () => ({ status: 500, body: { error: { type: 'api_error', message: 'down' } } })
+    expect(await taxReadiness(env())).toBe('unknown')
+    answer = (request) => (request.path.startsWith('/v1/tax/settings') ? taxSettings('active') : { status: 403, body: { error: { type: 'invalid_request_error', message: 'restricted key' } } })
+    expect(await taxReadiness(env())).toBe('unknown')
+    // A live key outside production: the key guard throws before any call, and that is unknown too
+    seen = []
+    expect(await taxReadiness({ STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_API_BASE: base })).toBe('unknown')
+    expect(seen).toEqual([])
+  })
+
+  test('no key, or one that is not a key: nothing to read (null)', async () => {
+    expect(await taxReadiness({})).toBeNull()
+    expect(await taxReadiness({ STRIPE_SECRET_KEY: 'pk_test_x' })).toBeNull()
+    expect(seen).toEqual([])
   })
 })
 
