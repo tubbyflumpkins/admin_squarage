@@ -1,3 +1,4 @@
+import { render, screen } from '@testing-library/react'
 import { isValidElement, type ReactNode } from 'react'
 import { requireSection } from '@/auth/access'
 import { expenseYears, listSpend } from '@/expenses/queries'
@@ -42,4 +43,21 @@ test('it is for whoever can see orders, and reads both lists of years, the paid 
 test.each([undefined, '2023', 'all', '2025abc', ['2025', '2024']])('a year asked for as %j that is not in the list is the newest', async (asked) => {
   expect((await view(asked)).year).toBe(2026)
   expect(listSpend).toHaveBeenCalledExactlyOnceWith(2026)
+})
+
+test('a year whose every paid order was refunded in full is offered, and reads $0: revenue, orders and the average', async () => {
+  // listPaidLines gives no line for an order refunded in full (countedLines); orderYears still names its year
+  vi.mocked(orderYears).mockResolvedValueOnce([2023])
+  vi.mocked(listPaidLines).mockResolvedValueOnce([])
+  const props = await view('2023')
+  expect(props.year).toBe(2023)
+  expect(props.years).toEqual([2026, 2025, 2024, 2023])
+  render(<NumbersView {...(props as Parameters<typeof NumbersView>[0])} />)
+  expect(screen.getByRole('link', { name: '2023' })).toHaveAttribute('aria-current', 'page')
+  // the Stat's label, its value beside it (the chart's legend says Revenue too)
+  const stat = (label: string) => screen.getAllByText(label, { selector: 'span' }).find((el) => el.nextElementSibling)!.nextElementSibling as HTMLElement
+  expect(stat('Revenue').textContent).toBe('$0')
+  expect(stat('Orders').textContent).toBe('0')
+  expect(stat('Average order').textContent).toBe('$0')
+  expect(document.body.textContent).not.toMatch(/NaN|Infinity/)
 })

@@ -172,3 +172,23 @@ test('lines of nothing stay nothing after a refund', () => {
   const free = { ...counted, items: [{ collection: 'Warped', quantity: 1, unitCents: 0, state: 'to_build' }] } as const
   expect(countedLines({ ...free, refundedCents: 500 }).map((l) => l.cents)).toEqual([0])
 })
+
+test("a year in which every paid order was refunded in full is still offered, and its numbers are $0, never divided by", () => {
+  // the order is still paid and not cancelled, so orderYears still names its year
+  const refunded = { ...counted, paidDay: '2024-06-01', refundedCents: 108_000 } as const
+  const lines = countedLines(refunded)
+  expect(lines).toEqual([])
+  expect(yearsFor([2024], [], 2026)).toEqual([2026, 2024])
+  const numbers = numbersFor(2024, lines, [])
+  expect(numbers).toMatchObject({ revenueCents: 0, orders: 0, averageCents: 0, expenseCents: 0, byCollection: [], byChannel: [] })
+  expect(numbers.months.every((m) => m.revenueCents === 0)).toBe(true)
+  expect(Number.isFinite(numbers.averageCents)).toBe(true)
+})
+
+test("Home's month: a clearing order adds nothing, a refunded one adds what was kept, one refunded in full adds nothing", () => {
+  const clearing = { ...counted, id: 'c1', paidDay: null, paidVia: null, stripePaidCents: null, paymentPendingAt: new Date('2026-12-04T12:00:00Z') }
+  const part = { ...counted, id: 'p1', refundedCents: 10_000 }
+  const whole = { ...counted, id: 'w1', refundedCents: 108_000 }
+  const lines = [clearing, part, whole].flatMap(countedLines)
+  expect(monthSales(lines, '2026-12-10')).toEqual({ revenueCents: 90_000, orders: 1 })
+})
