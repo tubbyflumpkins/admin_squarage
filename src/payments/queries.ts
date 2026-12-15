@@ -5,7 +5,8 @@ import { db } from '@/db'
 import { DELIVERIES, PAID_VIAS } from '@/orders/order'
 import { orders, stripeEvents } from '@/db/schema'
 import { getStripeSettings } from '@/settings/queries'
-import { PAY_TOKEN, payPath, type Outcome } from './payment'
+import { PAY_TOKEN, payAddress, type Outcome } from './payment'
+import { requireSiteBaseUrl } from './site'
 import { payments } from './stripe'
 import { payViewOf, type PayOrder, type PayView } from './view'
 
@@ -33,14 +34,15 @@ export async function storedSessionOf(orderId: string): Promise<{ sessionId: str
 }
 
 /**
- * The order's payment link as its path (/pay/<token>), or null when it has none (or there is no such order).
- * The one read of a token for a page: the order's page, guarded by `orders`, hands it to the Payment link card
- * as its own prop. Never put it on Order or any other type the pages share.
+ * The order's payment link as its whole address on this site's own base (payAddress, siteBaseUrl), or null when
+ * it has none (or there is no such order). The one read of a token for a page: the order's page, guarded by
+ * `orders`, hands it to the Payment link card as its own prop. Never put it on Order or any other type the
+ * pages share. Throws with no NEXTAUTH_URL.
  */
-export async function payLinkPathOf(orderId: string): Promise<string | null> {
+export async function payLinkOf(orderId: string): Promise<string | null> {
   if (!db) throw new Error('No database: the order cannot be read.')
   const [row] = await db.select({ token: orders.payToken }).from(orders).where(eq(orders.id, orderId)).limit(1)
-  return row?.token ? payPath(row.token) : null
+  return row?.token ? payAddress(requireSiteBaseUrl(), row.token) : null
 }
 
 /** An order found by its pay token, as the checkout reads it: the order, the marker its new session is kept by, the session stored. */

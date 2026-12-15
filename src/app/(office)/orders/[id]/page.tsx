@@ -13,7 +13,7 @@ import OrderActions from '@/orders/OrderActions'
 import { getOrder } from '@/orders/queries'
 import { STATUS_LABELS, STATUS_TONES, orderStatus } from '@/orders/rules'
 import PayLinkCard from '@/payments/PayLinkCard'
-import { payLinkPathOf } from '@/payments/queries'
+import { payLinkOf } from '@/payments/queries'
 import { payments } from '@/payments/stripe'
 import ProjectLinks from '@/projects/ProjectLinks'
 import ProjectNotes from '@/projects/ProjectNotes'
@@ -29,8 +29,8 @@ export const metadata: Metadata = { title: 'Order · Squarage Admin' }
  * to-dos, links and notes (the project is the order's, and shows nowhere else). The Items card's picker gets the
  * catalog as plain data (listPickable: titles, prices and photo addresses, never a photo) and the collection
  * titles: the catalog's two reads this page makes, guarded by this page's `orders`. Under the money, the
- * payment link: its path is read here on its own (payLinkPathOf), only with Stripe connected, and handed to the
- * card alone; the token is on no shared type.
+ * payment link: its whole address is read here on its own (payLinkOf, on the site's own base), only with
+ * Stripe connected, and handed to the card alone; the token is on no shared type.
  */
 export default async function OrderPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireSection('orders')
@@ -39,7 +39,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   if (!order) notFound()
   const today = todayInStudio()
   const connected = payments() !== null
-  const [project, rows, doneCount, people, projects, pickable, collections, stripeSettings, payPath] = await Promise.all([
+  const [project, rows, doneCount, people, projects, pickable, collections, stripeSettings, payLink] = await Promise.all([
     getProject(order.projectId),
     listOpenTasks({ viewer: user.role, projectId: order.projectId }),
     countDoneTasks(order.projectId),
@@ -48,7 +48,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
     listPickable(),
     listCollections(),
     getStripeSettings(),
-    connected ? payLinkPathOf(order.id) : null,
+    connected ? payLinkOf(order.id) : null,
   ])
   if (!project) notFound()
   const status = orderStatus(order)
@@ -77,7 +77,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
         />
         <div className="flex flex-col gap-6">
           <MoneyCard order={order} today={today} />
-          <PayLinkCard order={order} tax={stripeSettings.tax} path={payPath} connected={connected} today={today} />
+          <PayLinkCard order={order} tax={stripeSettings.tax} address={payLink} connected={connected} today={today} />
         </div>
       </div>
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">

@@ -8,9 +8,10 @@ import { getOrder } from '@/orders/queries'
 import { fromRead, writeClosedOrder } from '@/orders/write'
 import { getStripeSettings } from '@/settings/queries'
 import { ORDER_CHANGED, closeFirst } from './close'
-import { newPayToken, payPath } from './payment'
-import { payLinkPathOf } from './queries'
+import { newPayToken, payAddress } from './payment'
+import { payLinkOf } from './queries'
 import { linkProblem } from './rules'
+import { requireSiteBaseUrl } from './site'
 import { clearPayToken, setPayToken } from './statements'
 import { payments } from './stripe'
 
@@ -18,7 +19,8 @@ import { payments } from './stripe'
 // whose address is /pay/<token>. Get payment link makes one, New link replaces it (the old address finds
 // nothing), Turn off link clears it. Each first closes the order's open Checkout Session (closeFirst), and its
 // write is an order write behind the order's lock and the session's guard (writeClosedOrder). The token reaches
-// the admin only as the path these answer and the order page's own read; never log it.
+// the admin only as the whole address these answer (on this site's own base, siteBaseUrl) and the order page's
+// own read; never log it.
 
 const NOT_CONNECTED = 'Payments are not connected yet.'
 const GONE = 'That order is gone.'
@@ -31,15 +33,16 @@ const byId = z.object({ id: z.string().min(1).max(255) })
  * order with no link takes one, and one that has a link (and may have one) hands that one back, so two presses at once leave one
  * token. True: this token takes the place of any.
  */
-async function makeLink(id: string, replace: boolean): Promise<ActionResult<{ path: string }>> {
+async function makeLink(id: string, replace: boolean): Promise<ActionResult<{ address: string }>> {
+  const base = requireSiteBaseUrl()
   const [order, settings] = await Promise.all([getOrder(id), getStripeSettings()])
   if (!order) return fromRead(fail(GONE))
   // The rule first: a paid or cancelled order that still holds a token hands back no link
   const problem = linkProblem(order, settings)
   if (problem) return fromRead(fail(problem))
   if (!replace) {
-    const path = await payLinkPathOf(id)
-    if (path) return fromRead(ok({ path }))
+    const address = await payLinkOf(id)
+    if (address) return fromRead(ok({ address }))
   }
   const shut = await closeFirst(id)
   if ('refusal' in shut) return fail(shut.refusal)
@@ -48,17 +51,17 @@ async function makeLink(id: string, replace: boolean): Promise<ActionResult<{ pa
   if (!written) return fail(ORDER_CHANGED)
   if (written.length === 0) {
     // Taken by nothing: another Get payment link was first, or the order changed after it was read
-    const [now, path] = await Promise.all([getOrder(id), payLinkPathOf(id)])
+    const [now, address] = await Promise.all([getOrder(id), payLinkOf(id)])
     if (!now) return fail(GONE)
     const why = linkProblem(now, settings)
     if (why) return fail(why)
-    return !replace && path ? ok({ path }) : fail(SAVE_FAILED)
+    return !replace && address ? ok({ address }) : fail(SAVE_FAILED)
   }
-  return ok({ path: payPath(token) })
+  return ok({ address: payAddress(base, token) })
 }
 
-/** Get payment link: the order's link, made now if it has none. Answers its path, or why it may not have one. */
-export async function createPayLink(input: unknown): Promise<ActionResult<{ path: string }>> {
+/** Get payment link: the order's link, made now if it has none. Answers its address, or why it may not have one. */
+export async function createPayLink(input: unknown): Promise<ActionResult<{ address: string }>> {
   try {
     await requireSectionForAction('orders')
     const { id } = byId.parse(input)
@@ -69,8 +72,8 @@ export async function createPayLink(input: unknown): Promise<ActionResult<{ path
   }
 }
 
-/** New link: a new token in place of the old one, whose address then finds nothing. Answers its path, or why not. */
-export async function replacePayLink(input: unknown): Promise<ActionResult<{ path: string }>> {
+/** New link: a new token in place of the old one, whose address then finds nothing. Answers its address, or why not. */
+export async function replacePayLink(input: unknown): Promise<ActionResult<{ address: string }>> {
   try {
     await requireSectionForAction('orders')
     const { id } = byId.parse(input)

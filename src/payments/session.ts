@@ -1,5 +1,5 @@
 import { DELIVERY_LABELS, type Order, type OrderItem } from '@/orders/order'
-import { PAY_TOKEN, payPath } from './payment'
+import { PAY_TOKEN, payAddress } from './payment'
 
 // An order turned into a Stripe Checkout Session request. Pure: no Stripe, no database, no clock of its own.
 // The shapes below are the fields of Stripe's SessionCreateParams this builds (docs.stripe.com/api/checkout/
@@ -103,8 +103,8 @@ export function sessionRequest(
   if (!settings.tax && order.taxCents > 0) lineItems.push(line('Sales tax', order.taxCents, 1))
   if (stripeLineCount(order, settings) > STRIPE_LINES_MAX) throw new Error('Stripe takes at most 100 lines.')
 
-  const back = new URL(payPath(at.token), base).toString()
-  const paid = new URL(payPath(at.token, 'back'), base).toString()
+  const back = payAddress(base.toString(), at.token)
+  const paid = payAddress(base.toString(), at.token, 'back')
   const email = order.customerEmail.trim()
   return {
     mode: 'payment',

@@ -1,6 +1,5 @@
 'use client'
 
-import { useSyncExternalStore } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
 import ConfirmButton from '@/kit/ConfirmButton'
@@ -15,20 +14,9 @@ import { linkProblem, type LinkOrder } from './rules'
 
 type LinkCardOrder = LinkOrder & { id: string }
 
-const noChange = () => () => {}
-/** This site's address (the link is one of its pages), read in the browser; '' while rendering on the server. */
-function useOrigin(): string {
-  return useSyncExternalStore(
-    noChange,
-    () => window.location.origin,
-    () => '',
-  )
-}
-
 /** The link itself, with Copy, New link and Turn off link (both asked twice). */
-function TheLink({ orderId, path }: { orderId: string; path: string }) {
+function TheLink({ orderId, address }: { orderId: string; address: string }) {
   const toast = useToast()
-  const address = `${useOrigin()}${path}`
   const replace = useAction(replacePayLink, { onDone: () => toast.show('New link made. The old one no longer works.') })
   const remove = useAction(removePayLink, { onDone: () => toast.show('Link turned off.') })
   const busy = replace.busy || remove.busy
@@ -78,18 +66,19 @@ function GetLink({ orderId }: { orderId: string }) {
 /**
  * The order's payment link, under its money. Stripe not connected: it says so. A bank payment clearing: since
  * when. An order that may not have a link (linkProblem, with the Stripe Tax switch `tax`): why. Otherwise the
- * link, or Get payment link. `path` is the link's own path, read by the page from the order (never on Order).
+ * link, or Get payment link. `address` is the link's whole address, built on the server on this site's own
+ * base (payLinkOf), never from the address the page was opened through; it is never on Order.
  */
 export default function PayLinkCard({
   order,
   tax,
-  path,
+  address,
   connected,
   today,
 }: {
   order: LinkCardOrder
   tax: boolean
-  path: string | null
+  address: string | null
   connected: boolean
   today: Day
 }) {
@@ -102,8 +91,8 @@ export default function PayLinkCard({
         <Text>A bank payment is clearing. Started {formatDay(dayOfInstant(order.paymentPendingAt), today)}.</Text>
       ) : problem ? (
         <Text tone="muted">{problem}</Text>
-      ) : path ? (
-        <TheLink orderId={order.id} path={path} />
+      ) : address ? (
+        <TheLink orderId={order.id} address={address} />
       ) : (
         <GetLink orderId={order.id} />
       )}

@@ -7,6 +7,7 @@ import { readPayOrder, type PayRead } from './queries'
 import { linkProblem } from './rules'
 import { sessionRequest } from './session'
 import { storeSession } from './statements'
+import { siteBaseUrl } from './site'
 import { payments, type Payments } from './stripe'
 
 // What the customer's Pay button does (POST /pay/[token]/checkout). The Neon HTTP driver holds no lock across
@@ -25,7 +26,7 @@ export type CheckoutDeps = {
   settings: () => Promise<{ tax: boolean; bank: boolean }>
   /** Sends one statement; its rows. */
   store: (statement: SQL) => Promise<unknown[]>
-  /** This site's address, for Stripe to send the customer back to (NEXTAUTH_URL). */
+  /** This site's address, for Stripe to send the customer back to (siteBaseUrl: NEXTAUTH_URL). */
   baseUrl: string | undefined
   now: Date
 }
@@ -121,7 +122,7 @@ export function liveCheckoutDeps(): CheckoutDeps {
       if (!db) throw new Error('No database: the order cannot be saved.')
       return (await db.execute(statement)).rows
     },
-    baseUrl: process.env.NEXTAUTH_URL,
+    baseUrl: siteBaseUrl(),
     now: new Date(),
   }
 }

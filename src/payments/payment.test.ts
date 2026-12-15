@@ -1,4 +1,4 @@
-import { MIN_CHARGE_CENTS, OUTCOMES, PAY_TOKEN, newPayToken } from './payment'
+import { MIN_CHARGE_CENTS, OUTCOMES, PAY_TOKEN, newPayToken, payAddress } from './payment'
 
 test('a pay token is 16 random bytes, base64url: 22 characters PAY_TOKEN accepts', () => {
   const token = newPayToken()
@@ -24,4 +24,11 @@ test('the outcomes a handled event is recorded with, and the least Stripe charge
   expect(OUTCOMES).toEqual(['paid', 'pending', 'failed', 'refunded', 'disputed', 'already_paid', 'cancelled', 'no_order', 'ignored'])
   expect(Math.max(...OUTCOMES.map((o) => o.length))).toBeLessThanOrEqual(40) // stripe_events.outcome is varchar(40)
   expect(MIN_CHARGE_CENTS).toBe(50)
+})
+
+test('a link\'s whole address is on the base given, whatever path that base has, with its note when asked', () => {
+  const token = 'e2eInventedPayTokenAAA'
+  expect(payAddress('https://admin.example.test', token)).toBe(`https://admin.example.test/pay/${token}`)
+  expect(payAddress('https://admin.example.test/somewhere/', token)).toBe(`https://admin.example.test/pay/${token}`)
+  expect(payAddress('http://127.0.0.1:3101', token, 'back')).toBe(`http://127.0.0.1:3101/pay/${token}?note=back`)
 })

@@ -7,7 +7,7 @@ import { getOrder } from '@/orders/queries'
 import { getBuildOwnerId, getStripeSettings } from '@/settings/queries'
 import { createPayLink, removePayLink, replacePayLink } from './actions'
 import { PAY_TOKEN } from './payment'
-import { payLinkPathOf, storedSessionOf } from './queries'
+import { payLinkOf, storedSessionOf } from './queries'
 import { payments, type Payments } from './stripe'
 
 vi.mock('@/auth/access', () => {
@@ -23,7 +23,9 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 // reconcile every order write ends with), the stored link and session, and whether Stripe is connected
 vi.mock('@/orders/queries', () => ({ getOrder: vi.fn() }))
 vi.mock('@/settings/queries', () => ({ getStripeSettings: vi.fn(), getBuildOwnerId: vi.fn() }))
-vi.mock('./queries', () => ({ storedSessionOf: vi.fn(), payLinkPathOf: vi.fn() }))
+vi.mock('./queries', () => ({ storedSessionOf: vi.fn(), payLinkOf: vi.fn() }))
+// This site's own address (NEXTAUTH_URL), the one base a link and Stripe's return addresses are built on
+vi.mock('./site', () => ({ requireSiteBaseUrl: () => 'https://admin.example.test' }))
 vi.mock('./stripe', () => ({ payments: vi.fn() }))
 
 // A stand-in database: each statement handed to it is recorded, and each batch awaited takes the next queued
@@ -97,7 +99,7 @@ function written(closed: string | null = null) {
 
 const admin = { id: 'u1', name: 'Dylan', email: 'd@example.com', role: 'admin' as const }
 const OPEN = 'cs_test_e2eInventedOpenSession'
-const EXISTING = '/pay/e2eInventedTokenAAAA'
+const EXISTING = 'https://admin.example.test/pay/e2eInventedTokenAAAA'
 const NOT_CONNECTED = 'Payments are not connected yet.'
 
 const order = (over: Partial<Order> = {}): Order => ({
@@ -120,9 +122,9 @@ function stripe(answer: 'expired' | 'complete' | 'gone' | Error = 'expired') {
   return expireSession
 }
 
-/** The path an action answered, or a failure's message. */
-const pathOf = (result: Awaited<ReturnType<typeof createPayLink>>) => (result.ok ? result.data.path : result.message)
-const tokenOf = (path: string) => path.replace(/^\/pay\//, '')
+/** The address an action answered, or a failure's message. */
+const pathOf = (result: Awaited<ReturnType<typeof createPayLink>>) => (result.ok ? result.data.address : result.message)
+const tokenOf = (address: string) => address.replace(/^https:\/\/admin\.example\.test\/pay\//, '')
 
 beforeEach(() => {
   fake.results = []
@@ -133,7 +135,7 @@ beforeEach(() => {
   vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false, bank: true })
   vi.mocked(getBuildOwnerId).mockReset().mockResolvedValue(null)
   vi.mocked(storedSessionOf).mockReset().mockResolvedValue({ sessionId: null })
-  vi.mocked(payLinkPathOf).mockReset().mockResolvedValue(null)
+  vi.mocked(payLinkOf).mockReset().mockResolvedValue(null)
   stripe()
 })
 afterEach(() => vi.restoreAllMocks())
@@ -207,7 +209,7 @@ describe.each(makers)('%s', (_, act) => {
     fake.results = [answers([{ pay_token: 'x' }])]
     const result = await act({ id: 'o1' })
     const path = pathOf(result)
-    expect(path).toMatch(/^\/pay\//)
+    expect(path).toMatch(/^https:\/\/admin\.example\.test\/pay\/[A-Za-z0-9_-]{22}$/)
     expect(tokenOf(path)).toMatch(PAY_TOKEN)
     const write = written()
     expect(write.text).toContain('update orders o set pay_token = $1, updated_at = now() where o.id = $2')
@@ -243,13 +245,13 @@ describe.each(makers)('%s', (_, act) => {
 })
 
 test('Get payment link on an order that has one hands that one back, and writes nothing', async () => {
-  vi.mocked(payLinkPathOf).mockResolvedValue(EXISTING)
-  expect(await createPayLink({ id: 'o1' })).toEqual({ ok: true, data: { path: EXISTING } })
+  vi.mocked(payLinkOf).mockResolvedValue(EXISTING)
+  expect(await createPayLink({ id: 'o1' })).toEqual({ ok: true, data: { address: EXISTING } })
   expect(wroteAnything()).toBe(false)
 })
 
 test('Get payment link on a paid or cancelled order that still holds a token says why, and hands back no link', async () => {
-  vi.mocked(payLinkPathOf).mockResolvedValue(EXISTING)
+  vi.mocked(payLinkOf).mockResolvedValue(EXISTING)
   for (const [stored, why] of [
     [order({ paidDay: '2026-12-10', dueDay: '2027-01-09', paidVia: 'cash' }), 'This order is paid.'],
     [order({ cancelled: true }), 'This order is cancelled.'],
@@ -262,20 +264,20 @@ test('Get payment link on a paid or cancelled order that still holds a token say
 
 test('the order paid while another Get payment link made its token: the fresh read says paid, not the other one\'s link', async () => {
   vi.mocked(getOrder).mockResolvedValueOnce(order()).mockResolvedValue(order({ paidDay: '2026-12-10', dueDay: '2027-01-09', paidVia: 'cash' }))
-  vi.mocked(payLinkPathOf).mockResolvedValueOnce(null).mockResolvedValue(EXISTING)
+  vi.mocked(payLinkOf).mockResolvedValueOnce(null).mockResolvedValue(EXISTING)
   fake.results = [answers([])]
   expect(await createPayLink({ id: 'o1' })).toEqual({ ok: false, message: 'This order is paid.' })
 })
 
 test('two Get payment link at once: the second takes nothing (the write wants no link yet) and hands back the first one\'s', async () => {
   fake.results = [answers([])]
-  vi.mocked(payLinkPathOf).mockResolvedValueOnce(null).mockResolvedValue(EXISTING)
-  expect(await createPayLink({ id: 'o1' })).toEqual({ ok: true, data: { path: EXISTING } })
+  vi.mocked(payLinkOf).mockResolvedValueOnce(null).mockResolvedValue(EXISTING)
+  expect(await createPayLink({ id: 'o1' })).toEqual({ ok: true, data: { address: EXISTING } })
   expect(written().text).toContain('where o.id = $2 and o.pay_token is null and')
 })
 
 test('New link puts a different token in place of any, every time: the write does not want the order without one', async () => {
-  vi.mocked(payLinkPathOf).mockResolvedValue(EXISTING)
+  vi.mocked(payLinkOf).mockResolvedValue(EXISTING)
   const paths: string[] = []
   for (let n = 0; n < 3; n++) {
     fake.calls = []
