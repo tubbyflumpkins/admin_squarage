@@ -87,6 +87,27 @@ test('the email capture endpoint is public by whole segments; its neighbours are
   ].forEach((p) => expect(isPublicPath(p)).toBe(false))
 })
 
+test("the customer's pay page and Stripe's webhook are public by whole segments; their neighbours are not", () => {
+  ;['/pay', '/pay/AbCdEfGhIjKlMnOpQrStUv', '/pay/AbCdEfGhIjKlMnOpQrStUv/checkout', '/api/stripe/webhook'].forEach((p) => expect(isPublicPath(p), p).toBe(true))
+  ;['/payx', '/pay-out', '/payments', '/paylink', '/api/stripe', '/api/stripe/webhooks', '/api/stripe/webhookx', '/api/stripe/other', '/api/stripex/webhook'].forEach((p) =>
+    expect(isPublicPath(p), p).toBe(false),
+  )
+})
+
+test("neither stage 5 prefix reaches an office page through '.' or '..', plain or encoded", () => {
+  ;[
+    '/pay/../orders',
+    '/pay/x/../../orders',
+    '/pay/%2e%2e/orders',
+    '/pay/%2E%2E/settings',
+    '/pay/./../kit',
+    '/pay/..',
+    '/api/stripe/webhook/../../orders',
+    '/api/stripe/webhook/%2e%2e/%2e%2e/tasks',
+    '/api/stripe/webhook/.',
+  ].forEach((p) => expect(isPublicPath(p), p).toBe(false))
+})
+
 test("no public prefix reaches a neighbour through a '.' or '..' segment, plain or encoded", () => {
   ;[
     '/api/email-capture/public/subscribe/../../admin/list',

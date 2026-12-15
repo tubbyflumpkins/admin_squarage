@@ -100,6 +100,15 @@ export default function Page() {
     const result = checkGuards([file('src/app/api/email-capture/public/subscribe/route.ts', '// public: the website popup calls it\nexport async function POST() {}')])
     expect(result).toEqual({ problems: [], publicFiles: [{ path: 'src/app/api/email-capture/public/subscribe/route.ts', reason: 'the website popup calls it' }] })
   })
+  test("stage 5's two public routes are taken and listed, and a third unguarded route beside them still fails", () => {
+    const result = checkGuards([
+      file('src/app/pay/[token]/checkout/route.ts', "// public: the customer's Pay button; finds the order by its pay token itself\nexport async function POST() {}"),
+      file('src/app/api/stripe/webhook/route.ts', '// public: Stripe calls it; it verifies the signature itself\nexport async function POST() {}'),
+      file('src/app/pay/[token]/other/route.ts', 'export async function POST() {}'),
+    ])
+    expect(result.publicFiles.map((f) => f.path)).toEqual(['src/app/pay/[token]/checkout/route.ts', 'src/app/api/stripe/webhook/route.ts'])
+    expect(result.problems).toEqual([{ path: 'src/app/pay/[token]/other/route.ts', line: 1, what: 'POST does not start with await requireSectionForAction' }])
+  })
   test('the next-auth handler under src/app/api/auth/ is skipped', () => {
     passes('src/app/api/auth/[...nextauth]/route.ts', "import NextAuth from 'next-auth'\nconst handler = NextAuth({})\nexport { handler as GET, handler as POST }")
   })
