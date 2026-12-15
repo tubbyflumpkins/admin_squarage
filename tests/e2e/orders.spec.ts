@@ -736,3 +736,52 @@ test('a line picked from a product keeps its title, collection and price: the pr
   expect(await lines()).toHaveLength(2)
   expect(errors).toEqual([])
 })
+
+test("Stripe's states, from rows written straight in: a clearing order in Unpaid with its badge, asking before Mark paid; one refunded in full in To make, on the Schedule and its own page with Refunded", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const today = todayInStudio()
+  const sql = database()
+
+  // Clearing: not paid, a bank payment started yesterday
+  const clearing = await makeOrder(`${PREFIX}Clearing Cleo`)
+  await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${crypto.randomUUID()}, ${clearing.id}, 0, ${`${PREFIX}Chuck`}, 1, 45000)`
+  await sql`update orders set payment_pending_at = now() - interval '1 day' where id = ${clearing.id}`
+  // Refunded in full: Stripe paid $450 today and gave all of it back; its line is still to build
+  const refunded = await makeOrder(`${PREFIX}Refunded Rae`)
+  await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${crypto.randomUUID()}, ${refunded.id}, 0, ${`${PREFIX}Green`}, 1, 45000)`
+  await sql`update orders set paid_day = ${today}, paid_via = 'stripe', due_day = ${addDays(today, 30)},
+    stripe_paid_cents = 45000, stripe_paid_at = now(), refunded_cents = 45000 where id = ${refunded.id}`
+
+  // The list: each in its group, with its badge
+  await page.goto('/orders')
+  const group = (label: string) => page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: label, exact: true }) })
+  const listRow = (label: string, number: number) => group(label).getByRole('row').filter({ has: page.getByRole('link', { name: `Order ${number}`, exact: true }) })
+  await expect(listRow('Unpaid', clearing.number).getByText('Payment clearing', { exact: true })).toBeVisible()
+  await expect(listRow('To make', refunded.number).getByText('Refunded', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 4, name: 'Refunded' })).toHaveCount(0)
+
+  // The Schedule keeps the refunded order's line, marked
+  await page.goto('/orders/schedule')
+  const scheduleRow = page.getByRole('row').filter({ hasText: `${PREFIX}Green` })
+  await expect(scheduleRow.getByText('Refunded', { exact: true })).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: `${PREFIX}Chuck` })).toHaveCount(0)
+
+  // Its own page: the Refunded mark, paid by Stripe, what was refunded
+  await page.goto(`/orders/${refunded.id}`)
+  await expect(page.getByText('Refunded', { exact: true }).first()).toBeVisible()
+  const money = card(page, 'Money')
+  await expect(money.getByText('Paid', { exact: true }).locator('xpath=following-sibling::*[1]')).toHaveText(`${paidLine(today, 'stripe', today)}`)
+  await expect(money.getByText('Refunded', { exact: true }).locator('xpath=following-sibling::*[1]')).toHaveText('$450.00')
+
+  // The clearing order asks before Mark paid; Keep waiting leaves it as it was
+  await page.goto(`/orders/${clearing.id}`)
+  await expect(page.getByText('Payment clearing', { exact: true })).toBeVisible()
+  await card(page, 'Money').getByRole('button', { name: 'Mark paid' }).click()
+  const asking = page.getByRole('dialog', { name: 'Mark paid' })
+  await expect(asking.getByText('A bank payment is clearing. Mark it paid anyway?')).toBeVisible()
+  await asking.getByRole('button', { name: 'Keep waiting' }).click()
+  await expect(asking).toBeHidden()
+  expect((await paidOf(clearing.id)).paid).toBeNull()
+  expect(errors).toEqual([])
+})

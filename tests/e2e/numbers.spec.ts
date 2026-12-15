@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { formatMonth, todayInStudio } from '@/kit/days'
+import { e2eDatabase as database } from './database'
 import { PREFIX, callAction, card, cents, errorsOf, makeOrder, ownRows, paidOf, readNumbers } from './orders'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
@@ -49,6 +50,56 @@ test('an order paid today for $1,234 raises this year’s Revenue, this month’
   expect(await act('cancelOrder', { id: order.id })).toContain('"ok":true')
   expect(await readNumbers(page)).toEqual(before)
   expect(await readHome(page)).toEqual(homeBefore)
+  expect(errors).toEqual([])
+})
+
+/** An order with one $1,234 line, straight in the tests' database, then set as `set` says. */
+async function orderWritten(name: string, set: (id: string) => Promise<unknown>) {
+  const order = await makeOrder(`${PREFIX}${name}`)
+  await database()`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${crypto.randomUUID()}, ${order.id}, 0, ${`${PREFIX}Chuck`}, 1, ${AMOUNT})`
+  await set(order.id)
+  return order
+}
+
+test('a bank payment clearing and an order Stripe refunded in full add nothing to Revenue, Orders or Home’s card; a part refund adds what was kept', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const today = todayInStudio()
+  const before = await readNumbers(page)
+  const homeBefore = await readHome(page)
+
+  await orderWritten('Clearing Cleo', (id) => database()`update orders set payment_pending_at = now() where id = ${id}`)
+  await orderWritten('Refunded Rae', (id) => database()`update orders set paid_day = ${today}, paid_via = 'stripe', due_day = ${today},
+    stripe_paid_cents = ${AMOUNT}, stripe_paid_at = now(), refunded_cents = ${AMOUNT} where id = ${id}`)
+  expect(await readNumbers(page)).toEqual(before)
+  expect(await readHome(page)).toEqual(homeBefore)
+
+  // $234 of $1,234 refunded: $1,000 kept, one order
+  await orderWritten('Part Pat', (id) => database()`update orders set paid_day = ${today}, paid_via = 'stripe', due_day = ${today},
+    stripe_paid_cents = ${AMOUNT}, stripe_paid_at = now(), refunded_cents = 23400 where id = ${id}`)
+  const after = await readNumbers(page)
+  expect(after.revenue - before.revenue).toBe(100_000)
+  expect(after.orders - before.orders).toBe(1)
+  const homeAfter = await readHome(page)
+  expect(homeAfter.revenue - homeBefore.revenue).toBe(100_000)
+  expect(ordersIn(homeAfter.note) - ordersIn(homeBefore.note)).toBe(1)
+  expect(errors).toEqual([])
+})
+
+test('a year in which every paid order was refunded in full is still offered, and reads $0', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  // 2001: a year the tests' database has no other order in
+  await orderWritten('Refunded Rae', (id) => database()`update orders set paid_day = '2001-06-01', paid_via = 'stripe', due_day = '2001-07-01',
+    stripe_paid_cents = ${AMOUNT}, stripe_paid_at = now(), refunded_cents = ${AMOUNT} where id = ${id}`)
+  await page.goto('/orders/numbers?year=2001')
+  await expect(page.getByRole('navigation', { name: 'Year' }).getByRole('link', { name: '2001', exact: true })).toHaveAttribute('aria-current', 'page')
+  const figures = page.locator('section').first()
+  const stat = (label: string) => figures.getByText(label, { exact: true }).locator('xpath=following-sibling::span[1]')
+  await expect(stat('Revenue')).toHaveText('$0')
+  await expect(stat('Orders')).toHaveText('0')
+  await expect(stat('Average order')).toHaveText('$0')
+  await expect(page.getByRole('img', { name: /^Revenue, Jun: \$0$/ })).toHaveCount(1)
   expect(errors).toEqual([])
 })
 
