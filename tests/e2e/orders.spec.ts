@@ -877,8 +877,11 @@ test.describe("labs' customer links", () => {
       const made = await database()`select id, number, paid_via, shipping_cents, paid_day::text as paid, project_id from orders where share_token = ${token}`
       expect(made).toHaveLength(1)
       expect(made[0]).toMatchObject({ paid_via: 'other', shipping_cents: 3_000, paid: '2026-12-02' })
-      // Each action's own answer is the one order (the page's refreshed payload carries its id too, so the whole answer is matched)
-      for (const answer of answers) expect(answer).toContain(`{"ok":true,"data":{"id":"${made[0].id}","number":${made[0].number}}}`)
+      // Each action's own answer is the one order (the page's refreshed payload carries its id too, so the whole
+      // answer is matched): one press made it, the other says it was already made
+      const answered = (already: boolean) => `{"ok":true,"data":{"id":"${made[0].id}","number":${made[0].number},"already":${already}}}`
+      expect(answers.filter((answer) => answer.includes(answered(false)))).toHaveLength(1)
+      expect(answers.filter((answer) => answer.includes(answered(true)))).toHaveLength(1)
       // One order's worth of rows: its lines from stock and ready, no build task, one project
       expect(await itemsOf(String(made[0].id))).toEqual([
         { title: `${LINKS_PREFIX}Birch sheet`, quantity: 4, unit_cents: 12_000, from_stock: true, state: 'ready' },

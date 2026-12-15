@@ -118,15 +118,16 @@ const SHARE_TAKEN = 'orders_share_token_unique'
  * Add to orders: the order a paid link becomes (orderFromLink: from its paid rows, paid on labs' paid day),
  * with its project, its lines, paid and its build tasks reconciled, in one transaction: newOrderRows, then each
  * line as a typed line is added and saved (addLine, saveLine), then payOrder inside an orderWrite, as Mark paid
- * does. Answers the order's id and number. A link an order already carries answers that order, made by nobody
- * now; a link not paid, or one whose rows cannot be read, is refused with why.
+ * does. Answers the order's id and number, `already` false. A link an order already carries (found first, or
+ * made by another press at the same moment) answers that order with `already` true, made by nobody now; a link
+ * not paid, or one whose rows cannot be read, is refused with why.
  */
-export async function addLinkToOrders(input: unknown): Promise<ActionResult<{ id: string; number: number }>> {
+export async function addLinkToOrders(input: unknown): Promise<ActionResult<{ id: string; number: number; already: boolean }>> {
   try {
     await requireSectionForAction('orders')
     const { token } = byToken.parse(input)
     const made = await orderOfLink(token)
-    if (made) return fromRead(ok(made))
+    if (made) return fromRead(ok({ ...made, already: true }))
     const order = orderFromLink(await paidLinkRows(token))
     if ('problem' in order) return fromRead(fail(order.problem))
     const orderId = crypto.randomUUID()
@@ -153,11 +154,11 @@ export async function addLinkToOrders(input: unknown): Promise<ActionResult<{ id
       if (!refusedBy(error, '23505', SHARE_TAKEN)) throw error
       // Pressed twice at once: the other press made the order, and this transaction wrote nothing
       const winner = await orderOfLink(token)
-      if (winner) return ok(winner)
+      if (winner) return ok({ ...winner, already: true })
       throw error
     }
     const now = await orderOfLink(token)
-    return now ? ok(now) : fail(SAVE_FAILED)
+    return now ? ok({ ...now, already: false }) : fail(SAVE_FAILED)
   } catch (error) {
     return failureOf(error)
   }

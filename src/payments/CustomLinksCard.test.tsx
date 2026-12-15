@@ -59,7 +59,7 @@ test('several options read as how many, priced low to high', () => {
 })
 
 test('a paid link with no order offers Add to orders, a secondary button, which asks for it by token', async () => {
-  vi.mocked(addLinkToOrders).mockResolvedValue({ ok: true, data: { id: 'o1', number: 42 } })
+  vi.mocked(addLinkToOrders).mockResolvedValue({ ok: true, data: { id: 'o1', number: 42, already: false } })
   const paid = link(1, { state: 'paid', options: [{ number: 1, variant: 'materials', finish: 'Birch', priceCents: 50_500, state: 'paid' }] })
   render(card([paid]))
   const row = within(rowOf('E2E links: Customer 1'))
@@ -68,6 +68,14 @@ test('a paid link with no order offers Add to orders, a secondary button, which 
   await userEvent.click(row.getByRole('button', { name: 'Add to orders' }))
   expect(addLinkToOrders).toHaveBeenCalledWith({ token: paid.token })
   expect(await screen.findByText('Added as order 42.')).toBeInTheDocument()
+})
+
+test('a link some other press already made an order of says so, not Added', async () => {
+  vi.mocked(addLinkToOrders).mockResolvedValue({ ok: true, data: { id: 'o1', number: 41, already: true } })
+  render(card([link(1, { state: 'paid' })]))
+  await userEvent.click(screen.getByRole('button', { name: 'Add to orders' }))
+  expect(await screen.findByText('Already order 41.')).toBeInTheDocument()
+  expect(screen.queryByText(/Added as/)).toBeNull()
 })
 
 test('a refusal shows as a toast', async () => {

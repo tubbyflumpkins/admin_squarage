@@ -56,7 +56,7 @@ export default function CustomLinksCard({ links, labsAddress, today }: { links: 
     setAdding(link.token)
     const result = await callAction(addLinkToOrders, { token: link.token })
     setAdding(null)
-    if (result.ok) toast.show(`Added as order ${result.data.number}.`)
+    if (result.ok) toast.show(result.data.already ? `Already order ${result.data.number}.` : `Added as order ${result.data.number}.`)
     else toast.show(result.message, 'danger')
   }
 

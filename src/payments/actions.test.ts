@@ -363,7 +363,7 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
 
   test('a link an order already carries answers that order and writes nothing', async () => {
     vi.mocked(orderOfLink).mockResolvedValue({ id: 'o9', number: 41 })
-    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'o9', number: 41 } })
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'o9', number: 41, already: true } })
     expect(paidLinkRows).not.toHaveBeenCalled()
     expect(wroteAnything()).toBe(false)
   })
@@ -384,7 +384,7 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
     vi.mocked(paidLinkRows).mockResolvedValue([paidRow()])
     vi.mocked(orderOfLink).mockResolvedValueOnce(null).mockResolvedValue({ id: 'made', number: 42 })
     fake.results = [madeAnswers(1)]
-    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'made', number: 42 } })
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'made', number: 42, already: false } })
     expect(transactions()).toBe(1)
     const [project, made, named, add, save, lock, pay, remove, make, ...more] = executed()
     expect(more).toEqual([])
@@ -425,7 +425,7 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
     const taken = Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'orders_share_token_unique' }) }))
     taken.catch(() => {})
     fake.results = [taken]
-    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'first', number: 41 } })
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'first', number: 41, already: true } })
     expect(transactions()).toBe(1)
   })
 
