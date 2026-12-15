@@ -16,11 +16,13 @@ const read = vi.hoisted(() => ({
   columns: {} as Record<string, unknown>,
   executed: [] as unknown[],
   found: [] as Record<string, unknown>[],
+  fails: null as Error | null,
 }))
 vi.mock('@/db', () => {
   const db = {
     execute: async (statement: unknown) => {
       read.executed.push(statement)
+      if (read.fails) throw read.fails
       return { rows: read.found }
     },
     select: (columns: Record<string, unknown>) => {
@@ -50,6 +52,7 @@ beforeEach(() => {
   read.rows = []
   read.executed = []
   read.found = []
+  read.fails = null
   vi.mocked(payments).mockReset().mockReturnValue({} as never)
   vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false, bank: true })
 })
@@ -150,6 +153,22 @@ describe('getPayView', () => {
     expect(JSON.stringify(view)).not.toContain('buyer@example.com')
     vi.mocked(getStripeSettings).mockResolvedValue({ tax: true, bank: true })
     expect(await getPayView(TOKEN)).toMatchObject({ taxCents: null })
+  })
+
+  test('a failed read never carries the token on: the log line and the error thrown on are fixed words', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // As drizzle 0.45 words a failed query: the statement and its params, the token among them
+    read.fails = Object.assign(new Error(`Failed query: select … where o.pay_token = $1\nparams: ${TOKEN}`), { name: 'DrizzleQueryError', cause: new Error(TOKEN) })
+    const thrown = await getPayView(TOKEN).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(thrown).toBeInstanceOf(Error)
+    expect((thrown as Error).message).toBe('The payment link could not be read.')
+    expect((thrown as Error).cause).toBeUndefined()
+    expect(JSON.stringify([String(thrown), (thrown as Error).stack])).not.toContain(TOKEN)
+    expect(logged.mock.calls).toEqual([['Pay: the payment link could not be read: DrizzleQueryError']])
+    logged.mockRestore()
   })
 
   test('an unknown or malformed token is closed, the same as a cancelled order', async () => {

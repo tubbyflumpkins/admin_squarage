@@ -114,10 +114,20 @@ export async function readPayOrder(token: string): Promise<PayRead | null> {
 
 /**
  * What a customer's payment link shows (payViewOf): closed, and nothing read, with payments off; otherwise the
- * order the token finds, with the Stripe Tax switch the checkout uses. No name, email or address is on it.
+ * order the token finds, with the Stripe Tax switch the checkout uses. No name, email or address is on it. A
+ * failed read throws a plain error with fixed words, never the query's (which hold the token).
  */
 export async function getPayView(token: string): Promise<PayView> {
   if (!payments()) return payViewOf(null, { tax: false }, false)
-  const [read, settings] = await Promise.all([readPayOrder(token), getStripeSettings()])
+  let found: [PayRead | null, { tax: boolean }]
+  try {
+    found = await Promise.all([readPayOrder(token), getStripeSettings()])
+  } catch (error) {
+    // A failed query's error carries its params (drizzle's "Failed query: … params: <token>"): never let it on to
+    // a log. One fixed line, by the error's name, and a plain error with no cause for the page's error boundary
+    console.error(`Pay: the payment link could not be read: ${error instanceof Error ? error.name : 'unknown error'}`)
+    throw new Error('The payment link could not be read.')
+  }
+  const [read, settings] = found
   return payViewOf(read?.order ?? null, settings, true)
 }
