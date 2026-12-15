@@ -16,7 +16,16 @@ export function newPayToken(): string {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-/** A payment link's address on this site, from its token: the customer's page (/pay/[token]). */
-export function payPath(token: string): string {
-  return `/pay/${token}`
+/**
+ * What the customer's page is told by the address it is sent back to (`?note=`): `back` from Stripe having paid,
+ * or from Pay while a payment is landing ("Thank you. We are confirming your payment."); `retry` when Pay did
+ * not get as far as Stripe ("That did not work. Press Pay to try again."). Words only: the page never decides
+ * anything from it.
+ */
+export const PAY_NOTES = ['back', 'retry'] as const
+export type PayNote = (typeof PAY_NOTES)[number]
+
+/** A payment link's address on this site, from its token: the customer's page (/pay/[token]), with a note for it. */
+export function payPath(token: string, note?: PayNote): string {
+  return note ? `/pay/${token}?note=${note}` : `/pay/${token}`
 }

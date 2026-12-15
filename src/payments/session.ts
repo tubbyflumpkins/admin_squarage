@@ -1,5 +1,5 @@
 import { DELIVERY_LABELS, type Order, type OrderItem } from '@/orders/order'
-import { PAY_TOKEN } from './payment'
+import { PAY_TOKEN, payPath } from './payment'
 
 // An order turned into a Stripe Checkout Session request. Pure: no Stripe, no database, no clock of its own.
 // The shapes below are the fields of Stripe's SessionCreateParams this builds (docs.stripe.com/api/checkout/
@@ -12,8 +12,11 @@ export const PRODUCT_NAME_MAX = 5_000
 export const STRIPE_LINES_MAX = 100
 /** client_reference_id is at most 200 characters (create page). */
 const REFERENCE_MAX = 200
-/** How long a session stays open: 24 hours, the longest Stripe allows. */
-const SESSION_SECONDS = 24 * 60 * 60
+/**
+ * How long a session stays open: 23 hours. Stripe allows at most 24 from when it makes the session, by its own
+ * clock: an hour under it, so a server clock running ahead of Stripe's never gets a session refused.
+ */
+export const SESSION_SECONDS = 23 * 60 * 60
 /** Stripe's tax code for shipping (create page, shipping_rate_data.tax_code). */
 const SHIPPING_TAX_CODE = 'txcd_92010001'
 
@@ -75,7 +78,8 @@ function productName(title: string): string {
  * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup); tax off, the
  * typed tax as a last "Sales tax" line; tax on, Stripe works it out and every amount is before tax. Card always,
  * ACH Direct Debit with the bank switch. The order's id names the session and its payment; the customer comes
- * back to the link's page either way; the session lasts 24 hours from `now`.
+ * back to the link's page either way (from paying with `?note=back`, so it says the payment is being confirmed);
+ * the session lasts SESSION_SECONDS from `now`.
  *
  * Throws (nothing is sent) for a token that is not a pay token, a base address that is not http(s), past 100
  * lines, or an id longer than Stripe keeps.
@@ -99,7 +103,8 @@ export function sessionRequest(
   if (!settings.tax && order.taxCents > 0) lineItems.push(line('Sales tax', order.taxCents, 1))
   if (stripeLineCount(order, settings) > STRIPE_LINES_MAX) throw new Error('Stripe takes at most 100 lines.')
 
-  const back = new URL(`/pay/${at.token}`, base).toString()
+  const back = new URL(payPath(at.token), base).toString()
+  const paid = new URL(payPath(at.token, 'back'), base).toString()
   const email = order.customerEmail.trim()
   return {
     mode: 'payment',
@@ -121,7 +126,7 @@ export function sessionRequest(
     client_reference_id: order.id,
     metadata: { order_id: order.id },
     payment_intent_data: { metadata: { order_id: order.id } },
-    success_url: back,
+    success_url: paid,
     cancel_url: back,
     expires_at: Math.floor(at.now.getTime() / 1000) + SESSION_SECONDS,
   }

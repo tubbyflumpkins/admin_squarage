@@ -36,6 +36,7 @@ export interface Payments {
 type Env = { [name: string]: string | undefined }
 
 const TEST_KEY = /^(?:sk|rk)_test_/
+const LIVE_KEY = /^(?:sk|rk)_live_/
 /** The browser tests' fake Stripe: plain http on this machine, a port, nothing else. */
 const LOCAL_BASE = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/?$/
 
@@ -44,10 +45,18 @@ const SESSION_ID = /^cs_[A-Za-z0-9_]{1,250}$/
 
 const keyOf = (env: Env) => env.STRIPE_SECRET_KEY?.trim() ?? ''
 
-/** off with no key; test for a test key (sk_test_, rk_test_); live for any other. */
-export function paymentsMode(env: Env = process.env): 'off' | 'test' | 'live' {
+export type PaymentsMode = 'off' | 'test' | 'live' | 'invalid'
+
+/**
+ * off with no key; test for a test key (sk_test_, rk_test_); live for a live one (sk_live_, rk_live_); invalid
+ * for anything else that is set (a publishable key, a webhook secret, a typo), which is off everywhere but the
+ * Settings card, which says so.
+ */
+export function paymentsMode(env: Env = process.env): PaymentsMode {
   const key = keyOf(env)
-  return key === '' ? 'off' : TEST_KEY.test(key) ? 'test' : 'live'
+  if (key === '') return 'off'
+  if (TEST_KEY.test(key)) return 'test'
+  return LIVE_KEY.test(key) ? 'live' : 'invalid'
 }
 
 /**
@@ -85,9 +94,14 @@ function isMissing(error: unknown): boolean {
   return isStripeError(error) && error.type === 'StripeInvalidRequestError' && (error.code === 'resource_missing' || error.statusCode === 404)
 }
 
-/** Payments through Stripe, or null when STRIPE_SECRET_KEY is unset. The key is checked at each call, before it is made. */
+/**
+ * Payments through Stripe, or null when STRIPE_SECRET_KEY is unset or does not look like a secret key
+ * (paymentsMode off or invalid). The key is checked at each call, before it is made: outside production a live
+ * one throws there.
+ */
 export function payments(env: Env = process.env): Payments | null {
-  if (keyOf(env) === '') return null
+  const mode = paymentsMode(env)
+  if (mode === 'off' || mode === 'invalid') return null
   return {
     async createSession(request) {
       const params: Stripe.Checkout.SessionCreateParams = request

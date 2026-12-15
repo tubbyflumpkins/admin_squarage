@@ -49,15 +49,26 @@ describe('mode and key', () => {
     expect(payments({ STRIPE_SECRET_KEY: '  ' })).toBeNull()
   })
 
-  test('the mode is the key’s prefix: test for sk_test_ and rk_test_, live for anything else', () => {
+  test('the mode is the key’s prefix: test for sk_test_ and rk_test_, live for sk_live_ and rk_live_, invalid for anything else', () => {
     expect(paymentsMode({ STRIPE_SECRET_KEY: 'sk_test_x' })).toBe('test')
     expect(paymentsMode({ STRIPE_SECRET_KEY: 'rk_test_x' })).toBe('test')
     expect(paymentsMode({ STRIPE_SECRET_KEY: 'sk_live_x' })).toBe('live')
     expect(paymentsMode({ STRIPE_SECRET_KEY: 'rk_live_x' })).toBe('live')
+    for (const key of ['pk_test_x', 'pk_live_x', 'whatever', 'sk_x', 'SK_TEST_x', 'whsec_x']) {
+      expect(paymentsMode({ STRIPE_SECRET_KEY: key })).toBe('invalid')
+      expect(paymentsMode({ STRIPE_SECRET_KEY: key, VERCEL_ENV: 'production' })).toBe('invalid')
+    }
+  })
+
+  test('a key that does not look like one is off everywhere: no client, in production too', () => {
+    for (const key of ['pk_test_x', 'pk_live_x', 'whatever']) {
+      expect(payments({ STRIPE_SECRET_KEY: key })).toBeNull()
+      expect(payments({ STRIPE_SECRET_KEY: key, VERCEL_ENV: 'production' })).toBeNull()
+    }
   })
 
   test('outside production a key that is not a test key throws before any call', async () => {
-    for (const key of ['sk_live_x', 'rk_live_x', 'pk_test_x', 'whatever']) {
+    for (const key of ['sk_live_x', 'rk_live_x']) {
       for (const VERCEL_ENV of [undefined, 'preview', 'development']) {
         expect(() => clientOptions({ STRIPE_SECRET_KEY: key, VERCEL_ENV })).toThrow('Only a Stripe test key is used outside production.')
         const client = payments({ STRIPE_SECRET_KEY: key, VERCEL_ENV, STRIPE_API_BASE: base })!

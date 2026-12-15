@@ -214,7 +214,7 @@ describe.each(makers)('%s', (_, act) => {
     expect(write.text).toContain('and o.cancelled_at is null and o.paid_day is null and o.payment_pending_at is null and exists (select 1 from order_items i where i.order_id = o.id)')
     expect(write.text).toContain('between $3 and $4')
     expect(write.text).toContain('+ case when not $5::boolean and o.tax_cents > 0 then 1 else 0 end <= $6 returning o.pay_token')
-    expect(write.params).toEqual([tokenOf(path), 'o1', 50, 999_999_999, false, 100])
+    expect(write.params).toEqual([tokenOf(path), 'o1', 50, 99_999_999, false, 100])
     expect(revalidatePath).toHaveBeenCalled()
   })
 

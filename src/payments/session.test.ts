@@ -99,14 +99,16 @@ test('the email goes in only when the order has one', () => {
   expect(sessionRequest({ ...order, customerEmail: ' buyer@example.com ' }, off, at).customer_email).toBe('buyer@example.com')
 })
 
-test('the order is named on the session and on the payment; the customer comes back to the link; it lasts 24 hours', () => {
+test('the order is named on the session and on the payment; the customer comes back to the link; it lasts 23 hours', () => {
   const request = sessionRequest(order, off, { baseUrl: `${BASE}/`, token: TOKEN, now: NOW })
   expect(request.client_reference_id).toBe('order-1')
   expect(request.metadata).toEqual({ order_id: 'order-1' })
   expect(request.payment_intent_data).toEqual({ metadata: { order_id: 'order-1' } })
-  expect(request.success_url).toBe(`${BASE}/pay/${TOKEN}`)
+  // Back from paying, the page says the payment is being confirmed; back from cancelling, it offers Pay again
+  expect(request.success_url).toBe(`${BASE}/pay/${TOKEN}?note=back`)
   expect(request.cancel_url).toBe(`${BASE}/pay/${TOKEN}`)
-  expect(request.expires_at).toBe(Math.floor(NOW.getTime() / 1000) + 24 * 60 * 60)
+  // An hour under Stripe's 24-hour most, so a server clock a little ahead of Stripe's is never refused
+  expect(request.expires_at).toBe(Math.floor(NOW.getTime() / 1000) + 23 * 60 * 60)
 })
 
 test('a malformed token, a base that is not http(s), past 100 lines, or an id past 200 characters: refused, not sent', () => {

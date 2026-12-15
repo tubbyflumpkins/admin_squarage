@@ -11,11 +11,13 @@ import Toggle from '@/kit/Toggle'
 import type { ActionResult } from '@/lib/result'
 import { useAction } from '@/lib/useAction'
 import { savePayByBank, saveStripeTax } from '@/settings/actions'
+import type { PaymentsMode } from './stripe'
 
 const STATES = {
   off: { label: 'Not connected', tone: 'neutral' },
   test: { label: 'Test mode', tone: 'orange' },
   live: { label: 'Live', tone: 'green' },
+  invalid: { label: 'Not connected', tone: 'red' },
 } as const
 
 /** One switch, saved as it is flipped. A refusal puts it back and says why. */
@@ -61,10 +63,10 @@ function Switch({
 }
 
 /**
- * Payments on Settings: whether Stripe is connected (no key, a test key, a live key), the two switches a new
+ * Payments on Settings: whether Stripe is connected (no key, a test key, a live key, or a key that is not one), the two switches a new
  * Checkout Session reads, and how many Stripe payments matched no order (the line is not drawn at 0).
  */
-export default function StripeCard({ mode, tax, bank, unmatched }: { mode: 'off' | 'test' | 'live'; tax: boolean; bank: boolean; unmatched: number }) {
+export default function StripeCard({ mode, tax, bank, unmatched }: { mode: PaymentsMode; tax: boolean; bank: boolean; unmatched: number }) {
   const state = STATES[mode]
   return (
     <Card title="Payments">
@@ -73,6 +75,11 @@ export default function StripeCard({ mode, tax, bank, unmatched }: { mode: 'off'
           <Text>Stripe</Text>
           <Pill tone={state.tone}>{state.label}</Pill>
         </div>
+        {mode === 'invalid' && (
+          <Text size="sm" tone="danger">
+            The Stripe key does not look right.
+          </Text>
+        )}
         {unmatched > 0 && (
           <Text size="sm" tone="danger">
             {unmatched === 1 ? '1 Stripe payment matched no order. Find it in Stripe.' : `${unmatched} Stripe payments matched no order. Find them in Stripe.`}

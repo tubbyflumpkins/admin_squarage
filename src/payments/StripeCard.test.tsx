@@ -27,6 +27,13 @@ test('the Payments card says how Stripe is connected, in one line', () => {
   expect(screen.getByText('Test mode')).toBeInTheDocument()
   rerender(card({ mode: 'live' }))
   expect(screen.getByText('Live')).toBeInTheDocument()
+  expect(screen.queryByText('The Stripe key does not look right.')).toBeNull()
+})
+
+test('a key that does not look like one: not connected, and the card says why', () => {
+  render(card({ mode: 'invalid' }))
+  expect(screen.getByText('Not connected')).toBeInTheDocument()
+  expect(screen.getByText('The Stripe key does not look right.')).toBeInTheDocument()
 })
 
 test('the two switches show what is stored', () => {

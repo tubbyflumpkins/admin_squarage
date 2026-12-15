@@ -11,6 +11,10 @@ export const LINK_NO_ITEMS = 'Add an item first.'
 export const LINK_UNDER_MINIMUM = 'The total is under 50 cents.'
 export const LINK_CLEARING = 'A bank payment is clearing.'
 export const LINK_TOO_MANY = 'This order has too many items for a payment link.'
+export const LINK_TOO_LARGE = 'The total is too large for a payment link.'
+
+/** The most a link may ask for: Stripe's most for a bank payment in US dollars, $999,999.99 (8 digits of cents). */
+export const LINK_MAX_CENTS = 99_999_999
 
 /** What linkProblem reads of an order. */
 export type LinkOrder = Pick<Order, 'paidDay' | 'cancelled' | 'paymentPendingAt' | 'shippingCents' | 'taxCents'> & {
@@ -19,8 +23,8 @@ export type LinkOrder = Pick<Order, 'paidDay' | 'cancelled' | 'paymentPendingAt'
 
 /**
  * Why an order may not have a payment link, or null when it may: it is not cancelled, not paid, has no bank
- * payment clearing, has at least one line, totals from MIN_CHARGE_CENTS to MAX_ORDER_CENTS (past it, the
- * orders' own words: their writes refuse one, so a link never meets it), and makes no more Stripe lines than a
+ * payment clearing, has at least one line, totals from MIN_CHARGE_CENTS to LINK_MAX_CENTS (past MAX_ORDER_CENTS
+ * the orders' own words, though their writes refuse such a total, so a link never meets it), and makes no more Stripe lines than a
  * session takes (stripeLineCount, with the Stripe Tax switch `settings.tax`). The link's write
  * (setPayToken, statements.ts) holds the same rule in its WHERE: change both together.
  */
@@ -32,6 +36,7 @@ export function linkProblem(order: LinkOrder, settings: { tax: boolean }): strin
   const { totalCents } = totalsOf(order)
   if (totalCents < MIN_CHARGE_CENTS) return LINK_UNDER_MINIMUM
   if (totalCents > MAX_ORDER_CENTS) return TOO_MUCH
+  if (totalCents > LINK_MAX_CENTS) return LINK_TOO_LARGE
   if (stripeLineCount(order, settings) > STRIPE_LINES_MAX) return LINK_TOO_MANY
   return null
 }

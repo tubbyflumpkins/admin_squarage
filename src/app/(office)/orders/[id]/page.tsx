@@ -14,7 +14,7 @@ import { getOrder } from '@/orders/queries'
 import { STATUS_LABELS, STATUS_TONES, orderStatus } from '@/orders/rules'
 import PayLinkCard from '@/payments/PayLinkCard'
 import { payLinkPathOf } from '@/payments/queries'
-import { paymentsMode } from '@/payments/stripe'
+import { payments } from '@/payments/stripe'
 import ProjectLinks from '@/projects/ProjectLinks'
 import ProjectNotes from '@/projects/ProjectNotes'
 import ProjectTasks from '@/projects/ProjectTasks'
@@ -38,7 +38,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   const order = await getOrder(id)
   if (!order) notFound()
   const today = todayInStudio()
-  const connected = paymentsMode() !== 'off'
+  const connected = payments() !== null
   const [project, rows, doneCount, people, projects, pickable, collections, stripeSettings, payPath] = await Promise.all([
     getProject(order.projectId),
     listOpenTasks({ viewer: user.role, projectId: order.projectId }),

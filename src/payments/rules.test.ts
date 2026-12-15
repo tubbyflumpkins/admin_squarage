@@ -1,5 +1,5 @@
 import { MAX_ORDER_CENTS } from '@/orders/money'
-import { linkProblem, strayPayment } from './rules'
+import { LINK_MAX_CENTS, linkProblem, strayPayment } from './rules'
 
 const open = {
   paidDay: null,
@@ -15,7 +15,13 @@ test('an unpaid order with a line and a total from 50 cents may have a link', ()
   expect(linkProblem(open, off)).toBeNull()
   expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: 50 }] }, off)).toBeNull()
   expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: 0 }], shippingCents: 30, taxCents: 20 }, off)).toBeNull()
-  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: MAX_ORDER_CENTS }] }, off)).toBeNull()
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: LINK_MAX_CENTS }] }, off)).toBeNull()
+})
+
+test('past Stripe\'s most for a bank payment, $999,999.99, no link', () => {
+  expect(LINK_MAX_CENTS).toBe(99_999_999)
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: LINK_MAX_CENTS }], shippingCents: 1 }, off)).toBe('The total is too large for a payment link.')
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: MAX_ORDER_CENTS }] }, off)).toBe('The total is too large for a payment link.')
 })
 
 test('49 cents is under what Stripe charges', () => {
