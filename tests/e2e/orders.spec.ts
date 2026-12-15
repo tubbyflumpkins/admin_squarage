@@ -1,10 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
-import type { SQL } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { addDays, formatDay, todayInStudio } from '@/kit/days'
 import { planBuildTasks } from '@/orders/buildTasks'
 import { orderLabel } from '@/orders/order'
 import { paidLine, stateAfterStock } from '@/orders/rules'
-import { addLine, cancelOrderRow, lockOrder, orderWrite, payOrder, reconcileBuildTasks, saveLine, unpayOrder } from '@/orders/statements'
+import { addLine, cancelOrderRow, lockOrder, newOrderRows, orderWrite, payOrder, reconcileBuildTasks, saveLine, unpayOrder } from '@/orders/statements'
+import { newOrderPaid } from '@/payments/statements'
 import { Client } from '@neondatabase/serverless'
 import { LINKS_PREFIX, deleteCollectionsNamed, deleteE2ELinks, deleteProductsNamed, e2eDatabase as database, e2eDatabaseAddress, insertE2ELink } from './database'
 import {
@@ -839,6 +840,26 @@ test.describe("labs' customer links", () => {
     await expect(page.getByRole('heading', { level: 1, name: orderLabel(Number(order.number), name) })).toBeVisible()
     await expect(card(page, 'Items').getByText('Custom console, Walnut')).toBeVisible()
     expect(errors).toEqual([])
+  })
+
+  test('a link\'s order whose pay takes nothing is not left behind unpaid: newOrderPaid fails the whole transaction', async () => {
+    const token = tokenOf()
+    const orderId = crypto.randomUUID()
+    const projectId = crypto.randomUUID()
+    const lineId = crypto.randomUUID()
+    const name = `${LINKS_PREFIX}Test Customer`
+    // The action's own transaction, its pay made to take nothing (a condition that never holds)
+    const statements = [
+      ...newOrderRows({ id: orderId, projectId, source: 'custom_link', customerName: name, placedDay: '2026-12-02', shareToken: token }),
+      addLine({ id: lineId, orderId, title: 'Custom console, Walnut', unitCents: 55_000 }),
+      saveLine({ id: lineId, title: 'Custom console, Walnut', collection: 'Warped', quantity: 1, unitCents: 55_000, fromStock: false }),
+      ...orderWrite(orderId, payOrder({ id: orderId, paidDay: '2026-12-02', paidVia: 'other', dueDay: '2027-01-01' }, sql`false`), null),
+      newOrderPaid(orderId),
+    ]
+    await expect(send(statements)).rejects.toMatchObject({ code: '22012' })
+    expect(await database()`select id from orders where id = ${orderId} or share_token = ${token}`).toEqual([])
+    expect(await database()`select id from projects where id = ${projectId}`).toEqual([])
+    expect(await database()`select id from order_items where id = ${lineId}`).toEqual([])
   })
 
   test('two Add to orders at once, both past the check: the token\'s uniqueness lets one order through, the other writes nothing and answers it', async ({ page, context, baseURL }) => {

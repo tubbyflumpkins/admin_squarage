@@ -343,7 +343,7 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
   })
 
   /** The answer of the transaction that makes an order of `lines` lines: the three new rows, two per line, the lock, the pay, the reconcile. */
-  const madeAnswers = (lines: number) => [...Array.from({ length: 3 + 2 * lines + 1 }, () => ({ rows: [] })), { rows: [{ paid: 1 }] }, { rows: [] }, { rows: [{ made: 1 }] }]
+  const madeAnswers = (lines: number) => [...Array.from({ length: 3 + 2 * lines + 1 }, () => ({ rows: [] })), { rows: [{ paid: 1 }] }, { rows: [] }, { rows: [{ made: 1 }] }, { rows: [{ paid: 1 }] }]
 
   test('refused for a role without orders, before anything is read', async () => {
     vi.mocked(requireSectionForAction).mockRejectedValue(new AccessError(403))
@@ -386,7 +386,7 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
     fake.results = [madeAnswers(1)]
     expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'made', number: 42, already: false } })
     expect(transactions()).toBe(1)
-    const [project, made, named, add, save, lock, pay, remove, make, ...more] = executed()
+    const [project, made, named, add, save, lock, pay, remove, make, paidCheck, ...more] = executed()
     expect(more).toEqual([])
     const orderId = made.params[0]
     const projectId = project.params[0]
@@ -404,6 +404,19 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
     expect(pay.params.slice(0, 4)).toEqual(['2026-12-02', 'other', '2027-01-01', orderId])
     expect(remove.text).toMatch(/^delete from tasks t using order_items it, orders o where o.id = \$1 /)
     expect(make.text).toMatch(/^with claimed as \(update order_items it set task_id/)
+    // Last, the check that the pay took: an order it did not pay fails the whole transaction
+    expect(paidCheck).toEqual({ text: 'select 1 / (select count(*)::int from orders o where o.id = $1 and o.paid_day is not null) as paid', params: [orderId] })
+  })
+
+  test('the pay took nothing: the check fails the whole transaction, nothing is written, and it says it did not save', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(paidLinkRows).mockResolvedValue([paidRow()])
+    const unpaid = Promise.reject(Object.assign(new Error(`Failed query params: ${NAME}`), { cause: Object.assign(new Error('division by zero'), { code: '22012' }) }))
+    unpaid.catch(() => {})
+    fake.results = [unpaid]
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+    expect(transactions()).toBe(1)
+    expect(logged.mock.calls.flat().join(' ')).not.toContain(NAME)
   })
 
   test('an invoice: a line for each of its lines, from stock', async () => {

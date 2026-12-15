@@ -42,15 +42,16 @@ export async function writeOrder(orderId: string, write: SQL): Promise<Row[]> {
 
 /**
  * A new order, whole, in one transaction: its rows (newOrderRows, then any lines), and when `write` is given an
- * order write on it after them (the lock, `write`, the reconcile, as writeOrder). A new order has no Stripe
- * session, so nothing is closed first. Hands back the write's rows ([] with no write).
+ * order write on it after them (the lock, `write`, the reconcile, as writeOrder), then `after` (a check that
+ * fails the transaction, such as newOrderPaid). A new order has no Stripe session, so nothing is closed first.
+ * Hands back the write's rows ([] with no write).
  */
-export async function writeNewOrder(orderId: string, rows: SQL[], write?: SQL): Promise<Row[]> {
+export async function writeNewOrder(orderId: string, rows: SQL[], write?: SQL, after: readonly SQL[] = []): Promise<Row[]> {
   if (!write) {
     await send(rows)
     return []
   }
-  const answers = await send([...rows, ...orderWrite(orderId, write, await getBuildOwnerId())])
+  const answers = await send([...rows, ...orderWrite(orderId, write, await getBuildOwnerId()), ...after])
   return answers[rows.length + 1].rows
 }
 

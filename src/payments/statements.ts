@@ -25,6 +25,15 @@ export function sessionUnchanged(orderId: string, closed: string | null): SQL {
 }
 
 /**
+ * Fails the transaction it is in (a division by zero, on purpose) unless the order is paid: the last statement of
+ * a labs link's new order (addLinkToOrders), after its payOrder. The order is made in the same transaction, so it
+ * is paid only if that payOrder took; if it took nothing, nothing of the transaction is written.
+ */
+export function newOrderPaid(orderId: string): SQL {
+  return sql`select 1 / (select count(*)::int from orders o where o.id = ${orderId} and o.paid_day is not null) as paid`
+}
+
+/**
  * The closed session forgotten, and the order marked changed (`updated_at`): the marker the checkout compares
  * before it stores a new session, so one built from the order as it was is never kept. It runs whether or
  * not the write after it takes: the session it forgets was closed at Stripe either way.

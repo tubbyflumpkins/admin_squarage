@@ -2,7 +2,7 @@
 
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
-import { failureOf, refusedBy } from '@/lib/action'
+import { failureOf, postgresCodeOf, refusedBy } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { getOrder } from '@/orders/queries'
 import { dueDayFor } from '@/orders/rules'
@@ -16,7 +16,7 @@ import { newPayToken, payAddress } from './payment'
 import { payLinkOf } from './queries'
 import { linkProblem } from './rules'
 import { requireSiteBaseUrl } from './site'
-import { clearPayToken, setPayToken } from './statements'
+import { clearPayToken, newOrderPaid, setPayToken } from './statements'
 import { payments } from './stripe'
 
 // The payment link on an order (the orders section's, admin only). One link per order: a token on the order,
@@ -113,14 +113,17 @@ export async function removePayLink(input: unknown): Promise<ActionResult> {
 const SHARE_TOKEN = /^[A-Za-z0-9_-]{22}$/
 const byToken = z.object({ token: z.string().regex(SHARE_TOKEN) })
 const SHARE_TAKEN = 'orders_share_token_unique'
+/** The Postgres code newOrderPaid fails its transaction with (division_by_zero). */
+const NOT_PAID = '22012'
 
 /**
  * Add to orders: the order a paid link becomes (orderFromLink: from its paid rows, paid on labs' paid day),
  * with its project, its lines, paid and its build tasks reconciled, in one transaction: newOrderRows, then each
  * line as a typed line is added and saved (addLine, saveLine), then payOrder inside an orderWrite, as Mark paid
- * does. Answers the order's id and number, `already` false. A link an order already carries (found first, or
- * made by another press at the same moment) answers that order with `already` true, made by nobody now; a link
- * not paid, or one whose rows cannot be read, is refused with why.
+ * does, and last newOrderPaid, which fails the whole transaction if the pay took nothing. Answers the order's
+ * id and number, `already` false. A link an order already carries (found first, or made by another press at the
+ * same moment) answers that order with `already` true, made by nobody now; a link not paid, or one whose rows
+ * cannot be read, is refused with why.
  */
 export async function addLinkToOrders(input: unknown): Promise<ActionResult<{ id: string; number: number; already: boolean }>> {
   try {
@@ -149,8 +152,14 @@ export async function addLinkToOrders(input: unknown): Promise<ActionResult<{ id
     ]
     const pay = payOrder({ id: orderId, paidDay: order.paidDay, paidVia: order.paidVia, dueDay: dueDayFor(order.paidDay, await getLeadTimeDays()) })
     try {
-      await writeNewOrder(orderId, rows, pay)
+      await writeNewOrder(orderId, rows, pay, [newOrderPaid(orderId)])
     } catch (error) {
+      // The pay took nothing (it cannot on a new order with lines, but if it did): newOrderPaid failed the
+      // whole transaction, so no unpaid order was left behind
+      if (postgresCodeOf(error) === NOT_PAID) {
+        console.error('Add to orders: the new order was not paid, so nothing was written.')
+        return fail(SAVE_FAILED)
+      }
       if (!refusedBy(error, '23505', SHARE_TAKEN)) throw error
       // Pressed twice at once: the other press made the order, and this transaction wrote nothing
       const winner = await orderOfLink(token)
