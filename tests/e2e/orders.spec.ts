@@ -5,7 +5,8 @@ import { planBuildTasks } from '@/orders/buildTasks'
 import { orderLabel } from '@/orders/order'
 import { paidLine, stateAfterStock } from '@/orders/rules'
 import { addLine, cancelOrderRow, lockOrder, orderWrite, payOrder, reconcileBuildTasks, saveLine, unpayOrder } from '@/orders/statements'
-import { deleteCollectionsNamed, deleteProductsNamed, e2eDatabase as database } from './database'
+import { Client } from '@neondatabase/serverless'
+import { LINKS_PREFIX, deleteCollectionsNamed, deleteE2ELinks, deleteProductsNamed, e2eDatabase as database, e2eDatabaseAddress, insertE2ELink } from './database'
 import {
   CHAIRS_TASK, CHUCK_TASK, PREFIX, SHAPES, addShapedLines, addTwoLines, callAction, card, errorsOf, expectSettled, linesOf, makeOrder, ownRows,
   paidOf, putSetting, readNumbers, readSetting, send, storedOrder, tasksIn, type StoredOrder,
@@ -784,4 +785,111 @@ test("Stripe's states, from rows written straight in: a clearing order in Unpaid
   await expect(asking).toBeHidden()
   expect((await paidOf(clearing.id)).paid).toBeNull()
   expect(errors).toEqual([])
+})
+
+// Labs' customer links. Each test invents its link's rows in labs' `shared_designs` (ids `shr_e2e…`, the customer
+// `E2E links: …`) on the tests' own database only, and removes them after, with the order each made, its project
+// and tasks (deleteE2ELinks). Nothing else here writes `shared_designs`; the app only reads it.
+test.describe("labs' customer links", () => {
+  test.beforeAll(deleteE2ELinks)
+  test.afterEach(deleteE2ELinks)
+
+  /** A fresh token shaped like labs' (22 url-safe characters). */
+  const tokenOf = () => `e2eLinks${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`
+  /** The invented rows, read back whole: what the app must leave exactly as it found them. */
+  const inventedRows = () => database()`select * from shared_designs where left(id, 7) = 'shr_e2e' order by id`
+  /** The order's lines as stored, in their order. */
+  const itemsOf = (orderId: string) =>
+    database()`select title, quantity, unit_cents, from_stock, state from order_items where order_id = ${orderId} order by position`
+
+  test('a paid link shows on Orders with Add to orders, and becomes one paid order with its build task; labs\' rows untouched', async ({ page, context, baseURL }) => {
+    await context.addCookies([await sessionCookie(admin, baseURL)])
+    const errors = errorsOf(page)
+    const name = `${LINKS_PREFIX}Test Customer`
+    const token = tokenOf()
+    // Option 1 revoked, option 2 paid: the link reads paid, and the order is option 2's alone
+    await insertE2ELink({ id: `shr_e2e_${token}_1`, token, optionNumber: 1, status: 'revoked', customerName: name, priceCents: 60_000, variant: 'console', finish: 'Oak', paidAt: null })
+    await insertE2ELink({ id: `shr_e2e_${token}_2`, token, optionNumber: 2, customerName: name, priceCents: 55_000, variant: 'console', finish: 'Walnut' })
+    const before = await inventedRows()
+
+    await page.goto('/orders')
+    const links = card(page, 'Customer links')
+    const row = links.getByRole('row').filter({ hasText: name })
+    await expect(row.getByText('Paid', { exact: true })).toBeVisible()
+    await expect(row.getByText('Custom console, Walnut')).toBeVisible()
+    await expect(row.getByText('$550')).toBeVisible()
+    await row.getByRole('button', { name: 'Add to orders' }).click()
+    await expect(row.getByRole('link', { name: /^Order \d+$/ })).toBeVisible()
+    await expect(row.getByRole('button', { name: 'Add to orders' })).toHaveCount(0)
+
+    const [order] = await database()`
+      select id, number, source, customer_name, shipping_cents, tax_cents, placed_day::text as placed, paid_day::text as paid, paid_via,
+        due_day::text as due, project_id
+      from orders where share_token = ${token}`
+    expect(order).toMatchObject({ source: 'custom_link', customer_name: name, shipping_cents: 0, tax_cents: 0, placed: '2026-12-02', paid: '2026-12-02', paid_via: 'other' })
+    expect(order.due).not.toBeNull()
+    await expect(row.getByRole('link', { name: `Order ${order.number}`, exact: true })).toHaveAttribute('href', `/orders/${order.id}`)
+    expect(await itemsOf(String(order.id))).toEqual([{ title: 'Custom console, Walnut', quantity: 1, unit_cents: 55_000, from_stock: false, state: 'to_build' }])
+    expect(await tasksIn(String(order.project_id))).toEqual([{ title: 'Build Custom console, Walnut', due: order.due, done: false }])
+    expect((await database()`select name from projects where id = ${order.project_id}`)[0].name).toBe(orderLabel(Number(order.number), name))
+    expect(await inventedRows()).toEqual(before)
+
+    // Its own page: paid, the one line
+    await row.getByRole('link', { name: `Order ${order.number}`, exact: true }).click()
+    await expect(page.getByRole('heading', { level: 1, name: orderLabel(Number(order.number), name) })).toBeVisible()
+    await expect(card(page, 'Items').getByText('Custom console, Walnut')).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('two Add to orders at once, both past the check: the token\'s uniqueness lets one order through, the other writes nothing and answers it', async ({ page, context, baseURL }) => {
+    test.setTimeout(60_000)
+    await context.addCookies([await sessionCookie(admin, baseURL)])
+    const name = `${LINKS_PREFIX}Test Customer`
+    const token = tokenOf()
+    const render = { items: [{ description: `${LINKS_PREFIX}Birch sheet`, quantity: 4, unitCents: 12_000 }, { description: `${LINKS_PREFIX}Cutting`, quantity: 1, unitCents: 2_500 }] }
+    await insertE2ELink({ id: `shr_e2e_${token}`, token, customerName: name, priceCents: 50_500, shippingCents: 3_000, variant: 'materials', finish: 'Birch', render })
+    const before = await inventedRows()
+
+    // A session of the test's own holds an order with this token, not committed: both presses read no order,
+    // build their transaction and stop at the token's unique index. Rolled back, one goes through and the other
+    // meets the first's token
+    const holder = new Client({ connectionString: e2eDatabaseAddress() })
+    holder.on('error', () => {})
+    await holder.connect()
+    try {
+      await holder.query('begin')
+      const projectId = crypto.randomUUID()
+      await holder.query(`insert into projects (id, name) values ($1, '')`, [projectId])
+      await holder.query(`insert into orders (id, source, customer_name, placed_day, project_id, share_token) values ($1, 'custom_link', $2, '2026-12-02', $3, $4)`, [
+        crypto.randomUUID(), `${LINKS_PREFIX}held`, projectId, token,
+      ])
+      const pid = Number((await holder.query('select pg_backend_pid() as pid')).rows[0].pid)
+      const press = () => callAction(page, baseURL, '/orders', 'payments/actions.ts', 'addLinkToOrders', { token })
+      const presses = Promise.all([press(), press()])
+      const waiting = async () =>
+        Number((await database()`select count(*)::int as n from pg_stat_activity a where a.wait_event_type = 'Lock' and (
+          ${pid}::int = any(pg_blocking_pids(a.pid))
+          or exists (select 1 from unnest(pg_blocking_pids(a.pid)) as b(pid) where ${pid}::int = any(pg_blocking_pids(b.pid))))`)[0].n)
+      await expect.poll(waiting, { message: 'both presses waiting on the held token', timeout: 20_000 }).toBe(2)
+      await holder.query('rollback')
+      const answers = await presses
+
+      const made = await database()`select id, number, paid_via, shipping_cents, paid_day::text as paid, project_id from orders where share_token = ${token}`
+      expect(made).toHaveLength(1)
+      expect(made[0]).toMatchObject({ paid_via: 'other', shipping_cents: 3_000, paid: '2026-12-02' })
+      // Each action's own answer is the one order (the page's refreshed payload carries its id too, so the whole answer is matched)
+      for (const answer of answers) expect(answer).toContain(`{"ok":true,"data":{"id":"${made[0].id}","number":${made[0].number}}}`)
+      // One order's worth of rows: its lines from stock and ready, no build task, one project
+      expect(await itemsOf(String(made[0].id))).toEqual([
+        { title: `${LINKS_PREFIX}Birch sheet`, quantity: 4, unit_cents: 12_000, from_stock: true, state: 'ready' },
+        { title: `${LINKS_PREFIX}Cutting`, quantity: 1, unit_cents: 2_500, from_stock: true, state: 'ready' },
+      ])
+      expect(await tasksIn(String(made[0].project_id))).toEqual([])
+      expect(await database()`select id from projects where name like ${`% · ${name}`}`).toEqual([{ id: made[0].project_id }])
+      expect(await database()`select id from projects where id = ${projectId}`).toEqual([])
+      expect(await inventedRows()).toEqual(before)
+    } finally {
+      await holder.end().catch(() => {})
+    }
+  })
 })

@@ -165,3 +165,48 @@ export async function insertE2EDesign(): Promise<{ id: string; name: string }> {
 export async function deleteE2EDesigns(): Promise<void> {
   await e2eDatabase()`delete from labs_designs where left(id, ${E2E_DESIGN.length}) = ${E2E_DESIGN}`
 }
+
+/** What the id of every labs customer link a test invents starts with (labs' `shared_designs`, the orders spec's). */
+export const E2E_LINK = 'shr_e2e'
+/** What the customer name of every invented link, and so of the order made from it, starts with. */
+export const LINKS_PREFIX = 'E2E links: '
+
+/** One invented option of a labs link, as labs would store it: paid, by hand (no Shopify order), unless said. */
+export type E2ELink = {
+  id: string
+  token: string
+  optionNumber?: number
+  status?: 'open' | 'paid' | 'revoked'
+  customerName: string
+  priceCents: number
+  shippingCents?: number | null
+  variant: 'standard' | 'corner' | 'console' | 'materials'
+  finish: string
+  render?: unknown
+  /** Labs' paid day, as labs stores it: a UTC wall time in a timestamp without a zone. */
+  paidAt?: string | null
+}
+
+/**
+ * Invents an option of a labs customer link on the tests' own database: the only write any test makes to labs'
+ * `shared_designs`, and only through e2eDatabase (which refuses any database but the tests'). Its id must start
+ * `shr_e2e` and its customer `E2E links: `; deleteE2ELinks removes it.
+ */
+export async function insertE2ELink(link: E2ELink): Promise<void> {
+  if (!link.id.startsWith(E2E_LINK) || !link.customerName.startsWith(LINKS_PREFIX)) throw new Error('An invented link needs an shr_e2e id and an E2E links: name')
+  const render = JSON.stringify(link.render ?? {})
+  await e2eDatabase()`
+    insert into shared_designs (id, token, option_number, status, customer_name, price_cents, shipping_cents, variant, finish, design, render, paid_at)
+    values (${link.id}, ${link.token}, ${link.optionNumber ?? 1}, ${link.status ?? 'paid'}, ${link.customerName}, ${link.priceCents},
+      ${link.shippingCents ?? null}, ${link.variant}, ${link.finish}, '{}'::jsonb, ${render}::jsonb, ${link.paidAt === undefined ? '2026-12-02 20:00:00' : link.paidAt})
+  `
+}
+
+/**
+ * Deletes what the links tests made on the tests' own database: the orders made from invented links (named
+ * `E2E links: `, with their projects, whose tasks go with them), then the invented links (ids starting `shr_e2e`).
+ */
+export async function deleteE2ELinks(): Promise<void> {
+  await deleteOrdersNamed(LINKS_PREFIX)
+  await e2eDatabase()`delete from shared_designs where left(id, ${E2E_LINK.length}) = ${E2E_LINK}`
+}
