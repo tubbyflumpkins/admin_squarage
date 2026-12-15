@@ -1,7 +1,27 @@
 // Stripe payments' types and constants. Pure and client-safe: no database, no Stripe.
 
-/** What handling a Stripe event did, as stripe_events.outcome records it (varchar(40), no check: a new one needs no migration). */
-export const OUTCOMES = ['paid', 'pending', 'failed', 'refunded', 'disputed', 'already_paid', 'cancelled', 'no_order', 'ignored'] as const
+/**
+ * What handling a Stripe event did, as stripe_events.outcome records it (varchar(40), no check: a new one needs no
+ * migration). The webhook's (webhook.ts, statements.ts):
+ * - `paid`: the order is paid by Stripe; `paid_differs`: paid, but Stripe took other than the order's total (the
+ *   Money card says so);
+ * - `pending`: a bank payment started, the order is clearing; `failed`: it failed, the order is unpaid again;
+ *   `expired`: the order's stored session expired and is forgotten;
+ * - `refunded`: what Stripe refunded is on the order; `disputed`: a dispute, and a task for it;
+ * - `already_paid`: this payment is already on the order (the other event of one payment, or a bank payment
+ *   that began after it was paid): nothing changed;
+ * - a payment where it should not be, recorded on the order with a refund task: `paid_by_hand` (paid another way),
+ *   `paid_twice` (Stripe paid it already, by another payment), `cancelled`, `no_items` (an unpaid order with no
+ *   line, which cannot be paid);
+ * - `no_order`: no order to match (never one, or deleted); `stale`: older than what the order already holds;
+ *   `ignored`: nothing to do;
+ * - `live_outside_production` / `test_in_production`: a live event outside production, or a test one in it:
+ *   recorded, and no order is touched.
+ */
+export const OUTCOMES = [
+  'paid', 'paid_differs', 'pending', 'failed', 'expired', 'refunded', 'disputed', 'already_paid', 'paid_by_hand', 'paid_twice',
+  'cancelled', 'no_items', 'no_order', 'stale', 'ignored', 'live_outside_production', 'test_in_production',
+] as const
 export type Outcome = (typeof OUTCOMES)[number]
 
 /** The least Stripe charges in US dollars: 50 cents. An order totalling less has no payment link. */
