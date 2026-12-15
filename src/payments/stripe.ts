@@ -151,23 +151,34 @@ export function payments(env: Env = process.env): Payments | null {
   }
 }
 
+/** What taxReadiness answers (below). */
+export type TaxReadiness = 'ready' | 'not_set_up' | 'no_registration' | 'unknown'
+
+/**
+ * How long each of Stripe Tax's two reads may take, and how many times one is tried again: 3 seconds and none,
+ * per request (the SDK's RequestOptions `timeout` and `maxNetworkRetries`), so a Stripe that does not answer
+ * holds the Settings page about 3 seconds, not the client's 10 twice.
+ */
+export const TAX_READ_TIMEOUT_MS = 3_000
+export const TAX_READ_RETRIES = 0
+
 /**
  * Whether Stripe Tax can work out tax for a session (Settings' Payments card, and turning the tax switch on):
  * `ready` (tax settings active and at least one active registration), `not_set_up` (the settings are not
  * `active`: Stripe refuses every session asking for automatic tax, as the head office address is missing),
- * `no_registration` (active, but no active registration: Stripe would take every session and charge no tax), or
- * `unknown` (a read failed, or the key guard refused). Null with no key (or one that is not a key): nothing to
- * read. Two reads, GET /v1/tax/settings and GET /v1/tax/registrations?status=active, with the client's limits
- * (STRIPE_TIMEOUT_MS, STRIPE_RETRIES). Never throws.
+ * `no_registration` (active, but no active registration: by Stripe's docs it would then charge no tax; not seen
+ * in a run), or `unknown` (a read failed or timed out, the key lacks read access to Tax settings or Tax
+ * registrations, or the key guard refused). Null with no key (or one that is not a key): nothing to read. Two
+ * reads in parallel, GET /v1/tax/settings and GET /v1/tax/registrations?status=active, each TAX_READ_TIMEOUT_MS
+ * and TAX_READ_RETRIES. Never throws.
  */
-export type TaxReadiness = 'ready' | 'not_set_up' | 'no_registration' | 'unknown'
-
 export async function taxReadiness(env: Env = process.env): Promise<TaxReadiness | null> {
   const mode = paymentsMode(env)
   if (mode === 'off' || mode === 'invalid') return null
   try {
     const stripe = client(env)
-    const [settings, active] = await Promise.all([stripe.tax.settings.retrieve(), stripe.tax.registrations.list({ status: 'active', limit: 1 })])
+    const quick: Stripe.RequestOptions = { timeout: TAX_READ_TIMEOUT_MS, maxNetworkRetries: TAX_READ_RETRIES }
+    const [settings, active] = await Promise.all([stripe.tax.settings.retrieve({}, quick), stripe.tax.registrations.list({ status: 'active', limit: 1 }, quick)])
     if (settings.status !== 'active') return 'not_set_up'
     return active.data.length > 0 ? 'ready' : 'no_registration'
   } catch {

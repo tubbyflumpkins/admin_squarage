@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
 import { refusalOf } from './refusal'
-import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, clientOptions, eventReader, payments, paymentsMode, taxReadiness, testSignatureHeader } from './stripe'
+import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, eventReader, payments, paymentsMode, taxReadiness, testSignatureHeader } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -187,6 +187,26 @@ describe('taxReadiness', () => {
     expect(await taxReadiness({ STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_API_BASE: base })).toBe('unknown')
     expect(seen).toEqual([])
   })
+
+  test('the two reads wait 3 seconds each and are not tried again: a silent Stripe holds Settings about 3 seconds', async () => {
+    expect([TAX_READ_TIMEOUT_MS, TAX_READ_RETRIES]).toEqual([3_000, 0])
+    // A server that never answers: each read times out once, with no second try
+    const silent = createServer(() => {})
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+    let tries = 0
+    silent.on('request', () => (tries += 1))
+    try {
+      const started = Date.now()
+      expect(await taxReadiness(env({ STRIPE_API_BASE: `http://127.0.0.1:${(silent.address() as AddressInfo).port}` }))).toBe('unknown')
+      const took = Date.now() - started
+      expect(took).toBeGreaterThanOrEqual(2_900)
+      expect(took).toBeLessThan(STRIPE_TIMEOUT_MS)
+      expect(tries).toBe(2)
+    } finally {
+      silent.closeAllConnections()
+      await new Promise<void>((resolve) => silent.close(() => resolve()))
+    }
+  }, 15_000)
 
   test('no key, or one that is not a key: nothing to read (null)', async () => {
     expect(await taxReadiness({})).toBeNull()
