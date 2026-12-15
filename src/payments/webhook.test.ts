@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
+import { chargeOrderRead } from './statements'
 import { eventReader, testSignatureHeader, type EventReader } from './stripe'
 import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
 
@@ -299,6 +300,12 @@ describe('a refund or dispute that arrives before its payment', () => {
     expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
     expect(sent).toHaveLength(1)
     expect(stand.chargeOrder).not.toHaveBeenCalled()
+  })
+
+  test("the read: an order counts as named only while it holds no payment id (its payment not recorded yet), so a refund of a duplicate or replaced payment never waits", () => {
+    const { sql: text, params } = textOf(chargeOrderRead('pi_unitInvented', 'order-unit-1'))
+    expect(params).toEqual(['pi_unitInvented', 'order-unit-1'])
+    expect(text.replace(/\s+/g, ' ')).toContain('(select o.number from orders o where o.id = $2::text and o.stripe_payment_intent_id is null) as named')
   })
 
   test('the read failing is a 500, as a failed write is: Stripe sends it again', async () => {

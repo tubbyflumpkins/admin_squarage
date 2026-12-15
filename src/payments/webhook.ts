@@ -43,7 +43,7 @@ export type WebhookDeps = {
   buildOwnerId: () => Promise<string | null>
   leadTimeDays: () => Promise<number>
   now: () => Date
-  /** Whether an order holds this payment, and the number of the order `orderId` names when it exists (chargeOrderRead). */
+  /** Whether an order holds this payment, and the number of the order `orderId` names while it holds no payment id (chargeOrderRead). */
   chargeOrder: (paymentIntentId: string, orderId: string | null) => Promise<ChargeOrder>
   /** VERCEL_ENV is production: only live events act there, and only test events elsewhere. */
   production: boolean
@@ -77,7 +77,7 @@ export function liveWebhookDeps(env: { [name: string]: string | undefined } = pr
 
 const named = (id: string) => `…${id.slice(-6)}`
 
-/** What chargeOrderRead finds: an order holds the charge's payment; the number of the order the charge names, if it exists. */
+/** What chargeOrderRead finds: an order holds the charge's payment; the number of the order the charge names, while that order holds no payment id. */
 export type ChargeOrder = { held: boolean; named: number | null }
 
 /**
@@ -92,7 +92,8 @@ export const EARLY_CHARGE_RETRY_SECONDS = 60 * 60
  * before `checkout.session.completed` for a card disputed at once (the second real-Stripe proof), and a refund or
  * dispute may come while the payment's own event is still being retried. True, so the webhook writes nothing and
  * answers 503, only when no order holds its payment, the event is less than EARLY_CHARGE_RETRY_SECONDS old by
- * this server's clock, and (a refund) its charge's metadata.order_id names an order that exists. A dispute cannot
+ * this server's clock, and (a refund) its charge's metadata.order_id names an order that exists and holds no
+ * payment id yet (one holding a payment is not waiting: the refund is of a duplicate or replaced one). A dispute cannot
  * name its order without asking Stripe (events.ts), so it waits on its age alone. Every other case is as before.
  */
 export function waitsForItsPayment(

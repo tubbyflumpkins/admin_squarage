@@ -328,7 +328,17 @@ test('a dispute and a refund that come before their payment: 503 and no row, so 
   expect(await orderRow(order.id)).toMatchObject({ refunded: 25_000 })
 })
 
-test('an early refund or dispute stops waiting after an hour, and a refund naming an order that is gone never waits: matching no order, as before', async ({ request }) => {
+test('a refund of a second payment on an order paid by another: matching no order at once, never a wait', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  // The duplicate payment's charge names the order (its metadata), but the order holds its own payment: not waiting for anything
+  const duplicate = refundedNaming(`pi_e2eWebhook${unique()}`, TOTAL, order.id)
+  expect(await deliver(request, duplicate.body)).toBe(200)
+  expect(await eventRow(duplicate.id)).toMatchObject({ outcome: 'no_order', order: null })
+  expect(await orderRow(order.id)).toMatchObject({ refunded: null, intent: order.pay.intent, took: TOTAL })
+})
+
+test('an early refund or dispute stops waiting after an hour,and a refund naming an order that is gone never waits: matching no order, as before', async ({ request }) => {
   const order = await orderToPay()
   const oldRefund = madeAgo(refundedNaming(order.pay.intent, 25_000, order.id), 61 * 60)
   const oldDispute = madeAgo(disputed(order.pay.intent), 61 * 60)
