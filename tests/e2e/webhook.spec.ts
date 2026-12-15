@@ -581,6 +581,18 @@ test('a person task finished, then the same trouble again: a second task; the sa
   expect(await personTasks(order.projectId)).toEqual([title, title])
 })
 
+test('a failure of the payment a cancelled order holds as a stray: stale, the payment and its money stay recorded', async ({ request }) => {
+  const order = await orderToPay()
+  await database()`update orders set cancelled_at = now() where id = ${order.id}`
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const before = await orderRow(order.id)
+  expect(before).toMatchObject({ intent: order.pay.intent, took: TOTAL })
+  const fail = failed(order.pay)
+  expect(await deliver(request, fail.body)).toBe(200)
+  expect(await eventRow(fail.id)).toMatchObject({ outcome: 'stale' })
+  expect(await orderRow(order.id)).toEqual(before)
+})
+
 test('Stop waiting: the order no longer reads clearing, and the payment stays; a late success still pays it, a late failure is still recorded', async ({ request }) => {
   const order = await orderToPay()
   expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
