@@ -248,6 +248,18 @@ test('Get payment link on an order that has one hands that one back, and writes 
   expect(wroteAnything()).toBe(false)
 })
 
+test('Get payment link on a paid or cancelled order that still holds a token says why, and hands back no link', async () => {
+  vi.mocked(payLinkPathOf).mockResolvedValue(EXISTING)
+  for (const [stored, why] of [
+    [order({ paidDay: '2026-12-10', dueDay: '2027-01-09', paidVia: 'cash' }), 'This order is paid.'],
+    [order({ cancelled: true }), 'This order is cancelled.'],
+  ] as const) {
+    vi.mocked(getOrder).mockResolvedValue(stored)
+    expect(await createPayLink({ id: 'o1' })).toEqual({ ok: false, message: why })
+  }
+  expect(wroteAnything()).toBe(false)
+})
+
 test('two Get payment link at once: the second takes nothing (the write wants no link yet) and hands back the first one\'s', async () => {
   fake.results = [answers([])]
   vi.mocked(payLinkPathOf).mockResolvedValueOnce(null).mockResolvedValue(EXISTING)

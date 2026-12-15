@@ -28,18 +28,19 @@ const byId = z.object({ id: z.string().min(1).max(255) })
 
 /**
  * A new token on the order, after linkProblem (the same rule is in the write's WHERE). `replace` false: only an
- * order with no link takes one, and one that has a link hands that one back, so two presses at once leave one
+ * order with no link takes one, and one that has a link (and may have one) hands that one back, so two presses at once leave one
  * token. True: this token takes the place of any.
  */
 async function makeLink(id: string, replace: boolean): Promise<ActionResult<{ path: string }>> {
   const [order, settings] = await Promise.all([getOrder(id), getStripeSettings()])
   if (!order) return fromRead(fail(GONE))
+  // The rule first: a paid or cancelled order that still holds a token hands back no link
+  const problem = linkProblem(order, settings)
+  if (problem) return fromRead(fail(problem))
   if (!replace) {
     const path = await payLinkPathOf(id)
     if (path) return fromRead(ok({ path }))
   }
-  const problem = linkProblem(order, settings)
-  if (problem) return fromRead(fail(problem))
   const shut = await closeFirst(id)
   if ('refusal' in shut) return fail(shut.refusal)
   const token = newPayToken()
