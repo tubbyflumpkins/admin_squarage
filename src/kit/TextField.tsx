@@ -5,7 +5,10 @@ import { Field, controlProps, inputClass, look } from './Field'
 
 const textareaClass = `min-h-[96px] py-2 ${look}`
 
-/** A line (or with `multiline`, a box of `rows` lines, 4 unless asked) of text. Controlled: every key is handed on at once. */
+/**
+ * A line (or with `multiline`, a box of `rows` lines, 4 unless asked) of text. Controlled: every key is handed on
+ * at once. `readOnly` shows a value to select and copy that cannot be typed over (an order's payment link).
+ */
 export default function TextField({
   label,
   value,
@@ -15,6 +18,7 @@ export default function TextField({
   placeholder,
   required,
   disabled,
+  readOnly,
   multiline = false,
   rows = 4,
   hideLabel,
@@ -30,6 +34,8 @@ export default function TextField({
   placeholder?: string
   required?: boolean
   disabled?: boolean
+  /** Shown, focusable and selectable, but not typed over. */
+  readOnly?: boolean
   multiline?: boolean
   /** How tall a multiline box is, in lines. */
   rows?: number
@@ -47,6 +53,7 @@ export default function TextField({
     placeholder,
     required,
     disabled,
+    readOnly,
     autoFocus,
     autoComplete,
   }

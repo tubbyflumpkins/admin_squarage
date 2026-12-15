@@ -224,6 +224,14 @@ export default function InputsDemo() {
         </Card>
       </Part>
 
+      <Part name="Read only">
+        <Card>
+          <Grid>
+            <TextField label="Read only text" value="https://admin.squarage.com/pay/example" onChange={() => {}} readOnly />
+          </Grid>
+        </Card>
+      </Part>
+
       <Part name="Segmented">
         <Card>
           <div className="flex flex-col gap-4">
