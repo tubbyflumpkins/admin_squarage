@@ -4,6 +4,8 @@ import type { PaidVia } from './order'
 
 /** The most an order's total can be: $9,999,999.99, the most one line's price can be. */
 export const MAX_ORDER_CENTS = 999_999_999
+/** What a person is told when a total would pass MAX_ORDER_CENTS: the orders' actions, and linkProblem. */
+export const TOO_MUCH = 'That is more than an order can hold.'
 
 /** A line's total: its quantity times its price each. */
 export function lineCents(item: { quantity: number; unitCents: number }): number {

@@ -10,7 +10,7 @@ import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
-import { MAX_ORDER_CENTS } from './money'
+import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
 import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
 import { getBuildOrder, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
@@ -26,7 +26,6 @@ import { addLine, cancelOrderRow, linesOf, lockOrder, orderWrite, payOrder, proj
 // rows as they are (statements.ts). What an action reads before that only chooses the words of a refusal:
 // nothing it read decides what the transaction writes.
 
-const TOO_MUCH = 'That is more than an order can hold.'
 const GONE = 'That order is gone.'
 const ITEM_GONE = 'That item is gone.'
 const PRODUCT_GONE = 'That product is gone.'

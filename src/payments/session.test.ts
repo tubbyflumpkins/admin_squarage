@@ -1,5 +1,5 @@
 import { totalsOf } from '@/orders/money'
-import { PRODUCT_NAME_MAX, sessionRequest, type SessionOrder } from './session'
+import { PRODUCT_NAME_MAX, STRIPE_LINES_MAX, sessionRequest, stripeLineCount, type SessionOrder } from './session'
 
 const NOW = new Date('2026-12-14T18:00:00Z')
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUv'
@@ -116,4 +116,17 @@ test('a malformed token, a base that is not http(s), past 100 lines, or an id pa
   expect(() => sessionRequest({ ...order, items: many, taxCents: 0 }, off, at)).not.toThrow()
   expect(() => sessionRequest({ ...order, items: many }, off, at)).toThrow() // the tax line is the 101st
   expect(() => sessionRequest({ ...order, id: 'i'.repeat(201) }, off, at)).toThrow()
+})
+
+test('the Stripe lines an order makes: one per line, and one more for the typed tax when Stripe does not work it out', () => {
+  expect(STRIPE_LINES_MAX).toBe(100)
+  expect(stripeLineCount(order, { tax: false })).toBe(3)
+  expect(stripeLineCount(order, { tax: true })).toBe(2)
+  expect(stripeLineCount({ ...order, taxCents: 0 }, { tax: false })).toBe(2)
+  // The count sessionRequest refuses by
+  const many = Array.from({ length: 99 }, () => ({ title: 'Leg', quantity: 1, unitCents: 100 }))
+  expect(stripeLineCount({ ...order, items: many }, off)).toBe(100)
+  expect(sessionRequest({ ...order, items: many }, off, at).line_items).toHaveLength(100)
+  expect(stripeLineCount({ ...order, items: [...many, many[0]] }, off)).toBe(101)
+  expect(() => sessionRequest({ ...order, items: [...many, many[0]] }, off, at)).toThrow()
 })

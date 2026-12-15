@@ -9,7 +9,7 @@ import { PAY_TOKEN } from './payment'
 /** Stripe's longest product name (its OpenAPI: line_items.price_data.product_data.name, maxLength 5000). */
 export const PRODUCT_NAME_MAX = 5_000
 /** At most 100 line items in payment mode (create page). */
-const LINE_ITEMS_MAX = 100
+export const STRIPE_LINES_MAX = 100
 /** client_reference_id is at most 200 characters (create page). */
 const REFERENCE_MAX = 200
 /** How long a session stays open: 24 hours, the longest Stripe allows. */
@@ -55,6 +55,15 @@ export type SessionRequest = {
   expires_at: number
 }
 
+/**
+ * How many Stripe lines an order makes: one per line, and one more for the typed tax when Stripe does not work
+ * it out (settings.tax off) and there is some. The one count: sessionRequest refuses past STRIPE_LINES_MAX by
+ * it, and linkProblem (rules.ts) gives no link by it.
+ */
+export function stripeLineCount(order: { items: readonly unknown[]; taxCents: number }, settings: { tax: boolean }): number {
+  return order.items.length + (!settings.tax && order.taxCents > 0 ? 1 : 0)
+}
+
 /** A name Stripe takes: cut to PRODUCT_NAME_MAX characters, never through one (code points, so an emoji stays whole). */
 function productName(title: string): string {
   const characters = Array.from(title)
@@ -88,7 +97,7 @@ export function sessionRequest(
   })
   const lineItems = order.items.map((item) => line(item.title, item.unitCents, item.quantity))
   if (!settings.tax && order.taxCents > 0) lineItems.push(line('Sales tax', order.taxCents, 1))
-  if (lineItems.length > LINE_ITEMS_MAX) throw new Error('Stripe takes at most 100 lines.')
+  if (stripeLineCount(order, settings) > STRIPE_LINES_MAX) throw new Error('Stripe takes at most 100 lines.')
 
   const back = new URL(`/pay/${at.token}`, base).toString()
   const email = order.customerEmail.trim()
