@@ -25,12 +25,11 @@ test.afterEach(async () => {
   await deleteOrdersNamed(PAY)
 })
 
-let addresses = 0
-/** An address no other request of the run has used (TEST-NET-3 and friends: never real clients). */
-const freshAddress = () => {
-  addresses += 1
-  return `198.18.${Math.floor(addresses / 250)}.${addresses % 250}`
-}
+/**
+ * A client address no other request of the run has used: invented, and new even when a failed test restarts the
+ * worker (a counter would start over and meet the counts of the tests before it). The limiter takes it as a key.
+ */
+const freshAddress = () => `e2e-${crypto.randomUUID()}`
 const from = () => ({ 'x-forwarded-for': freshAddress() })
 
 /** An invented pay token, the shape of a real one. */
@@ -220,6 +219,8 @@ test('a link that never existed, a malformed one, a replaced one, one turned off
     const response = (await open(page, `/pay/${token}`))!
     expect(response.status(), token === 'not-a-token' ? 'malformed' : 'closed').toBe(404)
     expect(response.headers()['referrer-policy']).toBe('no-referrer')
+    expect(response.headers()['cache-control']).toContain('no-store')
+    expect(response.headers()['x-robots-tag']).toBe('noindex, nofollow')
     await expect(page.getByText(PAY_CLOSED)).toBeVisible()
     await expect(page.getByRole('button')).toHaveCount(0)
     bodies.push(await page.locator('main').innerText())
@@ -277,6 +278,10 @@ test('on a phone, 390px wide: nothing scrolls sideways and Pay is reachable', as
   await open(page, `/pay/${token}`)
   const button = page.getByRole('button', { name: 'Pay' })
   await expect(button).toBeVisible()
+  // The studio's name is on screen too
+  const name = (await page.getByText('Squarage', { exact: true }).boundingBox())!
+  expect(name.x).toBeGreaterThanOrEqual(0)
+  expect(name.x + name.width).toBeLessThanOrEqual(390)
   const width = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }))
   expect(width.scroll).toBeLessThanOrEqual(width.client)
   await button.scrollIntoViewIfNeeded()
