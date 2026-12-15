@@ -5,7 +5,8 @@
  * migration). The webhook's (webhook.ts, statements.ts):
  * - `paid`: the order is paid by Stripe; `paid_differs`: paid, but Stripe took other than the order's total (the
  *   Money card says so);
- * - `pending`: a bank payment started, the order is clearing; `failed`: it failed, the order is unpaid again;
+ * - `pending`: a bank payment started, the order is clearing; `failed`: the bank payment the order held failed,
+ *   so it is no longer clearing (unpaid again, or still paid if it was marked paid by hand meanwhile);
  *   `expired`: the order's stored session expired and is forgotten;
  * - `refunded`: what Stripe refunded is on the order; `disputed`: a dispute, and a task for it;
  * - `already_paid`: this payment is already on the order (the other event of one payment, or a bank payment
