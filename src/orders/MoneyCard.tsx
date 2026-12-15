@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
 import DateField from '@/kit/DateField'
-import { formatDay, type Day } from '@/kit/days'
+import { dayOfInstant, formatDay, type Day } from '@/kit/days'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import Facts from '@/kit/Facts'
 import MoneyField from '@/kit/MoneyField'
@@ -13,13 +13,17 @@ import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
+import { strayPayment } from '@/payments/rules'
 import { saveOrderMoney, setOrderDueDay } from './actions'
 import { totalsOf } from './money'
 import type { Order } from './order'
 import PaidDialog from './PaidDialog'
 import { paidLine } from './rules'
 
-type Money = Pick<Order, 'id' | 'items' | 'shippingCents' | 'taxCents' | 'paidDay' | 'paidVia' | 'dueDay' | 'cancelled'>
+type Money = Pick<
+  Order,
+  'id' | 'items' | 'shippingCents' | 'taxCents' | 'paidDay' | 'paidVia' | 'dueDay' | 'cancelled' | 'stripePaidCents' | 'stripePaidAt' | 'refundedCents'
+>
 
 const amount = (cents: number) => <Text as="span" numeric>{formatMoney(cents, { cents: 'always' })}</Text>
 
@@ -99,7 +103,9 @@ function DueDayForm({ orderId, dueDay, onClose }: { orderId: string; dueDay: Day
 /**
  * The order's money: the lines added up, shipping, tax and the total; Edit opens shipping and tax. Under them,
  * whether it is paid. Not paid, the one primary button marks it paid. Paid, it says when and how, and when it
- * is due, with the due day changed in place. A cancelled order offers neither.
+ * is due, with the due day changed in place. A cancelled order offers neither. Money Stripe took that is not
+ * the order's payment (strayPayment: paid another way, or cancelled) and not yet refunded is said in red: a
+ * person refunds it in Stripe.
  */
 export default function MoneyCard({ order, today }: { order: Money; today: Day }) {
   const [open, setOpen] = useState(false)
@@ -110,6 +116,8 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
   const totals = totalsOf(order)
   // Paid and due are set together, or neither is
   const paid = order.paidDay !== null && order.dueDay !== null ? { paidDay: order.paidDay, dueDay: order.dueDay } : null
+  const stray = strayPayment(order)
+  const strayOn = order.stripePaidAt ? ` on ${formatDay(dayOfInstant(order.stripePaidAt), today)}` : ''
   return (
     <Card title="Money" action={<Button size="sm" onClick={() => setOpen(true)}>Edit</Button>}>
       <div className="flex flex-col gap-4">
@@ -122,6 +130,12 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
             ...(paid ? [{ label: 'Paid', value: paidLine(paid.paidDay, order.paidVia, today) }, { label: 'Due', value: formatDay(paid.dueDay, today) }] : []),
           ]}
         />
+        {stray && (
+          <Text tone="danger">
+            Stripe took {formatMoney(stray.cents, { cents: 'always' })}
+            {strayOn}. Refund it in Stripe.
+          </Text>
+        )}
         {paid && !order.cancelled && changingDue && <DueDayForm orderId={order.id} dueDay={paid.dueDay} onClose={() => setChangingDue(false)} />}
         {paid && !order.cancelled && !changingDue && (
           <div>

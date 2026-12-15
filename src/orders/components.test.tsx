@@ -82,7 +82,7 @@ test('editing the customer saves every field, and a failure shows in the dialog'
 const TODAY = '2026-12-10'
 const money = (over: Partial<Parameters<typeof MoneyCard>[0]['order']> = {}) => ({
   id: 'o1', items: [item(), item({ id: 'i2', quantity: 1, unitCents: 6_050 })], shippingCents: 8_000, taxCents: 0,
-  paidDay: null, paidVia: null, dueDay: null, cancelled: false, ...over,
+  paidDay: null, paidVia: null, dueDay: null, cancelled: false, stripePaidCents: null, stripePaidAt: null, refundedCents: null, ...over,
 })
 const paidMoney = (over: Partial<Parameters<typeof MoneyCard>[0]['order']> = {}) => money({ paidDay: '2026-12-05', paidVia: 'transfer', dueDay: '2027-01-04', ...over })
 
@@ -155,6 +155,24 @@ test('a cancelled order can be neither marked paid nor given another due day', (
   rerender(<MoneyCard order={paidMoney({ cancelled: true })} today={TODAY} />)
   expect(screen.getByText('Due').nextElementSibling).toHaveTextContent('Jan 4, 2027')
   expect(screen.queryByRole('button', { name: 'Change due day' })).toBeNull()
+})
+
+test('money Stripe took on an order paid another way, or cancelled, is said in red until it is refunded', () => {
+  // Stripe took $1,040.50 on Dec 9 (an instant late in the studio's day) for an order since paid by transfer
+  const took = { stripePaidCents: 104_050, stripePaidAt: new Date('2026-12-10T06:30:00Z') }
+  const STRAY = 'Stripe took $1,040.50 on Dec 9. Refund it in Stripe.'
+  const { rerender } = render(<MoneyCard order={paidMoney(took)} today={TODAY} />)
+  expect(screen.getByText(STRAY)).toBeInTheDocument()
+  rerender(<MoneyCard order={money({ ...took, cancelled: true })} today={TODAY} />)
+  expect(screen.getByText(STRAY)).toBeInTheDocument()
+  // part refunded: what is left to refund
+  rerender(<MoneyCard order={paidMoney({ ...took, refundedCents: 4_050 })} today={TODAY} />)
+  expect(screen.getByText('Stripe took $1,000.00 on Dec 9. Refund it in Stripe.')).toBeInTheDocument()
+  // refunded in full, or Stripe paid the order itself, or Stripe took nothing: no line
+  for (const order of [paidMoney({ ...took, refundedCents: 104_050 }), paidMoney({ ...took, paidVia: 'stripe' }), paidMoney()]) {
+    rerender(<MoneyCard order={order} today={TODAY} />)
+    expect(screen.queryByText(/^Stripe took/)).toBeNull()
+  }
 })
 
 test('a line is added with its item and price, then the line clears', async () => {
