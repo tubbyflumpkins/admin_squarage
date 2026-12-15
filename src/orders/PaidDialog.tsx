@@ -58,12 +58,43 @@ function PaidForm({ orderId, today, onClose, guard }: { orderId: string; today: 
   )
 }
 
-/** Marks an order paid by hand: the day and how. Open while `open`. */
-export default function PaidDialog({ orderId, today, open, onClose }: { orderId: string; today: Day; open: boolean; onClose: () => void }) {
+export const CLEARING_ASK = 'A bank payment is clearing. Mark it paid anyway?'
+
+/**
+ * Before the form, on an order with a bank payment clearing: whether to mark it paid anyway. If the bank payment
+ * then succeeds, Stripe's money lands on an order already paid and the Money card flags it to refund.
+ */
+function ClearingAsk({ onYes, onNo }: { onYes: () => void; onNo: () => void }) {
+  return (
+    <>
+      <DialogBody>
+        <Text>{CLEARING_ASK}</Text>
+      </DialogBody>
+      <DialogActions>
+        <Button onClick={onNo}>Keep waiting</Button>
+        <Button variant="primary" onClick={onYes}>
+          Mark paid anyway
+        </Button>
+      </DialogActions>
+    </>
+  )
+}
+
+/** The dialog's inside, made fresh each time it opens: the question first while a bank payment is clearing, then the form. */
+function PaidSteps({ orderId, today, clearing, onClose, guard }: { orderId: string; today: Day; clearing: boolean; onClose: () => void; guard: CloseGuard }) {
+  const [asked, setAsked] = useState(!clearing)
+  return asked ? <PaidForm orderId={orderId} today={today} onClose={onClose} guard={guard} /> : <ClearingAsk onYes={() => setAsked(true)} onNo={onClose} />
+}
+
+/**
+ * Marks an order paid by hand: the day and how. Open while `open`. With a bank payment `clearing` it asks first
+ * (CLEARING_ASK), and only then shows the form.
+ */
+export default function PaidDialog({ orderId, today, clearing = false, open, onClose }: { orderId: string; today: Day; clearing?: boolean; open: boolean; onClose: () => void }) {
   const { guard, requestClose } = useGuardedClose(onClose)
   return (
     <Dialog open={open} onClose={requestClose} title="Mark paid">
-      {open && <PaidForm orderId={orderId} today={today} onClose={onClose} guard={guard} />}
+      {open && <PaidSteps orderId={orderId} today={today} clearing={clearing} onClose={onClose} guard={guard} />}
     </Dialog>
   )
 }

@@ -22,7 +22,8 @@ import { paidLine } from './rules'
 
 type Money = Pick<
   Order,
-  'id' | 'items' | 'shippingCents' | 'taxCents' | 'paidDay' | 'paidVia' | 'dueDay' | 'cancelled' | 'stripePaidCents' | 'stripePaidAt' | 'refundedCents'
+  | 'id' | 'items' | 'shippingCents' | 'taxCents' | 'paidDay' | 'paidVia' | 'dueDay' | 'cancelled'
+  | 'paymentPendingAt' | 'stripePaidCents' | 'stripePaidAt' | 'refundedCents'
 >
 
 const amount = (cents: number) => <Text as="span" numeric>{formatMoney(cents, { cents: 'always' })}</Text>
@@ -102,8 +103,9 @@ function DueDayForm({ orderId, dueDay, onClose }: { orderId: string; dueDay: Day
 
 /**
  * The order's money: the lines added up, shipping, tax and the total; Edit opens shipping and tax. Under them,
- * whether it is paid. Not paid, the one primary button marks it paid. Paid, it says when and how, and when it
- * is due, with the due day changed in place. A cancelled order offers neither. Money Stripe took that is not
+ * whether it is paid. Not paid, the one primary button marks it paid (asking first while a bank payment is
+ * clearing). Paid, it says when and how ("Dec 5 by Stripe"), what Stripe refunded of its payment, and when it is
+ * due, with the due day changed in place. A cancelled order offers neither. Money Stripe took that is not
  * the order's payment (strayPayment: paid another way, or cancelled) and not yet all refunded is said in red,
  * with what is still to refund once part of it was: a person refunds it in Stripe. On an order Stripe paid, an
  * amount other than the total is said there too (stripeDifference).
@@ -119,6 +121,9 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
   const paid = order.paidDay !== null && order.dueDay !== null ? { paidDay: order.paidDay, dueDay: order.dueDay } : null
   const stray = strayPayment(order)
   const differs = stripeDifference(order)
+  // A refund of the order's own Stripe payment; a stray payment's refund is the stray line's to say
+  const refunded = order.paidVia === 'stripe' && !order.cancelled && (order.refundedCents ?? 0) > 0 ? (order.refundedCents ?? 0) : null
+  const clearing = order.paidDay === null && order.paymentPendingAt !== null
   const strayOn = order.stripePaidAt ? ` on ${formatDay(dayOfInstant(order.stripePaidAt), today)}` : ''
   return (
     <Card title="Money" action={<Button size="sm" onClick={() => setOpen(true)}>Edit</Button>}>
@@ -129,7 +134,9 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
             { label: 'Shipping', value: amount(totals.shippingCents) },
             { label: 'Tax', value: amount(totals.taxCents) },
             { label: 'Total', value: <Text as="span" weight="medium" numeric>{formatMoney(totals.totalCents, { cents: 'always' })}</Text> },
-            ...(paid ? [{ label: 'Paid', value: paidLine(paid.paidDay, order.paidVia, today) }, { label: 'Due', value: formatDay(paid.dueDay, today) }] : []),
+            ...(paid ? [{ label: 'Paid', value: paidLine(paid.paidDay, order.paidVia, today) }] : []),
+            ...(refunded !== null ? [{ label: 'Refunded', value: amount(refunded) }] : []),
+            ...(paid ? [{ label: 'Due', value: formatDay(paid.dueDay, today) }] : []),
           ]}
         />
         {stray && (
@@ -141,7 +148,7 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
         )}
         {differs && (
           <Text tone="danger">
-            Stripe took {formatMoney(differs.takenCents, { cents: 'always' })}. The total is {formatMoney(differs.totalCents, { cents: 'always' })}.
+            Stripe took {formatMoney(differs.takenCents, { cents: 'always' })}. The order&apos;s total is {formatMoney(differs.totalCents, { cents: 'always' })}.
           </Text>
         )}
         {paid && !order.cancelled && changingDue && <DueDayForm orderId={order.id} dueDay={paid.dueDay} onClose={() => setChangingDue(false)} />}
@@ -163,7 +170,7 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
       <Dialog open={open} onClose={requestClose} title="Shipping and tax">
         {open && <MoneyForm order={order} onClose={close} guard={guard} />}
       </Dialog>
-      <PaidDialog orderId={order.id} today={today} open={paying} onClose={() => setPaying(false)} />
+      <PaidDialog orderId={order.id} today={today} clearing={clearing} open={paying} onClose={() => setPaying(false)} />
     </Card>
   )
 }

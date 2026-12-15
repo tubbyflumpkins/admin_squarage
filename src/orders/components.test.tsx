@@ -107,7 +107,7 @@ test('editing the customer saves every field, and a failure shows in the dialog'
 const TODAY = '2026-12-10'
 const money = (over: Partial<Parameters<typeof MoneyCard>[0]['order']> = {}) => ({
   id: 'o1', items: [item(), item({ id: 'i2', quantity: 1, unitCents: 6_050 })], shippingCents: 8_000, taxCents: 0,
-  paidDay: null, paidVia: null, dueDay: null, cancelled: false, stripePaidCents: null, stripePaidAt: null, refundedCents: null, ...over,
+  paidDay: null, paidVia: null, dueDay: null, cancelled: false, paymentPendingAt: null, stripePaidCents: null, stripePaidAt: null, refundedCents: null, ...over,
 })
 const paidMoney = (over: Partial<Parameters<typeof MoneyCard>[0]['order']> = {}) => money({ paidDay: '2026-12-05', paidVia: 'transfer', dueDay: '2027-01-04', ...over })
 
@@ -204,7 +204,7 @@ test('an order Stripe paid another amount than its total says both, in red', () 
   // The total is $1,040.50
   const took = { paidVia: 'stripe' as const, stripePaidCents: 100_000, stripePaidAt: new Date('2026-12-10T06:30:00Z') }
   const { rerender } = render(<MoneyCard order={paidMoney(took)} today={TODAY} />)
-  expect(screen.getByText('Stripe took $1,000.00. The total is $1,040.50.')).toBeInTheDocument()
+  expect(screen.getByText("Stripe took $1,000.00. The order's total is $1,040.50.")).toBeInTheDocument()
   rerender(<MoneyCard order={paidMoney({ ...took, stripePaidCents: 104_050 })} today={TODAY} />)
   expect(screen.queryByText(/^Stripe took/)).toBeNull()
 })
@@ -537,6 +537,55 @@ test("a line's collection offers the catalog's titles first, then the studio's n
   expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['', 'Warped', 'Mateo', 'Tiled', 'Posé', 'Blob', 'Lighting', 'Custom', 'Old shelves'])
   expect(select).toHaveValue('Old shelves')
 })
+test('an order Stripe paid says so: Paid <day> by Stripe; what it refunded says Refunded <amount>', () => {
+  const took = { paidVia: 'stripe' as const, stripePaidCents: 104_050, stripePaidAt: new Date('2026-12-05T18:00:00Z') }
+  const { rerender } = render(<MoneyCard order={paidMoney(took)} today={TODAY} />)
+  expect(screen.getByText('Paid').nextElementSibling).toHaveTextContent('Dec 5 by Stripe')
+  expect(screen.queryByText('Refunded')).toBeNull()
+  rerender(<MoneyCard order={paidMoney({ ...took, refundedCents: 4_050 })} today={TODAY} />)
+  expect(screen.getByText('Refunded').nextElementSibling).toHaveTextContent('$40.50')
+  rerender(<MoneyCard order={paidMoney({ ...took, refundedCents: 104_050 })} today={TODAY} />)
+  expect(screen.getByText('Refunded').nextElementSibling).toHaveTextContent('$1,040.50')
+  // a refund of a stray payment on an order paid another way is the stray line's, not this
+  rerender(<MoneyCard order={paidMoney({ ...took, paidVia: 'transfer', refundedCents: 4_050 })} today={TODAY} />)
+  expect(screen.queryByText('Refunded')).toBeNull()
+})
+
+test('on a clearing order Mark paid asks first; only once that is answered is the day and how asked for', async () => {
+  vi.mocked(markOrderPaid).mockResolvedValue({ ok: true, data: undefined })
+  render(<MoneyCard order={money({ paymentPendingAt: new Date('2026-12-08T18:00:00Z') })} today={TODAY} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Mark paid' }))
+  const asking = screen.getByRole('dialog', { name: 'Mark paid' })
+  expect(within(asking).getByText('A bank payment is clearing. Mark it paid anyway?')).toBeInTheDocument()
+  expect(within(asking).queryByLabelText('How')).toBeNull()
+  // Keep waiting closes it, nothing done
+  await userEvent.click(within(asking).getByRole('button', { name: 'Keep waiting' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Mark paid' }))
+  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Mark paid anyway' }))
+  const dialog = screen.getByRole('dialog', { name: 'Mark paid' })
+  await userEvent.selectOptions(within(dialog).getByLabelText('How'), 'Transfer')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Mark paid' }))
+  expect(markOrderPaid).toHaveBeenCalledTimes(1)
+  expect(markOrderPaid).toHaveBeenCalledWith({ id: 'o1', paidDay: TODAY, paidVia: 'transfer' })
+})
+
+test('an order not clearing goes straight to the day and how', async () => {
+  render(<MoneyCard order={money()} today={TODAY} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Mark paid' }))
+  expect(within(screen.getByRole('dialog')).getByLabelText('How')).toBeInTheDocument()
+  expect(screen.queryByText(/A bank payment is clearing/)).toBeNull()
+})
+
+test("marked paid by hand while a bank payment cleared, the bank payment's later success is flagged as a stray payment", () => {
+  // The row as the webhook's paid_by_hand path leaves it: paid by transfer, Stripe's payment recorded, clearing over
+  const order = paidMoney({ paidVia: 'transfer', paymentPendingAt: null, stripePaidCents: 104_050, stripePaidAt: new Date('2026-12-09T18:00:00Z') })
+  render(<MoneyCard order={order} today={TODAY} />)
+  expect(screen.getByText('Paid').nextElementSibling).toHaveTextContent('Dec 5 by transfer')
+  expect(screen.getByText('Stripe took $1,040.50 on Dec 9. Refund it in Stripe.')).toBeInTheDocument()
+  expect(screen.queryByText('Refunded')).toBeNull()
+})
+
 // The Schedule
 
 const scheduled = (over: Partial<ScheduleRow> = {}): ScheduleRow => ({
