@@ -55,18 +55,21 @@ test('asked by a line, it reads the order that line belongs to, and every line o
 
 const dialect = new PgDialect()
 const orderedBy = (at: number) => fake.orders[at].map((by) => dialect.sqlToQuery(by as SQL).sql)
-const scheduled = {
+/** A line as the Schedule gets it, and as the database answers it (its order paid in cash: Stripe never touched it). */
+const line0 = {
   itemId: 'i1', orderId: 'o1', orderNumber: 23, customerName: 'Sarah K.', title: 'Mateo chair', quantity: 4, fromStock: false, state: 'to_build',
   paidDay: '2026-12-05', dueDay: '2027-01-04',
 }
+const scheduled = { ...line0, paidVia: 'cash', stripePaidCents: null, refundedCents: null }
+const shown = (over: Partial<typeof line0> = {}) => ({ ...line0, ...over, refunded: false })
 const LIVE = '"orders"."paid_day" is not null and "orders"."due_day" is not null and "orders"."cancelled_at" is null'
 const BY_DUE = ['"orders"."due_day" asc', '"orders"."number" asc', '"order_items"."position" asc', '"order_items"."created_at" asc']
 
 test('the schedule: lines not delivered by due day then order number, and the 30 delivered lines most recently paid', async () => {
   fake.results = [[scheduled, { ...scheduled, itemId: 'i2', fromStock: true, state: 'ready' }], [{ ...scheduled, itemId: 'i3', state: 'delivered' }]]
   const schedule = await listSchedule()
-  expect(schedule.toMake).toEqual([scheduled, { ...scheduled, itemId: 'i2', fromStock: true, state: 'ready' }])
-  expect(schedule.delivered).toEqual([{ ...scheduled, itemId: 'i3', state: 'delivered' }])
+  expect(schedule.toMake).toEqual([shown(), shown({ itemId: 'i2', fromStock: true, state: 'ready' })])
+  expect(schedule.delivered).toEqual([shown({ itemId: 'i3', state: 'delivered' })])
   // to make: paid, not cancelled, anything but delivered, every one of them
   expect(where(0)).toMatchObject({ sql: `(${LIVE} and "order_items"."state" <> $1)`, params: ['delivered'] })
   expect(orderedBy(0)).toEqual(BY_DUE)
@@ -78,7 +81,7 @@ test('the schedule: lines not delivered by due day then order number, and the 30
 
 test('to build: the first few lines of the schedule still to build or being built', async () => {
   fake.results = [[scheduled]]
-  expect(await listToBuild(5)).toEqual([scheduled])
+  expect(await listToBuild(5)).toEqual([shown()])
   expect(where(0)).toMatchObject({ sql: `(${LIVE} and "order_items"."state" in ($1, $2))`, params: ['to_build', 'building'] })
   expect(orderedBy(0)).toEqual(BY_DUE)
   expect(fake.limits).toEqual([5])
@@ -86,7 +89,17 @@ test('to build: the first few lines of the schedule still to build or being buil
 
 test('a line whose order has no paid day or due day is left out, should one ever be read', async () => {
   fake.results = [[{ ...scheduled, dueDay: null }, scheduled], []]
-  expect((await listSchedule()).toMake).toEqual([scheduled])
+  expect((await listSchedule()).toMake).toEqual([shown()])
+})
+
+test('a line of an order Stripe refunded in full stays on the schedule, marked refunded; a part refund or a stray one is not', async () => {
+  const stripe = { paidVia: 'stripe', stripePaidCents: 45_000 }
+  fake.results = [[
+    { ...scheduled, ...stripe, itemId: 'a', refundedCents: 45_000 },
+    { ...scheduled, ...stripe, itemId: 'b', refundedCents: 44_999 },
+    { ...scheduled, itemId: 'c', paidVia: 'transfer', stripePaidCents: 45_000, refundedCents: 45_000 },
+  ], []]
+  expect((await listSchedule()).toMake.map((row) => [row.itemId, row.refunded])).toEqual([['a', true], ['b', false], ['c', false]])
 })
 
 // Numbers: the lines of paid orders that are not cancelled

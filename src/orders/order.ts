@@ -14,6 +14,8 @@ export type PaidVia = (typeof PAID_VIAS)[number]
 export type ItemState = (typeof ITEM_STATES)[number]
 /** Where an order stands (rules.ts works it out). `clearing`: a bank payment on its way; `refunded`: Stripe gave it all back. */
 export type OrderStatus = 'unpaid' | 'clearing' | 'to_make' | 'delivered' | 'refunded' | 'cancelled'
+/** The list's groups. Stripe's two states have none of their own: each sits in another, with a badge. */
+export type ListGroup = Exclude<OrderStatus, 'clearing' | 'refunded'>
 
 export const DELIVERY_LABELS: Record<Delivery, string> = { shipping: 'Shipping', local_delivery: 'Local delivery', pickup: 'Pickup' }
 
@@ -69,6 +71,8 @@ export type OrderSummary = {
   number: number
   customerName: string
   status: OrderStatus
+  /** Where the list puts it (listGroupOf): a clearing order with Unpaid, a refunded one in its paid group. */
+  group: ListGroup
   itemsLine: string
   totalCents: number
   placedDay: Day

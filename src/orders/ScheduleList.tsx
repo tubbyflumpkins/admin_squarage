@@ -20,7 +20,8 @@ type Picked = { state: ItemState; busy: boolean; toMake: readonly ScheduleRow[];
  * The Schedule: every line that has to be made, then the ones delivered lately. A row says whose it is (and
  * opens the order), what and how many, when it was bought and when it is due (in the to-do list's overdue colour
  * once that day is past and the line is not ready), and where it stands: a select that saves as it is picked.
- * The line's build task follows the state (setItemState). A line from stock is only ready or delivered.
+ * The line's build task follows the state (setItemState). A line from stock is only ready or delivered. A line
+ * of an order Stripe refunded in full stays, with a Refunded pill: a person decides whether to stop it.
  */
 export default function ScheduleList({ toMake, delivered, today }: { toMake: readonly ScheduleRow[]; delivered: readonly ScheduleRow[]; today: Day }) {
   const toast = useToast()
@@ -68,6 +69,7 @@ export default function ScheduleList({ toMake, delivered, today }: { toMake: rea
             <span className="flex items-center gap-2">
               <span className="truncate">{itemLabel(row)}</span>
               {row.fromStock && <Pill>From stock</Pill>}
+              {row.refunded && <Pill>Refunded</Pill>}
             </span>
           ),
         },

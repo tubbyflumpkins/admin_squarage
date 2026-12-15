@@ -1,8 +1,8 @@
 import { addDays, compareDays, formatDay, type Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
-import { ITEM_STATES, type ItemState, type Order, type OrderItem, type OrderStatus, type OrderSummary, type PaidVia } from './order'
+import { ITEM_STATES, type ItemState, type ListGroup, type Order, type OrderItem, type OrderStatus, type OrderSummary, type PaidVia } from './order'
 
-export type { OrderStatus } from './order'
+export type { ListGroup, OrderStatus } from './order'
 
 // Pure and client-safe.
 
@@ -28,10 +28,32 @@ export type StatusOrder = Pick<Order, 'cancelled' | 'paidDay' | 'paidVia' | 'pay
 export function orderStatus(order: StatusOrder): OrderStatus {
   if (order.cancelled) return 'cancelled'
   if (order.paidDay === null) return order.paymentPendingAt !== null ? 'clearing' : 'unpaid'
+  if (refundedInFull(order)) return 'refunded'
+  return allDelivered(order.items) ? 'delivered' : 'to_make'
+}
+
+/**
+ * Whether Stripe paid the order and refunded all it took (or more). Refunds are recorded, not acted on: such an
+ * order is not cancelled and its builds stay, it only carries a Refunded mark (on the list, the Schedule and
+ * its own page) so a person decides. A refund of a stray payment on an order paid another way is not this.
+ */
+export function refundedInFull(order: Pick<Order, 'paidVia' | 'stripePaidCents' | 'refundedCents'>): boolean {
   const taken = order.stripePaidCents ?? 0
-  if (order.paidVia === 'stripe' && taken > 0 && (order.refundedCents ?? 0) >= taken) return 'refunded'
-  if (order.items.length > 0 && order.items.every((item) => item.state === 'delivered')) return 'delivered'
-  return 'to_make'
+  return order.paidVia === 'stripe' && taken > 0 && (order.refundedCents ?? 0) >= taken
+}
+
+const allDelivered = (items: StatusOrder['items']) => items.length > 0 && items.every((item) => item.state === 'delivered')
+
+/**
+ * The group an order sits in on the list: a clearing order is still Unpaid (its badge says why); a refunded one
+ * stays in the paid group its lines say, To make or Delivered (its badge says it was refunded); every other
+ * order in its status's own.
+ */
+export function listGroupOf(order: StatusOrder): ListGroup {
+  const status = orderStatus(order)
+  if (status === 'clearing') return 'unpaid'
+  if (status === 'refunded') return allDelivered(order.items) ? 'delivered' : 'to_make'
+  return status
 }
 
 /** The day an order is due: the day it was paid plus the lead time. */
@@ -134,38 +156,35 @@ export function isOverdue(line: { state: ItemState; dueDay: Day }, today: Day): 
   return taskAfterState(line.state) === 'open' && compareDays(line.dueDay, today) < 0
 }
 
-/** The day that matters on the list: placed for unpaid, clearing and cancelled, due for to make, paid for delivered and refunded. */
-export function listDayOf(order: Pick<OrderSummary, 'status' | 'placedDay' | 'paidDay' | 'dueDay'>): Day {
-  if (order.status === 'to_make') return order.dueDay ?? order.placedDay
-  if (order.status === 'delivered' || order.status === 'refunded') return order.paidDay ?? order.placedDay
+/** The day that matters on the list, by the order's group: placed for unpaid and cancelled, due for to make, paid for delivered. */
+export function listDayOf(order: Pick<OrderSummary, 'group' | 'placedDay' | 'paidDay' | 'dueDay'>): Day {
+  if (order.group === 'to_make') return order.dueDay ?? order.placedDay
+  if (order.group === 'delivered') return order.paidDay ?? order.placedDay
   return order.placedDay
 }
 
-// Until the list draws Stripe's states (stage 5, task 6): a clearing order sits with Unpaid, a refunded one in a
-// group of its own, so no order is ever left off the list.
-const GROUPS: { status: OrderStatus; also?: OrderStatus; newestFirst: boolean }[] = [
-  { status: 'unpaid', also: 'clearing', newestFirst: false },
-  { status: 'to_make', newestFirst: false },
-  { status: 'delivered', newestFirst: true },
-  { status: 'refunded', newestFirst: true },
-  { status: 'cancelled', newestFirst: true },
+const GROUPS: { group: ListGroup; newestFirst: boolean }[] = [
+  { group: 'unpaid', newestFirst: false },
+  { group: 'to_make', newestFirst: false },
+  { group: 'delivered', newestFirst: true },
+  { group: 'cancelled', newestFirst: true },
 ]
 
 /**
- * The list's groups, Unpaid (and clearing), To make, Delivered, Refunded, Cancelled, every one returned (the
- * List leaves out an empty one). Unpaid and To make oldest first, the others newest first, by the day that
- * matters; then by number.
+ * The list's groups, Unpaid (clearing orders too), To make, Delivered (refunded orders in one of these two),
+ * Cancelled, every one returned (the List leaves out an empty one). Unpaid and To make oldest first, the others
+ * newest first, by the day that matters; then by number.
  */
-export function groupOrders<T extends Pick<OrderSummary, 'status' | 'number' | 'placedDay' | 'paidDay' | 'dueDay'>>(
+export function groupOrders<T extends Pick<OrderSummary, 'group' | 'number' | 'placedDay' | 'paidDay' | 'dueDay'>>(
   orders: readonly T[],
-): { key: OrderStatus; label: string; rows: T[] }[] {
-  return GROUPS.map(({ status, also, newestFirst }) => {
+): { key: ListGroup; label: string; rows: T[] }[] {
+  return GROUPS.map(({ group, newestFirst }) => {
     const rows = orders
-      .filter((order) => order.status === status || order.status === also)
+      .filter((order) => order.group === group)
       .sort((a, b) => {
         const byDay = compareDays(listDayOf(a), listDayOf(b)) || a.number - b.number
         return newestFirst ? -byDay : byDay
       })
-    return { key: status, label: STATUS_LABELS[status], rows }
+    return { key: group, label: STATUS_LABELS[group], rows }
   })
 }

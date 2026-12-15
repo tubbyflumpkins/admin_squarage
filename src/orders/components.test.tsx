@@ -32,7 +32,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => router }))
 afterEach(() => vi.clearAllMocks())
 
 const summary = (over: Partial<OrderSummary>): OrderSummary => ({
-  id: 'o1', number: 23, customerName: 'Sarah K.', status: 'unpaid', itemsLine: 'Chuck, Green', totalCents: 104_050,
+  id: 'o1', number: 23, customerName: 'Sarah K.', status: 'unpaid', group: 'unpaid', itemsLine: 'Chuck, Green', totalCents: 104_050,
   placedDay: '2026-12-08', paidDay: null, dueDay: null, ...over,
 })
 const item = (over: Partial<OrderItem> = {}): OrderItem => ({
@@ -40,7 +40,7 @@ const item = (over: Partial<OrderItem> = {}): OrderItem => ({
 })
 
 test('the list groups orders, and a row opens its order, named by its number', () => {
-  render(<OrderList rows={[summary({}), summary({ id: 'o2', number: 24, status: 'cancelled', itemsLine: '' })]} today="2026-12-10" />)
+  render(<OrderList rows={[summary({}), summary({ id: 'o2', number: 24, status: 'cancelled', group: 'cancelled', itemsLine: '' })]} today="2026-12-10" />)
   expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual(['Unpaid', 'Cancelled'])
   expect(screen.getByRole('link', { name: 'Order 23' })).toHaveAttribute('href', '/orders/o1')
   const row = screen.getByRole('link', { name: 'Order 23' }).closest('[role="row"]') as HTMLElement
@@ -48,6 +48,31 @@ test('the list groups orders, and a row opens its order, named by its number', (
   expect(within(row).getByText('Chuck, Green')).toBeInTheDocument()
   expect(within(row).getByText('Dec 8')).toBeInTheDocument()
   expect(screen.getByText('No items yet')).toBeInTheDocument()
+})
+
+test('a clearing order sits in Unpaid with a Payment clearing badge; a refunded one in its paid group with a Refunded badge; others wear none', () => {
+  render(
+    <OrderList
+      rows={[
+        summary({}),
+        summary({ id: 'o2', number: 24, status: 'clearing' }),
+        summary({ id: 'o3', number: 25, status: 'refunded', group: 'to_make', paidDay: '2026-12-01', dueDay: '2026-12-31' }),
+        summary({ id: 'o4', number: 26, status: 'refunded', group: 'delivered', paidDay: '2026-11-01', dueDay: '2026-12-01' }),
+        summary({ id: 'o5', number: 27, status: 'to_make', group: 'to_make', paidDay: '2026-12-02', dueDay: '2027-01-01' }),
+      ]}
+      today="2026-12-10"
+    />,
+  )
+  expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual(['Unpaid', 'To make', 'Delivered'])
+  const row = (n: number) => screen.getByRole('link', { name: `Order ${n}` }).closest('[role="row"]') as HTMLElement
+  const groupOf = (n: number) => row(n).closest('[role="rowgroup"]')?.querySelector('h4')?.textContent
+  expect(within(row(24)).getByText('Payment clearing')).toBeInTheDocument()
+  expect(groupOf(24)).toBe('Unpaid')
+  expect(within(row(25)).getByText('Refunded')).toBeInTheDocument()
+  expect(groupOf(25)).toBe('To make')
+  expect(within(row(26)).getByText('Refunded')).toBeInTheDocument()
+  expect(groupOf(26)).toBe('Delivered')
+  for (const n of [23, 27]) expect(within(row(n)).queryByText(/Payment clearing|Refunded/)).toBeNull()
 })
 
 test('with no orders the list says so', () => {
@@ -512,12 +537,11 @@ test("a line's collection offers the catalog's titles first, then the studio's n
   expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['', 'Warped', 'Mateo', 'Tiled', 'Posé', 'Blob', 'Lighting', 'Custom', 'Old shelves'])
   expect(select).toHaveValue('Old shelves')
 })
-
 // The Schedule
 
 const scheduled = (over: Partial<ScheduleRow> = {}): ScheduleRow => ({
   itemId: 'i1', orderId: 'o1', orderNumber: 23, customerName: 'Sarah K.', title: 'Mateo chair', quantity: 4, fromStock: false, state: 'to_build',
-  paidDay: '2026-12-05', dueDay: '2027-01-04', ...over,
+  paidDay: '2026-12-05', dueDay: '2027-01-04', refunded: false, ...over,
 })
 const schedule = (toMake: ScheduleRow[], delivered: ScheduleRow[] = []) => (
   <ToastProvider>
@@ -545,6 +569,13 @@ test('a line from stock wears a quiet From stock pill, and is only ever ready or
   const row = rowOf('Sarah K.')
   expect(within(row).getByText('From stock')).toBeInTheDocument()
   expect(within(within(row).getByLabelText('State of 4 × Mateo chair, order 23')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Ready', 'Delivered'])
+})
+
+test('a line of an order Stripe refunded in full stays on the schedule, with a Refunded pill; its state still sets', () => {
+  render(schedule([scheduled({ refunded: true }), scheduled({ itemId: 'i2', orderId: 'o2', orderNumber: 24, customerName: 'Ana R.' })]))
+  expect(within(rowOf('Sarah K.')).getByText('Refunded')).toBeInTheDocument()
+  expect(within(rowOf('Sarah K.')).getByLabelText('State of 4 × Mateo chair, order 23')).toBeEnabled()
+  expect(within(rowOf('Ana R.')).queryByText('Refunded')).toBeNull()
 })
 
 test('the due day is in the overdue colour only when it is past and the line is not ready yet', () => {

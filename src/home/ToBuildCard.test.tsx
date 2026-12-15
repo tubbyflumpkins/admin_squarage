@@ -5,7 +5,7 @@ import ToBuildCard from './ToBuildCard'
 const TODAY = '2026-12-10'
 const line = (over: Partial<ScheduleRow> = {}): ScheduleRow => ({
   itemId: 'i1', orderId: 'o1', orderNumber: 23, customerName: 'Sarah K.', title: 'Mateo chair', quantity: 4, fromStock: false, state: 'to_build',
-  paidDay: '2026-12-05', dueDay: '2027-01-04', ...over,
+  paidDay: '2026-12-05', dueDay: '2027-01-04', refunded: false, ...over,
 })
 
 test('the card lists each line to build: the item, the customer and when it is due; a row opens its order and the title the Schedule', () => {
@@ -21,6 +21,13 @@ test('the card lists each line to build: the item, the customer and when it is d
   // read only: nothing to press but the links
   expect(screen.queryAllByRole('button')).toEqual([])
   expect(screen.queryAllByRole('combobox')).toEqual([])
+})
+
+test('a line of an order Stripe refunded in full is still listed, with a Refunded pill', () => {
+  render(<ToBuildCard rows={[line({ refunded: true }), line({ itemId: 'i2', orderId: 'o2', title: 'Chuck', quantity: 1 })]} today={TODAY} />)
+  const row = (name: RegExp) => screen.getByRole('link', { name }).closest('[role="row"]') as HTMLElement
+  expect(within(row(/Mateo chair/)).getByText('Refunded')).toBeInTheDocument()
+  expect(within(row(/^Chuck$/)).queryByText('Refunded')).toBeNull()
 })
 
 test('with nothing to build the card says so', () => {

@@ -7,7 +7,7 @@ import type { BuildItem } from './buildTasks'
 import { totalsOf } from './money'
 import { countedLines, type CountedOrder, type PaidLine } from './numbers'
 import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
-import { orderStatus } from './rules'
+import { listGroupOf, orderStatus, refundedInFull } from './rules'
 
 export type { Order, OrderItem, OrderSummary } from './order'
 
@@ -77,6 +77,7 @@ export async function listOrders(): Promise<OrderSummary[]> {
     number: order.number,
     customerName: order.customerName,
     status: orderStatus(order),
+    group: listGroupOf(order),
     itemsLine: itemsLine(order.items.map((item) => item.title)),
     totalCents: totalsOf(order).totalCents,
     placedDay: order.placedDay,
@@ -148,6 +149,8 @@ export type ScheduleRow = {
   state: ItemState
   paidDay: Day
   dueDay: Day
+  /** Stripe paid the order and refunded all of it (refundedInFull): the line stays, with a Refunded mark, for a person to decide. */
+  refunded: boolean
 }
 
 /** The lines the Schedule lists first: by the day they are due, then the order's number, then their place on the order. */
@@ -155,7 +158,8 @@ const BY_DUE = [asc(orders.dueDay), asc(orders.number), asc(orderItems.position)
 
 /**
  * Lines of paid orders that are not cancelled, in the states asked for. A paid order has both its days (the
- * table holds them set together); a row without one is left out, so the days are never null to a page.
+ * table holds them set together); a row without one is left out, so the days are never null to a page. An order
+ * Stripe refunded in full is still here (refunds are recorded, not acted on), its rows marked `refunded`.
  */
 async function scheduleLines(states: SQL, orderBy: SQL[], limit?: number): Promise<ScheduleRow[]> {
   const read = database()
@@ -170,13 +174,20 @@ async function scheduleLines(states: SQL, orderBy: SQL[], limit?: number): Promi
       state: orderItems.state,
       paidDay: orders.paidDay,
       dueDay: orders.dueDay,
+      paidVia: orders.paidVia,
+      stripePaidCents: orders.stripePaidCents,
+      refundedCents: orders.refundedCents,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .where(and(isNotNull(orders.paidDay), isNotNull(orders.dueDay), isNull(orders.cancelledAt), states))
     .orderBy(...orderBy)
   const rows = await (limit === undefined ? read : read.limit(limit))
-  return rows.flatMap((row) => (row.paidDay !== null && row.dueDay !== null ? [{ ...row, paidDay: row.paidDay, dueDay: row.dueDay }] : []))
+  return rows.flatMap(({ paidVia, stripePaidCents, refundedCents, ...row }) =>
+    row.paidDay !== null && row.dueDay !== null
+      ? [{ ...row, paidDay: row.paidDay, dueDay: row.dueDay, refunded: refundedInFull({ paidVia, stripePaidCents, refundedCents }) }]
+      : [],
+  )
 }
 
 /** How many delivered lines the Schedule keeps in view. */

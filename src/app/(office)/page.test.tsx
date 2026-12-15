@@ -37,7 +37,7 @@ const salesCards = (page: ReactNode) => elementsIn(page).filter((element) => ele
 
 const ROW: ScheduleRow = {
   itemId: 'i1', orderId: 'o1', orderNumber: 23, customerName: 'A customer', title: 'Mateo chair', quantity: 4, fromStock: false, state: 'to_build',
-  paidDay: '2026-12-05', dueDay: '2027-01-04',
+  paidDay: '2026-12-05', dueDay: '2027-01-04', refunded: false,
 }
 
 beforeEach(() => {
