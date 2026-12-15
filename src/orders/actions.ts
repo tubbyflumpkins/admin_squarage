@@ -3,7 +3,7 @@
 import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
-import { catalogVariants, orderItems, orders, projects } from '@/db/schema'
+import { catalogVariants, orderItems, orders } from '@/db/schema'
 import { compareDays, isDay, todayInStudio, type Day } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
@@ -14,8 +14,8 @@ import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
 import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
 import { getBuildOrder, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
-import { addLine, cancelOrderRow, deleteOrderRows, linesOf, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
-import { database, fromRead, sendClosedOrder, writeClosedOrder, writeOrder } from './write'
+import { addLine, cancelOrderRow, deleteOrderRows, linesOf, newOrderRows, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, unpayOrder } from './statements'
+import { database, fromRead, sendClosedOrder, writeClosedOrder, writeNewOrder, writeOrder } from './write'
 
 // Every action here is the orders section's (admin only). An order owns its project from the moment it is
 // made: the project's name is always `Order <number> · <customer name>`, written here in SQL because the
@@ -108,25 +108,15 @@ async function orderExists(orderId: string): Promise<boolean> {
 
 /**
  * A new order, typed in by hand: the customer's name, placed today, unpaid, and its own project. The project and
- * the order are written in one transaction; the project is named from the order's row in the same transaction
- * (the number is the database's), so its empty placeholder name is never seen.
+ * the order are written in one transaction (newOrderRows); the project is named from the order's row in the same
+ * transaction (the number is the database's), so its empty placeholder name is never seen.
  */
 export async function createOrder(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
     await requireSectionForAction('orders')
     const data = createSchema.parse(input)
-    const store = database()
     const orderId = crypto.randomUUID()
-    const projectId = crypto.randomUUID()
-    await store.batch([
-      store.insert(projects).values({ id: projectId, name: '' }),
-      store.insert(orders).values({ id: orderId, source: 'manual', customerName: data.customerName, placedDay: todayInStudio(), projectId }),
-      store
-        .update(projects)
-        .set({ name: sql`(select ${projectNameOf('o')} from orders o where o.id = ${orderId})` })
-        .where(eq(projects.id, projectId)),
-    ])
-    revalidateOffice()
+    await writeNewOrder(orderId, newOrderRows({ id: orderId, projectId: crypto.randomUUID(), source: 'manual', customerName: data.customerName, placedDay: todayInStudio() }))
     return ok({ id: orderId })
   } catch (error) {
     return failureOf(error)

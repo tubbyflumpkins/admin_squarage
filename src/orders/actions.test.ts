@@ -83,13 +83,6 @@ const TOO_MUCH = 'That is more than an order can hold.'
 const details = { id: 'o1', customerName: 'Sarah K.', customerEmail: '', delivery: 'shipping', address: '', channel: '' }
 const item = { id: 'i1', title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false }
 
-/** The values handed to `values` or `set` by the write whose first step is `kind`, nth of them. */
-function handed(kind: 'insert' | 'update', nth = 0): Record<string, unknown> {
-  const call = fake.calls.filter((c) => c.chain[0] === kind)[nth]
-  const at = call.chain.findIndex((step) => step === 'values' || step === 'set')
-  return call.args[at][0] as Record<string, unknown>
-}
-
 /** Every statement handed to the database, in order, as its text on one line and its values. */
 const executed = () =>
   fake.calls
@@ -196,11 +189,21 @@ test('createOrder writes the project and the order in one transaction: manual, p
   expect(result.ok).toBe(true)
   const id = result.ok ? result.data.id : ''
   expect(id).toMatch(/^[0-9a-f-]{36}$/)
-  expect(fake.calls.map((c) => c.chain[0])).toEqual(['insert', 'insert', 'update', 'batch'])
-  const project = handed('insert', 0)
-  expect(handed('insert', 1)).toMatchObject({ id, source: 'manual', customerName: 'Sarah K.', placedDay: '2026-12-10', projectId: project.id })
-  expect(handed('insert', 1)).not.toHaveProperty('number')
-  expect(Object.keys(handed('update'))).toEqual(['name'])
+  expect(transactions()).toBe(1)
+  const [project, order, named, ...more] = executed()
+  expect(more).toEqual([])
+  const projectId = project.params[0]
+  expect(project).toEqual({ text: "insert into projects (id, name) values ($1, '')", params: [projectId] })
+  // The number is the database's: never written
+  expect(order).toEqual({
+    text: 'insert into orders (id, source, customer_name, customer_email, shipping_cents, placed_day, project_id, share_token) values ($1, $2, $3, $4, $5, $6, $7, $8)',
+    params: [id, 'manual', 'Sarah K.', '', 0, '2026-12-10', projectId, null],
+  })
+  expect(named).toEqual({
+    text: "update projects set name = (select 'Order ' || o.number || ' · ' || o.customer_name from orders o where o.id = $1) where id = $2",
+    params: [id, projectId],
+  })
+  expect(revalidatePath).toHaveBeenCalled()
 })
 
 test.each([

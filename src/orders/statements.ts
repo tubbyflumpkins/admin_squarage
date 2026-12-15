@@ -1,7 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
 import { MAX_ORDER_CENTS } from './money'
-import type { ItemState, PaidVia } from './order'
+import type { ItemState, OrderSource, PaidVia } from './order'
 import { taskAfterState } from './rules'
 
 // The SQL of every order write that can change which lines have a build task. The Neon HTTP driver has no
@@ -35,6 +35,35 @@ export function lockOrderOfTask(taskId: string): SQL {
  * sales carry-over (scripts/carryOverDatabase.ts).
  */
 export const projectNameOf = (alias: 'o' | 'saved') => sql.raw(`'Order ' || ${alias}.number || ' · ' || ${alias}.customer_name`)
+
+/** A new order's own row and its project's, as createOrder and a labs link's order (addLinkToOrders) write them. */
+export type NewOrderRow = {
+  id: string
+  projectId: string
+  source: OrderSource
+  customerName: string
+  placedDay: Day
+  customerEmail?: string
+  shippingCents?: number
+  /** The labs link the order is made from (orders_share_token_unique: one order per link). */
+  shareToken?: string
+}
+
+/**
+ * A new order and its own project, three statements for one transaction: the project with an empty name, the
+ * order (its number the database's), then the project named from the order's row (projectNameOf), so the
+ * placeholder is never seen. The one copy: createOrder and addLinkToOrders send these.
+ */
+export function newOrderRows(order: NewOrderRow): [SQL, SQL, SQL] {
+  return [
+    sql`insert into projects (id, name) values (${order.projectId}, '')`,
+    sql`
+      insert into orders (id, source, customer_name, customer_email, shipping_cents, placed_day, project_id, share_token)
+      values (${order.id}, ${order.source}, ${order.customerName}, ${order.customerEmail ?? ''}, ${order.shippingCents ?? 0}, ${order.placedDay},
+        ${order.projectId}, ${order.shareToken ?? null})`,
+    sql`update projects set name = (select ${projectNameOf('o')} from orders o where o.id = ${order.id}) where id = ${order.projectId}`,
+  ]
+}
 
 /** buildTaskTitle, in SQL, from the line aliased `line`: change both together. */
 export const buildTitleOf = (line: 'it' | 'saved') =>
