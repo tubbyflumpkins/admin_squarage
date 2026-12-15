@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
 import { e2eDatabaseUrl } from './e2eDatabase'
-import { E2E_STORE_ENV } from './e2eEnv'
+import { E2E_STORE_ENV, E2E_STRIPE_ENV } from './e2eEnv'
 import { safeErrorLine } from './migrations'
 
 const E2E_PORT = 3101
@@ -32,9 +32,9 @@ try {
   console.error(safeErrorLine(error, "The tests' database could not be read. Refusing."))
   process.exit(1)
 }
-// The photo store stood out and an invented photo host (e2eEnv.ts): Next's reading of .env.local keeps a variable set
-// even to '', so the run never has the store's token
-const env = { ...process.env, ...E2E_STORE_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: DIST, NEXTAUTH_URL: `http://127.0.0.1:${E2E_PORT}` }
+// The photo store stood out, an invented photo host and no Stripe (e2eEnv.ts): Next's reading of .env.local keeps a
+// variable set even to '', so the run never has the store's token or a Stripe key
+const env = { ...process.env, ...E2E_STORE_ENV, ...E2E_STRIPE_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: DIST, NEXTAUTH_URL: `http://127.0.0.1:${E2E_PORT}` }
 
 function removeOutput() {
   rmSync(outDir, { recursive: true, force: true })
