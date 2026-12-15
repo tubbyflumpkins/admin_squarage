@@ -9,7 +9,7 @@ import { linkProblem } from './rules'
 import { sessionRequest } from './session'
 import { storeSession } from './statements'
 import { siteBaseUrl } from './site'
-import { payments, type Payments } from './stripe'
+import { payments, taxPickupLocation, type Payments } from './stripe'
 
 // What the customer's Pay button does (POST /pay/[token]/checkout). The Neon HTTP driver holds no lock across
 // the call to Stripe, so it is compare-and-set: read the order by its token, with its marker (updated_at) and
@@ -24,7 +24,8 @@ export type CheckoutAnswer = { stripe: string } | { page: PayNote | null }
 export type CheckoutDeps = {
   payments: Payments | null
   read: (token: string) => Promise<PayRead | null>
-  settings: () => Promise<{ tax: boolean }>
+  /** The tax switch, and the studio's tax location for a pickup (taxPickupLocation). */
+  settings: () => Promise<{ tax: boolean; pickupLocation: string | null }>
   /** Sends one statement; its rows. */
   store: (statement: SQL) => Promise<unknown[]>
   /** This site's address, for Stripe to send the customer back to (siteBaseUrl: NEXTAUTH_URL). */
@@ -119,7 +120,7 @@ export function liveCheckoutDeps(): CheckoutDeps {
   return {
     payments: payments(),
     read: readPayOrder,
-    settings: getStripeSettings,
+    settings: async () => ({ ...(await getStripeSettings()), pickupLocation: taxPickupLocation() }),
     store: async (statement) => {
       if (!db) throw new Error('No database: the order cannot be saved.')
       return (await db.execute(statement)).rows

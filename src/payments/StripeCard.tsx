@@ -84,6 +84,7 @@ const TAX_LINES: Record<TaxReadiness, string | null> = {
 export default function StripeCard({
   mode,
   tax,
+  pickupLocationSet,
   unmatched,
   webhook,
   today,
@@ -91,6 +92,8 @@ export default function StripeCard({
 }: {
   mode: PaymentsMode
   tax: boolean
+  /** STRIPE_TAX_PICKUP_LOCATION is set (taxPickupLocation): a pickup is taxed at the studio. */
+  pickupLocationSet: boolean
   unmatched: number
   webhook: WebhookHealth
   today: Day
@@ -144,6 +147,11 @@ export default function StripeCard({
         {taxLine && (
           <Text size="sm" tone={taxReadiness === 'unknown' ? 'muted' : 'danger'}>
             {taxLine}
+          </Text>
+        )}
+        {(tax || taxReadiness === 'ready') && !pickupLocationSet && (
+          <Text size="sm" tone="danger">
+            No pickup location is set. A pickup is taxed by the customer&apos;s own address.
           </Text>
         )}
         <Text size="sm" tone="muted">

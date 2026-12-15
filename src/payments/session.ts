@@ -42,8 +42,11 @@ export type SessionOrder = Pick<Order, 'id' | 'customerEmail' | 'delivery' | 'sh
 
 type TaxBehavior = { tax_behavior?: 'exclusive' }
 
+/** Where a line is taxed for a pickup: Stripe's product tax code and the studio's tax location (SessionCreateParams ProductData.TaxDetails). */
+type TaxDetails = { tax_code: string; performance_location: string }
+
 export type SessionLineItem = {
-  price_data: { currency: 'usd'; unit_amount: number; product_data: { name: string; tax_code?: string } } & TaxBehavior
+  price_data: { currency: 'usd'; unit_amount: number; product_data: { name: string; tax_code?: string; tax_details?: TaxDetails } } & TaxBehavior
   quantity: number
 }
 
@@ -92,7 +95,7 @@ function productName(title: string): string {
  * The Checkout Session for an order, built fresh each time the customer presses Pay. One line per order line;
  * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup); tax off, the
  * typed tax as a last "Sales tax" line; tax on, Stripe works it out, every amount is before tax and every product
- * line carries PRODUCT_TAX_CODE. Stripe's label for the integration (INTEGRATION_IDENTIFIER) on every one. No list
+ * line carries PRODUCT_TAX_CODE (a pickup with the studio's tax location set: in tax_details, with that location). Stripe's label for the integration (INTEGRATION_IDENTIFIER) on every one. No list
  * of payment methods: the Stripe account's payment method settings decide what the customer is offered. The order's id names the session and its payment; the customer comes
  * back to the link's page either way (from paying with `?note=back`, so it says the payment is being confirmed);
  * the session lasts SESSION_SECONDS from `now`.
@@ -102,7 +105,7 @@ function productName(title: string): string {
  */
 export function sessionRequest(
   order: SessionOrder,
-  settings: { tax: boolean },
+  settings: { tax: boolean; pickupLocation?: string | null },
   at: { baseUrl: string; token: string; now: Date },
 ): SessionRequest {
   if (!PAY_TOKEN.test(at.token)) throw new Error('Not a pay token.')
@@ -111,7 +114,15 @@ export function sessionRequest(
   if (order.id.length > REFERENCE_MAX) throw new Error('The order id is too long for Stripe.')
 
   const before = settings.tax ? ({ tax_behavior: 'exclusive' } as const) : {}
-  const taxCode = settings.tax ? { tax_code: PRODUCT_TAX_CODE } : {}
+  // A pickup collects no shipping address, so Stripe would tax it at the customer's billing address: with the
+  // studio's tax location set, each product line names it instead (tax_details in place of the bare tax_code;
+  // Stripe's reference does not say whether both may be sent, so only one is)
+  const atStudio = settings.tax && order.delivery === 'pickup' && settings.pickupLocation ? settings.pickupLocation : null
+  const taxCode = !settings.tax
+    ? {}
+    : atStudio
+      ? { tax_details: { tax_code: PRODUCT_TAX_CODE, performance_location: atStudio } }
+      : { tax_code: PRODUCT_TAX_CODE }
   const line = (name: string, unitCents: number, quantity: number): SessionLineItem => ({
     price_data: { currency: 'usd', unit_amount: unitCents, product_data: { name: productName(name), ...taxCode }, ...before },
     quantity,

@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
 import { refusalOf } from './refusal'
-import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, eventReader, payments, paymentsMode, taxReadiness, testSignatureHeader } from './stripe'
+import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, eventReader, payments, paymentsMode, taxReadiness, testSignatureHeader, taxPickupLocation } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -60,6 +60,15 @@ describe('mode and key', () => {
     for (const key of ['pk_test_x', 'pk_live_x', 'whatever', 'sk_x', 'SK_TEST_x', 'whsec_x']) {
       expect(paymentsMode({ STRIPE_SECRET_KEY: key })).toBe('invalid')
       expect(paymentsMode({ STRIPE_SECRET_KEY: key, VERCEL_ENV: 'production' })).toBe('invalid')
+    }
+  })
+
+  test("the pickup tax location: STRIPE_TAX_PICKUP_LOCATION, trimmed, only when it looks like a tax location's id", () => {
+    const place = 'taxloc_' + 'unitInventedStudio'
+    expect(taxPickupLocation({ STRIPE_TAX_PICKUP_LOCATION: place })).toBe(place)
+    expect(taxPickupLocation({ STRIPE_TAX_PICKUP_LOCATION: `  ${place}\n` })).toBe(place)
+    for (const value of [undefined, '', '   ', 'taxloc_', 'loc_123', 'TAXLOC_abc', 'taxloc_has space', 'txr_abc', `x${place}`]) {
+      expect(taxPickupLocation({ STRIPE_TAX_PICKUP_LOCATION: value })).toBeNull()
     }
   })
 

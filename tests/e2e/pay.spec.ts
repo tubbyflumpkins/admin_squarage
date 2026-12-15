@@ -4,6 +4,7 @@ import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_RETRY } from '@
 import { PAY_TOKEN, personTaskTitle } from '@/payments/payment'
 import { sessionGuard, storeSession } from '@/payments/statements'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
+import { E2E_TAX_PICKUP_LOCATION } from '../../scripts/e2eEnv'
 import { fakeStripe, formOf } from './fakeStripe'
 import { card, errorsOf, makeOrder, send } from './orders'
 import { sessionCookie } from './session'
@@ -140,6 +141,34 @@ test('Pay makes a session from the order, keeps it, and sends the customer to St
   const now = await storedOf(order.id)
   expect(now.session).not.toBe(kept.session)
   expect(new URL(second.headers()['location']).pathname.endsWith(now.session!)).toBe(true)
+})
+
+test("with Stripe Tax on, a pickup's session names the studio's tax location on every product line; a shipped order's does not", async ({ request }) => {
+  // The tax switch, on the tests' own copy only for this test, then put back as it was
+  const [stored] = await database()`select value from settings where key = 'stripe_tax'`
+  await database()`insert into settings (key, value, updated_at) values ('stripe_tax', 'true', now()) on conflict (key) do update set value = 'true'`
+  try {
+    const pickup = await linkedOrder(tokenFor(20))
+    await database()`update orders set delivery = 'pickup' where id = ${pickup.id}`
+    await linkedOrder(tokenFor(21))
+    expect((await pay(request, tokenFor(20))).status()).toBe(303)
+    expect((await pay(request, tokenFor(21))).status()).toBe(303)
+    const [atStudio, byAddress] = (await fakeStripe.calls()).filter((call) => call.path === '/v1/checkout/sessions').map(formOf)
+    for (const line of [0, 1]) {
+      expect(atStudio).toMatchObject({
+        [`line_items[${line}][price_data][product_data][tax_details][tax_code]`]: 'txcd_99999999',
+        [`line_items[${line}][price_data][product_data][tax_details][performance_location]`]: E2E_TAX_PICKUP_LOCATION,
+      })
+      expect(atStudio).not.toHaveProperty(`line_items[${line}][price_data][product_data][tax_code]`)
+      expect(byAddress).toMatchObject({ [`line_items[${line}][price_data][product_data][tax_code]`]: 'txcd_99999999' })
+    }
+    expect(atStudio).toMatchObject({ 'automatic_tax[enabled]': 'true' })
+    expect(atStudio).not.toHaveProperty('shipping_address_collection[allowed_countries][0]')
+    expect(JSON.stringify(byAddress)).not.toContain(E2E_TAX_PICKUP_LOCATION)
+  } finally {
+    if (stored === undefined) await database()`delete from settings where key = 'stripe_tax'`
+    else await database()`update settings set value = ${stored.value} where key = 'stripe_tax'`
+  }
 })
 
 test('back from Stripe and not yet paid: thanks, confirming, no Pay; and Pay while a payment lands says the same', async ({ page, request }) => {

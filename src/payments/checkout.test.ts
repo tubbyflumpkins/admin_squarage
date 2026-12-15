@@ -59,7 +59,7 @@ beforeEach(() => {
   deps = {
     payments: stripe,
     read: vi.fn(),
-    settings: vi.fn(async () => ({ tax: false })),
+    settings: vi.fn(async () => ({ tax: false, pickupLocation: null })),
     store: vi.fn(async (statement: SQL) => {
       stored.push(statement)
       return [{ id: order.id }]
@@ -95,6 +95,15 @@ test('a session Stripe refuses is logged by the refusal\'s kind, code, param and
   logged.mockClear()
   expect(await checkout(TOKEN, deps)).toEqual({ page: 'retry' })
   expect(logged.mock.calls).toEqual([['Pay: order #1042: no Stripe session was made: Error']])
+})
+
+test("a pickup with tax on: the session is made with the studio's tax location from the settings", async () => {
+  const place = 'taxloc_' + 'unitInventedStudio'
+  deps.settings = vi.fn(async () => ({ tax: true, pickupLocation: place }))
+  readAs({ order: { delivery: 'pickup' } })
+  expect(await checkout(TOKEN, deps)).toEqual({ stripe: URL_OF_MADE })
+  const [[sent]] = stripe.createSession.mock.calls as [[{ line_items: { price_data: { product_data: unknown } }[] }]]
+  expect(sent.line_items[0].price_data.product_data).toEqual({ name: 'Tiled side table', tax_details: { tax_code: 'txcd_99999999', performance_location: place } })
 })
 
 test('an open order with no session: one made from the order, kept by the marker, and the customer sent to it', async () => {

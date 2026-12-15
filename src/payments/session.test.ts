@@ -65,6 +65,47 @@ test('tax on: every product line carries Stripe\'s code for general tangible goo
   expect(request.shipping_options[0].shipping_rate_data.tax_code).toBe('txcd_92010001')
 })
 
+describe('a pickup is taxed at the studio, through its tax location', () => {
+  // An invented id, built from its prefix
+  const PLACE = 'taxloc_' + 'unitInventedStudio'
+  const pickup = { ...order, delivery: 'pickup' as const }
+  const atStudio = { tax_details: { tax_code: 'txcd_99999999', performance_location: PLACE } }
+
+  test('tax on, a pickup, the location set: every product line names the studio in place of the bare tax code', () => {
+    const request = sessionRequest(pickup, { tax: true, pickupLocation: PLACE }, at)
+    expect(request.line_items.map((line) => line.price_data.product_data)).toEqual([
+      { name: 'Tiled side table', ...atStudio },
+      { name: 'Warped shelf', ...atStudio },
+    ])
+    for (const line of request.line_items) expect(line.price_data.product_data).not.toHaveProperty('tax_code')
+    // The shipping rate keeps its own code; no address is collected for a pickup
+    expect(request.shipping_options[0].shipping_rate_data.tax_code).toBe('txcd_92010001')
+    expect(request).not.toHaveProperty('shipping_address_collection')
+  })
+
+  test('tax on, a pickup, no location: the bare tax code, as before (taxed by the customer\'s address)', () => {
+    for (const pickupLocation of [null, undefined]) {
+      const request = sessionRequest(pickup, { tax: true, pickupLocation }, at)
+      for (const line of request.line_items) expect(line.price_data.product_data).toEqual({ name: line.price_data.product_data.name, tax_code: 'txcd_99999999' })
+    }
+  })
+
+  test('tax on, shipped or delivered: the collected address decides, so the location is never sent', () => {
+    for (const delivery of ['shipping', 'local_delivery'] as const) {
+      const request = sessionRequest({ ...order, delivery }, { tax: true, pickupLocation: PLACE }, at)
+      for (const line of request.line_items) expect(line.price_data.product_data).toEqual({ name: line.price_data.product_data.name, tax_code: 'txcd_99999999' })
+    }
+  })
+
+  test('tax off: nothing changes, pickup or not', () => {
+    for (const delivery of ['pickup', 'shipping'] as const) {
+      const request = sessionRequest({ ...order, delivery }, { tax: false, pickupLocation: PLACE }, at)
+      expect(request).toEqual(sessionRequest({ ...order, delivery }, off, at))
+      expect(JSON.stringify(request)).not.toContain(PLACE)
+    }
+  })
+})
+
 test('tax off: no tax code on any line, the Sales tax line included, nor on the shipping rate', () => {
   const request = sessionRequest(order, off, at)
   for (const line of request.line_items) expect(line.price_data.product_data).not.toHaveProperty('tax_code')

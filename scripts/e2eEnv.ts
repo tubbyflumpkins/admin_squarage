@@ -18,4 +18,11 @@ export const E2E_FAKE_STRIPE = `http://127.0.0.1:${E2E_FAKE_STRIPE_PORT}`
 // so no tracked file holds a string a secret scanner takes for a real one (scripts/secretScan.ts, in npm run check).
 export const E2E_WEBHOOK_SECRET = 'whsec_' + 'e2eInventedNotARealSigningSecret'
 export const E2E_STRIPE_KEY = 'sk_test_' + 'e2eInventedNotARealKey'
-export const E2E_STRIPE_ENV = { STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET, STRIPE_API_BASE: E2E_FAKE_STRIPE }
+// The studio's pickup tax location is invented too (not a secret, but the run must never take the sandbox's).
+export const E2E_TAX_PICKUP_LOCATION = 'taxloc_' + 'e2eInventedPickupPlace'
+export const E2E_STRIPE_ENV = {
+  STRIPE_SECRET_KEY: E2E_STRIPE_KEY,
+  STRIPE_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET,
+  STRIPE_API_BASE: E2E_FAKE_STRIPE,
+  STRIPE_TAX_PICKUP_LOCATION: E2E_TAX_PICKUP_LOCATION,
+}

@@ -151,6 +151,20 @@ export function payments(env: Env = process.env): Payments | null {
   }
 }
 
+/** A Stripe tax location's id: `taxloc_` and letters, digits or underscores. */
+const TAX_LOCATION = /^taxloc_[A-Za-z0-9_]{1,200}$/
+
+/**
+ * The studio's tax location for a pickup (STRIPE_TAX_PICKUP_LOCATION, server only): a Stripe tax location of type
+ * `performance` at the pickup address, made once per Stripe environment (`POST /v1/tax/locations`), so its id
+ * differs between the sandbox and live: configuration, never a constant. Trimmed; null when unset or when it does
+ * not look like a tax location's id (it then counts as not set). Not a secret.
+ */
+export function taxPickupLocation(env: Env = process.env): string | null {
+  const value = env.STRIPE_TAX_PICKUP_LOCATION?.trim() ?? ''
+  return TAX_LOCATION.test(value) ? value : null
+}
+
 /** What taxReadiness answers (below). */
 export type TaxReadiness = 'ready' | 'not_set_up' | 'no_registration' | 'unknown'
 

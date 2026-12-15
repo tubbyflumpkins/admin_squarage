@@ -15,7 +15,7 @@ const HEARD = { secretSet: true, lastAt: new Date('2026-12-15T22:05:00Z'), wrong
 function card(props: Partial<ComponentProps<typeof StripeCard>> = {}) {
   return (
     <ToastProvider>
-      <StripeCard mode="test" tax={false} unmatched={0} webhook={HEARD} today="2026-12-15" {...props} />
+      <StripeCard mode="test" tax={false} pickupLocationSet={true} unmatched={0} webhook={HEARD} today="2026-12-15" {...props} />
     </ToastProvider>
   )
 }
@@ -104,4 +104,18 @@ test('with a key set, a line under the tax switch says whether Stripe Tax is rea
   // No key: nothing was read, nothing is said
   rerender(card({ mode: 'off', taxReadiness: null }))
   expect(screen.queryByText(/Stripe Tax|tax registration/)).toBeNull()
+})
+
+test('no pickup location set: one line when the tax switch is on or Stripe Tax is ready; nothing when it is set', () => {
+  const LINE = "No pickup location is set. A pickup is taxed by the customer's own address."
+  const { rerender } = render(card({ tax: true, pickupLocationSet: false }))
+  expect(screen.getByText(LINE)).toBeInTheDocument()
+  rerender(card({ tax: false, taxReadiness: 'ready', pickupLocationSet: false }))
+  expect(screen.getByText(LINE)).toBeInTheDocument()
+  rerender(card({ tax: false, taxReadiness: 'not_set_up', pickupLocationSet: false }))
+  expect(screen.queryByText(LINE)).toBeNull()
+  rerender(card({ tax: false, taxReadiness: null, pickupLocationSet: false }))
+  expect(screen.queryByText(LINE)).toBeNull()
+  rerender(card({ tax: true, taxReadiness: 'ready', pickupLocationSet: true }))
+  expect(screen.queryByText(LINE)).toBeNull()
 })
