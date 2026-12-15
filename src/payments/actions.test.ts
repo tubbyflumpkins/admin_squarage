@@ -4,8 +4,10 @@ import { revalidatePath } from 'next/cache'
 import { AccessError, requireSectionForAction } from '@/auth/access'
 import type { Order } from '@/orders/order'
 import { getOrder } from '@/orders/queries'
-import { getBuildOwnerId, getStripeSettings } from '@/settings/queries'
-import { createPayLink, removePayLink, replacePayLink } from './actions'
+import { getBuildOwnerId, getLeadTimeDays, getStripeSettings } from '@/settings/queries'
+import { addLinkToOrders, createPayLink, removePayLink, replacePayLink } from './actions'
+import { orderOfLink, paidLinkRows } from './linkQueries'
+import type { LinkPaidRow } from './links'
 import { PAY_TOKEN } from './payment'
 import { payLinkOf, storedSessionOf } from './queries'
 import { payments, type Payments } from './stripe'
@@ -22,7 +24,9 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 // What the link actions read: the order (to word a refusal), the Stripe Tax switch, who build tasks go to (the
 // reconcile every order write ends with), the stored link and session, and whether Stripe is connected
 vi.mock('@/orders/queries', () => ({ getOrder: vi.fn() }))
-vi.mock('@/settings/queries', () => ({ getStripeSettings: vi.fn(), getBuildOwnerId: vi.fn() }))
+vi.mock('@/settings/queries', () => ({ getStripeSettings: vi.fn(), getBuildOwnerId: vi.fn(), getLeadTimeDays: vi.fn() }))
+// Labs' customer links, as Add to orders reads them: the order a link already has, and its paid rows
+vi.mock('./linkQueries', () => ({ orderOfLink: vi.fn(), paidLinkRows: vi.fn() }))
 vi.mock('./queries', () => ({ storedSessionOf: vi.fn(), payLinkOf: vi.fn() }))
 // This site's own address (NEXTAUTH_URL), the one base a link and Stripe's return addresses are built on
 vi.mock('./site', () => ({ requireSiteBaseUrl: () => 'https://admin.example.test' }))
@@ -136,6 +140,9 @@ beforeEach(() => {
   vi.mocked(getBuildOwnerId).mockReset().mockResolvedValue(null)
   vi.mocked(storedSessionOf).mockReset().mockResolvedValue({ sessionId: null })
   vi.mocked(payLinkOf).mockReset().mockResolvedValue(null)
+  vi.mocked(getLeadTimeDays).mockReset().mockResolvedValue(30)
+  vi.mocked(orderOfLink).mockReset().mockResolvedValue(null)
+  vi.mocked(paidLinkRows).mockReset().mockResolvedValue([])
   stripe()
 })
 afterEach(() => vi.restoreAllMocks())
@@ -323,5 +330,112 @@ describe.each(acts)('%s and the open session', (_, act) => {
     fake.results = [stopped]
     expect(await act({ id: 'o1' })).toEqual({ ok: false, message: 'This order changed. Try again.' })
     expect(transactions()).toBe(1)
+  })
+})
+
+describe('addLinkToOrders: a paid labs link becomes an order', () => {
+  // Invented: a real link's customer never goes in a test
+  const TOKEN = 'e2eLinksTokenAAAAAAAAA'
+  const NAME = 'E2E links: Test Customer'
+  const paidRow = (over: Partial<LinkPaidRow> = {}): LinkPaidRow => ({
+    token: TOKEN, optionNumber: 1, status: 'paid', customerName: NAME, customerEmail: null, priceCents: 55_000, currency: 'USD',
+    shippingCents: null, variant: 'console', finish: 'Walnut', render: {}, shopifyOrderName: null, paidAt: new Date('2026-12-02T20:00:00Z'), ...over,
+  })
+
+  /** The answer of the transaction that makes an order of `lines` lines: the three new rows, two per line, the lock, the pay, the reconcile. */
+  const madeAnswers = (lines: number) => [...Array.from({ length: 3 + 2 * lines + 1 }, () => ({ rows: [] })), { rows: [{ paid: 1 }] }, { rows: [] }, { rows: [{ made: 1 }] }]
+
+  test('refused for a role without orders, before anything is read', async () => {
+    vi.mocked(requireSectionForAction).mockRejectedValue(new AccessError(403))
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: false, message: 'You cannot do that.' })
+    expect(requireSectionForAction).toHaveBeenCalledWith('orders')
+    expect(orderOfLink).not.toHaveBeenCalled()
+    expect(wroteAnything()).toBe(false)
+  })
+
+  test('a token that is not one of labs\' is refused before anything is read', async () => {
+    for (const input of [{}, { token: '' }, { token: 'short' }, { token: `${TOKEN}A` }, { token: 'e2eLinks/okenAAAAAAAAA' }, null]) {
+      expect((await addLinkToOrders(input)).ok).toBe(false)
+    }
+    expect(orderOfLink).not.toHaveBeenCalled()
+    expect(wroteAnything()).toBe(false)
+  })
+
+  test('a link an order already carries answers that order and writes nothing', async () => {
+    vi.mocked(orderOfLink).mockResolvedValue({ id: 'o9', number: 41 })
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'o9', number: 41 } })
+    expect(paidLinkRows).not.toHaveBeenCalled()
+    expect(wroteAnything()).toBe(false)
+  })
+
+  test('a link not paid is refused, and nothing is written', async () => {
+    vi.mocked(paidLinkRows).mockResolvedValue([])
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: false, message: 'This link is not paid.' })
+    expect(wroteAnything()).toBe(false)
+  })
+
+  test('rows that cannot be read are refused with why, and nothing is written', async () => {
+    vi.mocked(paidLinkRows).mockResolvedValue([paidRow({ priceCents: 550.5 })])
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: false, message: 'This link\'s price cannot be read.' })
+    expect(wroteAnything()).toBe(false)
+  })
+
+  test('one transaction: the project, the order with the token, named; each line added then saved; locked, paid, reconciled', async () => {
+    vi.mocked(paidLinkRows).mockResolvedValue([paidRow()])
+    vi.mocked(orderOfLink).mockResolvedValueOnce(null).mockResolvedValue({ id: 'made', number: 42 })
+    fake.results = [madeAnswers(1)]
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'made', number: 42 } })
+    expect(transactions()).toBe(1)
+    const [project, made, named, add, save, lock, pay, remove, make, ...more] = executed()
+    expect(more).toEqual([])
+    const orderId = made.params[0]
+    const projectId = project.params[0]
+    expect(project.text).toBe("insert into projects (id, name) values ($1, '')")
+    // custom_link, the link's name, no email, shipping 0 (labs left it to Shopify), placed and paid on labs' day, the token
+    expect(made.params).toEqual([orderId, 'custom_link', NAME, '', 0, '2026-12-02', projectId, TOKEN])
+    expect(named.params).toEqual([orderId, projectId])
+    expect(add.text).toMatch(/^insert into order_items \(id, order_id, position, title, unit_cents\)/)
+    const lineId = add.params[0]
+    expect(add.params).toContain('Custom console, Walnut')
+    expect(save.text).toMatch(/^with before as/)
+    expect(save.params.slice(0, 6)).toEqual([lineId, 'Custom console, Walnut', 'Warped', 1, 55_000, false])
+    expect(lock).toEqual({ text: LOCK, params: [orderId] })
+    // Paid on labs' day, by other (marked paid by hand in labs: no Shopify order), due 30 days on
+    expect(pay.params.slice(0, 4)).toEqual(['2026-12-02', 'other', '2027-01-01', orderId])
+    expect(remove.text).toMatch(/^delete from tasks t using order_items it, orders o where o.id = \$1 /)
+    expect(make.text).toMatch(/^with claimed as \(update order_items it set task_id/)
+  })
+
+  test('an invoice: a line for each of its lines, from stock', async () => {
+    const render = { items: [{ description: 'Sheet', quantity: 4, unitCents: 12_000 }, { description: 'Cutting', quantity: 1, unitCents: 2_500 }] }
+    vi.mocked(paidLinkRows).mockResolvedValue([paidRow({ variant: 'materials', finish: 'Birch', priceCents: 50_500, render })])
+    vi.mocked(orderOfLink).mockResolvedValueOnce(null).mockResolvedValue({ id: 'made', number: 42 })
+    fake.results = [madeAnswers(2)]
+    expect((await addLinkToOrders({ token: TOKEN })).ok).toBe(true)
+    const saves = executed().filter((statement) => statement.text.startsWith('with before as'))
+    expect(saves.map((save) => save.params.slice(1, 6))).toEqual([
+      ['Sheet', '', 4, 12_000, true],
+      ['Cutting', '', 1, 2_500, true],
+    ])
+  })
+
+  test('two presses at once: the second\'s transaction fails on the token\'s uniqueness, writes nothing, and answers the first\'s order', async () => {
+    vi.mocked(paidLinkRows).mockResolvedValue([paidRow()])
+    vi.mocked(orderOfLink).mockResolvedValueOnce(null).mockResolvedValue({ id: 'first', number: 41 })
+    const taken = Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'orders_share_token_unique' }) }))
+    taken.catch(() => {})
+    fake.results = [taken]
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'first', number: 41 } })
+    expect(transactions()).toBe(1)
+  })
+
+  test('any other failure is not taken for the race: a plain refusal, the error logged by name only', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(paidLinkRows).mockResolvedValue([paidRow()])
+    const failed = Promise.reject(Object.assign(new Error(`Failed query params: ${NAME}`), { cause: Object.assign(new Error('other'), { code: '23505', constraint: 'orders_pay_token_unique' }) }))
+    failed.catch(() => {})
+    fake.results = [failed]
+    expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+    expect(logged.mock.calls.flat().join(' ')).not.toContain(NAME)
   })
 })

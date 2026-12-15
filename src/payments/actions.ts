@@ -2,12 +2,16 @@
 
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
-import { failureOf } from '@/lib/action'
+import { failureOf, refusedBy } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { getOrder } from '@/orders/queries'
-import { fromRead, writeClosedOrder } from '@/orders/write'
-import { getStripeSettings } from '@/settings/queries'
+import { dueDayFor } from '@/orders/rules'
+import { addLine, newOrderRows, payOrder, saveLine } from '@/orders/statements'
+import { fromRead, writeClosedOrder, writeNewOrder } from '@/orders/write'
+import { getLeadTimeDays, getStripeSettings } from '@/settings/queries'
 import { ORDER_CHANGED, closeFirst } from './close'
+import { orderOfLink, paidLinkRows } from './linkQueries'
+import { orderFromLink } from './links'
 import { newPayToken, payAddress } from './payment'
 import { payLinkOf } from './queries'
 import { linkProblem } from './rules'
@@ -95,6 +99,65 @@ export async function removePayLink(input: unknown): Promise<ActionResult> {
     const written = await writeClosedOrder(id, clearPayToken(id), shut.closed)
     if (!written) return fail(ORDER_CHANGED)
     return written.length === 0 ? fail(GONE) : ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+// Labs' customer links: a paid link becomes an order with one button (Add to orders on the Orders page).
+// `shared_designs` is labs' table and is only read. The order is made, paid and its build tasks reconciled in
+// one transaction; the token on it is unique (orders_share_token_unique), which is what decides two presses at
+// once: the second's transaction fails whole, writing nothing, and it answers with the first's order.
+
+/** A labs link's token, as labs makes them (labs' SHARE_TOKEN_PATTERN). */
+const SHARE_TOKEN = /^[A-Za-z0-9_-]{22}$/
+const byToken = z.object({ token: z.string().regex(SHARE_TOKEN) })
+const SHARE_TAKEN = 'orders_share_token_unique'
+
+/**
+ * Add to orders: the order a paid link becomes (orderFromLink: from its paid rows, paid on labs' paid day),
+ * with its project, its lines, paid and its build tasks reconciled, in one transaction: newOrderRows, then each
+ * line as a typed line is added and saved (addLine, saveLine), then payOrder inside an orderWrite, as Mark paid
+ * does. Answers the order's id and number. A link an order already carries answers that order, made by nobody
+ * now; a link not paid, or one whose rows cannot be read, is refused with why.
+ */
+export async function addLinkToOrders(input: unknown): Promise<ActionResult<{ id: string; number: number }>> {
+  try {
+    await requireSectionForAction('orders')
+    const { token } = byToken.parse(input)
+    const made = await orderOfLink(token)
+    if (made) return fromRead(ok(made))
+    const order = orderFromLink(await paidLinkRows(token))
+    if ('problem' in order) return fromRead(fail(order.problem))
+    const orderId = crypto.randomUUID()
+    const rows = [
+      ...newOrderRows({
+        id: orderId,
+        projectId: crypto.randomUUID(),
+        source: 'custom_link',
+        customerName: order.customerName,
+        customerEmail: order.customerEmail,
+        placedDay: order.paidDay,
+        shippingCents: order.shippingCents,
+        shareToken: order.shareToken,
+      }),
+      ...order.lines.flatMap((line) => {
+        const id = crypto.randomUUID()
+        return [addLine({ id, orderId, title: line.title, unitCents: line.unitCents }), saveLine({ id, ...line })]
+      }),
+    ]
+    const pay = payOrder({ id: orderId, paidDay: order.paidDay, paidVia: order.paidVia, dueDay: dueDayFor(order.paidDay, await getLeadTimeDays()) })
+    try {
+      await writeNewOrder(orderId, rows, pay)
+    } catch (error) {
+      if (!refusedBy(error, '23505', SHARE_TAKEN)) throw error
+      // Pressed twice at once: the other press made the order, and this transaction wrote nothing
+      const winner = await orderOfLink(token)
+      if (winner) return ok(winner)
+      throw error
+    }
+    const now = await orderOfLink(token)
+    return now ? ok(now) : fail(SAVE_FAILED)
   } catch (error) {
     return failureOf(error)
   }
