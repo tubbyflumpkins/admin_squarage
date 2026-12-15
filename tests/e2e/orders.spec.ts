@@ -771,7 +771,7 @@ test("Stripe's states, from rows written straight in: a clearing order in Unpaid
 
   // Its own page: the Refunded mark, paid by Stripe, what was refunded
   await page.goto(`/orders/${refunded.id}`)
-  await expect(page.getByText('Refunded', { exact: true }).first()).toBeVisible()
+  await expect(page.locator('header', { has: page.getByRole('heading', { level: 1 }) }).getByText('Refunded', { exact: true })).toBeVisible()
   const money = card(page, 'Money')
   await expect(money.getByText('Paid', { exact: true }).locator('xpath=following-sibling::*[1]')).toHaveText(`${paidLine(today, 'stripe', today)}`)
   await expect(money.getByText('Refunded', { exact: true }).locator('xpath=following-sibling::*[1]')).toHaveText('$450.00')
