@@ -256,7 +256,8 @@ export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt):
  * holds no open session (it is complete). A payment other than the one the order held replaces it whole: what
  * Stripe took, when, and what was refunded of the old one (an order "not paid after all" once its payment was
  * refunded in full) are cleared, so its success is not taken for the old payment's (`already_paid`). Not on an order this payment already paid (its success came first),
- * one whose session's failure came first (`stale`), a cancelled or a paid one.
+ * one whose session's failure or success was recorded first (`stale`: the order may have been refunded, un-paid
+ * and moved on to another payment since, which this late event must not overwrite), a cancelled or a paid one.
  */
 export function pendingBatch(event: EventRow, found: { sessionId: string; paymentIntentId: string; orderId: string | null }, at: { created: number; ownerId: string | null }): EventBatch {
   if (found.orderId === null) return recordOnly(event, 'no_order')
@@ -264,6 +265,7 @@ export function pendingBatch(event: EventRow, found: { sessionId: string; paymen
     when o.id is null then 'no_order'
     when o.stripe_payment_intent_id = ${found.paymentIntentId} and o.stripe_paid_cents is not null then 'already_paid'
     when exists (select 1 from stripe_events f where f.object_id = ${found.sessionId} and f.type = 'checkout.session.async_payment_failed') then 'stale'
+    when exists (select 1 from stripe_events s where s.object_id = ${found.sessionId} and s.type = 'checkout.session.async_payment_succeeded') then 'stale'
     when o.cancelled_at is not null then 'cancelled'
     when o.paid_day is not null then 'already_paid'
     else 'pending' end`

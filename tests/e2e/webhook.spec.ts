@@ -647,6 +647,42 @@ test('a failed bank payment, an expired session and a card decline leave no Stri
   expect((await send(deleteOrderRows(lapsed.id, lapsed.projectId)))[0]).toEqual([{ id: lapsed.id }])
 })
 
+test('a bank payment\'s own completed, arriving after its success, on an order since refunded, un-paid and moved on: stale, never clearing again', async ({ request }) => {
+  /** P1 succeeded before its completed came; refunded in full; not paid after all; a second bank payment P2 started. */
+  async function movedOn() {
+    const order = await orderToPay()
+    expect(await deliver(request, succeeded(order.pay).body)).toBe(200)
+    expect(await deliver(request, refunded(order.pay.intent, TOTAL).body)).toBe(200)
+    expect(await unpay(order.id)).toEqual([{ id: order.id }])
+    const second = { ...order.pay, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}` }
+    expect(await deliver(request, completed(second, 'unpaid').body)).toBe(200)
+    expect(await orderRow(order.id)).toMatchObject({ paid: null, pending: true, intent: second.intent })
+    return { order, second }
+  }
+
+  // P2 failed: the order is unpaid, not clearing, holding no payment; P1's late completed leaves it so
+  const one = await movedOn()
+  expect(await deliver(request, failed(one.second).body)).toBe(200)
+  const settled = await orderRow(one.order.id)
+  expect(settled).toMatchObject({ paid: null, pending: false, intent: null })
+  const late = completed(one.order.pay, 'unpaid')
+  expect(await deliver(request, late.body)).toBe(200)
+  expect(await eventRow(late.id)).toMatchObject({ outcome: 'stale', order: one.order.id })
+  expect(await orderRow(one.order.id)).toEqual(settled)
+
+  // P2 still clearing: P1's late completed does not take P2's place, and P2's own failure still lands
+  const two = await movedOn()
+  const clearing = await orderRow(two.order.id)
+  const lateToo = completed(two.order.pay, 'unpaid')
+  expect(await deliver(request, lateToo.body)).toBe(200)
+  expect(await eventRow(lateToo.id)).toMatchObject({ outcome: 'stale', order: two.order.id })
+  expect(await orderRow(two.order.id)).toEqual(clearing)
+  const fail = failed(two.second)
+  expect(await deliver(request, fail.body)).toBe(200)
+  expect(await eventRow(fail.id)).toMatchObject({ outcome: 'failed' })
+  expect(await orderRow(two.order.id)).toMatchObject({ paid: null, pending: false, intent: null })
+})
+
 test('Settings says when Stripe last wrote, and counts the messages from the wrong mode', async ({ request, context, page, baseURL }) => {
   const order = await orderToPay()
   const live = eventBody('checkout.session.completed', sessionObject(order.pay, 'paid'), { livemode: true })
