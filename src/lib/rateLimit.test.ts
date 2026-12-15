@@ -30,3 +30,12 @@ test('a flood of distinct IPs inside one window never holds more than maxKeys; t
   for (let i = 0; i < 4; i++) limit.allow('ip-9999', 6)
   expect(limit.allow('ip-9999', 6)).toBe(false)
 })
+
+test('how long a key has left in its window, or null when it has none running', () => {
+  const limit = createRateLimit({ windowMs: 1000 })
+  expect(limit.msLeft('a', 0)).toBeNull()
+  limit.allow('a', 100)
+  expect(limit.msLeft('a', 400)).toBe(700)
+  expect(limit.msLeft('a', 1100)).toBe(0)
+  expect(limit.msLeft('a', 1101)).toBeNull()
+})

@@ -57,13 +57,19 @@ test('the sixth Pay in a minute from one address is refused with 429 and the wor
   expect(refused.status).toBe(429)
   expect(await refused.text()).toBe('Too many tries. Wait a minute and try again.')
   expect(refused.headers.get('cache-control')).toBe('no-store')
+  expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(55)
+  expect(Number(refused.headers.get('retry-after'))).toBeLessThanOrEqual(60)
   expect(checkout).toHaveBeenCalledTimes(5)
 })
 
-test('the twenty-first Pay in an hour on one link is refused, whatever the address', async () => {
+test('the twenty-first Pay in an hour on one link is refused, whatever the address, in the hour\'s words', async () => {
   vi.mocked(checkout).mockResolvedValue({ page: null })
   const token = 'e2eInventedPayTokenCCC'
   for (let i = 0; i < 20; i++) expect((await press(token)).status).toBe(303)
-  expect((await press(token)).status).toBe(429)
+  const refused = await press(token)
+  expect(refused.status).toBe(429)
+  expect(await refused.text()).toBe('Too many tries. Try again in an hour.')
+  expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(3500)
+  expect(Number(refused.headers.get('retry-after'))).toBeLessThanOrEqual(3600)
   expect((await press('e2eInventedPayTokenDDD')).status).toBe(303)
 })

@@ -2,7 +2,7 @@
 import type { NextRequest } from 'next/server'
 import { clientIp } from '@/email-capture/request'
 import { checkout, liveCheckoutDeps, type CheckoutAnswer } from '@/payments/checkout'
-import { TOO_MANY_TRIES, payLimits } from '@/payments/limits'
+import { payLimits } from '@/payments/limits'
 
 // POST /pay/<token>/checkout, from the page's plain form. It answers 303 either on to Stripe's Checkout or back
 // to the link's page, the same for any token that finds no order: never a word of why. Nothing here logs the
@@ -20,8 +20,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const { token } = await params
   // The link's own page, as the request spelled it (already a path on this site, encoded as it came)
   const page = request.nextUrl.pathname.replace(/\/checkout\/?$/, '')
-  if (!limits.checkout(clientIp(request.headers), token, Date.now())) {
-    return new Response(TOO_MANY_TRIES, { status: 429, headers: { ...PRIVATE, 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '60' } })
+  const refused = limits.checkout(clientIp(request.headers), token, Date.now())
+  if (refused) {
+    const headers = { ...PRIVATE, 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': String(refused.retryAfterSeconds) }
+    return new Response(refused.words, { status: 429, headers })
   }
   let answer: CheckoutAnswer
   try {

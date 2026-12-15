@@ -35,6 +35,11 @@ export function createRateLimit({ windowMs = RATE_LIMIT_WINDOW_MS, max = RATE_LI
       current.count++
       return true
     },
+    /** How long the key's window has left at `nowMs`, or null when it has none running. Counts nothing. */
+    msLeft(key: string, nowMs: number): number | null {
+      const current = counts.get(key)
+      return current && nowMs <= current.resetTime ? current.resetTime - nowMs : null
+    },
     size: () => counts.size,
   }
 }
