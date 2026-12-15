@@ -246,13 +246,17 @@ export function pendingBatch(event: EventRow, found: { sessionId: string; paymen
 
 /**
  * A bank payment failed: the order is not clearing, forgets this payment and this session, and (not cancelled)
- * gets a task. Not on a paid order, nor one holding another payment (an older failure arriving late: `stale`).
+ * gets a task. Whenever the failing payment is the one the order holds as clearing, whatever else the order is
+ * (paid by hand since, say: else it would read clearing for good, and no new link could be made); otherwise not
+ * on a paid order (`already_paid`), nor on one holding another payment (an older failure arriving late: `stale`).
+ * It never touches whether the order is paid.
  */
 export function failedBatch(event: EventRow, found: { sessionId: string; paymentIntentId: string; orderId: string | null }, at: { ownerId: string | null; today: Day }): EventBatch {
   if (found.orderId === null) return recordOnly(event, 'no_order')
   const order = { id: found.orderId }
   const outcome = sql`case
     when o.id is null then 'no_order'
+    when o.stripe_payment_intent_id = ${found.paymentIntentId} and o.stripe_paid_cents is null then 'failed'
     when o.paid_day is not null then 'already_paid'
     when o.stripe_payment_intent_id is not null and o.stripe_payment_intent_id <> ${found.paymentIntentId} then 'stale'
     else 'failed' end`
