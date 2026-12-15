@@ -107,6 +107,14 @@ export function waitsForItsPayment(
 
 const isYoung = (createdSeconds: number, now: Date) => now.getTime() / 1000 - createdSeconds < EARLY_CHARGE_RETRY_SECONDS
 
+/** chargeOrderRead failed: answered 500 like a failed write (Stripe sends it again), but logged as a read. `cause` is the read's error. */
+class ChargeOrderReadFailed extends Error {
+  constructor(readonly cause: unknown) {
+    super('The read of the order a charge event names failed.')
+    this.name = 'ChargeOrderReadFailed'
+  }
+}
+
 /** The webhook's answer for an early refund or dispute: nothing recorded, Stripe asked to send it again. */
 const WAIT = 'wait' as const
 const OUTCOME_SET: ReadonlySet<string> = new Set(OUTCOMES)
@@ -163,7 +171,9 @@ async function chargeEvent(
   batch: () => Promise<EventBatch>,
 ): Promise<{ handled: Handled; number: number | null } | { handled: typeof WAIT; number: number | null }> {
   if (isYoung(event.created, deps.now())) {
-    const found = await deps.chargeOrder(effect.paymentIntentId, effect.kind === 'refund' ? effect.orderId : null)
+    const found = await deps.chargeOrder(effect.paymentIntentId, effect.kind === 'refund' ? effect.orderId : null).catch((error: unknown) => {
+      throw new ChargeOrderReadFailed(error)
+    })
     if (waitsForItsPayment(effect, event.created, deps.now(), found)) return { handled: WAIT, number: found.named }
   }
   return run(await batch(), deps)
@@ -231,6 +241,10 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
     console.log(`${what}: ${handled}${number === null ? '' : `, order #${number}`}`)
     return { status: 200 }
   } catch (error) {
+    if (error instanceof ChargeOrderReadFailed) {
+      console.error(`${what}: the read of its order failed, so it is sent again: ${error.cause instanceof Error ? error.cause.name : 'unknown error'}`)
+      return { status: 500 }
+    }
     console.error(`${what}: the write failed: ${error instanceof Error ? error.name : 'unknown error'}`)
     return { status: 500 }
   }

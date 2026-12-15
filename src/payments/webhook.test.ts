@@ -306,6 +306,7 @@ describe('a refund or dispute that arrives before its payment', () => {
     const payload = body('charge.refunded', charge, { created: young })
     expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 500 })
     expect(stand.send).not.toHaveBeenCalled()
-    expect(logs.join('\n')).not.toContain('carries a parameter')
+    // Said as a read that failed, by the error's name, never its message
+    expect(logs).toEqual(['Stripe event …654321 (charge.refunded): the read of its order failed, so it is sent again: Error'])
   })
 })
