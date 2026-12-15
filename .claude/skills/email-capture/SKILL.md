@@ -14,7 +14,7 @@ It is the only public, unauthenticated route in the app, and it writes to the da
 ```
 src/email-capture/validate.ts      checkEmail: the old validator's rules, messages and lists, in order (pure)
 src/email-capture/request.ts       readJsonBody (8 KB cap; not JSON, too large or unreadable is UNREADABLE_BODY), clientIp
-src/email-capture/rateLimit.ts     createRateLimit: 5 a minute per IP, fixed window, bounded to 10,000 IPs
+src/lib/rateLimit.ts               createRateLimit: 5 a minute per IP, fixed window, bounded to 10,000 IPs (shared with the pay page)
 src/email-capture/cors.ts          allowedOrigins, corsHeaders: the old headers and origins
 src/email-capture/subscribe.ts     handleSubscribe(input, deps): every branch of the old route; keyMatches
 src/email-capture/discount.ts      createDiscountCode: the welcome discount in Shopify (makeCreateDiscountCode for tests)

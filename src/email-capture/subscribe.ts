@@ -3,7 +3,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { emailSubscribers } from '@/db/schema'
-import { createRateLimit } from './rateLimit'
+import { createRateLimit } from '@/lib/rateLimit'
 import { checkEmail } from './validate'
 
 /** The outside calls, handed in so tests never reach Shopify or Resend. */
