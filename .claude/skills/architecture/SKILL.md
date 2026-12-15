@@ -47,6 +47,7 @@ src/app/api/email-capture/public/subscribe/route.ts   its route: public, the old
 src/app/api/catalog/upload/route.ts        a product photo's upload token (guarded, products; the products skill)
 src/app/pay/[token]/page.tsx, not-found.tsx, error.tsx   a customer's payment link (public; outside (office): root layout only; the orders skill)
 src/app/pay/[token]/checkout/route.ts      its Pay button (public, POST, rate-limited): 303 to Stripe's Checkout or back to the page
+src/app/api/stripe/webhook/route.ts        Stripe's webhook (public, POST, signature first, no rate limit): src/payments/webhook.ts (the orders skill)
 src/payments/                              Stripe: stripe.ts (the one importer of stripe), the session, the link, the pay page and its checkout (the orders skill)
 src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)
 src/lib/action.ts                          failureOf (an action's catch, turned into what the person is told) and failureLine (the log line) (server only)
