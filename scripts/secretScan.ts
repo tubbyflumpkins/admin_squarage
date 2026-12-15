@@ -1,7 +1,7 @@
 /**
  * `tsx scripts/secretScan.ts` (in `npm run check`): fails when a file git tracks, or one staged for the next
  * commit, holds something that looks like a real Stripe secret: `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_` or
- * `whsec_` followed by 16 or more letters or digits (what GitHub's secret scanning takes for one). It prints the
+ * `whsec_` at the start of a word, followed by 16 or more letters or digits (what GitHub's secret scanning takes for one). It prints the
  * file and the line, never the value. It reads only what git tracks or has staged (the staged copy, as it would
  * be committed), so a git-ignored file such as `.env.local` is never opened. A test's invented value is built from
  * its prefix and the rest (`'whsec_' + '…'`), once, in `scripts/e2eEnv.ts`.
@@ -14,8 +14,12 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** A Stripe secret key, restricted key or webhook signing secret, as a scanner sees one. */
-const SECRET = /(?:sk|rk)_(?:test|live)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}/
+/**
+ * A Stripe secret key, restricted key or webhook signing secret, as a scanner sees one: the prefix at the start of
+ * a word (a word boundary before it, so `task_test_…` or `disk_live_…` is not one), then 16 or more letters or
+ * digits. A publishable key (`pk_`) is public by design and not scanned for.
+ */
+const SECRET = /\b(?:(?:sk|rk)_(?:test|live)_|whsec_)[A-Za-z0-9]{16,}/
 
 export type SecretFinding = { path: string; line: number }
 

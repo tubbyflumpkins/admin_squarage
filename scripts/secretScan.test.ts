@@ -19,6 +19,15 @@ test('shorter, cut by punctuation, a prefix alone, or a publishable key: not a s
   }
 })
 
+test('a prefix inside a longer word is not one: task_test_… or disk_live_… is no secret; at a word\'s start it still is', () => {
+  for (const text of ['const task_' + 'test_' + rest + ' = 1', 'disk_' + 'live_' + rest, 'brisk_' + 'test_' + rest, 'nowhsec_' + rest]) {
+    expect(secretLines(text), text).toEqual([])
+  }
+  for (const text of ['key=' + 'sk_' + 'test_' + rest, '"' + 'rk_' + 'live_' + rest + '"', '(' + 'whsec_' + rest + ')', 'sk_' + 'live_' + rest]) {
+    expect(secretLines(text), text).toEqual([1])
+  }
+})
+
 test("the run's invented values are what they were: built from their prefix in one place", () => {
   expect(E2E_STRIPE_KEY).toBe('sk_' + 'test_' + 'e2eInventedNotARealKey')
   expect(E2E_WEBHOOK_SECRET).toBe('whsec_' + 'e2eInventedNotARealSigningSecret')
