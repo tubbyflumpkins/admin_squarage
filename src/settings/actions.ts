@@ -10,12 +10,13 @@ import { settings, users } from '@/db/schema'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
-import { BUILD_OWNER_KEY, LEAD_TIME_KEY } from './queries'
+import { BUILD_OWNER_KEY, LEAD_TIME_KEY, PAY_BY_BANK_KEY, STRIPE_TAX_KEY } from './queries'
+import { SWITCH_OFF, SWITCH_ON } from './values'
 import { passwordUpdate } from './passwordStatement'
 import { roleUpdate } from './roleStatement'
 import { passwordProblem, roleChangeProblem } from './users'
 
-// Who can sign in, the lead time and who build tasks go to. Admins only (section settings), but changeOwnPassword, which is
+// Who can sign in, the lead time, who build tasks go to and the Stripe switches. Admins only (section settings), but changeOwnPassword, which is
 // everyone's (section account). No action returns, logs or echoes a password or a hash: a failure that is not
 // a refusal or a form error goes to failureOf, which logs its name, code and SQL text, never its message or
 // parameters (a database error can carry a hash among them), and a form error says what is wrong, never what was typed.
@@ -45,6 +46,7 @@ const leadTimeSchema = z.object({
   days: z.number({ error: 'Enter a whole number from 1 to 365.' }).int('Enter a whole number from 1 to 365.').min(1, 'Enter a whole number from 1 to 365.').max(365, 'Enter a whole number from 1 to 365.'),
 })
 const buildOwnerSchema = z.object({ userId: z.string({ error: 'Pick someone from the list.' }).min(1, 'Pick someone from the list.').max(255, 'Pick someone from the list.').nullable() })
+const switchSchema = z.object({ on: z.boolean({ error: 'Turn it on or off.' }) })
 const ownSchema = z.object({
   current: z.string({ error: 'Enter your current password.' }).min(1, 'Enter your current password.').max(1000, 'That is not your current password.'),
   next: password,
@@ -178,6 +180,38 @@ export async function saveBuildOwner(input: unknown): Promise<ActionResult> {
     }
     revalidateOffice()
     return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** One upsert of a switch: on or off, stored as the words stripeTaxOn and payByBankOn read. Its caller is guarded. */
+async function storeSwitch(key: string, input: unknown): Promise<ActionResult> {
+  const { on } = switchSchema.parse(input)
+  const value = on ? SWITCH_ON : SWITCH_OFF
+  await database()
+    .insert(settings)
+    .values({ key, value, updatedAt: new Date() })
+    .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } })
+  revalidateOffice()
+  return ok()
+}
+
+/** Whether Stripe works out the tax on a payment link (stripe_tax). A session made later reads it. */
+export async function saveStripeTax(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('settings')
+    return await storeSwitch(STRIPE_TAX_KEY, input)
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** Whether a customer may pay a payment link by bank, ACH Direct Debit (pay_by_bank). A session made later reads it. */
+export async function savePayByBank(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('settings')
+    return await storeSwitch(PAY_BY_BANK_KEY, input)
   } catch (error) {
     return failureOf(error)
   }

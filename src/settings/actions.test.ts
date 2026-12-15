@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 import { requireSectionForAction, AccessError } from '@/auth/access'
-import { addUser, changeOwnPassword, resetUserPassword, saveBuildOwner, saveLeadTime, setUserRole } from './actions'
+import { addUser, changeOwnPassword, resetUserPassword, saveBuildOwner, saveLeadTime, savePayByBank, saveStripeTax, setUserRole } from './actions'
 
 vi.mock('@/auth/access', () => {
   class AccessError extends Error {
@@ -95,6 +95,8 @@ describe('who may', () => {
       resetUserPassword({ id: 'u2', password: PASSWORD }),
       saveLeadTime({ days: 31 }),
       saveBuildOwner({ userId: 'u2' }),
+      saveStripeTax({ on: true }),
+      savePayByBank({ on: false }),
     ])
     for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
     expect(fake.calls).toEqual([])
@@ -358,6 +360,32 @@ describe('saveBuildOwner', () => {
       const result = await saveBuildOwner({ userId })
       expect(result.ok).toBe(false)
       expect(!result.ok && result.fields?.userId).toBeTruthy()
+    }
+    expect(fake.calls).toEqual([])
+  })
+})
+
+describe.each([
+  ['saveStripeTax', saveStripeTax, 'stripe_tax'],
+  ['savePayByBank', savePayByBank, 'pay_by_bank'],
+] as const)('%s', (_, save, key) => {
+  test('on and off are each one upsert of the switch, stored as the words its reader takes', async () => {
+    for (const [on, value] of [[true, 'true'], [false, 'false']] as const) {
+      fake.calls = []
+      expect(await save({ on })).toEqual({ ok: true, data: undefined })
+      const [call, ...more] = writes()
+      expect(more).toEqual([])
+      expect(call.chain).toEqual(['insert', 'values', 'onConflictDoUpdate'])
+      expect(written(call)).toMatchObject({ key, value })
+      const conflict = call.args[call.chain.indexOf('onConflictDoUpdate')][0] as { set: Record<string, unknown> }
+      expect(conflict.set).toMatchObject({ value })
+    }
+  })
+
+  test('anything but true or false is refused, and nothing is written', async () => {
+    for (const input of [{ on: 'true' }, { on: 1 }, { on: null }, {}, null, 'on']) {
+      const result = await save(input)
+      expect(result.ok).toBe(false)
     }
     expect(fake.calls).toEqual([])
   })
