@@ -139,12 +139,16 @@ test('a live event outside production, and a test event in production: recorded 
   expect(record.sql).toContain('insert into stripe_events')
   expect(record.sql).not.toContain('update orders')
   expect(record.params).toEqual(expect.arrayContaining(['live_outside_production']))
+  // Under a prefixed id, never the event's own: the right mode's delivery of it is not a duplicate
+  const liveId = String(JSON.parse(live).id)
+  expect(record.params).toEqual(expect.arrayContaining([`wrong-mode:${liveId}`]))
+  expect(record.params).not.toContain(liveId)
 
   const test = body()
   const inside = deps((statements) => [[{ outcome: 'test_in_production', number: null }], ...statements.slice(1).map(() => [])], { production: true })
   expect(await handleWebhook(test, testSignatureHeader(test, SECRET), reader(), inside.stand)).toEqual({ status: 200 })
   expect(inside.sent[0]).toHaveLength(1)
-  expect(textOf(inside.sent[0][0]).params).toEqual(expect.arrayContaining(['test_in_production']))
+  expect(textOf(inside.sent[0][0]).params).toEqual(expect.arrayContaining(['test_in_production', `wrong-mode:${String(JSON.parse(test).id)}`]))
   expect(inside.stand.buildOwnerId).not.toHaveBeenCalled()
 })
 

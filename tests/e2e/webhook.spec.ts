@@ -24,9 +24,13 @@ const STREET = '7 Invented Lane'
 /** Two lines: 1 × $450 and 4 × $200, $1,250 in all. */
 const TOTAL = 125_000
 
+/** The id a wrong-mode event is recorded under (webhook.ts), so it never stands in for the right mode's delivery. */
+const WRONG_MODE = 'wrong-mode:'
+
 test.afterEach(async () => {
   await deleteOrdersNamed(PREFIX)
-  await database()`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
+  await database()`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}
+    or left(id, length(${WRONG_MODE + EVENT_PREFIX})) = ${WRONG_MODE + EVENT_PREFIX}`
 })
 
 const eventId = () => `${EVENT_PREFIX}${unique()}`
@@ -315,7 +319,25 @@ test('a live event outside production is recorded with its own outcome and touch
   expect(await deliver(request, live.body)).toBe(200)
   expect(await orderRow(order.id)).toEqual(before)
   expect(await buildTasks(order.id)).toBe(0)
-  expect(await eventRow(live.id)).toMatchObject({ outcome: 'live_outside_production', order: null })
+  // Recorded under a prefixed id, never under the event's own
+  expect(await eventRow(live.id)).toBeUndefined()
+  expect(await eventRow(`${WRONG_MODE}${live.id}`)).toMatchObject({ outcome: 'live_outside_production', order: null })
+})
+
+test('a wrong-mode delivery first, then the same event in the right mode: the right one still pays the order', async ({ request }) => {
+  const order = await orderToPay()
+  const id = eventId()
+  const wrong = eventBody('checkout.session.completed', sessionObject(order.pay, 'paid'), { id, livemode: true })
+  expect(await deliver(request, wrong.body)).toBe(200)
+  // Again: the prefixed row is there, so nothing more is written
+  expect(await deliver(request, wrong.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, took: null })
+  const right = eventBody('checkout.session.completed', sessionObject(order.pay, 'paid'), { id })
+  expect(await deliver(request, right.body)).toBe(200)
+  expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', took: TOTAL })
+  expect(await buildTasks(order.id)).toBe(2)
+  expect(await eventRow(id)).toMatchObject({ outcome: 'paid', order: order.id })
+  expect(await eventRow(`${WRONG_MODE}${id}`)).toMatchObject({ outcome: 'live_outside_production' })
 })
 
 test('a body over 64 KB is refused before it is read further, and nothing is written', async ({ request }) => {

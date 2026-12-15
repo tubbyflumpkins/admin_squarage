@@ -102,10 +102,20 @@ export async function fulfilPaidSession(paid: PaidSession, event: StripeEvent, d
   return run(paidSessionBatch(rowOf(event), paid, at), deps)
 }
 
+/**
+ * The id a wrong-mode event is recorded under: its own, prefixed. Two servers on one database (a preview beside
+ * production on the same copy, say) may both receive one event; recorded under its own id by the wrong one first,
+ * the right one's delivery would be a duplicate and the payment lost. Prefixed, it can never stand in for it,
+ * and a second wrong-mode delivery is still a duplicate of its own row.
+ */
+export const WRONG_MODE_PREFIX = 'wrong-mode:'
+
 /** The event's effect, as one batch, and what it came to. */
 async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: Handled; number: number | null }> {
   const row = rowOf(event)
-  if (event.livemode !== deps.production) return run(recordOnly(row, event.livemode ? 'live_outside_production' : 'test_in_production'), deps)
+  if (event.livemode !== deps.production) {
+    return run(recordOnly({ ...row, id: `${WRONG_MODE_PREFIX}${row.id}` }, event.livemode ? 'live_outside_production' : 'test_in_production'), deps)
+  }
   const effect = effectOf(event)
   switch (effect.kind) {
     case 'pay':
