@@ -175,6 +175,15 @@ test('money Stripe took on an order paid another way, or cancelled, is said in r
   }
 })
 
+test('an order Stripe paid another amount than its total says both, in red', () => {
+  // The total is $1,040.50
+  const took = { paidVia: 'stripe' as const, stripePaidCents: 100_000, stripePaidAt: new Date('2026-12-10T06:30:00Z') }
+  const { rerender } = render(<MoneyCard order={paidMoney(took)} today={TODAY} />)
+  expect(screen.getByText('Stripe took $1,000.00. The total is $1,040.50.')).toBeInTheDocument()
+  rerender(<MoneyCard order={paidMoney({ ...took, stripePaidCents: 104_050 })} today={TODAY} />)
+  expect(screen.queryByText(/^Stripe took/)).toBeNull()
+})
+
 test('a line is added with its item and price, then the line clears', async () => {
   vi.mocked(addOrderItem).mockResolvedValue({ ok: true, data: { id: 'new' } })
   render(<ItemsCard products={[]} collections={[]} orderId="o1" items={[]} paid={false} cancelled={false} />)

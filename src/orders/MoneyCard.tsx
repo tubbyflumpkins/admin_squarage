@@ -13,7 +13,7 @@ import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
-import { strayPayment } from '@/payments/rules'
+import { strayPayment, stripeDifference } from '@/payments/rules'
 import { saveOrderMoney, setOrderDueDay } from './actions'
 import { totalsOf } from './money'
 import type { Order } from './order'
@@ -105,7 +105,8 @@ function DueDayForm({ orderId, dueDay, onClose }: { orderId: string; dueDay: Day
  * whether it is paid. Not paid, the one primary button marks it paid. Paid, it says when and how, and when it
  * is due, with the due day changed in place. A cancelled order offers neither. Money Stripe took that is not
  * the order's payment (strayPayment: paid another way, or cancelled) and not yet all refunded is said in red,
- * with what is still to refund once part of it was: a person refunds it in Stripe.
+ * with what is still to refund once part of it was: a person refunds it in Stripe. On an order Stripe paid, an
+ * amount other than the total is said there too (stripeDifference).
  */
 export default function MoneyCard({ order, today }: { order: Money; today: Day }) {
   const [open, setOpen] = useState(false)
@@ -117,6 +118,7 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
   // Paid and due are set together, or neither is
   const paid = order.paidDay !== null && order.dueDay !== null ? { paidDay: order.paidDay, dueDay: order.dueDay } : null
   const stray = strayPayment(order)
+  const differs = stripeDifference(order)
   const strayOn = order.stripePaidAt ? ` on ${formatDay(dayOfInstant(order.stripePaidAt), today)}` : ''
   return (
     <Card title="Money" action={<Button size="sm" onClick={() => setOpen(true)}>Edit</Button>}>
@@ -135,6 +137,11 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
             Stripe took {formatMoney(stray.takenCents, { cents: 'always' })}
             {strayOn}.{' '}
             {stray.refundedCents > 0 ? `${formatMoney(stray.leftCents, { cents: 'always' })} is still to refund.` : 'Refund it in Stripe.'}
+          </Text>
+        )}
+        {differs && (
+          <Text tone="danger">
+            Stripe took {formatMoney(differs.takenCents, { cents: 'always' })}. The total is {formatMoney(differs.totalCents, { cents: 'always' })}.
           </Text>
         )}
         {paid && !order.cancelled && changingDue && <DueDayForm orderId={order.id} dueDay={paid.dueDay} onClose={() => setChangingDue(false)} />}

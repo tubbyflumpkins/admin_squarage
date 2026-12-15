@@ -1,5 +1,5 @@
 import { MAX_ORDER_CENTS } from '@/orders/money'
-import { LINK_MAX_CENTS, linkProblem, strayPayment } from './rules'
+import { LINK_MAX_CENTS, linkProblem, strayPayment, stripeDifference } from './rules'
 
 const open = {
   paidDay: null,
@@ -80,4 +80,27 @@ test('a stray payment refunded in full, or one of $0, is settled: nothing to say
   expect(strayPayment({ ...paid, cancelled: true, refundedCents: 50_000 })).toBeNull()
   // Part refunded: the rest is still to refund
   expect(strayPayment({ ...paid, paidVia: 'cash', refundedCents: 5_000 })).toEqual({ takenCents: 45_000, refundedCents: 5_000, leftCents: 40_000 })
+})
+
+describe('stripeDifference', () => {
+  // Lines $900 + shipping $50 + tax $50: a total of $1,000
+  const stripePaid = {
+    paidVia: 'stripe', cancelled: false, stripePaidCents: 100_000, items: [{ quantity: 2, unitCents: 45_000 }], shippingCents: 5_000, taxCents: 5_000,
+  } as const
+
+  test('Stripe paid the order its total: nothing to say', () => {
+    expect(stripeDifference(stripePaid)).toBeNull()
+  })
+
+  test('Stripe paid the order another amount than its total (taken, or the total changed since): both', () => {
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: 95_000 })).toEqual({ takenCents: 95_000, totalCents: 100_000 })
+    expect(stripeDifference({ ...stripePaid, shippingCents: 7_500 })).toEqual({ takenCents: 100_000, totalCents: 102_500 })
+  })
+
+  test('only on an order Stripe paid and not cancelled: otherwise it is a stray payment, or none', () => {
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: 1, paidVia: 'cash' })).toBeNull()
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: 1, paidVia: null })).toBeNull()
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: 1, cancelled: true })).toBeNull()
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: null })).toBeNull()
+  })
 })

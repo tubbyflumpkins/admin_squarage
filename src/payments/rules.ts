@@ -56,3 +56,17 @@ export function strayPayment(
   if (leftCents <= 0) return null
   return order.paidVia !== 'stripe' || order.cancelled ? { takenCents: order.stripePaidCents, refundedCents, leftCents } : null
 }
+
+/**
+ * On an order Stripe paid (and not cancelled), what Stripe took when it is not the order's total: Stripe took
+ * another amount (the webhook pays the order all the same, as the money was taken: outcome `paid_differs`), or
+ * the order changed after it was paid. Null when they agree, or when the payment is not the order's own (then it
+ * is a stray payment, above). Said in red on the Money card, beside the stray payment's line.
+ */
+export function stripeDifference(
+  order: Pick<Order, 'paidVia' | 'cancelled' | 'stripePaidCents' | 'shippingCents' | 'taxCents'> & { items: readonly Pick<OrderItem, 'quantity' | 'unitCents'>[] },
+): { takenCents: number; totalCents: number } | null {
+  if (order.paidVia !== 'stripe' || order.cancelled || order.stripePaidCents === null) return null
+  const { totalCents } = totalsOf(order)
+  return order.stripePaidCents === totalCents ? null : { takenCents: order.stripePaidCents, totalCents }
+}
