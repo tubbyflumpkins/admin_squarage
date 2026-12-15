@@ -45,10 +45,14 @@ src/settings/                              users, roles, passwords, the lead tim
 src/email-capture/                         the website's public subscribe endpoint (the email-capture skill)
 src/app/api/email-capture/public/subscribe/route.ts   its route: public, the old admin's contract
 src/app/api/catalog/upload/route.ts        a product photo's upload token (guarded, products; the products skill)
+src/app/pay/[token]/page.tsx, not-found.tsx, error.tsx   a customer's payment link (public; outside (office): root layout only; the orders skill)
+src/app/pay/[token]/checkout/route.ts      its Pay button (public, POST, rate-limited): 303 to Stripe's Checkout or back to the page
+src/payments/                              Stripe: stripe.ts (the one importer of stripe), the session, the link, the pay page and its checkout (the orders skill)
 src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)
 src/lib/action.ts                          failureOf (an action's catch, turned into what the person is told) and failureLine (the log line) (server only)
 src/lib/url.ts                             safeHttpUrl: a typed address, only if it is http or https (pure)
 src/lib/useAction.ts                       useAction and callAction: how a client component calls a server action (below)
+src/lib/rateLimit.ts                       createRateLimit: a fixed-window count per key, in memory, per server instance (email capture, the pay link)
 src/lib/revalidate.ts                      revalidateOffice: the one revalidate call every action makes after a write (server only)
 src/lib/useCloseGuard.ts                   useGuardedClose, useCloseGuard and useHoldOpen: a dialog with unsaved changes asks before it closes; a confirm stays open while it runs
 src/kit/                                   every visual part (see the kit skill); COPIED.md; demos/
@@ -71,7 +75,8 @@ tests/e2e/database.ts                      e2eDatabaseAddress, e2eDatabase (the 
 tests/e2e/orders.ts                        what the orders and schedule specs share: their prefix and clean-up, an order made in the database, an action called as the page calls it, a transaction sent bare, a row held locked, an order's or a product's (holdRow, whileRowLocked; the orders skill)
 scripts/e2eDatabase.ts                     e2eDatabaseUrl: the tests' own database, only if E2E_ALLOWED_DB_HOST names it exactly and it is not the copy
 scripts/e2e-server.ts                      npm run e2e's server: a production build into .next-e2e, next start on 127.0.0.1:3101, the folder removed after
-scripts/e2eEnv.ts                          what that server is told about the photo store: none (BLOB_READ_WRITE_TOKEN ''), an invented host, the repo backup off (PHOTO_BACKUP ''), whatever .env.local holds
+scripts/e2eEnv.ts                          what that server is told about the photo store: none (BLOB_READ_WRITE_TOKEN ''), an invented host, the repo backup off (PHOTO_BACKUP ''), whatever .env.local holds; and Stripe: an invented test key and STRIPE_API_BASE at the fake on 127.0.0.1:3102
+scripts/fakeStripe.ts                      the browser run's stand-in for Stripe (started by e2e-server.ts): makes, expires and reads Checkout Sessions; /__fake/ lets a spec read its calls and set its answers (tests/e2e/fakeStripe.ts). Never under src/
 migrations/NNNN_words.sql                  the database changes, hand-written, applied once each in name order
 scripts/migrations.ts, migrate.ts          npm run migrate: pendingMigrations, checksumOf, changedMigrations, databaseLabel, requireHostForApply, safeErrorLine (pure), and the runner
 eslint.config.mjs                          npm run lint: Next's core web vitals and TypeScript rules (flat config through FlatCompat)
@@ -80,7 +85,7 @@ scripts/verify-schema.ts                   run by hand after a migration: zero r
 
 ## Routes
 
-`/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/tasks`, `/tasks/done` (from Home); `/projects/[id]`, `/projects/done`; `/settings`, `/account`, `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`. The only public route besides sign-in is `POST /api/email-capture/public/subscribe`, the website's popup, its contract unchanged (The public endpoint, below).
+`/` Home, `/projects`, `/calendar`, `/orders`, `/products`, `/expenses` (the bar); `/tasks`, `/tasks/done` (from Home); `/projects/[id]`, `/projects/done`; `/settings`, `/account`, `/kit` (the account menu); `/login`. All but `/login` sit under `src/app/(office)`. The public routes besides sign-in are `POST /api/email-capture/public/subscribe`, the website's popup, its contract unchanged (The public endpoint, below), a customer's payment link `/pay/[token]` with its `POST /pay/[token]/checkout` (the orders skill), and Stripe's `POST /api/stripe/webhook` (stage 5).
 
 In short, the rules the sections below spell out: `admin` sees everything, `creator` sees Home, Projects, Calendar and their own account, and any stored role but exactly `admin` is `creator`. The session reads the user's row on every request. Every page calls `requireSection('<its section>')` itself, first; the layout only proves someone is signed in. Every server action and route handler starts with `await requireSectionForAction('<section>')`, which throws and never redirects (`refusal` turns it into a 401 or 403 answer), and `scripts/verify-guards.ts` checks it is there. An action takes `unknown`, validates with zod, returns `ActionResult` (`src/lib/result.ts`) and its catch returns `failureOf(error)` (`src/lib/action.ts`). A typed address rendered as a link goes through `safeHttpUrl` (`src/lib/url.ts`). The middleware answers a signed-out `/api/*` with 401 and checks no roles.
 
@@ -184,4 +189,4 @@ One way, in `src/lib/useAction.ts`. No component keeps its own busy or message s
 
 ## The public endpoint
 
-`POST /api/email-capture/public/subscribe` is called by the website's welcome-code popup, from the browser, with the website's public key in `X-API-Key`. It is served here, rebuilt with the old admin's contract: address, request, answers, key and allowed origins unchanged (the `email-capture` skill has the table). It is the only route that opts out of the guard (`// public:` on line 1) and the only path besides sign-in in `PUBLIC_PREFIXES`. `isPublicPath` refuses any path with a `.` or `..` segment, plain or encoded, so no public prefix stands for a neighbour.
+`POST /api/email-capture/public/subscribe` is called by the website's welcome-code popup, from the browser, with the website's public key in `X-API-Key`. It is served here, rebuilt with the old admin's contract: address, request, answers, key and allowed origins unchanged (the `email-capture` skill has the table). It opts out of the guard (`// public:` on line 1), as do the pay link's checkout route and, from stage 5's Task 5, Stripe's webhook; `PUBLIC_PREFIXES` holds those three besides sign-in (`/pay` and `/api/stripe/webhook` by whole segments). `isPublicPath` refuses any path with a `.` or `..` segment, plain or encoded, so no public prefix stands for a neighbour.

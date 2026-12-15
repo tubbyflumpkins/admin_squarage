@@ -17,6 +17,7 @@ No secrets, connection strings, database ids, hosts or email addresses go in thi
 - [ ] **While the photo store is blocked** (2026-12, about 30 days): Production and the `rebuild` Preview need `PHOTO_BACKUP=on` in Vercel, so the imported photos show from the repo backup and uploads are paused. Remove it once the store is back (the products skill's "The repo backup").
 - [ ] **Vercel firewall rules** (Dylan's call, made in the dashboard or with `vercel firewall`): a rate limit on `POST /api/email-capture/public/subscribe`, and a rate limit on sign-in attempts (`POST /api/auth/callback/credentials`). The app's own limit on the subscribe endpoint is per server instance, which is weak on Vercel.
 - [ ] The branch-scoped Preview key for the subscribe endpoint (added 2026-12-08 so the preview cannot mint real codes) is still in place, or the preview is gone.
+- [ ] **Vercel firewall rules for the pay link** (Dylan's call): a rate limit on `/pay/*` (the app's own, 60 views and 5 Pays a minute per address, is per server instance). `NEXTAUTH_URL` must be the site's public address: Stripe sends the customer back to it.
 - [ ] Builds stay on webpack. `next.config.ts` patches the React that Next 15.5 bundles and refuses Turbopack. Do not change the build command on the day.
 
 ## The freeze
