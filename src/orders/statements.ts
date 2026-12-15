@@ -165,11 +165,14 @@ export function unpayOrder(orderId: string): SQL {
 
 /**
  * Deletes an order that is not paid (its lines cascade), then its project (its tasks and links cascade) only
- * if no order points at it. The first answers the order's id when it went.
+ * if no order points at it. Not while Stripe holds a payment for it: a bank payment clearing, or money taken and
+ * not all refunded (stripeHolds, src/payments/rules.ts), or its record would go and the payment match no order.
+ * The first answers the order's id when it went.
  */
 export function deleteOrderRows(orderId: string, projectId: string): [SQL, SQL] {
   return [
-    sql`delete from orders where id = ${orderId} and paid_day is null returning id`,
+    sql`delete from orders where id = ${orderId} and paid_day is null and payment_pending_at is null
+      and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0) returning id`,
     sql`delete from projects where id = ${projectId} and not exists (select 1 from orders o where o.project_id = ${projectId})`,
   ]
 }

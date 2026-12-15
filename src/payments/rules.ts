@@ -42,6 +42,7 @@ export function linkProblem(order: LinkOrder, settings: { tax: boolean }): strin
 }
 
 export const STRIPE_HOLDS_PAYMENT = 'Stripe took this payment. Refund it in Stripe first.'
+export const STRIPE_HOLDS_ORDER = 'Stripe holds a payment for this order. Cancel it instead.'
 
 /**
  * Whether Stripe holds money of this order: it took some and has not refunded all of it. Such an order is not
@@ -50,6 +51,14 @@ export const STRIPE_HOLDS_PAYMENT = 'Stripe took this payment. Refund it in Stri
  */
 export function stripeHolds(order: Pick<Order, 'stripePaidCents' | 'refundedCents'>): boolean {
   return (order.stripePaidCents ?? 0) > (order.refundedCents ?? 0)
+}
+
+/**
+ * Whether an order may not be deleted for Stripe's sake (STRIPE_HOLDS_ORDER): a bank payment is clearing, or
+ * Stripe holds its money (stripeHolds). deleteOrderRows holds the same rule in its WHERE: change both together.
+ */
+export function stripeKeepsOrder(order: Pick<Order, 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents'>): boolean {
+  return order.paymentPendingAt !== null || stripeHolds(order)
 }
 
 /**

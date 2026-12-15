@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
-import { orderWrite, payOrder, unpayOrder } from '@/orders/statements'
+import { cancelOrderRow, deleteOrderRows, orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
 import { personTaskTitle } from '@/payments/payment'
 import { storeSession } from '@/payments/statements'
@@ -487,5 +487,34 @@ test('a clearing bank payment that fails on an order since paid by hand: no long
   // The same failure's other delivery path (a second failed event): still one task
   expect(await deliver(request, failed(order.pay).body)).toBe(200)
   expect(await personTasks(order.projectId)).toEqual([personTaskTitle('failed', order.number)])
+})
+
+test('an order is not deleted while a bank payment clears or Stripe holds its money; refunded in full, it is', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
+  expect((await send(deleteOrderRows(order.id, order.projectId)))[0]).toEqual([])
+  expect(await orderRow(order.id)).toMatchObject({ pending: true })
+
+  // A stray payment on a cancelled order: held until it is refunded in full
+  const stray = await orderToPay()
+  await database()`update orders set cancelled_at = now() where id = ${stray.id}`
+  expect(await deliver(request, completed(stray.pay).body)).toBe(200)
+  expect((await send(deleteOrderRows(stray.id, stray.projectId)))[0]).toEqual([])
+  expect(await deliver(request, refunded(stray.pay.intent, 25_000).body)).toBe(200)
+  expect((await send(deleteOrderRows(stray.id, stray.projectId)))[0]).toEqual([])
+  expect(await deliver(request, refunded(stray.pay.intent, TOTAL).body)).toBe(200)
+  expect((await send(deleteOrderRows(stray.id, stray.projectId)))[0]).toEqual([{ id: stray.id }])
+})
+
+test('a bank payment clearing, then the order cancelled: its later success is a stray payment with its refund task', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
+  await send(orderWrite(order.id, cancelOrderRow(order.id), null))
+  const success = succeeded(order.pay)
+  expect(await deliver(request, success.body)).toBe(200)
+  expect(await eventRow(success.id)).toMatchObject({ outcome: 'cancelled', order: order.id })
+  expect(await orderRow(order.id)).toMatchObject({ paid: null, cancelled: true, pending: false, intent: order.pay.intent, took: TOTAL })
+  expect(await buildTasks(order.id)).toBe(0)
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refund', order.number)])
 })
 

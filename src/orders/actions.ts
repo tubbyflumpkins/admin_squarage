@@ -9,7 +9,7 @@ import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { ORDER_CHANGED as CHANGED, closeFirst } from '@/payments/close'
-import { STRIPE_HOLDS_PAYMENT, stripeHolds } from '@/payments/rules'
+import { STRIPE_HOLDS_ORDER, STRIPE_HOLDS_PAYMENT, stripeHolds, stripeKeepsOrder } from '@/payments/rules'
 import { getLeadTimeDays } from '@/settings/queries'
 import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
 import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
@@ -446,7 +446,9 @@ export async function cancelOrder(input: unknown): Promise<ActionResult> {
 /**
  * Deletes an order that is not paid, with its project (and so the project's tasks and links), in one
  * transaction: the order first, since its project cannot go from under it. A paid order is cancelled instead;
- * one marked not paid after all can be deleted. Paid in the meantime, nothing is deleted. The order's open
+ * one marked not paid after all can be deleted. Not while Stripe holds a payment for it (a bank payment
+ * clearing, or money not all refunded: stripeKeepsOrder; the same rule is in the write's WHERE): it is
+ * cancelled instead, so a payment that lands later finds it. Paid in the meantime, nothing is deleted. The order's open
  * Stripe session is closed first, and the transaction takes the order's lock and carries the session's guard.
  */
 export async function deleteOrder(input: unknown): Promise<ActionResult> {
@@ -454,17 +456,33 @@ export async function deleteOrder(input: unknown): Promise<ActionResult> {
     await requireSectionForAction('orders')
     const data = byId.parse(input)
     const store = database()
-    const [order] = await store.select({ projectId: orders.projectId, paidDay: orders.paidDay }).from(orders).where(eq(orders.id, data.id)).limit(1)
+    const read = () =>
+      store
+        .select({
+          projectId: orders.projectId,
+          paidDay: orders.paidDay,
+          paymentPendingAt: orders.paymentPendingAt,
+          stripePaidCents: orders.stripePaidCents,
+          refundedCents: orders.refundedCents,
+        })
+        .from(orders)
+        .where(eq(orders.id, data.id))
+        .limit(1)
+    const [order] = await read()
     if (!order) return fromRead(fail(GONE))
     if (order.paidDay !== null) return fromRead(fail(PAID))
+    if (stripeKeepsOrder(order)) return fromRead(fail(STRIPE_HOLDS_ORDER))
     const shut = await closeFirst(data.id)
     if ('refusal' in shut) return fail(shut.refusal)
     const answers = await sendClosedOrder(data.id, deleteOrderRows(data.id, order.projectId), shut.closed)
     if (!answers) return fail(CHANGED)
     const [deleted] = answers
     if (deleted.length === 0) {
-      const [still] = await store.select({ paidDay: orders.paidDay }).from(orders).where(eq(orders.id, data.id)).limit(1)
-      return fail(still ? PAID : GONE)
+      // Not deleted: paid, or Stripe took a payment, in the meantime; or it is gone
+      const [still] = await read()
+      if (!still) return fail(GONE)
+      if (still.paidDay !== null) return fail(PAID)
+      return fail(stripeKeepsOrder(still) ? STRIPE_HOLDS_ORDER : SAVE_FAILED)
     }
     return ok()
   } catch (error) {

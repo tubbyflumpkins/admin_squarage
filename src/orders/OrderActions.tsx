@@ -97,19 +97,22 @@ function ConfirmUnpay({ orderId, stripeHolds, onClose, guard }: { orderId: strin
 /**
  * The order page's menu. A paid order can be marked not paid after all, asked first in a dialog (refused once
  * work has started, or while Stripe holds its money, said there). Any order not yet cancelled can be cancelled,
- * for good. Only an order not paid can be deleted. A cancelled order that was paid has nothing left to offer,
- * so no menu.
+ * for good. Only an order not paid can be deleted, and not while Stripe holds a payment for it (`stripeHolds`:
+ * money not all refunded; `clearing`: a bank payment on its way). A cancelled order that was paid has nothing
+ * left to offer, so no menu.
  */
 export default function OrderActions({
   orderId,
   paid,
   cancelled,
   stripeHolds = false,
+  clearing = false,
 }: {
   orderId: string
   paid: boolean
   cancelled: boolean
   stripeHolds?: boolean
+  clearing?: boolean
 }) {
   const [asking, setAsking] = useState<'delete' | 'cancel' | 'unpay' | null>(null)
   const stop = () => setAsking(null)
@@ -118,7 +121,7 @@ export default function OrderActions({
   const items = [
     ...(paid && !cancelled ? [{ label: 'Not paid after all', onSelect: () => setAsking('unpay') }] : []),
     ...(!cancelled ? [{ label: 'Cancel order', tone: 'danger' as const, onSelect: () => setAsking('cancel') }] : []),
-    ...(!paid ? [{ label: 'Delete order', tone: 'danger' as const, onSelect: () => setAsking('delete') }] : []),
+    ...(!paid && !stripeHolds && !clearing ? [{ label: 'Delete order', tone: 'danger' as const, onSelect: () => setAsking('delete') }] : []),
   ]
   if (items.length === 0) return null
   return (

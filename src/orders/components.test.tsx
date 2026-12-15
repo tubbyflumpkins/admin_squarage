@@ -249,6 +249,14 @@ test('an unpaid order can be deleted from its menu, after a second press', async
   expect(router.replace).toHaveBeenCalledWith('/orders')
 })
 
+test.each([
+  ['a bank payment clearing', { clearing: true }],
+  ['Stripe holding its money', { stripeHolds: true }],
+])('an unpaid order with %s offers Cancel order, not Delete', async (_, held) => {
+  render(<OrderActions orderId="o1" paid={false} cancelled={false} {...held} />)
+  expect(await menuItems()).toEqual(['Cancel order'])
+})
+
 test('a paid order offers Not paid after all and Cancel order, never Delete', async () => {
   render(actions(true))
   expect(await menuItems()).toEqual(['Not paid after all', 'Cancel order'])

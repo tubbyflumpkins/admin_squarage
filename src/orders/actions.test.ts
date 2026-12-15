@@ -139,6 +139,8 @@ const unpaid = (over: Partial<BuildOrder> = {}): BuildOrder => ({
   id: 'o1', projectId: 'p1', paidDay: null, dueDay: null, cancelled: false, stripePaidCents: null, refundedCents: null, items: [line()], ...over,
 })
 const paid = (over: Partial<BuildOrder> = {}): BuildOrder => unpaid({ paidDay: '2026-12-05', dueDay: '2027-01-04', ...over })
+/** The row deleteOrder reads: unpaid, and Stripe holding nothing of it, unless said. */
+const deletable = (over: Record<string, unknown> = {}) => ({ projectId: 'p1', paidDay: null, paymentPendingAt: null, stripePaidCents: null, refundedCents: null, ...over })
 /** What the order reads as, read after read (the last one from then on). */
 function stored(...reads: (BuildOrder | null)[]) {
   const mock = vi.mocked(getBuildOrder).mockReset()
@@ -394,26 +396,50 @@ test('removing a line already gone is ok: the person wanted it gone, and it is',
 })
 
 test('a paid order cannot be deleted, and nothing is written', async () => {
-  fake.results = [[{ projectId: 'p1', paidDay: '2026-12-01' }]]
+  fake.results = [[deletable({ paidDay: '2026-12-01' })]]
   expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: false, message: 'A paid order cannot be deleted. Cancel it instead.' })
   expect(fake.calls.map((c) => c.chain[0])).toEqual(['select'])
 })
 
 test('an unpaid order is deleted with its project in one transaction, behind its lock and the session\'s guard', async () => {
-  fake.results = [[{ projectId: 'p1', paidDay: null }], closedAnswers([{ id: 'o1' }], [])]
+  fake.results = [[deletable()], closedAnswers([{ id: 'o1' }], [])]
   expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: true, data: undefined })
   expect(transactions()).toBe(1)
   const [lock, ...after] = executed()
   expect(lock).toEqual({ text: LOCK, params: ['o1'] })
   expect(guardedBy(after, 'o1', null)).toEqual([
-    { text: 'delete from orders where id = $1 and paid_day is null returning id', params: ['o1'] },
+    {
+      text: 'delete from orders where id = $1 and paid_day is null and payment_pending_at is null and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0) returning id',
+      params: ['o1'],
+    },
     { text: 'delete from projects where id = $1 and not exists (select 1 from orders o where o.project_id = $2)', params: ['p1', 'p1'] },
   ])
 })
 
 test('an order paid while it was being deleted is kept, and says so', async () => {
-  fake.results = [[{ projectId: 'p1', paidDay: null }], closedAnswers([], []), [{ paidDay: '2026-12-10' }]]
+  fake.results = [[deletable()], closedAnswers([], []), [deletable({ paidDay: '2026-12-10' })]]
   expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: false, message: 'A paid order cannot be deleted. Cancel it instead.' })
+})
+
+test.each([
+  ['a bank payment clearing', deletable({ paymentPendingAt: new Date('2026-12-09T15:00:00Z') })],
+  ['Stripe money not refunded', deletable({ stripePaidCents: 125_000 })],
+  ['Stripe money part refunded', deletable({ stripePaidCents: 125_000, refundedCents: 25_000 })],
+])('an order Stripe holds a payment for (%s) is not deleted, and nothing is written', async (_, row) => {
+  fake.results = [[row]]
+  expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: false, message: 'Stripe holds a payment for this order. Cancel it instead.' })
+  expect(fake.calls.map((c) => c.chain[0])).toEqual(['select'])
+  expect(revalidatePath).toHaveBeenCalledTimes(1)
+})
+
+test('an order whose Stripe payment was refunded in full is deleted', async () => {
+  fake.results = [[deletable({ stripePaidCents: 125_000, refundedCents: 125_000 })], closedAnswers([{ id: 'o1' }], [])]
+  expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: true, data: undefined })
+})
+
+test('a bank payment started while it was being deleted: kept, and says so', async () => {
+  fake.results = [[deletable()], closedAnswers([], []), [deletable({ paymentPendingAt: new Date('2026-12-10T15:00:00Z') })]]
+  expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: false, message: 'Stripe holds a payment for this order. Cancel it instead.' })
 })
 
 test('deleting an order that is gone says so', async () => {
@@ -891,8 +917,8 @@ describe('a refusal from the read refreshes the pages, though nothing is written
 
   test.each([
     ['an order that is gone', [[]], 'That order is gone.'],
-    ['a paid order', [[{ projectId: 'p1', paidDay: '2026-12-01' }]], 'A paid order cannot be deleted. Cancel it instead.'],
-    ['an order paid while it was being deleted', [[{ projectId: 'p1', paidDay: null }], closedAnswers([], []), [{ paidDay: '2026-12-10' }]], 'A paid order cannot be deleted. Cancel it instead.'],
+    ['a paid order', [[deletable({ paidDay: '2026-12-01' })]], 'A paid order cannot be deleted. Cancel it instead.'],
+    ['an order paid while it was being deleted', [[deletable()], closedAnswers([], []), [deletable({ paidDay: '2026-12-10' })]], 'A paid order cannot be deleted. Cancel it instead.'],
   ])('deleteOrder, %s', async (_, results, message) => {
     fake.results = results
     expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: false, message })
@@ -987,7 +1013,7 @@ describe('the open Stripe session is closed first', () => {
     ['removeOrderItem', () => (fake.results = [closedAnswers([{ gone: 1 }])]), () => removeOrderItem({ id: 'i1' })],
     ['markOrderPaid', () => (fake.results = [closedAnswers([{ paid: 1 }])]), () => markOrderPaid(pay)],
     ['cancelOrder', () => (fake.results = [closedAnswers([{ id: 'o1' }])]), () => cancelOrder({ id: 'o1' })],
-    ['deleteOrder', () => (fake.results = [[{ projectId: 'p1', paidDay: null }], closedAnswers([{ id: 'o1' }], [])]), () => deleteOrder({ id: 'o1' })],
+    ['deleteOrder', () => (fake.results = [[deletable()], closedAnswers([{ id: 'o1' }], [])]), () => deleteOrder({ id: 'o1' })],
   ]
   /** Whether anything was handed to the database to write (a read of the order before is not a write). */
   const wroteAnything = () => fake.calls.some((c) => c.chain[0] === 'batch' || c.chain[0] === 'execute')
