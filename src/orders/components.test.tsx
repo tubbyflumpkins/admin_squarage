@@ -165,9 +165,9 @@ test('money Stripe took on an order paid another way, or cancelled, is said in r
   expect(screen.getByText(STRAY)).toBeInTheDocument()
   rerender(<MoneyCard order={money({ ...took, cancelled: true })} today={TODAY} />)
   expect(screen.getByText(STRAY)).toBeInTheDocument()
-  // part refunded: what is left to refund
+  // part refunded: what Stripe took, and what is left to refund
   rerender(<MoneyCard order={paidMoney({ ...took, refundedCents: 4_050 })} today={TODAY} />)
-  expect(screen.getByText('Stripe took $1,000.00 on Dec 9. Refund it in Stripe.')).toBeInTheDocument()
+  expect(screen.getByText('Stripe took $1,040.50 on Dec 9. $1,000.00 is still to refund.')).toBeInTheDocument()
   // refunded in full, or Stripe paid the order itself, or Stripe took nothing: no line
   for (const order of [paidMoney({ ...took, refundedCents: 104_050 }), paidMoney({ ...took, paidVia: 'stripe' }), paidMoney()]) {
     rerender(<MoneyCard order={order} today={TODAY} />)

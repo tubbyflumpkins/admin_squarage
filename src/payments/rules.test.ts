@@ -58,12 +58,12 @@ test('no stray payment when Stripe paid the order, or took nothing', () => {
 })
 
 test('Stripe took money on an order paid another way, or not paid at all: stray', () => {
-  expect(strayPayment({ ...paid, paidVia: 'transfer' })).toEqual({ cents: 45_000 })
-  expect(strayPayment({ ...paid, paidVia: null })).toEqual({ cents: 45_000 })
+  expect(strayPayment({ ...paid, paidVia: 'transfer' })).toEqual({ takenCents: 45_000, refundedCents: 0, leftCents: 45_000 })
+  expect(strayPayment({ ...paid, paidVia: null })).toEqual({ takenCents: 45_000, refundedCents: 0, leftCents: 45_000 })
 })
 
 test('Stripe took money on a cancelled order: stray, even one Stripe paid', () => {
-  expect(strayPayment({ ...paid, cancelled: true })).toEqual({ cents: 45_000 })
+  expect(strayPayment({ ...paid, cancelled: true })).toEqual({ takenCents: 45_000, refundedCents: 0, leftCents: 45_000 })
 })
 
 test('past the 100 lines Stripe takes, no link: the typed tax is a line of its own unless Stripe works it out', () => {
@@ -79,5 +79,5 @@ test('a stray payment refunded in full, or one of $0, is settled: nothing to say
   expect(strayPayment({ ...paid, paidVia: 'cash', refundedCents: 45_000 })).toBeNull()
   expect(strayPayment({ ...paid, cancelled: true, refundedCents: 50_000 })).toBeNull()
   // Part refunded: the rest is still to refund
-  expect(strayPayment({ ...paid, paidVia: 'cash', refundedCents: 5_000 })).toEqual({ cents: 40_000 })
+  expect(strayPayment({ ...paid, paidVia: 'cash', refundedCents: 5_000 })).toEqual({ takenCents: 45_000, refundedCents: 5_000, leftCents: 40_000 })
 })

@@ -104,8 +104,8 @@ function DueDayForm({ orderId, dueDay, onClose }: { orderId: string; dueDay: Day
  * The order's money: the lines added up, shipping, tax and the total; Edit opens shipping and tax. Under them,
  * whether it is paid. Not paid, the one primary button marks it paid. Paid, it says when and how, and when it
  * is due, with the due day changed in place. A cancelled order offers neither. Money Stripe took that is not
- * the order's payment (strayPayment: paid another way, or cancelled) and not yet refunded is said in red: a
- * person refunds it in Stripe.
+ * the order's payment (strayPayment: paid another way, or cancelled) and not yet all refunded is said in red,
+ * with what is still to refund once part of it was: a person refunds it in Stripe.
  */
 export default function MoneyCard({ order, today }: { order: Money; today: Day }) {
   const [open, setOpen] = useState(false)
@@ -132,8 +132,9 @@ export default function MoneyCard({ order, today }: { order: Money; today: Day }
         />
         {stray && (
           <Text tone="danger">
-            Stripe took {formatMoney(stray.cents, { cents: 'always' })}
-            {strayOn}. Refund it in Stripe.
+            Stripe took {formatMoney(stray.takenCents, { cents: 'always' })}
+            {strayOn}.{' '}
+            {stray.refundedCents > 0 ? `${formatMoney(stray.leftCents, { cents: 'always' })} is still to refund.` : 'Refund it in Stripe.'}
           </Text>
         )}
         {paid && !order.cancelled && changingDue && <DueDayForm orderId={order.id} dueDay={paid.dueDay} onClose={() => setChangingDue(false)} />}

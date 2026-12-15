@@ -42,13 +42,17 @@ export function linkProblem(order: LinkOrder, settings: { tax: boolean }): strin
 }
 
 /**
- * What Stripe took and has not given back on an order whose payment is not Stripe's: the order was paid another
- * way (or is not paid), or it is cancelled. Null when Stripe took nothing, took it for this order, or it has
- * all been refunded (settled). Nothing is refunded by itself: the order says so and a person refunds it in Stripe.
+ * Money Stripe took on an order whose payment is not Stripe's: the order was paid another way (or is not paid),
+ * or it is cancelled. What it took, what of that was refunded, and what is left to refund. Null when Stripe took
+ * nothing, took it for this order, or it has all been refunded (settled). Nothing is refunded by itself: the
+ * order says so and a person refunds it in Stripe.
  */
-export function strayPayment(order: Pick<Order, 'paidVia' | 'cancelled' | 'stripePaidCents' | 'refundedCents'>): { cents: number } | null {
+export function strayPayment(
+  order: Pick<Order, 'paidVia' | 'cancelled' | 'stripePaidCents' | 'refundedCents'>,
+): { takenCents: number; refundedCents: number; leftCents: number } | null {
   if (order.stripePaidCents === null) return null
-  const left = order.stripePaidCents - (order.refundedCents ?? 0)
-  if (left <= 0) return null
-  return order.paidVia !== 'stripe' || order.cancelled ? { cents: left } : null
+  const refundedCents = order.refundedCents ?? 0
+  const leftCents = order.stripePaidCents - refundedCents
+  if (leftCents <= 0) return null
+  return order.paidVia !== 'stripe' || order.cancelled ? { takenCents: order.stripePaidCents, refundedCents, leftCents } : null
 }
