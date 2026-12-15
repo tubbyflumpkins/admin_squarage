@@ -152,7 +152,11 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
   try {
     event = reader.read(rawBody, signature)
   } catch (error) {
-    if (error instanceof BadSignature) return { status: 400 }
+    if (error instanceof BadSignature) {
+      // A fixed line, nothing from the request: a run of these means a wrong STRIPE_WEBHOOK_SECRET, or a forger
+      console.error('Stripe webhook: a body was refused, its signature did not verify.')
+      return { status: 400 }
+    }
     console.error(`Stripe webhook: the event could not be read: ${error instanceof Error ? error.name : 'unknown error'}`)
     return { status: 500 }
   }

@@ -30,6 +30,24 @@ export async function countUnmatchedPayments(): Promise<number> {
   return Number(row?.count ?? 0)
 }
 
+/** The outcomes of an event that came in the other mode (a live one outside production, a test one in it). */
+const WRONG_MODE: Outcome[] = ['live_outside_production', 'test_in_production']
+
+/**
+ * Whether Stripe's messages reach admin, for Settings: when the last event was recorded (null: none ever), and
+ * how many came in the wrong mode. Throws with no database or a failed read, as the settings reads do.
+ */
+export async function webhookHealth(): Promise<{ lastAt: Date | null; wrongMode: number }> {
+  if (!db) throw new Error('No database: the Stripe events cannot be read.')
+  const [row] = await db
+    .select({
+      lastAt: sql<string | null>`max(${stripeEvents.createdAt})::text`,
+      wrongMode: sql<number>`count(*) filter (where ${inArray(stripeEvents.outcome, WRONG_MODE)})::int`,
+    })
+    .from(stripeEvents)
+  return { lastAt: row?.lastAt ? new Date(row.lastAt) : null, wrongMode: Number(row?.wrongMode ?? 0) }
+}
+
 /**
  * The order's stored open Checkout Session: `{ sessionId }` (null when it has none), or null when there is no
  * such order. What closeOpenSession closes, and what a refused guarded write reads to tell "changed" from a

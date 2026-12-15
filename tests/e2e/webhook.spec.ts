@@ -615,3 +615,16 @@ test('Stop waiting: the order no longer reads clearing, and the payment stays; a
   expect(await orderRow(other.id)).toMatchObject({ paid: null, pending: false, intent: null })
   expect(await personTasks(other.projectId)).toEqual([personTaskTitle('failed', other.number)])
 })
+
+test('Settings says when Stripe last wrote, and counts the messages from the wrong mode', async ({ request, context, page, baseURL }) => {
+  const order = await orderToPay()
+  const live = eventBody('checkout.session.completed', sessionObject(order.pay, 'paid'), { livemode: true })
+  expect(await deliver(request, live.body)).toBe(200)
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto('/settings')
+  const payments = card(page, 'Payments')
+  await expect(payments.getByText(/^Last message from Stripe: Today, \d{1,2}(:\d\d)?(am|pm)$/)).toBeVisible()
+  await expect(payments.getByText(/^(1 message|\d+ messages) came from the wrong mode\.$/)).toBeVisible()
+  expect(errors).toEqual([])
+})

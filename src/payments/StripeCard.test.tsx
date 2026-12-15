@@ -9,12 +9,14 @@ vi.mock('@/settings/actions', () => ({ saveStripeTax: vi.fn(), savePayByBank: vi
 afterEach(() => vi.clearAllMocks())
 
 const TAX = 'Stripe works out sales tax'
+/** The signing secret set, the last message at 2:05pm in the studio today, none from the wrong mode. */
+const HEARD = { secretSet: true, lastAt: new Date('2026-12-15T22:05:00Z'), wrongMode: 0 }
 const BANK = 'Customers may pay by bank'
 
 function card(props: Partial<ComponentProps<typeof StripeCard>> = {}) {
   return (
     <ToastProvider>
-      <StripeCard mode="test" tax={false} bank={true} unmatched={0} {...props} />
+      <StripeCard mode="test" tax={false} bank={true} unmatched={0} webhook={HEARD} today="2026-12-15" {...props} />
     </ToastProvider>
   )
 }
@@ -70,4 +72,25 @@ test('payments that matched no order are counted; with none the line is not draw
   expect(screen.getByText('1 Stripe payment matched no order. Find it in Stripe.')).toBeInTheDocument()
   rerender(card({ unmatched: 3 }))
   expect(screen.getByText('3 Stripe payments matched no order. Find them in Stripe.')).toBeInTheDocument()
+})
+
+test('with a key set: when the last message came from Stripe, or that none has; the wrong mode counted; never the secret', () => {
+  const { rerender } = render(card())
+  expect(screen.getByText('Last message from Stripe: Today, 2:05pm')).toBeInTheDocument()
+  expect(screen.queryByText(/signing secret is missing/)).toBeNull()
+  expect(screen.queryByText(/wrong mode/)).toBeNull()
+  rerender(card({ webhook: { ...HEARD, lastAt: null } }))
+  expect(screen.getByText('No message from Stripe yet.')).toBeInTheDocument()
+  rerender(card({ webhook: { ...HEARD, wrongMode: 1 } }))
+  expect(screen.getByText('1 message came from the wrong mode.')).toBeInTheDocument()
+  rerender(card({ webhook: { ...HEARD, wrongMode: 3 } }))
+  expect(screen.getByText('3 messages came from the wrong mode.')).toBeInTheDocument()
+})
+
+test('a key set and no signing secret: said in red; with no key, nothing of messages is said', () => {
+  const { rerender } = render(card({ webhook: { ...HEARD, secretSet: false } }))
+  expect(screen.getByText('Stripe cannot tell admin about payments yet. The signing secret is missing.')).toBeInTheDocument()
+  rerender(card({ mode: 'off', webhook: { secretSet: false, lastAt: null, wrongMode: 0 } }))
+  expect(screen.queryByText(/signing secret/)).toBeNull()
+  expect(screen.queryByText(/message from Stripe/)).toBeNull()
 })

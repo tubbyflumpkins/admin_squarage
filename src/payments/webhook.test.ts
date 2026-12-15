@@ -70,7 +70,8 @@ test('no signing secret: 500, nothing read, and the log says so without any valu
   expect(logs.join('\n')).toContain('STRIPE_WEBHOOK_SECRET is not set')
 })
 
-test('a forged, changed, missing or stale signature: 400, and nothing sent to the database', async () => {
+test('a forged, changed, missing or stale signature: 400, and nothing sent to the database; one fixed log line each', async () => {
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
   const { stand } = deps()
   const payload = body()
   const now = Math.floor(Date.now() / 1000)
@@ -85,6 +86,9 @@ test('a forged, changed, missing or stale signature: 400, and nothing sent to th
   expect(await handleWebhook(payload.replace('50000', '1'), testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 400 })
   expect(stand.send).not.toHaveBeenCalled()
   expect(stand.buildOwnerId).not.toHaveBeenCalled()
+  expect(logged).toHaveBeenCalledTimes(5)
+  for (const [line] of logged.mock.calls) expect(line).toBe('Stripe webhook: a body was refused, its signature did not verify.')
+  logged.mockRestore()
 })
 
 test('a paid session: one batch, through the order\'s lock, paid via stripe on the event\'s day, due after the lead time', async () => {

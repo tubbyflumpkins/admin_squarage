@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import Card from '@/kit/Card'
+import { dayOfInstant, formatDay, formatTime, timeOfInstant, type Day } from '@/kit/days'
 import Divider from '@/kit/Divider'
 import Notice from '@/kit/Notice'
 import Pill from '@/kit/Pill'
@@ -62,12 +63,32 @@ function Switch({
   )
 }
 
+/** Whether Stripe's messages reach admin (webhookHealth): the last one's moment, and how many came in the wrong mode. */
+export type WebhookHealth = { secretSet: boolean; lastAt: Date | null; wrongMode: number }
+
 /**
  * Payments on Settings: whether Stripe is connected (no key, a test key, a live key, or a key that is not one), the two switches a new
- * Checkout Session reads, and how many Stripe payments matched no order (the line is not drawn at 0).
+ * Checkout Session reads, and how many Stripe payments matched no order (the line is not drawn at 0). With a key
+ * set, whether Stripe's messages can reach admin: a missing signing secret in red, when the last message came,
+ * and how many came from the wrong mode (not drawn at 0). The secret itself is never shown.
  */
-export default function StripeCard({ mode, tax, bank, unmatched }: { mode: PaymentsMode; tax: boolean; bank: boolean; unmatched: number }) {
+export default function StripeCard({
+  mode,
+  tax,
+  bank,
+  unmatched,
+  webhook,
+  today,
+}: {
+  mode: PaymentsMode
+  tax: boolean
+  bank: boolean
+  unmatched: number
+  webhook: WebhookHealth
+  today: Day
+}) {
   const state = STATES[mode]
+  const keySet = mode !== 'off'
   return (
     <Card title="Payments">
       <div className="flex flex-col gap-4">
@@ -78,6 +99,23 @@ export default function StripeCard({ mode, tax, bank, unmatched }: { mode: Payme
         {mode === 'invalid' && (
           <Text size="sm" tone="danger">
             The Stripe key does not look right.
+          </Text>
+        )}
+        {keySet && !webhook.secretSet && (
+          <Text size="sm" tone="danger">
+            Stripe cannot tell admin about payments yet. The signing secret is missing.
+          </Text>
+        )}
+        {keySet && (
+          <Text size="sm" tone="muted">
+            {webhook.lastAt
+              ? `Last message from Stripe: ${formatDay(dayOfInstant(webhook.lastAt), today)}, ${formatTime(timeOfInstant(webhook.lastAt))}`
+              : 'No message from Stripe yet.'}
+          </Text>
+        )}
+        {webhook.wrongMode > 0 && (
+          <Text size="sm" tone="danger">
+            {webhook.wrongMode === 1 ? '1 message came from the wrong mode.' : `${webhook.wrongMode} messages came from the wrong mode.`}
           </Text>
         )}
         {unmatched > 0 && (

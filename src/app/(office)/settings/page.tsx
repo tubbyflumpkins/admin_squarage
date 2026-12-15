@@ -1,7 +1,8 @@
 import type { Metadata } from 'next'
 import { requireSection } from '@/auth/access'
+import { todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
-import { countUnmatchedPayments } from '@/payments/queries'
+import { countUnmatchedPayments, webhookHealth } from '@/payments/queries'
 import StripeCard from '@/payments/StripeCard'
 import { paymentsMode } from '@/payments/stripe'
 import LeadTimeCard from '@/settings/LeadTimeCard'
@@ -12,13 +13,16 @@ export const metadata: Metadata = { title: 'Settings · Squarage Admin' }
 
 export default async function SettingsPage() {
   const me = await requireSection('settings')
-  const [users, leadTimeDays, buildOwnerId, stripe, unmatched] = await Promise.all([
+  const [users, leadTimeDays, buildOwnerId, stripe, unmatched, health] = await Promise.all([
     listUsers(),
     getLeadTimeDays(),
     getBuildOwnerId(),
     getStripeSettings(),
     countUnmatchedPayments(),
+    webhookHealth(),
   ])
+  // Whether the signing secret is set, and nothing else of it
+  const secretSet = (process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? '') !== ''
   return (
     <>
       <PageHeader title="Settings" />
@@ -28,7 +32,14 @@ export default async function SettingsPage() {
         </div>
         <div className="flex flex-col gap-6">
           <LeadTimeCard days={leadTimeDays} buildOwnerId={buildOwnerId} people={users.map(({ id, name }) => ({ id, name }))} />
-          <StripeCard mode={paymentsMode()} tax={stripe.tax} bank={stripe.bank} unmatched={unmatched} />
+          <StripeCard
+            mode={paymentsMode()}
+            tax={stripe.tax}
+            bank={stripe.bank}
+            unmatched={unmatched}
+            webhook={{ secretSet, ...health }}
+            today={todayInStudio()}
+          />
         </div>
       </div>
     </>

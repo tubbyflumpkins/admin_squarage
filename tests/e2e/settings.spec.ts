@@ -125,6 +125,9 @@ test('the Payments card: the run has an invented test key (the fake Stripe), so 
   await expect(page.getByRole('heading', { level: 3, name: 'Payments' })).toBeVisible()
   await expect(page.getByText('Test mode')).toBeVisible()
   await expect(page.getByText('The Stripe key does not look right.')).toHaveCount(0)
+  // The run has a signing secret: nothing says it is missing, and a line says whether Stripe has written
+  await expect(page.getByText(/The signing secret is missing/)).toHaveCount(0)
+  await expect(page.getByText(/^(Last message from Stripe: .+|No message from Stripe yet\.)$/)).toBeVisible()
   await expect(page.getByRole('switch', { name: 'Stripe works out sales tax' })).toBeVisible()
   await expect(page.getByRole('switch', { name: 'Customers may pay by bank' })).toBeVisible()
   expect(errors).toEqual([])

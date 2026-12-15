@@ -81,6 +81,14 @@ export function endOfWeek(day: Day): Day {
   return addDays(startOfWeek(day), 6)
 }
 
+const studioClock = new Intl.DateTimeFormat('en-US', { timeZone: STUDIO_TIME_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+
+/** The studio's time of day at a moment, 'HH:MM' (for formatTime). */
+export function timeOfInstant(at: Date): string {
+  const parts = Object.fromEntries(studioClock.formatToParts(at).map((p) => [p.type, p.value]))
+  return `${parts.hour}:${parts.minute}`
+}
+
 /** The studio day a moment falls on, such as the day an order was placed. */
 export function dayOfInstant(at: Date): Day {
   return todayInStudio(at)
