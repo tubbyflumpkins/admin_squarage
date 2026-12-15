@@ -5,14 +5,15 @@ import { PAY_TOKEN } from '@/payments/payment'
 import { linkProblem } from '@/payments/rules'
 import { clearPayToken, sessionGuard, setPayToken } from '@/payments/statements'
 import { e2eDatabase as database } from './database'
+import { fakeStripe } from './fakeStripe'
 import { PREFIX, addTwoLines, card, errorsOf, makeOrder, ownRows, send } from './orders'
 import { sessionCookie } from './session'
 import { admin } from './users'
 
-// The payment link and the order's open Stripe session, on the tests' database. The run's server has no Stripe
-// key (scripts/e2eEnv.ts), so the link actions answer "not connected" there: the writes are proved here as the
+// The payment link and the order's open Stripe session, on the tests' database. The writes are proved here as the
 // statements the actions send (the transactions themselves, as orders.spec.ts proves the order writes), and the
-// page is proved as it is with Stripe off. Tokens and session ids below are invented.
+// card as the run's server shows it: payments on, with an invented test key and the fake Stripe
+// (scripts/e2eEnv.ts). The not-connected card is PayLinkCard.test.tsx's. Tokens and session ids below are invented.
 ownRows()
 
 const TOKEN_A = 'e2eInventedPayTokenAAA'
@@ -56,7 +57,7 @@ test('New link puts a different token in place: the old one finds nothing; Turn 
   expect((await stored(order.id)).pay_token).toBeNull()
 })
 
-test('the link\'s write holds linkProblem in SQL: a paid, cancelled, empty or 49-cent order, or one past 100 Stripe lines, takes no token', async () => {
+test('the link\'s write holds linkProblem in SQL: a paid, cancelled, empty, 49-cent or too large order, or one past 100 Stripe lines, takes no token', async () => {
   const today = todayInStudio()
   const shapes: { name: string; make: (orderId: string) => Promise<void> }[] = [
     { name: 'open', make: async (id) => void (await addTwoLines(id)) },
@@ -84,6 +85,8 @@ test('the link\'s write holds linkProblem in SQL: a paid, cancelled, empty or 49
         await database()`update orders set payment_pending_at = now() where id = ${id}`
       },
     },
+    { name: '$999,999.99', make: async (id) => void (await send(orderWrite(id, addLine({ id: crypto.randomUUID(), orderId: id, title: `${PREFIX}Big`, unitCents: 99_999_999 }), null))) },
+    { name: 'a cent past $999,999.99', make: async (id) => void (await send(orderWrite(id, addLine({ id: crypto.randomUUID(), orderId: id, title: `${PREFIX}Big`, unitCents: 100_000_000 }), null))) },
     {
       name: '100 lines and a typed tax',
       make: async (id) => {
@@ -138,15 +141,29 @@ test('a guarded write whose closed session is no longer the stored one writes no
   expect(after.updated_at.getTime()).toBeGreaterThan(before.updated_at.getTime())
 })
 
-test('with Stripe not connected the order page says so where the link would be, and offers no link', async ({ page, context, baseURL }) => {
+test('with Stripe connected the card offers Get payment link; the link it makes is the stored token, and Turn off link clears it', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
+  await fakeStripe.reset()
   const errors = errorsOf(page)
-  const order = await makeOrder(`${PREFIX}No Stripe`)
+  const order = await makeOrder(`${PREFIX}With Stripe`)
   await addTwoLines(order.id)
   await page.goto(`/orders/${order.id}`)
   const link = card(page, 'Payment link')
-  await expect(link.getByText('Payments are not connected yet.')).toBeVisible()
-  await expect(link.getByRole('button')).toHaveCount(0)
-  await expect(link.getByRole('textbox')).toHaveCount(0)
+  await expect(link.getByText('Payments are not connected yet.')).toHaveCount(0)
+  await link.getByRole('button', { name: 'Get payment link' }).click()
+  const field = link.getByRole('textbox')
+  await expect(field).toHaveValue(/\/pay\/[A-Za-z0-9_-]{22}$/)
+  // The address shown is the stored token's, on this site (compared, never printed)
+  const shown = new URL(await field.inputValue())
+  const token = (await stored(order.id)).pay_token
+  expect(shown.origin).toBe(baseURL)
+  expect(shown.pathname === `/pay/${token}`, 'the shown link is the stored one').toBe(true)
+  // A new link with no open session asks Stripe nothing
+  expect(await fakeStripe.calls()).toEqual([])
+
+  await link.getByRole('button', { name: 'Turn off link' }).click()
+  await link.getByRole('button', { name: 'Turn it off?' }).click()
+  await expect(link.getByRole('button', { name: 'Get payment link' })).toBeVisible()
+  await expect.poll(async () => (await stored(order.id)).pay_token).toBeNull()
   expect(errors).toEqual([])
 })

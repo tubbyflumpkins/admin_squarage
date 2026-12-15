@@ -1,0 +1,132 @@
+/**
+ * The browser tests' stand-in for Stripe (npm run e2e; never under src/, never in production). scripts/e2e-server.ts
+ * starts it on 127.0.0.1, and the run's server is pointed at it by STRIPE_API_BASE with an invented test key
+ * (scripts/e2eEnv.ts; src/payments/stripe.ts honours that only with a test key and outside production).
+ *
+ * It answers the three calls admin makes, as docs.stripe.com documents them:
+ * - POST /v1/checkout/sessions: a new open session, id `cs_test_fake…`, url on https://checkout.stripe.com/c/pay/…
+ * - POST /v1/checkout/sessions/:id/expire: an open one is expired; any other is refused (400); one it never
+ *   made is 404 resource_missing
+ * - GET /v1/checkout/sessions/:id: the session, or 404
+ *
+ * A spec reads and steers it under /__fake/ (fakeStripe in tests/e2e/pay.ts):
+ * - GET /__fake/requests: every Stripe call so far, `{ method, path, form }` (the form-encoded body as pairs)
+ * - POST /__fake/reset: no calls, no sessions, every answer back to normal
+ * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'elsewhere', expire?: 'ok' | 'error' }`: what comes next,
+ *   until reset (`elsewhere`: a session whose url is not Stripe's Checkout; `error`: a 500 Stripe says not to retry)
+ * - POST /__fake/sessions `{ id, status }`: a session it holds, made or invented (`open`, `complete`, `expired`)
+ * Nothing it holds is real: no key reaches it but the invented one.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+
+type Status = 'open' | 'complete' | 'expired'
+export type FakeCall = { method: string; path: string; form: [string, string][] }
+type State = { calls: FakeCall[]; sessions: Map<string, Status>; create: 'ok' | 'error' | 'elsewhere'; expire: 'ok' | 'error'; made: number }
+
+const STATUSES: readonly Status[] = ['open', 'complete', 'expired']
+const SESSION_PATH = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire)?$/
+
+function fresh(): State {
+  return { calls: [], sessions: new Map(), create: 'ok', expire: 'ok', made: 0 }
+}
+
+function reply(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
+  response.writeHead(status, { 'content-type': 'application/json', 'request-id': 'req_fake', ...headers })
+  response.end(JSON.stringify(body))
+}
+
+const sessionOf = (id: string, status: Status) => ({
+  id,
+  object: 'checkout.session',
+  status,
+  url: status === 'open' ? `https://checkout.stripe.com/c/pay/${id}` : null,
+})
+const missing = { error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such checkout.session' } }
+const failing = { error: { type: 'api_error', message: 'The fake Stripe was told to fail.' } }
+
+function readBody(request: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let body = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => {
+      body += chunk
+      if (body.length > 1_000_000) request.destroy()
+    })
+    request.on('end', () => resolve(body))
+    request.on('error', reject)
+  })
+}
+
+function control(state: State, request: IncomingMessage, path: string, body: string, response: ServerResponse): boolean {
+  if (request.method === 'GET' && path === '/__fake/requests') {
+    reply(response, 200, state.calls)
+    return true
+  }
+  if (request.method !== 'POST') return false
+  const asked = (body ? JSON.parse(body) : {}) as Record<string, unknown>
+  if (path === '/__fake/reset') {
+    Object.assign(state, fresh())
+  } else if (path === '/__fake/answer') {
+    if (asked.create === 'ok' || asked.create === 'error' || asked.create === 'elsewhere') state.create = asked.create
+    if (asked.expire === 'ok' || asked.expire === 'error') state.expire = asked.expire
+  } else if (path === '/__fake/sessions') {
+    if (typeof asked.id !== 'string' || !STATUSES.includes(asked.status as Status)) {
+      reply(response, 400, { error: 'id and status (open, complete, expired)' })
+      return true
+    }
+    state.sessions.set(asked.id, asked.status as Status)
+  } else {
+    return false
+  }
+  reply(response, 200, { ok: true })
+  return true
+}
+
+/** Answers one Stripe call. */
+function stripe(state: State, request: IncomingMessage, path: string, response: ServerResponse) {
+  const noRetry = { 'stripe-should-retry': 'false' }
+  if (request.method === 'POST' && path === '/v1/checkout/sessions') {
+    if (state.create === 'error') return reply(response, 500, failing, noRetry)
+    state.made += 1
+    const id = `cs_test_fake${state.made}_${Math.random().toString(36).slice(2, 10)}`
+    state.sessions.set(id, 'open')
+    const session = sessionOf(id, 'open')
+    if (state.create === 'elsewhere') session.url = `https://pay.e2e.invalid/c/${id}`
+    return reply(response, 200, session)
+  }
+  const match = SESSION_PATH.exec(path)
+  if (!match) return reply(response, 404, { error: { type: 'invalid_request_error', message: 'The fake Stripe has no such route.' } })
+  const [, id, expire] = match
+  const status = state.sessions.get(id)
+  if (expire && request.method === 'POST') {
+    if (state.expire === 'error') return reply(response, 500, failing, noRetry)
+    if (!status) return reply(response, 404, missing)
+    if (status !== 'open') return reply(response, 400, { error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status of open can be expired.' } })
+    state.sessions.set(id, 'expired')
+    return reply(response, 200, sessionOf(id, 'expired'))
+  }
+  if (!expire && request.method === 'GET') return status ? reply(response, 200, sessionOf(id, status)) : reply(response, 404, missing)
+  return reply(response, 404, { error: { type: 'invalid_request_error', message: 'The fake Stripe has no such route.' } })
+}
+
+/** Starts the fake on 127.0.0.1:`port` (0: any free port). Resolves once it listens; rejects if the port is taken. */
+export function startFakeStripe(port: number): Promise<Server> {
+  const state = fresh()
+  const server = createServer((request, response) => {
+    const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
+    readBody(request)
+      .then((body) => {
+        if (path.startsWith('/__fake/')) {
+          if (!control(state, request, path, body, response)) reply(response, 404, { error: 'no such control' })
+          return
+        }
+        state.calls.push({ method: request.method ?? '', path, form: [...new URLSearchParams(body)] })
+        stripe(state, request, path, response)
+      })
+      .catch(() => reply(response, 400, { error: 'unreadable request' }))
+  })
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, '127.0.0.1', () => resolve(server))
+  })
+}

@@ -7,7 +7,8 @@
  * generated types there would fail the typecheck once a route is renamed. The build and the server get
  * DATABASE_URL set to the tests' own database (e2eDatabaseUrl, which refuses the copy); Next's own reading of
  * .env.local never replaces a variable already set, so nothing in the run reads the copy. The same way the run has no
- * photo store and an invented photo host (e2eEnv.ts), whatever .env.local holds.
+ * photo store and an invented photo host (e2eEnv.ts), whatever .env.local holds, and a fake Stripe (fakeStripe.ts),
+ * started here on 127.0.0.1 before the server and stopped with it.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -15,7 +16,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
 import { e2eDatabaseUrl } from './e2eDatabase'
-import { E2E_STORE_ENV, E2E_STRIPE_ENV } from './e2eEnv'
+import { E2E_FAKE_STRIPE_PORT, E2E_STORE_ENV, E2E_STRIPE_ENV } from './e2eEnv'
+import { startFakeStripe } from './fakeStripe'
 import { safeErrorLine } from './migrations'
 
 const E2E_PORT = 3101
@@ -32,8 +34,8 @@ try {
   console.error(safeErrorLine(error, "The tests' database could not be read. Refusing."))
   process.exit(1)
 }
-// The photo store stood out, an invented photo host and no Stripe (e2eEnv.ts): Next's reading of .env.local keeps a
-// variable set even to '', so the run never has the store's token or a Stripe key
+// The photo store stood out, an invented photo host and the fake Stripe (e2eEnv.ts): Next's reading of .env.local
+// keeps a variable already set, so the run never has the store's token or a real Stripe key
 const env = { ...process.env, ...E2E_STORE_ENV, ...E2E_STRIPE_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: DIST, NEXTAUTH_URL: `http://127.0.0.1:${E2E_PORT}` }
 
 function removeOutput() {
@@ -50,6 +52,15 @@ if (build.status !== 0) {
   process.exit(build.status ?? 1)
 }
 
+let fakeStripe: Awaited<ReturnType<typeof startFakeStripe>>
+try {
+  fakeStripe = await startFakeStripe(E2E_FAKE_STRIPE_PORT)
+} catch (error) {
+  console.error(safeErrorLine(error, `The fake Stripe could not listen on ${E2E_FAKE_STRIPE_PORT}.`))
+  removeOutput()
+  process.exit(1)
+}
+
 const server = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_PORT)], { cwd: root, stdio: 'inherit', env })
 let stopping = false
 function stop(signal: NodeJS.Signals) {
@@ -60,6 +71,7 @@ function stop(signal: NodeJS.Signals) {
 process.on('SIGTERM', () => stop('SIGTERM'))
 process.on('SIGINT', () => stop('SIGINT'))
 server.on('exit', (code) => {
+  fakeStripe.close()
   removeOutput()
   process.exit(stopping ? 0 : (code ?? 1))
 })
