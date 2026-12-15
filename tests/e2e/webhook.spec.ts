@@ -538,6 +538,27 @@ test('a clearing order marked paid by hand is no longer clearing, so not paid af
   expect(await orderRow(other.id)).toMatchObject({ paid: null, pending: false })
 })
 
+test('a person task finished, then the same trouble again: a second task; the same event again adds none', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)
+  const fail = failed(order.pay)
+  expect(await deliver(request, fail.body)).toBe(200)
+  const title = personTaskTitle('failed', order.number)
+  expect(await personTasks(order.projectId)).toEqual([title])
+  await database()`update tasks set completed_at = now() where project_id = ${order.projectId} and title = ${title}`
+
+  const again = { ...order.pay, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}` }
+  expect(await deliver(request, completed(again, 'unpaid').body)).toBe(200)
+  const second = failed(again)
+  expect(await deliver(request, second.body)).toBe(200)
+  const open = async () => (await database()`select count(*)::int as n from tasks where project_id = ${order.projectId} and title = ${title} and completed_at is null`)[0].n
+  expect(await personTasks(order.projectId)).toEqual([title, title])
+  expect(await open()).toBe(1)
+  // The same event delivered again: a duplicate, nothing written
+  expect(await deliver(request, second.body)).toBe(200)
+  expect(await personTasks(order.projectId)).toEqual([title, title])
+})
+
 test('Stop waiting: the order no longer reads clearing, and the payment stays; a late success still pays it, a late failure is still recorded', async ({ request }) => {
   const order = await orderToPay()
   expect(await deliver(request, completed(order.pay, 'unpaid').body)).toBe(200)

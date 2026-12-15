@@ -156,8 +156,10 @@ const STRAY: readonly Outcome[] = ['cancelled', 'paid_by_hand', 'no_items']
 
 /**
  * A task for a person in the order's project, titled PERSON_TASKS[kind] and the order's number, owned by `ownerId`,
- * due `today`, only when the event was recorded with one of `outcomes`, and only if the project has no task of
- * that title: at most one per order, decided here behind the order's lock.
+ * due `today`, only when the event was recorded with one of `outcomes`, and only if the project has no open task
+ * of that title: at most one open per order, decided here behind the order's lock. Once it is ticked, the same
+ * trouble again (a second failed bank payment, a second dispute) adds a new one; the same event again adds none
+ * (it is a duplicate, and its batch writes nothing).
  */
 export function personTask(eventId: string, order: EventOrder, kind: keyof typeof PERSON_TASKS, outcomes: readonly Outcome[], at: { ownerId: string | null; today: Day }, also: SQL = sql``): SQL {
   const title = sql`${PERSON_TASKS[kind]}::text || o.number`
@@ -166,7 +168,7 @@ export function personTask(eventId: string, order: EventOrder, kind: keyof typeo
     select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, o.project_id
     from orders o
     where ${orderIs(order)} and ${recordedAs(eventId, outcomes)}${also}
-      and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title = ${title})`
+      and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title = ${title} and t.completed_at is null)`
 }
 
 /** Seconds since 1970 (an event's `created`) as a timestamptz. */
