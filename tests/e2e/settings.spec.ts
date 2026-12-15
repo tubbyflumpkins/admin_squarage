@@ -118,6 +118,17 @@ test("the admin's own row offers Change password, never a role change or a reset
   await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible()
 })
 
+test('the Payments card: the run has no Stripe key, so it reads Not connected, with both switches', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto('/settings')
+  await expect(page.getByRole('heading', { level: 3, name: 'Payments' })).toBeVisible()
+  await expect(page.getByText('Not connected')).toBeVisible()
+  await expect(page.getByRole('switch', { name: 'Stripe works out sales tax' })).toBeVisible()
+  await expect(page.getByRole('switch', { name: 'Customers may pay by bank' })).toBeVisible()
+  expect(errors).toEqual([])
+})
+
 test('an admin saves lead time 31, then 30', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
