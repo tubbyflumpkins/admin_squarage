@@ -64,10 +64,9 @@ afterEach(() => vi.restoreAllMocks())
 
 test('no signing secret: 500, nothing read, and the log says so without any value', async () => {
   const { stand } = deps()
-  const read = vi.fn()
   expect(await handleWebhook(body(), 'anything', null, stand)).toEqual({ status: 500 })
-  expect(read).not.toHaveBeenCalled()
   expect(stand.send).not.toHaveBeenCalled()
+  expect(stand.buildOwnerId).not.toHaveBeenCalled()
   expect(logs.join('\n')).toContain('STRIPE_WEBHOOK_SECRET is not set')
 })
 
