@@ -78,8 +78,8 @@ const succeeded = (pay: Payment) => eventBody('checkout.session.async_payment_su
 const failed = (pay: Payment) => eventBody('checkout.session.async_payment_failed', sessionObject(pay, 'unpaid'))
 const expired = (pay: Payment) => eventBody('checkout.session.expired', { ...sessionObject(pay, 'unpaid', 'expired'), payment_intent: null })
 const refunded = (intent: string, cents: number) =>
-  eventBody('charge.refunded', { id: `ch_e2eWebhook${unique()}`, object: 'charge', amount: TOTAL, amount_refunded: cents, refunded: cents >= TOTAL, payment_intent: intent })
-const disputed = (intent: string) => eventBody('charge.dispute.created', { id: `du_e2eWebhook${unique()}`, object: 'dispute', amount: TOTAL, charge: 'ch_e2eWebhookX', payment_intent: intent, status: 'needs_response' })
+  eventBody('charge.refunded', { id: `ch_e2eWebhook${unique()}`, object: 'charge', currency: 'usd', amount: TOTAL, amount_refunded: cents, refunded: cents >= TOTAL, payment_intent: intent })
+const disputed = (intent: string) => eventBody('charge.dispute.created', { id: `du_e2eWebhook${unique()}`, object: 'dispute', currency: 'usd', amount: TOTAL, charge: 'ch_e2eWebhookX', payment_intent: intent, status: 'needs_response' })
 
 /** An order with two lines to make, and a payment for it (invented session and payment ids). */
 async function orderToPay(over: { email?: string; address?: string; token?: string } = {}) {
