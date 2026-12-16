@@ -98,7 +98,8 @@ test('a website order\'s customer card shows the phone and the delivery choice t
   const website = { ...customer, delivery: 'shipping' as const, address: '12 Invented Street\nAustin, TX 78701', channel: 'Website', customerPhone: '512-555-0100', shippingService: 'Standard shipping' }
   const { unmount } = render(<CustomerCard customer={website} />)
   expect(screen.getByText('512-555-0100')).toBeInTheDocument()
-  expect(screen.getByText('Shipping, Standard shipping')).toBeInTheDocument()
+  expect(screen.getByText('Standard shipping')).toBeInTheDocument()
+  expect(screen.queryByText('Shipping')).not.toBeInTheDocument()
   expect(screen.getByText('Website')).toBeInTheDocument()
   unmount()
   render(<CustomerCard customer={{ ...customer, delivery: 'shipping', customerPhone: null, shippingService: null }} />)

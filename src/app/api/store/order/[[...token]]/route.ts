@@ -13,3 +13,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const parts = (await params).token ?? []
   return orderStatus(request, parts.length === 1 ? parts[0] : '')
 }
+
+/** Any other method: a JSON 405 that says what is allowed, never Next's empty one. */
+const notAllowed = () => Response.json({ problem: 'method' }, { status: 405, headers: { Allow: 'GET', 'Cache-Control': 'no-store' } })
+export const POST = notAllowed
+export const PUT = notAllowed
+export const PATCH = notAllowed
+export const DELETE = notAllowed

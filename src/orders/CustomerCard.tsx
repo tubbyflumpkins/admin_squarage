@@ -94,7 +94,7 @@ export default function CustomerCard({ customer }: { customer: Customer }) {
           { label: 'Name', value: customer.customerName },
           { label: 'Email', value: orNone(customer.customerEmail) },
           ...(customer.customerPhone ? [{ label: 'Phone', value: customer.customerPhone }] : []),
-          { label: 'Delivery', value: customer.shippingService ? `${DELIVERY_LABELS[customer.delivery]}, ${customer.shippingService}` : DELIVERY_LABELS[customer.delivery] },
+          { label: 'Delivery', value: customer.shippingService && customer.delivery !== 'pickup' ? customer.shippingService : DELIVERY_LABELS[customer.delivery] },
           { label: 'Address', value: orNone(customer.address) },
           { label: 'Came from', value: orNone(customer.channel) },
         ]}

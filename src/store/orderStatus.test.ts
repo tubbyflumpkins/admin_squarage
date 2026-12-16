@@ -108,10 +108,17 @@ describe('the answer for an order', () => {
   })
 
   test('the amounts: the lines added up, then shipping and tax; a discount comes off, never below zero', () => {
-    const answer = orderAnswer(order())
+    const answer = orderAnswer(order({ paidCents: null }))
     expect(answer).toMatchObject({ state: 'paid', number: 41, subtotalCents: 70_000, shippingCents: 1500, taxCents: 321, discountCents: 0, totalCents: 71_821, delivery: 'shipping', shipTo: { city: 'Austin', state: 'TX' } })
-    expect(orderAnswer(order({ discountCents: 1000 })).totalCents).toBe(70_821)
-    expect(orderAnswer(order({ discountCents: 999_999 })).totalCents).toBe(0)
+    expect(orderAnswer(order({ paidCents: null, discountCents: 1000 })).totalCents).toBe(70_821)
+    expect(orderAnswer(order({ paidCents: null, discountCents: 999_999 })).totalCents).toBe(0)
+  })
+
+  test('the total is what Stripe took when the order has it, even when the lines, shipping and tax add up to something else', () => {
+    const answer = orderAnswer(order({ paidCents: 69_000 }))
+    expect(answer.totalCents).toBe(69_000)
+    expect(answer.subtotalCents).toBe(70_000)
+    expect(orderAnswer(order({ paidCents: 0, refundedCents: null })).totalCents).toBe(0)
   })
 
   test('never the email, the phone, the name, the street, the ZIP, the payment, or an id: nothing but the allowed fields is read', () => {
@@ -207,6 +214,18 @@ describe('the call', () => {
   test('a checkout: expired by its row, or by the clock, without asking Stripe when it holds no session', async () => {
     expect((await harness(open({ status: 'expired', sessionId: null })).ask()).body).toEqual({ state: 'expired' })
     expect((await harness(open({ expiresAt: new Date('2026-12-16T14:59:59Z'), sessionId: null })).ask()).body).toEqual({ state: 'expired' })
+  })
+
+  test('a checkout ended or past its time for more than a day is expired for good: Stripe is not asked; a day less a second, it still is', async () => {
+    const day = 24 * 60 * 60 * 1000
+    for (const status of ['expired', 'open'] as const) {
+      const old = harness(open({ status, expiresAt: new Date(NOW.getTime() - day - 1) }), 'complete')
+      expect((await old.ask()).body).toEqual({ state: 'expired' })
+      expect(old.readSession).not.toHaveBeenCalled()
+      const recent = harness(open({ status, expiresAt: new Date(NOW.getTime() - day + 1_000) }), 'complete')
+      expect((await recent.ask()).body).toEqual({ state: 'confirming' })
+      expect(recent.readSession).toHaveBeenCalledTimes(1)
+    }
   })
 
   test('a checkout past its time whose session was paid in its last moments is being confirmed, not expired; Stripe failing leaves it expired', async () => {

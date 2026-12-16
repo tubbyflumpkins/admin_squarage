@@ -137,7 +137,8 @@ export function orderAnswer(order: OrderView) {
     discountCents: order.discountCents,
     shippingCents: order.shippingCents,
     taxCents: order.taxCents,
-    totalCents: Math.max(0, subtotalCents + order.shippingCents + order.taxCents - order.discountCents),
+    // What Stripe took when the order has it (what the customer paid), else the lines, shipping and tax less the discount
+    totalCents: order.paidCents ?? Math.max(0, subtotalCents + order.shippingCents + order.taxCents - order.discountCents),
     delivery: order.delivery,
     shipTo: placeOf(order),
     shipments: order.shipments.map((one) => ({ carrier: one.carrier, trackingNumber: one.trackingNumber, trackingUrl: one.trackingUrl, status: one.status })),
@@ -150,6 +151,8 @@ export const NOT_FOUND: Answer = { status: 404, body: { problem: 'not_found' } }
 /** What Stripe says of an unpaid checkout's session, as far as this call cares. */
 export type SessionState = 'open' | 'confirming'
 
+/** A checkout ended or past its time for longer than this is expired for good: Stripe is not asked about it. */
+const ENDED_FOR_GOOD_MS = 24 * 60 * 60 * 1000
 const TTL_MS = 5_000
 const MAX_ENTRIES = 500
 
@@ -232,6 +235,7 @@ export function createStatusHandler(limits: StatusLimits, customerAddress: (head
     // No session stored yet: nothing can have been paid
     if (sessionId === null) return { status: 200, body: { state: over ? 'expired' : 'open' } }
     const ask = () => deps.cache.read(checkout.id, now.getTime(), async () => ((await payments!.readSession(sessionId)).status === 'complete' ? 'confirming' : 'open'))
+    if (over && now.getTime() - checkout.expiresAt.getTime() > ENDED_FOR_GOOD_MS) return { status: 200, body: { state: 'expired' } }
     if (over) {
       // A row ended by the clock can still have a session that was paid in its last moments: it is being confirmed,
       // not expired. When Stripe cannot be asked it is expired, as the row says.
