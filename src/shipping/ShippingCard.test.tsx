@@ -22,7 +22,7 @@ const chair = (over: Partial<CardProduct> = {}): CardProduct => ({
 })
 
 const draw = (product: CardProduct) => render(<ShippingCard productId="p1" product={product} />)
-const field = (box: HTMLElement | null, label: string) => within(box ?? document.body).getByLabelText(label)
+const field = (box: HTMLElement | null, label: string) => within(box ?? document.body).getByLabelText(new RegExp(`^${label}, `))
 const boxNumber = (n: number) => screen.getAllByText(new RegExp(`^Box ${n}$`))[0].parentElement!.parentElement!
 
 beforeEach(() => {
@@ -115,6 +115,21 @@ test('Freight takes a price in dollars and saves it as cents, for the whole prod
   expect(vi.mocked(saveProductShipping).mock.calls).toEqual([[{ id: 'p1', kind: 'freight', priceCents: 35050 }]])
 })
 
+test('a freight price of $0 is allowed and says so', async () => {
+  draw(chair())
+  await userEvent.click(screen.getByRole('button', { name: 'Freight' }))
+  expect(screen.queryByText('Freight is free for this product.')).toBeNull()
+  await userEvent.type(screen.getByLabelText('Freight price, each'), '0')
+  expect(screen.getByText('Freight is free for this product.')).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(vi.mocked(saveProductShipping).mock.calls).toEqual([[{ id: 'p1', kind: 'freight', priceCents: 0 }]])
+})
+
+test('each measure is named with its unit for a screen reader', () => {
+  draw(chair({ shipping: parcel(box(20, 10, 8, 12)) }))
+  for (const name of ['Length, inches', 'Width, inches', 'Height, inches', 'Weight, pounds']) expect(screen.getByLabelText(name)).toBeInTheDocument()
+})
+
 test('stored freight opens as freight, and its pill says so', () => {
   draw(chair({ shipping: { kind: 'freight', priceCents: 35000 } }))
   expect(screen.getByLabelText('Freight price, each')).toHaveValue('$350')
@@ -131,8 +146,8 @@ describe('boxes that differ by an option', () => {
     expect(screen.getByRole('group', { name: 'Large' })).toBeInTheDocument()
     expect(field(screen.getByRole('group', { name: 'Large' }), 'Length')).toHaveValue('20')
     // each value its own list
-    await userEvent.clear(within(screen.getByRole('group', { name: 'Large' })).getByLabelText('Length'))
-    await userEvent.type(within(screen.getByRole('group', { name: 'Large' })).getByLabelText('Length'), '30')
+    await userEvent.clear(within(screen.getByRole('group', { name: 'Large' })).getByLabelText(/^Length, /))
+    await userEvent.type(within(screen.getByRole('group', { name: 'Large' })).getByLabelText(/^Length, /), '30')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(vi.mocked(saveProductShipping).mock.calls[0][0]).toEqual({
       id: 'p1',
@@ -185,7 +200,7 @@ describe('a product set by hand', () => {
     expect(screen.getAllByText('Set by hand').length).toBeGreaterThan(0)
     expect(screen.getByText('Birch / Small')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
-    expect(screen.queryByLabelText('Length')).toBeNull()
+    expect(screen.queryByLabelText(/^Length, /)).toBeNull()
   })
 
   test('Start over asks first, then clears', async () => {

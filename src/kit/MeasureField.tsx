@@ -14,6 +14,7 @@ export default function MeasureField({
   value,
   onChange,
   unit,
+  unitName,
   invalid = false,
   describedBy,
   name,
@@ -24,6 +25,8 @@ export default function MeasureField({
   onChange: (text: string) => void
   /** Shown inside the box, after the value: `in`, `lb`. */
   unit: string
+  /** The unit in words, for a screen reader: the field is named "Length, inches". */
+  unitName: string
   invalid?: boolean
   describedBy?: string
   name?: string
@@ -41,6 +44,7 @@ export default function MeasureField({
           autoComplete="off"
           disabled={disabled}
           value={value}
+          aria-label={`${label}, ${unitName}`}
           aria-invalid={invalid ? true : undefined}
           aria-describedby={invalid ? describedBy : undefined}
           onChange={(e) => onChange(e.target.value)}

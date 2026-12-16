@@ -163,10 +163,10 @@ test('MeasureField hands on exactly what is typed, a half-typed number too, and 
   const onChange = vi.fn()
   function F() {
     const [text, setText] = useState('')
-    return <MeasureField label="Length" value={text} onChange={(t) => { onChange(t); setText(t) }} unit="in" />
+    return <MeasureField label="Length" value={text} onChange={(t) => { onChange(t); setText(t) }} unit="in" unitName="inches" />
   }
   render(<F />)
-  const input = screen.getByLabelText('Length')
+  const input = screen.getByLabelText('Length, inches')
   expect(input).toHaveAttribute('inputmode', 'decimal')
   expect(input.className).toContain('h-[38px]')
   await userEvent.type(input, '12.')
@@ -175,10 +175,10 @@ test('MeasureField hands on exactly what is typed, a half-typed number too, and 
   expect(screen.getByText('in')).toHaveAttribute('aria-hidden', 'true')
 })
 test('MeasureField marks itself invalid and names the words that say why, only while it is invalid', () => {
-  const { rerender } = render(<><MeasureField label="Height" value="200" onChange={() => {}} unit="in" invalid describedBy="why" /><p id="why">Too big.</p></>)
-  expect(screen.getByLabelText('Height')).toHaveAttribute('aria-invalid', 'true')
-  expect(screen.getByLabelText('Height')).toHaveAccessibleDescription('Too big.')
-  rerender(<><MeasureField label="Height" value="20" onChange={() => {}} unit="in" describedBy="why" /><p id="why">Too big.</p></>)
-  expect(screen.getByLabelText('Height')).not.toHaveAttribute('aria-invalid')
-  expect(screen.getByLabelText('Height')).not.toHaveAttribute('aria-describedby')
+  const { rerender } = render(<><MeasureField label="Height" value="200" onChange={() => {}} unit="in" unitName="inches" invalid describedBy="why" /><p id="why">Too big.</p></>)
+  expect(screen.getByLabelText('Height, inches')).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByLabelText('Height, inches')).toHaveAccessibleDescription('Too big.')
+  rerender(<><MeasureField label="Height" value="20" onChange={() => {}} unit="in" unitName="inches" describedBy="why" /><p id="why">Too big.</p></>)
+  expect(screen.getByLabelText('Height, inches')).not.toHaveAttribute('aria-invalid')
+  expect(screen.getByLabelText('Height, inches')).not.toHaveAttribute('aria-describedby')
 })

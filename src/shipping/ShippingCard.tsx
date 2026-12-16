@@ -20,6 +20,7 @@ import { clearVariantShipping, saveProductShipping } from './setupActions'
 const FIELD_LABEL: Record<BoxField, string> = { lengthIn: 'Length', widthIn: 'Width', heightIn: 'Height', weightLb: 'Weight' }
 const FIELD_TEXT: Record<BoxField, keyof BoxText> = { lengthIn: 'length', widthIn: 'width', heightIn: 'height', weightLb: 'weight' }
 const FIELD_UNIT: Record<BoxField, string> = { lengthIn: 'in', widthIn: 'in', heightIn: 'in', weightLb: 'lb' }
+const FIELD_UNIT_NAME: Record<BoxField, string> = { lengthIn: 'inches', widthIn: 'inches', heightIn: 'inches', weightLb: 'pounds' }
 const SHOPIFY_BANNER = 'From Shopify: the weight, and the size of the piece plus 2 in a side. Shopify never had box sizes. Check before you save.'
 const NOT_SET = "Not set. This product can't be bought on the website until shipping is set."
 
@@ -141,6 +142,11 @@ function ShippingForm({ productId, product, saved, onSaved }: { productId: strin
           <Text size="sm" tone="muted">
             Charged once for each one a customer buys. No carrier price is looked up.
           </Text>
+          {draft.freightCents === 0 && (
+            <Text size="sm" tone="muted">
+              Freight is free for this product.
+            </Text>
+          )}
         </div>
       )}
 
@@ -228,6 +234,7 @@ function BoxList({
                   key={field}
                   label={FIELD_LABEL[field]}
                   unit={FIELD_UNIT[field]}
+                  unitName={FIELD_UNIT_NAME[field]}
                   value={box[FIELD_TEXT[field]]}
                   onChange={(value) => edit(at, field, value)}
                   invalid={marked.has(field)}

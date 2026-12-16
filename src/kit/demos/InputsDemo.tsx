@@ -56,9 +56,9 @@ function LiveNumber({ label, initial = null, min, max, suffix, error }: { label:
   return <NumberField label={label} value={value} onChange={setValue} min={min} max={max} suffix={suffix} error={error} />
 }
 
-function LiveMeasure({ label, initial = '', unit, invalid }: { label: string; initial?: string; unit: string; invalid?: boolean }) {
+function LiveMeasure({ label, initial = '', unit, unitName, invalid }: { label: string; initial?: string; unit: string; unitName: string; invalid?: boolean }) {
   const [value, setValue] = useState(initial)
-  return <MeasureField label={label} value={value} onChange={setValue} unit={unit} invalid={invalid} />
+  return <MeasureField label={label} value={value} onChange={setValue} unit={unit} unitName={unitName} invalid={invalid} />
 }
 
 const owners = [
@@ -191,9 +191,9 @@ export default function InputsDemo() {
         <Card>
           <div className="flex flex-col gap-4">
             <Grid>
-              <LiveMeasure label="Length" initial="28.5" unit="in" />
-              <LiveMeasure label="Weight" unit="lb" />
-              <LiveMeasure label="Height" initial="200" unit="in" invalid />
+              <LiveMeasure label="Length" initial="28.5" unit="in" unitName="inches" />
+              <LiveMeasure label="Weight" unit="lb" unitName="pounds" />
+              <LiveMeasure label="Height" initial="200" unit="in" unitName="inches" invalid />
             </Grid>
             <Text size="sm" tone="muted">
               Typed text, one decimal place. The unit sits inside the box. What is wrong with it is said under the row of boxes, not here.
