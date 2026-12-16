@@ -46,6 +46,8 @@ export function createCatalogHandler() {
     if (held && now.getTime() - held.at < CACHE_MS) return { status: 200, body: held.feed }
     try {
       const feed = buildFeed(await deps.read(), { origin: deps.origin ?? '', backup: deps.backup, manifest: deps.manifest, now })
+      // One entry per origin the variable can name: a few. A cap keeps even a changing value from growing it.
+      if (!cache.has(key) && cache.size >= 8) cache.delete(cache.keys().next().value as string)
       cache.set(key, { at: now.getTime(), feed })
       return { status: 200, body: feed }
     } catch {

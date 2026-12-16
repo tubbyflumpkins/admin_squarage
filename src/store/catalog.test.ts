@@ -147,3 +147,13 @@ test('a photo id is plain characters only', () => {
   expect(PHOTO_ID.test('cb02c751-94da-4af9-a724-2cae695749bf')).toBe(true)
   for (const bad of ['', '../x', 'a/b', 'a.b', '%2e', 'a b', 'x'.repeat(256), 'cb02c751-94da-4af9-a724-2cae695749bf\n', 'not-a-photo']) expect(PHOTO_ID.test(bad), bad).toBe(false)
 })
+
+test('the cache keeps at most eight origins', async () => {
+  const handle = createCatalogHandler()
+  const first = deps({ origin: 'https://o0.test' })
+  await handle({ authorization: bearer('right-secret'), ip: 'a' }, first)
+  for (let i = 1; i <= 8; i++) await handle({ authorization: bearer('right-secret'), ip: 'a' }, deps({ origin: `https://o${i}.test` }))
+  // the first origin was pushed out, so it reads again
+  await handle({ authorization: bearer('right-secret'), ip: 'a' }, first)
+  expect(first.reads).toBe(2)
+})
