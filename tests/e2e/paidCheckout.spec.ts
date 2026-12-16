@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from 'drizzle-orm'
 import { newStatusToken } from '@/store/checkout'
+import { CHANGED, rowUnchanged } from '@/store/paidStatements'
 import { orphanDisputeTitle } from '@/payments/payment'
 import { taskTitle, unknownCheckoutTitle, type Flag } from '@/store/paidCheckout'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
@@ -361,4 +364,29 @@ test('the batch never sends anything: no email is sent or marked sent', async ({
   const made = await checkout()
   expect(await deliver(request, completed(made).body)).toBe(200)
   expect(await emailsOf(made)).toEqual([{ kind: 'confirmation', to: EMAIL, status: 'queued', sent: false }])
+})
+
+/** Runs one statement of the batch on its own, and the Postgres code it fails with (null: it did not fail). */
+async function codeOf(statement: SQL): Promise<string | null> {
+  const { sql: text, params } = new PgDialect().sqlToQuery(statement)
+  try {
+    await database().query(text, params)
+    return null
+  } catch (error) {
+    return (error as { code?: string }).code ?? 'no code'
+  }
+}
+
+test('the guard: passes while the row is as it was read, and fails with the code the handler reads again on once it is not (or is gone, or has appeared)', async () => {
+  const made = await checkout()
+  const [row] = await database()`select updated_at::text as marker from checkouts where id = ${made.id}`
+  expect(await codeOf(rowUnchanged(made.id, row.marker as string))).toBeNull()
+  expect(await codeOf(rowUnchanged(made.id, '2000-01-01 00:00:00+00'))).toBe(CHANGED)
+  expect(await codeOf(rowUnchanged(crypto.randomUUID(), row.marker as string))).toBe(CHANGED)
+  // A row that was not there when read must not be there now
+  expect(await codeOf(rowUnchanged(crypto.randomUUID(), null))).toBeNull()
+  expect(await codeOf(rowUnchanged(made.id, null))).toBe(CHANGED)
+  // And a change that moves the marker (every writer's rule) makes the old one fail
+  await database()`update checkouts set updated_at = updated_at + interval '1 microsecond' where id = ${made.id}`
+  expect(await codeOf(rowUnchanged(made.id, row.marker as string))).toBe(CHANGED)
 })
