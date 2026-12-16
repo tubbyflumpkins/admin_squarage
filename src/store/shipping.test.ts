@@ -397,7 +397,7 @@ describe('what goes wrong', () => {
     const { ask, deps, id, row } = await begun()
     deps.stripe.failNext = 'update'
     expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
-    expect(deps.logs).toEqual([`Store checkout ${id}: Stripe did not update session …${row().sessionId!.slice(-6)}: StripeAPIError (type api_error, code fake_code)`])
+    expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: Stripe did not update session …${row().sessionId!.slice(-6)}: StripeAPIError (type api_error, code fake_code)`])
     expect(row()).toMatchObject({ shipTo: SHIP_TO, offers: null, status: 'open' })
     expectCleanLogs(deps)
     // the next try goes through

@@ -175,7 +175,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     try {
       request = requestFor({ id: minted.checkoutId, orderId: minted.orderId, statusToken: minted.statusToken, delivery: start.delivery, lines: frozen.lines, expiresAt }, settings, deps)
     } catch (error) {
-      deps.log(`Store checkout ${minted.checkoutId}: no session request could be built: ${why(error)}`)
+      deps.log(`Store checkout ${named(minted.checkoutId)}: no session request could be built: ${why(error)}`)
       return RETRY
     }
 
@@ -183,14 +183,14 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     try {
       marker = await deps.rows.insert({ id: minted.checkoutId, orderId: minted.orderId, projectId: minted.projectId, statusToken: minted.statusToken, lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact: start.contact, expiresAt })
     } catch (error) {
-      deps.log(`Store checkout ${minted.checkoutId}: the checkout could not be saved: ${why(error)}`)
+      deps.log(`Store checkout ${named(minted.checkoutId)}: the checkout could not be saved: ${why(error)}`)
       return RETRY
     }
     let made: { id: string; clientSecret: string }
     try {
       made = await deps.payments.createSession(request)
     } catch (error) {
-      deps.log(`Store checkout ${minted.checkoutId}: no Stripe session was made: ${why(error)}`)
+      deps.log(`Store checkout ${named(minted.checkoutId)}: no Stripe session was made: ${why(error)}`)
       await tryChange(deps.rows, minted.checkoutId, marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
       return RETRY
     }
@@ -207,7 +207,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     try {
       row = await deps.rows.read(id)
     } catch (error) {
-      deps.log(`Store checkout ${id}: the checkout could not be read: ${why(error)}`)
+      deps.log(`Store checkout ${named(id)}: the checkout could not be read: ${why(error)}`)
       return RETRY
     }
     // Unknown, or not a cart's (a custom link's, task A5): a new checkout, and nothing of that row is said
@@ -220,7 +220,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     try {
       session = await deps.payments.readSession(sessionId)
     } catch (error) {
-      deps.log(`Store checkout ${id}: Stripe did not answer for session ${named(sessionId)}: ${why(error)}`)
+      deps.log(`Store checkout ${named(id)}: Stripe did not answer for session ${named(sessionId)}: ${why(error)}`)
       return RETRY
     }
     // Stripe says paid while the row is still open (the webhook has not landed yet): closed too
@@ -252,7 +252,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     try {
       wanted = requestFor({ id, orderId, statusToken, delivery: start.delivery, lines: frozen.lines, expiresAt: row.expiresAt }, settings, deps)
     } catch (error) {
-      deps.log(`Store checkout ${id}: no session request could be built: ${why(error)}`)
+      deps.log(`Store checkout ${named(id)}: no session request could be built: ${why(error)}`)
       return RETRY
     }
     const contact = contactChange(row, start.contact)
@@ -283,7 +283,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     let drafts: OfferDraft[] | null = null
     let part: ShippingPart | null = null
     if (row.shipTo !== null) {
-      const quote = await quoteOffers(deps.rates, frozen.lines, row.shipTo.address, (error) => deps.log(`Store checkout ${id}: the rates could not be read: ${why(error)}`))
+      const quote = await quoteOffers(deps.rates, frozen.lines, row.shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`))
       if (quote === 'no_rates') {
         // The new cart cannot be priced to the stored address: no payment may be possible on a session holding
         // it, so that session goes and the address with it
@@ -309,16 +309,16 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       // the site's next try sends the change again. (Paid meanwhile: the order is then made from what was paid for.)
       const back = await tryChange(deps.rows, id, claimed, { lines: row.lines, subtotalCents: row.subtotalCents }, deps.log, 'the checkout could not be put back')
       const paid = error instanceof SessionNotOpen && error.status === 'complete'
-      if (back === null) deps.log(`Store checkout ${id}: its lines could not be put back after Stripe refused them${paid ? ', and it is paid' : ''}`)
+      if (back === null) deps.log(`Store checkout ${named(id)}: its lines could not be put back after Stripe refused them${paid ? ', and it is paid' : ''}`)
       if (paid) return closedAnswer(statusToken)
-      deps.log(`Store checkout ${id}: Stripe did not update session ${named(sessionId)}: ${why(error)}`)
+      deps.log(`Store checkout ${named(id)}: Stripe did not update session ${named(sessionId)}: ${why(error)}`)
       return RETRY
     }
     // then Stripe's answer stored
     let offers = row.offers
     if (drafts !== null) {
       offers = storedOffersOf(drafts, updated)
-      if (offers === null) deps.log(`Store checkout ${id}: Stripe's answer does not match the offers sent`)
+      if (offers === null) deps.log(`Store checkout ${named(id)}: Stripe's answer does not match the offers sent`)
       if (offers === null || (await tryChange(deps.rows, id, claimed, { offers }, deps.log, 'the offers could not be saved')) === null) return RETRY
     }
     return started({ ...view, clientSecret: session.clientSecret, expiresAt: row.expiresAt, shipTo: row.shipTo, offers, selectedId: offers?.selectedId ?? null })

@@ -160,12 +160,20 @@ export function storedOffersOf(drafts: readonly OfferDraft[], updated: UpdatedSe
   }
 }
 
-/** Expires a session a call made and will not keep. Best effort: a failure is logged, never thrown. */
+/**
+ * Expires a session a call made and will not keep. Best effort, tried twice: a failure the second time is logged
+ * once, with the short forms of the checkout and the session ids, never thrown. (The session's client secret never
+ * left this server, so nobody can pay on it; the next task makes a payment through an old session of a row still
+ * produce its order, with a task for the owner.)
+ */
 export async function letGo(stripe: CheckoutPayments, sessionId: string, checkoutId: string, log: (line: string) => void): Promise<void> {
-  try {
-    await stripe.expireSession(sessionId)
-  } catch (error) {
-    log(`Store checkout ${checkoutId}: session ${named(sessionId)} was not kept and could not be expired: ${why(error)}`)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await stripe.expireSession(sessionId)
+      return
+    } catch (error) {
+      if (attempt === 2) log(`Store checkout ${named(checkoutId)}: session ${named(sessionId)} was not kept and could not be expired: ${why(error)}`)
+    }
   }
 }
 
@@ -174,12 +182,12 @@ export async function tryChange(rows: CheckoutRows, id: string, marker: string, 
   try {
     return await rows.change(id, marker, change)
   } catch (error) {
-    log(`Store checkout ${id}: ${what}: ${why(error)}`)
+    log(`Store checkout ${named(id)}: ${what}: ${why(error)}`)
     return null
   }
 }
 
-export type Replaced = { ok: true; clientSecret: string; expiresAt: Date; marker: string } | { ok: false; answer: Answer }
+export type Replaced = { ok: true; clientSecret: string; expiresAt: Date } | { ok: false; answer: Answer }
 
 /**
  * A new session on the same row, in place of the one it holds: for a changed delivery (a pickup-shaped session
@@ -206,7 +214,7 @@ export async function replaceSession(
   try {
     request = requestFor({ id: row.id, orderId: row.orderId, statusToken: row.statusToken, delivery: next.delivery, lines: next.lines, expiresAt }, settings, deps)
   } catch (error) {
-    log(`Store checkout ${row.id}: no session request could be built: ${why(error)}`)
+    log(`Store checkout ${named(row.id)}: no session request could be built: ${why(error)}`)
     return { ok: false, answer: RETRY }
   }
 
@@ -218,12 +226,12 @@ export async function replaceSession(
   try {
     closed = await stripe.expireSession(row.sessionId)
   } catch (error) {
-    log(`Store checkout ${row.id}: Stripe did not close session ${named(row.sessionId)}: ${why(error)}`)
+    log(`Store checkout ${named(row.id)}: Stripe did not close session ${named(row.sessionId)}: ${why(error)}`)
     await putBack()
     return { ok: false, answer: RETRY }
   }
   if (closed === 'complete') {
-    if ((await putBack()) === null) log(`Store checkout ${row.id}: paid while its session was being replaced, and its lines could not be put back`)
+    if ((await putBack()) === null) log(`Store checkout ${named(row.id)}: paid while its session was being replaced, and its lines could not be put back`)
     return { ok: false, answer: closedAnswer(row.statusToken) }
   }
 
@@ -231,7 +239,7 @@ export async function replaceSession(
   try {
     made = await stripe.createSession(request)
   } catch (error) {
-    log(`Store checkout ${row.id}: no Stripe session was made: ${why(error)}`)
+    log(`Store checkout ${named(row.id)}: no Stripe session was made: ${why(error)}`)
     // The row names a session that is closed: ended here, so the next start call begins a new checkout
     await tryChange(rows, row.id, claimed, { status: 'expired' }, log, 'the checkout could not be ended')
     return { ok: false, answer: RETRY }
@@ -241,5 +249,5 @@ export async function replaceSession(
     await letGo(stripe, made.id, row.id, log)
     return { ok: false, answer: RETRY }
   }
-  return { ok: true, clientSecret: made.clientSecret, expiresAt, marker: kept }
+  return { ok: true, clientSecret: made.clientSecret, expiresAt }
 }

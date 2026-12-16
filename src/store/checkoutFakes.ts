@@ -246,7 +246,9 @@ export function fakeDeps(over: Partial<CheckoutDeps> = {}, seed: CheckoutRow[] =
 export function expectCleanLogs(deps: FakeDeps): void {
   const never = [
     SECRET, 'Bearer', '_secret_', ...Object.values(CUSTOMER).filter((value) => value !== 'TX'),
-    ...deps.minted.map((ids) => ids.statusToken),
+    // a checkout's id is its holder's bearer: a log line names it by its last 6 characters, never whole
+    ...deps.minted.flatMap((ids) => [ids.statusToken, ids.checkoutId]),
+    ...[...deps.db.held.keys()],
     ...[...deps.stripe.sessions].flatMap(([id, session]) => [id, session.clientSecret]),
     'params:', 'Invalid address',
   ]

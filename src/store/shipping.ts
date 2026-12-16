@@ -88,7 +88,7 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
     try {
       row = await deps.rows.read(id)
     } catch (error) {
-      deps.log(`Store checkout ${id}: the checkout could not be read: ${why(error)}`)
+      deps.log(`Store checkout ${named(id)}: the checkout could not be read: ${why(error)}`)
       return RETRY
     }
     // (A custom link's checkout, task A5, comes through here too: its own shipping rule belongs to the rate source.)
@@ -99,7 +99,7 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
     if (row.delivery === 'pickup') return PICKUP
     const stripe = deps.payments
 
-    const drafts = await quoteOffers(deps.rates, row.lines, shipTo.address, (error) => deps.log(`Store checkout ${id}: the rates could not be read: ${why(error)}`))
+    const drafts = await quoteOffers(deps.rates, row.lines, shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`))
     if (drafts === 'no_rates') {
       // Never had an address: the session is left alone (it cannot be confirmed), and nothing is stored
       if (row.shipTo === null) return { status: 200, body: { options: [], problem: 'no_rates' } }
@@ -149,13 +149,13 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
         await tryChange(deps.rows, id, claimed, { status: 'expired' }, deps.log, 'the checkout could not be ended')
         return EXPIRED
       }
-      deps.log(`Store checkout ${id}: Stripe did not update session ${named(sessionId)}: ${why(error)}`)
+      deps.log(`Store checkout ${named(id)}: Stripe did not update session ${named(sessionId)}: ${why(error)}`)
       return RETRY
     }
     // then Stripe's answer stored: the address, the offers with Stripe's rate ids, and Stripe's own totals
     const offers = storedOffersOf(drafts, updated)
     if (offers === null) {
-      deps.log(`Store checkout ${id}: Stripe's answer does not match the offers sent`)
+      deps.log(`Store checkout ${named(id)}: Stripe's answer does not match the offers sent`)
       return RETRY
     }
     const kept = await tryChange(deps.rows, id, claimed, { shipTo, offers, contact: { name: shipTo.name, phone: shipTo.phone } }, deps.log, 'the offers could not be saved')

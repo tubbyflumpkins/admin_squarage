@@ -2,7 +2,7 @@
 import { testFlatRateSource } from '@/shipping/testFlatRate'
 import { CHECKOUT_SECONDS, STATUS_TOKEN, newStatusToken } from './checkout'
 import { createTurns, storeLimits } from './checkoutCore'
-import { CUSTOMER, SECRET, expectCleanLogs, fakeDeps, type FakeDeps } from './checkoutFakes'
+import { CUSTOMER, SECRET, expectCleanLogs, fakeDeps, stripeFailure, type FakeDeps } from './checkoutFakes'
 import type { CheckoutRow } from './checkoutRows'
 import { createShippingHandler } from './shipping'
 import { createStartHandler, type StartInput } from './start'
@@ -234,7 +234,7 @@ describe('a new checkout', () => {
     deps.db.failNext = 'insert'
     expect(await ask(deps, cart(ONE, { contact: CUSTOMER }))).toEqual({ status: 503, body: { problem: 'retry' } })
     expect(deps.stripe.calls).toEqual([])
-    expect(deps.logs).toEqual([`Store checkout ${deps.minted[0].checkoutId}: the checkout could not be saved: NeonDbError`])
+    expect(deps.logs).toEqual([`Store checkout …${deps.minted[0].checkoutId.slice(-6)}: the checkout could not be saved: NeonDbError`])
     expectCleanLogs(deps)
   })
 
@@ -245,7 +245,7 @@ describe('a new checkout', () => {
     expect(await ask(deps, cart(ONE, { contact: CUSTOMER }))).toEqual({ status: 503, body: { problem: 'retry' } })
     const [ids] = deps.minted
     expect(deps.db.held.get(ids.checkoutId)).toMatchObject({ status: 'expired', sessionId: null })
-    expect(deps.logs).toEqual([`Store checkout ${ids.checkoutId}: no Stripe session was made: StripeAPIError (type api_error, code fake_code)`])
+    expect(deps.logs).toEqual([`Store checkout …${ids.checkoutId.slice(-6)}: no Stripe session was made: StripeAPIError (type api_error, code fake_code)`])
     expectCleanLogs(deps)
   })
 
@@ -260,6 +260,34 @@ describe('a new checkout', () => {
       expect(deps.stripe.open()).toEqual([])
       expectCleanLogs(deps)
     }
+  })
+})
+
+describe('a session that cannot be let go', () => {
+  test('its expire is tried twice; a second failure is logged once, with the short forms of the checkout and the session', async () => {
+    const { ask } = setup()
+    const deps = fakeDeps()
+    deps.db.loseChange = 1
+    let tries = 0
+    deps.payments = { ...deps.payments!, expireSession: async () => { tries += 1; throw stripeFailure() } }
+    expect(await ask(deps, cart(ONE))).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(tries).toBe(2)
+    const made = [...deps.stripe.sessions.keys()][0]
+    expect(deps.logs.filter((line) => line.includes('could not be expired'))).toEqual([`Store checkout …${deps.minted[0].checkoutId.slice(-6)}: session …${made.slice(-6)} was not kept and could not be expired: StripeAPIError (type api_error, code fake_code)`])
+    expectCleanLogs(deps)
+  })
+
+  test('the second try is enough: nothing is logged', async () => {
+    const { ask } = setup()
+    const deps = fakeDeps()
+    deps.db.loseChange = 1
+    const real = deps.payments!.expireSession
+    let tries = 0
+    deps.payments = { ...deps.payments!, expireSession: async (id) => { tries += 1; if (tries === 1) throw stripeFailure(); return real(id) } }
+    await ask(deps, cart(ONE))
+    expect(tries).toBe(2)
+    expect(deps.stripe.open()).toEqual([])
+    expect(deps.logs.filter((line) => line.includes('could not be expired'))).toEqual([])
   })
 })
 
@@ -722,7 +750,7 @@ describe('Stripe failing', () => {
     expect(await ask(deps, changed)).toEqual({ status: 503, body: { problem: 'retry' } })
     expect(row().lines[0].quantity).toBe(1)
     expect(row().status).toBe('open')
-    expect(deps.logs).toEqual([`Store checkout ${id}: Stripe did not update session …${row().sessionId!.slice(-6)}: StripeAPIError (type api_error, code fake_code)`])
+    expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: Stripe did not update session …${row().sessionId!.slice(-6)}: StripeAPIError (type api_error, code fake_code)`])
     expectCleanLogs(deps)
     expect((await ask(deps, changed)).status).toBe(200)
     expect(deps.stripe.of('update')).toHaveLength(2)
