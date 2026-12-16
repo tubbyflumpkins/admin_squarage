@@ -460,6 +460,104 @@ describe('the same checkout', () => {
   })
 })
 
+// The row is the truth: Stripe can apply a change whose answer never arrives, and then the session holds what the
+// row does not know. Every reuse reads the session and compares it with the row.
+describe('the session is checked against its row on every reuse', () => {
+  test('an applied line update whose answer was lost, then a call with the OLD cart: the session is written back to the row\'s lines', async () => {
+    const { ask, deps, id, row } = await begun()
+    const session = deps.stripe.sessions.get(row().sessionId!)!
+    deps.stripe.failNext = 'update-after'
+    expect(await ask(deps, cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id }))).toEqual({ status: 503, body: { problem: 'retry' } })
+    // Stripe holds the NEW lines, the row (put back) the old
+    expect(session.lines).toEqual([{ amount: 20_000, quantity: 2 }])
+    expect(row().subtotalCents).toBe(20_000)
+    deps.stripe.calls.length = 0
+    const again = await ask(deps, cart(ONE, { checkoutId: id }))
+    expect(again.status).toBe(200)
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update'])
+    expect(session.lines).toEqual([{ amount: 20_000, quantity: 1 }])
+    // and now it is quiet: the same call asks Stripe nothing but a read
+    deps.stripe.calls.length = 0
+    await ask(deps, cart(ONE, { checkoutId: id }))
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+    expectCleanLogs(deps)
+  })
+
+  test('new rate ids at Stripe whose offers were never stored: the next call, with the same cart, sends lines, address and offers again', async () => {
+    const { ask, address, deps, id, row } = await begun()
+    await address(deps, id)
+    const old = row().offers!.options.map((offer) => offer.id)
+    const changed = cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id })
+    // the claim takes, Stripe applies (new lines, new rate ids), the offers write is lost
+    deps.db.loseChange = deps.db.changes + 2
+    expect(await ask(deps, changed)).toEqual({ status: 503, body: { problem: 'retry' } })
+    const session = deps.stripe.sessions.get(row().sessionId!)!
+    expect(session.rates.map((rate) => rate.id)).not.toEqual(old)
+    expect(row().offers!.options.map((offer) => offer.id)).toEqual(old)
+
+    deps.stripe.calls.length = 0
+    const repaired = body(await ask(deps, changed))
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update'])
+    expect(Object.keys(deps.stripe.of('update')[0].update).sort()).toEqual(['collected_information', 'line_items', 'shipping_options'])
+    // the ids answered, stored and held by Stripe are one and the same
+    expect(repaired.options.map((offer) => offer.id)).toEqual(session.rates.map((rate) => rate.id))
+    expect(row().offers!.options.map((offer) => offer.id)).toEqual(session.rates.map((rate) => rate.id))
+    expect(repaired.selectedId).toBe(session.rates[0].id)
+  })
+
+  test('a session holding an address the row does not have: it cannot be put back, so it is expired and a new one is made (a new client secret, no address)', async () => {
+    const { ask, deps, first, id, row } = await begun()
+    const old = row().sessionId!
+    const held = deps.stripe.sessions.get(old)!
+    held.hasAddress = true
+    held.rates = [{ id: 'shr_stray', amountCents: 6_200 }]
+    const answer = body(await ask(deps, cart(ONE, { checkoutId: id })))
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'expire', 'create'])
+    expect(held.status).toBe('expired')
+    expect(answer.clientSecret).not.toBe(first.clientSecret)
+    expect(answer).toMatchObject({ shipTo: null, options: [], selectedId: null })
+    expect(row().sessionId).not.toBe(old)
+    expect(deps.stripe.open()).toEqual([row().sessionId])
+    expect(deps.stripe.sessions.get(row().sessionId!)!.hasAddress).toBe(false)
+  })
+
+  test('the same, with an address but no rate ids (no options): replaced too', async () => {
+    const { ask, deps, id, row } = await begun()
+    const old = row().sessionId!
+    deps.stripe.sessions.get(old)!.hasAddress = true
+    await ask(deps, cart(ONE, { checkoutId: id }))
+    expect(row().sessionId).not.toBe(old)
+  })
+
+  test('an address on the row and none on the session: the address and offers are written (one update with the lines)', async () => {
+    const { ask, deps, id, row } = await begun()
+    deps.db.touch(id, { shipTo: { name: CUSTOMER.name, address: { line1: CUSTOMER.line1, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' } } })
+    const answer = body(await ask(deps, cart(ONE, { checkoutId: id })))
+    expect(Object.keys(deps.stripe.of('update')[0].update).sort()).toEqual(['collected_information', 'line_items', 'shipping_options'])
+    expect(answer.options).toHaveLength(2)
+    expect(row().offers).not.toBeNull()
+  })
+
+  test('an address in flight (offers null) on the row: the start call shows the address with no options, then writes both', async () => {
+    const { ask, address, deps, id, row } = await begun()
+    deps.stripe.failNext = 'update-after'
+    await address(deps, id)
+    expect(row()).toMatchObject({ offers: null })
+    expect(row().shipTo).not.toBeNull()
+    const answer = body(await ask(deps, cart(ONE, { checkoutId: id })))
+    expect(answer.shipTo).not.toBeNull()
+    expect(answer.options).toHaveLength(2)
+    expect(row().offers!.options.map((offer) => offer.id)).toEqual(deps.stripe.sessions.get(row().sessionId!)!.rates.map((rate) => rate.id))
+  })
+
+  test('a pickup\'s one $0 option is not an address: an unchanged pickup is reused with a read and nothing else', async () => {
+    const { ask, deps, id } = await begun(ONE, { delivery: 'pickup' })
+    const answer = await ask(deps, cart(ONE, { checkoutId: id, delivery: 'pickup' }))
+    expect(answer.status).toBe(200)
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+  })
+})
+
 describe('a compare-and-set loss', () => {
   test('changed lines: the row is lost before Stripe is asked, so nothing is updated', async () => {
     const { ask, deps, id, row } = await begun()

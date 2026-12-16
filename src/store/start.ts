@@ -119,6 +119,25 @@ function sameLines(a: readonly FrozenLine[], b: readonly FrozenLine[]): boolean 
   return a.length === b.length && a.every((line, at) => flat(line) === flat(b[at]))
 }
 
+/**
+ * Whether a session still holds what its row says (the row is the truth: Stripe can apply a change whose answer
+ * we never saw, and the row is then put back or never written). `same`: it does. `resend`: its lines, address or
+ * offers differ, so they are written again (lines, and with an address on the row the offers quoted again, in one
+ * update). `replace`: it holds an address or offers the row has none of, which cannot be taken off a session, so
+ * it is expired and a new one made. A pickup's one $0 option is not an address.
+ */
+export function sessionVerdict(row: CheckoutRow, session: ElementsSession): 'same' | 'resend' | 'replace' {
+  const linesAgree = session.subtotalCents === row.subtotalCents
+  if (row.shipTo === null) {
+    const holdsAddress = session.hasShipTo || (row.delivery === 'ship' && session.rateIds.length > 0)
+    if (holdsAddress) return 'replace'
+    return linesAgree ? 'same' : 'resend'
+  }
+  const ids = row.offers?.options.map((offer) => offer.id) ?? null
+  const offersAgree = ids !== null && ids.length === session.rateIds.length && ids.every((id, at) => id === session.rateIds[at])
+  return linesAgree && session.hasShipTo && offersAgree ? 'same' : 'resend'
+}
+
 /** The contact fields the request names that the row does not already hold as given. */
 function contactChange(row: CheckoutRow, contact: Start['contact']): Start['contact'] | undefined {
   const change: Start['contact'] = {}
@@ -225,15 +244,18 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     const contact = contactChange(row, start.contact)
     const view = { id, statusToken, publishableKey: deps.publishableKey, delivery: start.delivery, frozen }
 
-    // What cannot be updated in place differs (the delivery shape above all): a new session on the same row
-    if (session.fingerprint === null || session.fingerprint !== wanted.metadata.request_fingerprint) {
+    // What cannot be updated in place differs (the delivery shape above all), or the session holds an address the
+    // row does not have: a new session on the same row
+    const verdict = sessionVerdict(row, session)
+    if (session.fingerprint === null || session.fingerprint !== wanted.metadata.request_fingerprint || verdict === 'replace') {
       const replaced = await replaceSession(open, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact }, settings, deps, now)
       if (!replaced.ok) return replaced.answer
       return started({ ...view, clientSecret: replaced.clientSecret, expiresAt: replaced.expiresAt, shipTo: null, offers: null, selectedId: null })
     }
 
-    // The same lines at Stripe: nothing is asked of Stripe. The row takes what only it holds (a photo, a contact).
-    if (sameAtStripe(row.lines, frozen.lines)) {
+    // The same lines at Stripe, and the session holds what the row says: nothing is asked of Stripe. The row takes
+    // what only it holds (a photo, a contact).
+    if (verdict === 'same' && sameAtStripe(row.lines, frozen.lines)) {
       if (contact !== undefined || !sameLines(row.lines, frozen.lines)) {
         const kept = await tryChange(deps.rows, id, row.marker, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, contact }, deps.log, 'the checkout could not be saved')
         if (kept === null) return RETRY
@@ -243,7 +265,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       return started({ ...view, clientSecret: session.clientSecret, expiresAt: row.expiresAt, shipTo: row.shipTo, offers: row.offers, selectedId: chosen })
     }
 
-    // Changed lines. With an address stored the offers are quoted again, for the new lines, and go in the same update.
+    // Changed lines, or a session that differs from its row. With an address stored the offers are quoted again, for the new lines, and go in the same update.
     let drafts: OfferDraft[] | null = null
     let part: ShippingPart | null = null
     if (row.shipTo !== null) {
