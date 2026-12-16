@@ -462,6 +462,25 @@ describe('the same checkout', () => {
     expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: the rates could not be read: RateSourceTimeout`])
   })
 
+  test('changed lines and Stripe refuses the stored address: the session is replaced, the address and offers cleared, a new client secret (never a retry that repeats)', async () => {
+    const { ask, address, deps, first, id, row } = await begun()
+    await address(deps, id)
+    const old = row().sessionId!
+    deps.stripe.refuseAddress = true
+    const answer = body(await ask(deps, cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id })))
+    expect(answer.clientSecret).not.toBe(first.clientSecret)
+    expect(answer).toMatchObject({ shipTo: null, options: [], selectedId: null, subtotalCents: 40_000 })
+    expect(deps.stripe.sessions.get(old)!.status).toBe('expired')
+    expect(deps.stripe.open()).toEqual([row().sessionId])
+    expect(row()).toMatchObject({ shipTo: null, offers: null, subtotalCents: 40_000, status: 'open' })
+    expectCleanLogs(deps)
+    // and the same call again is steady: nothing more to repair
+    deps.stripe.refuseAddress = false
+    deps.stripe.calls.length = 0
+    expect((await ask(deps, cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id }))).status).toBe(200)
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+  })
+
   test('changed lines with an address that can no longer be priced: the session is replaced and the address cleared, never an address with no offer', async () => {
     const { ask, address, deps, first, id, row } = await begun()
     await address(deps, id)

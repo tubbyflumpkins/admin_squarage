@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { MIN_CHARGE_CENTS } from '@/payments/payment'
 import { elementsLineItems, shippingPart, type ElementsSessionRequest, type ElementsUpdate, type ShippingPart, type TaxSettings } from '@/payments/elementsSession'
+import { refusesAddress } from '@/payments/refusal'
 import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
 import type { OfferDraft } from '@/shipping/rates'
 import { bearerMatches } from './auth'
@@ -308,6 +309,14 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     try {
       updated = await deps.payments.updateSession(sessionId, update)
     } catch (error) {
+      // Stripe refuses the stored address itself (a resend of an address it can no longer take): that address can
+      // never be written again, so the session is replaced and the address cleared, and the customer types it
+      // again. Never a retry that repeats until the row expires.
+      if (part !== null && refusesAddress(error)) {
+        const replaced = await replaceSession({ ...open, marker: claimed }, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact }, settings, deps, now)
+        if (!replaced.ok) return replaced.answer
+        return started({ ...view, clientSecret: replaced.clientSecret, expiresAt: replaced.expiresAt, shipTo: null, offers: null, selectedId: null })
+      }
       // Stripe did not take the change: the row is put back to the lines the session holds, so the two agree and
       // the site's next try sends the change again. (Paid meanwhile: the order is then made from what was paid for.)
       const back = await tryChange(deps.rows, id, claimed, { lines: row.lines, subtotalCents: row.subtotalCents }, deps.log, 'the checkout could not be put back')
