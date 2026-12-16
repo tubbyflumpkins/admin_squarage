@@ -1,8 +1,8 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
 import { orderWrite, payOrder, projectNameOf } from '@/orders/statements'
-import { personTask, recordedAs, type EventBatch, type EventRow } from '@/payments/statements'
-import { CHECKOUT_FLAGS, differs, taskEnd, unknownCheckoutTitle, type Flag, type OrderRecord, type PaidFacts } from './paidCheckout'
+import { personTask, recordedAs, titleLock, type EventBatch, type EventRow } from '@/payments/statements'
+import { CHECKOUT_FLAGS, differs, taskEnd, unknownCheckoutTitle, unreadablePaymentTitle, unusableCheckoutTitle, type Flag, type OrderRecord, type PaidFacts } from './paidCheckout'
 import type { CheckoutRow } from './checkoutRows'
 import { frozenLineName } from './freeze'
 
@@ -150,24 +150,51 @@ export function paidCheckoutBatch(
 }
 
 /**
+ * An owner task in no project, once while one is open: `title`, only when the event was recorded with `outcome`.
+ * The title is locked first (titleLock) so two events for one payment cannot both find it absent.
+ */
+function ownerTask(eventId: string, outcome: 'no_checkout' | 'unreadable' | 'unreadable_checkout', title: string, at: { ownerId: string | null; today: Day }): SQL[] {
+  return [
+    titleLock(title),
+    sql`
+      insert into tasks (id, title, owner_id, due_day, project_id)
+      select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
+      where ${recordedAs(eventId, [outcome])}
+        and not exists (select 1 from tasks t where t.title = ${title} and t.completed_at is null)`,
+  ]
+}
+
+/**
  * A payment for a checkout that does not exist: the event recorded (`no_checkout`) and a task for the owner, once
  * while one is open, naming the payment by its last six characters and no project. The guard fails (CHANGED) if
  * the row has appeared since it was read.
  */
 export function unknownCheckoutBatch(event: EventRow, checkoutId: string, paymentIntentId: string, at: { ownerId: string | null; today: Day }): EventBatch {
-  const title = unknownCheckoutTitle(paymentIntentId)
   return {
-    statements: [
-      rowUnchanged(checkoutId, null),
-      recordCheckoutEvent(event, checkoutId, sql`'no_checkout'`),
-      sql`
-        insert into tasks (id, title, owner_id, due_day, project_id)
-        select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
-        where ${recordedAs(event.id, ['no_checkout'])}
-          and not exists (select 1 from tasks t where t.title = ${title} and t.completed_at is null)`,
-    ],
+    statements: [rowUnchanged(checkoutId, null), recordCheckoutEvent(event, checkoutId, sql`'no_checkout'`), ...ownerTask(event.id, 'no_checkout', unknownCheckoutTitle(paymentIntentId), at)],
     recordAt: 1,
   }
+}
+
+/**
+ * A payment for a checkout whose row cannot be used: unreadable, no order id, no lines, or a link's (the links
+ * task replaces that seam). The event is recorded `unreadable_checkout` and the owner gets a task; nothing else is
+ * written, and the webhook answers 200: a retry would find the same row.
+ */
+export function unusableCheckoutBatch(event: EventRow, checkoutId: string, paymentIntentId: string, at: { ownerId: string | null; today: Day }): EventBatch {
+  return {
+    statements: [lockCheckout(checkoutId), recordCheckoutEvent(event, checkoutId, sql`'unreadable_checkout'`), ...ownerTask(event.id, 'unreadable_checkout', unusableCheckoutTitle(paymentIntentId), at)],
+    recordAt: 1,
+  }
+}
+
+/**
+ * A session that says it was paid whose core could not be read: recorded `unreadable`, with a task naming the
+ * payment by the last six characters of the payment's id, else the session's, else (nothing readable) the event's.
+ */
+export function unreadablePaymentBatch(event: EventRow, checkoutId: string, reference: string | null, at: { ownerId: string | null; today: Day }): EventBatch {
+  const title = unreadablePaymentTitle(reference === null ? { kind: 'Event', id: event.id } : { kind: 'Payment', id: reference })
+  return { statements: [lockCheckout(checkoutId), recordCheckoutEvent(event, checkoutId, sql`'unreadable'`), ...ownerTask(event.id, 'unreadable', title, at)], recordAt: 1 }
 }
 
 /**

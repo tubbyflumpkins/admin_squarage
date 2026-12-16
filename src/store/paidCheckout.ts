@@ -24,22 +24,24 @@ const cents = z.number().int().min(0)
 const text = z.string().nullish()
 const address = z.object({ line1: text, line2: text, city: text, state: text, postal_code: text, country: text })
 
-const named = z.object({ id, mode: z.string(), metadata: z.object({ checkout_id: id }) })
+// The session's own id is not asked for here: a session naming a checkout whose id cannot be read is still this checkout's event
+const named = z.object({ mode: z.string(), metadata: z.object({ checkout_id: id }) })
 
-const session = z.object({
-  id,
-  mode: z.string(),
-  payment_status: z.string(),
-  currency: text,
-  metadata: z.object({ checkout_id: id, order_id: text }),
-  payment_intent: id.nullable(),
-  amount_total: cents.nullable(),
-  amount_subtotal: cents.nullish(),
-  total_details: z.object({ amount_tax: cents.nullish(), amount_shipping: cents.nullish() }).nullish(),
-  shipping_cost: z.object({ amount_subtotal: cents.nullish(), shipping_rate: z.union([id, z.object({ id })]).nullish() }).nullish(),
-  customer_details: z.object({ email: text, name: text }).nullish(),
-  collected_information: z.object({ shipping_details: z.object({ name: text, address: address.nullish() }).nullish() }).nullish(),
-})
+// The core of a paid session, read strictly: without it there is no payment to make an order of. Every other part
+// is read on its own below, and a part that cannot be read is "absent" to the checks, which fail closed on it.
+const core = z.object({ id, payment_status: z.string(), payment_intent: id, amount_total: cents })
+const head = z.object({ id, payment_status: z.string() })
+const orderNamed = z.object({ metadata: z.object({ order_id: z.string().min(1).max(255) }) })
+const details = z.object({ amount_tax: cents, amount_shipping: cents.nullish().catch(null) })
+const shippingCost = z.object({ amount_subtotal: cents.nullish().catch(null), shipping_rate: z.union([id, z.object({ id })]).nullish() })
+const customer = z.object({ email: text })
+const collected = z.object({ shipping_details: z.object({ name: text, address: address.nullish() }).nullish() })
+
+/** One part of a session as `schema` reads it, or null: absent, or not what Stripe documents. */
+function part<T>(schema: z.ZodType<T>, value: unknown): T | null {
+  const found = schema.safeParse(value)
+  return found.success ? found.data : null
+}
 
 /** An address as Stripe's session holds one, with every part cleaned to what the order keeps. */
 export type StripeAddress = { name: string; address: ShipAddress | null }
@@ -59,6 +61,8 @@ export type PaidFacts = {
   subtotalCents: number | null
   /** total_details.amount_tax: what Stripe took as tax (0 when none). */
   taxCents: number
+  /** Whether `total_details` could be read: when not, the tax is taken as 0 and the amount check fails (the order says so). */
+  amountsReadable: boolean
   /** What Stripe took for shipping, before tax: the chosen rate's amount, else total_details.amount_shipping, else 0. */
   shippingCents: number
   /** Whether the session carries a chosen shipping rate at all. */
@@ -77,8 +81,14 @@ export type CheckoutEffect =
   /** A completed session that is unpaid (a bank payment started), or an async payment that failed: recorded, nothing else. */
   | { kind: 'not_paid'; sessionId: string; checkoutId: string }
   | { kind: 'expired'; sessionId: string; checkoutId: string }
-  /** The event names a checkout but the session is not one this code can read: recorded, nothing else. */
-  | { kind: 'unreadable' }
+  /** The event names a checkout but is no payment to make an order of (an unreadable unpaid session, `no_payment_required`): recorded `ignored`, nothing else. */
+  | { kind: 'ignored' }
+  /**
+   * A session that says it is paid whose core (its id, its payment intent, what it took) cannot be read: recorded
+   * `unreadable` with a task for the owner. `reference`: the payment intent's id, else the session's, else null,
+   * for the task to name by its last six characters. Never `ignored`: money may have arrived.
+   */
+  | { kind: 'unreadable_paid'; reference: string | null }
 
 const EMAIL_MAX = 320
 const NAME_MAX = 200
@@ -99,7 +109,8 @@ function rateIdOf(value: string | { id: string } | null | undefined): string | n
 function addressOf(from: z.infer<typeof address> | null | undefined): ShipAddress | null {
   if (!from) return null
   const line2 = clean(from.line2)
-  const shipped: ShipAddress = { line1: clean(from.line1), city: clean(from.city), state: clean(from.state), postal_code: clean(from.postal_code), country: 'US' }
+  // A country other than the US is carried as it is (cast: the type says US, the sessions allow only US), so it never compares equal to a row's
+  const shipped: ShipAddress = { line1: clean(from.line1), city: clean(from.city), state: clean(from.state), postal_code: clean(from.postal_code), country: (clean(from.country).toUpperCase() || 'US') as 'US' }
   if (shipped.line1 === '' && shipped.city === '' && shipped.state === '' && shipped.postal_code === '') return null
   return line2 === '' ? shipped : { ...shipped, line2 }
 }
@@ -114,38 +125,50 @@ export function checkoutIdOf(event: StripeEvent): string | null {
 }
 
 /**
- * What a session event naming a checkout means: `paid` (completed or async succeeded, payment_status `paid`, with
- * a payment and an amount), `expired`, `not_paid` (unpaid, or an async payment that failed), or `unreadable`.
+ * What a session event naming a checkout means: `paid` (completed or async succeeded, payment_status `paid`),
+ * `expired`, `not_paid` (unpaid, or an async payment that failed), `unreadable_paid` (says paid, its core is not
+ * readable) or `ignored`. A paid session needs only its core strict (id, status, payment intent, amount_total);
+ * every other part is read alone and one that cannot be read is absent to the checks, which fail closed on it.
  * Only for an event checkoutIdOf named.
  */
 export function checkoutEffectOf(event: StripeEvent): CheckoutEffect {
-  const parsed = session.safeParse(event.data.object)
-  if (!parsed.success) return { kind: 'unreadable' }
-  const found = parsed.data
-  const checkoutId = found.metadata.checkout_id
-  if (event.type === 'checkout.session.expired') return { kind: 'expired', sessionId: found.id, checkoutId }
-  if (event.type === 'checkout.session.async_payment_failed' || found.payment_status === 'unpaid') return { kind: 'not_paid', sessionId: found.id, checkoutId }
-  if (found.payment_status !== 'paid' || found.payment_intent === null || found.amount_total === null) return { kind: 'unreadable' }
-  const rate = rateIdOf(found.shipping_cost?.shipping_rate)
-  const shipping = found.shipping_cost?.amount_subtotal ?? found.total_details?.amount_shipping ?? 0
-  const details = found.collected_information?.shipping_details
-  const where = addressOf(details?.address)
+  const raw = event.data.object as Record<string, unknown>
+  const checkoutId = (raw.metadata as { checkout_id: string }).checkout_id
+  const first = head.safeParse(raw)
+  const paying = event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded'
+  const says = (value: unknown) => (typeof value === 'string' && value !== '' && value.length <= 255 ? value : null)
+  if (!first.success) return paying && raw.payment_status === 'paid' ? { kind: 'unreadable_paid', reference: says(raw.payment_intent) ?? says(raw.id) } : { kind: 'ignored' }
+  const sessionId = first.data.id
+  if (event.type === 'checkout.session.expired') return { kind: 'expired', sessionId, checkoutId }
+  if (event.type === 'checkout.session.async_payment_failed' || first.data.payment_status === 'unpaid') return { kind: 'not_paid', sessionId, checkoutId }
+  if (first.data.payment_status !== 'paid') return { kind: 'ignored' }
+  const base = core.safeParse(raw)
+  if (!base.success) return { kind: 'unreadable_paid', reference: says(raw.payment_intent) ?? says(sessionId) }
+
+  const totals = part(details, raw.total_details)
+  const cost = part(shippingCost, raw.shipping_cost)
+  const rate = rateIdOf(cost?.shipping_rate)
+  const shipping = cost?.amount_subtotal ?? totals?.amount_shipping ?? 0
+  const sent = part(collected, raw.collected_information)?.shipping_details
+  const currency = typeof raw.currency === 'string' && raw.currency !== '' ? raw.currency.toLowerCase() : null
+  const subtotal = cents.safeParse(raw.amount_subtotal)
   return {
     kind: 'paid',
     facts: {
-      sessionId: found.id,
+      sessionId,
       checkoutId,
-      orderId: found.metadata.order_id?.trim() || null,
-      paymentIntentId: found.payment_intent,
-      currency: found.currency ? found.currency.toLowerCase() : null,
-      totalCents: found.amount_total,
-      subtotalCents: found.amount_subtotal ?? null,
-      taxCents: found.total_details?.amount_tax ?? 0,
+      orderId: part(orderNamed, raw)?.metadata.order_id.trim() || null,
+      paymentIntentId: base.data.payment_intent,
+      currency,
+      totalCents: base.data.amount_total,
+      subtotalCents: subtotal.success ? subtotal.data : null,
+      taxCents: totals?.amount_tax ?? 0,
+      amountsReadable: totals !== null,
       shippingCents: shipping,
-      hasShippingCost: found.shipping_cost != null,
+      hasShippingCost: cost !== null,
       rateId: rate,
-      email: emailOf(found.customer_details?.email),
-      shipTo: details ? { name: clean(details.name), address: where } : null,
+      email: emailOf(part(customer, raw.customer_details)?.email),
+      shipTo: sent ? { name: clean(sent.name), address: addressOf(sent.address) } : null,
     },
   }
 }
@@ -159,7 +182,7 @@ export type PaidRow = Pick<CheckoutRow, 'id' | 'status' | 'orderId' | 'sessionId
  * The tasks a paid checkout can raise, each at most once per order. Each is the order's title text after
  * "Order #N": `taskTitle` puts them together, and the SQL builds the same text (paidStatements.ts).
  */
-export const CHECKOUT_FLAGS = ['amount', 'delivery_choice', 'delivery', 'lines', 'late', 'old_session'] as const
+export const CHECKOUT_FLAGS = ['amount', 'delivery_choice', 'delivery', 'lines', 'late', 'old_session', 'no_email'] as const
 export type Flag = (typeof CHECKOUT_FLAGS)[number]
 
 const TASK_ENDS: Record<Flag, string> = {
@@ -169,6 +192,7 @@ const TASK_ENDS: Record<Flag, string> = {
   lines: ": the paid amount does not match the checkout's lines.",
   late: ' was paid after its checkout expired. Check it before building.',
   old_session: ' was paid through an old checkout session. Check the amount.',
+  no_email: ' has no email address. The confirmation was not queued.',
 }
 
 /** The words of a flag's task after "Order #N" (never a customer's name or address). */
@@ -179,6 +203,12 @@ export const taskTitle = (flag: Flag, number: number): string => `Order #${numbe
 
 /** The task for a payment that arrived for a checkout that does not exist: names the payment by its last six characters, as the dispute task does. */
 export const unknownCheckoutTitle = (paymentIntentId: string): string => `A payment arrived for a checkout that does not exist. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
+
+/** The task for a payment that arrived for a checkout whose row cannot be used (unreadable, no order id, or a link's until its task): the same naming. */
+export const unusableCheckoutTitle = (paymentIntentId: string): string => `A payment arrived for a checkout that could not be read. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
+
+/** The task for a paid session whose core could not be read: named by the last six characters of the payment's id, else the session's, else the event's. */
+export const unreadablePaymentTitle = (reference: { kind: 'Payment' | 'Event'; id: string }): string => `A payment arrived that could not be read. Look at it in Stripe. ${reference.kind} …${reference.id.slice(-6)}.`
 
 /** The flags that make an order's outcome `paid_differs` (the Money card says Stripe took other than the order): the rest only raise a task. */
 const DIFFERS: readonly Flag[] = ['amount', 'delivery_choice', 'delivery', 'lines']
@@ -207,7 +237,7 @@ export function matchedOffer(row: PaidRow, facts: PaidFacts): Offer | null {
  * match (the delivery check says why). Not in US dollars: it does not match either.
  */
 export function amountMatches(row: PaidRow, facts: PaidFacts): boolean {
-  if (facts.currency !== 'usd') return false
+  if (facts.currency !== 'usd' || !facts.amountsReadable) return false
   const shipping = row.delivery === 'pickup' ? 0 : matchedOffer(row, facts)?.amountCents
   if (shipping === undefined) return false
   return facts.totalCents - facts.taxCents === row.subtotalCents + shipping
@@ -256,6 +286,7 @@ export function checkPaid(row: PaidRow, facts: PaidFacts): Flag[] {
   if (!linesMatch(row, facts)) flags.push('lines')
   if (paidLate(row)) flags.push('late')
   if (paidThroughOldSession(row, facts)) flags.push('old_session')
+  if (facts.email === '' && emailOf(row.contact.email) === '') flags.push('no_email')
   return flags
 }
 
@@ -292,7 +323,8 @@ export function orderRecordOf(row: PaidRow, facts: PaidFacts, flags: readonly Fl
   const verified = !flags.includes('delivery')
   let shipTo: ShipTo | null = null
   if (!pickup) {
-    if (verified && row.shipTo !== null) shipTo = row.shipTo
+    // The name is what the customer last gave Stripe, else the row's (a name alone is no mismatch)
+    if (verified && row.shipTo !== null) shipTo = { ...row.shipTo, name: clean(facts.shipTo?.name) || row.shipTo.name }
     else if (facts.shipTo?.address) shipTo = { name: facts.shipTo.name || row.shipTo?.name || '', ...(row.contact.phone ? { phone: row.contact.phone } : {}), address: facts.shipTo.address }
   }
   const name = clean(shipTo?.name) || clean(row.contact.name) || FALLBACK_NAME

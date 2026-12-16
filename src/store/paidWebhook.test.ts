@@ -152,24 +152,57 @@ test('the event recorded already (division by zero): 200, said, and nothing else
   expect(logs).toEqual(['Stripe event …654321 (checkout.session.completed): duplicate'])
 })
 
-test('a row this code cannot read, or one of another kind: 500, nothing sent, the money is not guessed at', async () => {
-  const unreadable = stand(() => 'unreadable')
-  expect(await post(unreadable.deps)).toEqual({ status: 500 })
-  expect(unreadable.sent).toHaveLength(0)
-  const link = stand(() => ({ row: row({ kind: 'link' }), projectId: null }))
-  expect(await post(link.deps)).toEqual({ status: 500 })
-  expect(link.sent).toHaveLength(0)
-  const orderless = stand(() => ({ row: row({ orderId: null }), projectId: null }))
-  expect(await post(orderless.deps)).toEqual({ status: 500 })
-  cleanLogs()
+test('a row the webhook cannot use (unreadable, a link\'s, no order id, no lines): recorded unreadable_checkout with a task, and 200: a retry would find the same row', async () => {
+  const unusable: CheckoutRead[] = ['unreadable', { row: row({ kind: 'link' }), projectId: null }, { row: row({ orderId: null }), projectId: null }, { row: row({ lines: [] }), projectId: null }]
+  for (const found of unusable) {
+    logs.length = 0
+    const { deps, sent } = stand(() => found, (statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'unreadable_checkout' }] : [])))
+    expect(await post(deps)).toEqual({ status: 200 })
+    expect(sent).toHaveLength(1)
+    const [lock, record, taskLock, task] = sent[0].map(textOf)
+    expect(lock.sql).toContain('for update')
+    expect(record.sql).toContain("'unreadable_checkout'")
+    expect(taskLock.sql).toContain('pg_advisory_xact_lock')
+    expect(task.params).toEqual(expect.arrayContaining(['A payment arrived for a checkout that could not be read. Look at it in Stripe. Payment …itPaid.']))
+    expect(sent[0].map((statement) => textOf(statement).sql).join('')).not.toContain('insert into orders')
+    expect(logs).toEqual(['Stripe event …654321 (checkout.session.completed): unreadable_checkout'])
+    cleanLogs()
+  }
+})
+
+test('a paid session whose core cannot be read: recorded unreadable with a task naming its payment (else its session, else the event); never ignored; 200', async () => {
+  for (const [over, title] of [
+    [{ amount_total: null }, 'A payment arrived that could not be read. Look at it in Stripe. Payment …itPaid.'],
+    [{ amount_total: null, payment_intent: null }, 'A payment arrived that could not be read. Look at it in Stripe. Payment …itPaid.'],
+    [{ amount_total: null, payment_intent: null, id: 5 }, 'A payment arrived that could not be read. Look at it in Stripe. Event …654321.'],
+  ] as const) {
+    const { deps, sent, reads } = stand(() => 'none', (statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'unreadable' }] : [])))
+    expect(await post(deps, body('checkout.session.completed', session(over)))).toEqual({ status: 200 })
+    expect(reads).toEqual([])
+    expect(sent).toHaveLength(1)
+    const statements = sent[0].map(textOf)
+    expect(statements[1].sql).toContain("'unreadable'")
+    expect(statements.some((statement) => statement.params.includes(title))).toBe(true)
+    expect(statements.map((statement) => statement.sql).join('')).not.toContain("'ignored'")
+  }
+})
+
+test('a paid session with a part that cannot be read still makes its order', async () => {
+  for (const over of [{ total_details: 'x' }, { shipping_cost: 'x' }, { collected_information: 'x' }, { customer_details: 'x' }, { amount_subtotal: 'x' }]) {
+    const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    expect(await post(deps, body('checkout.session.completed', session(over)))).toEqual({ status: 200 })
+    expect(sent[0].map((statement) => textOf(statement).sql).some((text) => text.includes('insert into orders')), JSON.stringify(over)).toBe(true)
+  }
 })
 
 test('a checkout that does not exist: the event recorded no_checkout with a task naming the payment by its last six characters', async () => {
   const { deps, sent } = stand(() => 'none', (statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'no_checkout' }] : [])))
   expect(await post(deps)).toEqual({ status: 200 })
-  const [guard, record, task] = sent[0].map(textOf)
+  const [guard, record, taskLock, task] = sent[0].map(textOf)
   expect(guard.params).toEqual(['checkout-unit'])
+  expect(taskLock.sql).toContain('pg_advisory_xact_lock')
   expect(record.sql).toContain("'no_checkout'")
+  expect(task.sql).toContain('not exists (select 1 from tasks t where t.title')
   expect(task.params).toEqual(expect.arrayContaining(['A payment arrived for a checkout that does not exist. Look at it in Stripe. Payment …itPaid.']))
   expect(logs).toEqual(['Stripe event …654321 (checkout.session.completed): no_checkout'])
   cleanLogs()
@@ -202,11 +235,11 @@ test('an expiry names no read of the row: one batch that locks the checkout, rec
   expect(close.params).toContain('cs_test_unitPaid')
 })
 
-test('an unpaid completion, an async failure and an unreadable paid session are recorded ignored, and nothing else', async () => {
+test('an unpaid completion, an async failure and a session paid for nothing are recorded ignored, and nothing else', async () => {
   for (const payload of [
     body('checkout.session.completed', session({ payment_status: 'unpaid' })),
     body('checkout.session.async_payment_failed', session({ payment_status: 'unpaid' })),
-    body('checkout.session.completed', session({ payment_intent: null })),
+    body('checkout.session.completed', session({ payment_status: 'no_payment_required' })),
   ]) {
     const { deps, sent, reads } = stand(() => 'none', (statements) => statements.map(() => [{ outcome: 'ignored' }]))
     expect(await post(deps, payload)).toEqual({ status: 200 })

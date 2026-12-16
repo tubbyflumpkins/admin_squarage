@@ -24,6 +24,7 @@ test('the outcomes a handled event is recorded with, and the least Stripe charge
   expect(OUTCOMES).toEqual([
     'paid', 'paid_differs', 'pending', 'failed', 'expired', 'refunded', 'disputed', 'already_paid', 'paid_by_hand', 'paid_twice',
     'cancelled', 'no_items', 'no_order', 'stale', 'ignored', 'live_outside_production', 'test_in_production', 'no_checkout',
+    'unreadable', 'unreadable_checkout',
   ])
   expect(Math.max(...OUTCOMES.map((o) => o.length))).toBeLessThanOrEqual(40) // stripe_events.outcome is varchar(40)
   expect(MIN_CHARGE_CENTS).toBe(50)

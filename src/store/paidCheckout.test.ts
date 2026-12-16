@@ -34,6 +34,7 @@ const facts = (over: Partial<PaidFacts> = {}): PaidFacts => ({
   totalCents: 51_500,
   subtotalCents: 50_000,
   taxCents: 0,
+  amountsReadable: true,
   shippingCents: 1500,
   hasShippingCost: true,
   rateId: STANDARD.id,
@@ -248,6 +249,21 @@ describe('the order made', () => {
     expect(nameless.customerPhone).toBeNull()
   })
 
+  test('the name is what the customer last gave Stripe, then the row\'s: a name alone is no mismatch', () => {
+    const renamed = facts({ shipTo: { name: 'Sam Newname', address: ADDRESS } })
+    expect(checkPaid(row(), renamed)).toEqual([])
+    const made = orderRecordOf(row(), renamed, [])
+    expect(made.customerName).toBe('Sam Newname')
+    expect(made.shipTo?.name).toBe('Sam Newname')
+    expect(made.shipTo?.phone).toBe('512-555-0100')
+    expect(orderRecordOf(row(), facts({ shipTo: { name: '', address: ADDRESS } }), []).customerName).toBe('Pat Invented')
+  })
+
+  test('an address in another country is never the row\'s, and is kept as Stripe gave it', () => {
+    const abroad = facts({ shipTo: { name: 'x', address: { ...ADDRESS, country: 'CA' as 'US' } } })
+    expect(deliveryMatches(row(), abroad)).toBe(false)
+  })
+
   test('the email: Stripe\'s, else the contact\'s when it is one, else none', () => {
     expect(orderRecordOf(pickupRow(), pickupFacts({ email: '' }), []).customerEmail).toBe('contact.invented@example.com')
     expect(orderRecordOf(pickupRow({ contact: { name: null, email: 'not an email', phone: null } }), pickupFacts({ email: '' }), []).customerEmail).toBe('')
@@ -280,7 +296,7 @@ describe('reading an event', () => {
     expect(effect).toEqual({
       kind: 'paid',
       facts: {
-        sessionId: 'cs_test_current', checkoutId: 'checkout-1', orderId: 'order-1', paymentIntentId: 'pi_invented', currency: 'usd', totalCents: 51_700, subtotalCents: 50_000, taxCents: 200,
+        sessionId: 'cs_test_current', checkoutId: 'checkout-1', orderId: 'order-1', paymentIntentId: 'pi_invented', currency: 'usd', totalCents: 51_700, subtotalCents: 50_000, taxCents: 200, amountsReadable: true,
         shippingCents: 1500, hasShippingCost: true, rateId: 'shr_standard', email: 'Buyer.Invented@Example.com',
         shipTo: { name: 'Pat Invented', address: { line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } },
       },
@@ -294,11 +310,75 @@ describe('reading an event', () => {
     expect(checkoutEffectOf(event('checkout.session.expired', session({ payment_status: 'unpaid', payment_intent: null, amount_total: null })))).toEqual({ kind: 'expired', sessionId: 'cs_test_current', checkoutId: 'checkout-1' })
   })
 
-  test('a paid session with no payment or no amount, or one that is not paid, is unreadable: never an order', () => {
-    expect(checkoutEffectOf(event('checkout.session.completed', session({ payment_intent: null }))).kind).toBe('unreadable')
-    expect(checkoutEffectOf(event('checkout.session.completed', session({ amount_total: null }))).kind).toBe('unreadable')
-    expect(checkoutEffectOf(event('checkout.session.completed', session({ payment_status: 'no_payment_required' }))).kind).toBe('unreadable')
-    expect(checkoutEffectOf(event('checkout.session.completed', session({ id: '' }))).kind).toBe('unreadable')
+  test('a paid session whose core cannot be read is unreadable_paid, never an order and never ignored: named by its payment, else its session', () => {
+    for (const over of [{ payment_intent: null }, { payment_intent: { id: 'pi_expanded' } }, { amount_total: null }, { amount_total: '51700' }, { amount_total: -1 }, { amount_total: 1.5 }]) {
+      const found = checkoutEffectOf(event('checkout.session.completed', session(over)))
+      expect(found.kind, JSON.stringify(over)).toBe('unreadable_paid')
+    }
+    expect(checkoutEffectOf(event('checkout.session.completed', session({ amount_total: null })))).toEqual({ kind: 'unreadable_paid', reference: 'pi_invented' })
+    expect(checkoutEffectOf(event('checkout.session.completed', session({ payment_intent: null })))).toEqual({ kind: 'unreadable_paid', reference: 'cs_test_current' })
+    expect(checkoutEffectOf(event('checkout.session.async_payment_succeeded', session({ id: 5, payment_intent: null })))).toEqual({ kind: 'unreadable_paid', reference: null })
+    expect(checkoutEffectOf(event('checkout.session.completed', session({ id: '' }))).kind).toBe('unreadable_paid')
+    expect(checkoutEffectOf(event('checkout.session.completed', session({ id: 'x'.repeat(256) }))).kind).toBe('unreadable_paid')
+  })
+
+  test('a session that is not paid and not readable, or paid for nothing (no_payment_required), is ignored', () => {
+    expect(checkoutEffectOf(event('checkout.session.completed', session({ payment_status: 'no_payment_required' }))).kind).toBe('ignored')
+    expect(checkoutEffectOf(event('checkout.session.completed', session({ id: '', payment_status: 'unpaid' }))).kind).toBe('ignored')
+  })
+
+  describe('a part that cannot be read is absent to the checks, which fail closed: the order is still made', () => {
+    const paid = (over: Record<string, unknown>) => {
+      const found = checkoutEffectOf(event('checkout.session.completed', session(over)))
+      if (found.kind !== 'paid') throw new Error(`not paid: ${found.kind}`)
+      return found.facts
+    }
+    const flagsOf = (over: Record<string, unknown>, r: PaidRow = row({ contact: { name: null, email: null, phone: null } })) => checkPaid(r, paid(over))
+    // The session's own numbers add up for the standard offer: total 51500, subtotal 50000, shipping 1500, no tax
+    const clean = { amount_total: 51_500, total_details: { amount_tax: 0, amount_shipping: 1500 }, customer_details: { email: 'buyer.invented@example.com' } }
+
+    test('the baseline: nothing flagged', () => {
+      expect(flagsOf(clean)).toEqual([])
+    })
+
+    test('total_details: malformed, or with no tax amount, or absent: the amount flag', () => {
+      for (const bad of ['text', { amount_tax: 'a lot' }, { amount_tax: -5 }, {}, null]) {
+        const facts = paid({ ...clean, total_details: bad })
+        expect(facts.amountsReadable).toBe(false)
+        expect(checkPaid(row(), { ...facts, email: 'x@example.com' })).toEqual(['amount'])
+      }
+      expect(paid({ ...clean, total_details: { amount_tax: 0, amount_shipping: 'x' } }).amountsReadable).toBe(true)
+    })
+
+    test('amount_subtotal: malformed or absent: the lines flag', () => {
+      for (const bad of ['50000', -1, 1.5, null, undefined]) expect(flagsOf({ ...clean, amount_subtotal: bad })).toEqual(['lines'])
+    })
+
+    test('shipping_cost: malformed: the delivery flag (and the amount, which has no offer to compare with)', () => {
+      for (const bad of ['text', { amount_subtotal: 'x' }, { shipping_rate: 5 }, { shipping_rate: { id: '' } }]) expect(flagsOf({ ...clean, shipping_cost: bad })).toEqual(['amount', 'delivery'])
+    })
+
+    test('collected_information: malformed: the delivery flag, and the order is made from the row\'s address', () => {
+      for (const bad of ['text', { shipping_details: 'x' }, { shipping_details: { address: { line1: 5 } } }]) {
+        const found = paid({ ...clean, collected_information: bad })
+        expect(found.shipTo).toBeNull()
+        expect(checkPaid(row(), found)).toContain('delivery')
+      }
+    })
+
+    test('customer_details: malformed or with no valid email: no email on the order, and one more task, unless the row has a valid one', () => {
+      for (const bad of ['text', { email: 5 }, { email: 'nobody' }, null]) {
+        expect(paid({ ...clean, customer_details: bad }).email).toBe('')
+        expect(flagsOf({ ...clean, customer_details: bad })).toEqual(['no_email'])
+        expect(flagsOf({ ...clean, customer_details: bad }, row())).toEqual([])
+      }
+      expect(taskTitle('no_email', 12)).toBe('Order #12 has no email address. The confirmation was not queued.')
+    })
+
+    test('currency and metadata.order_id that cannot be read: absent (the amount flag for a currency)', () => {
+      expect(flagsOf({ ...clean, currency: 5 })).toEqual(['amount'])
+      expect(paid({ ...clean, metadata: { checkout_id: 'checkout-1', order_id: 5 } }).orderId).toBeNull()
+    })
   })
 
   test('a pickup\'s session: a shipping rate at 0 and no address', () => {

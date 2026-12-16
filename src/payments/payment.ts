@@ -17,12 +17,15 @@
  * - `no_order`: no order to match (never one, or deleted); `stale`: older than what the order already holds;
  *   `ignored`: nothing to do;
  * - `no_checkout`: a website checkout's event naming a checkout that does not exist (src/store/paidCheckout.ts); a paid one raises a task;
+ * - `unreadable`: a paid session of a website checkout whose core (id, payment intent, amount) could not be read; `unreadable_checkout`:
+ *   a paid session whose checkout row cannot be used (unreadable, no order id, no lines, or a link's until its task); both raise a task;
  * - `live_outside_production` / `test_in_production`: a live event outside production, or a test one in it:
  *   recorded, and no order is touched.
  */
 export const OUTCOMES = [
   'paid', 'paid_differs', 'pending', 'failed', 'expired', 'refunded', 'disputed', 'already_paid', 'paid_by_hand', 'paid_twice',
   'cancelled', 'no_items', 'no_order', 'stale', 'ignored', 'live_outside_production', 'test_in_production', 'no_checkout',
+  'unreadable', 'unreadable_checkout',
 ] as const
 export type Outcome = (typeof OUTCOMES)[number]
 

@@ -378,6 +378,14 @@ export function chargeOrderRead(paymentIntentId: string, orderId: string | null)
 }
 
 /**
+ * Takes a lock on a task's title, held to the end of the transaction, so two events for one payment that raise
+ * the same task (neither has an order to lock) take turns: the second's "if absent" then sees the first's task.
+ */
+export function titleLock(title: string): SQL {
+  return sql`select pg_advisory_xact_lock(hashtextextended(${title}, 0))`
+}
+
+/**
  * A dispute that found no order holding its payment (recorded `no_order`): a task for the owner, in no project,
  * once while one is open, naming the payment by its last six characters. No Stripe read is made for it.
  */
@@ -395,7 +403,7 @@ export function disputeBatch(event: EventRow, found: { paymentIntentId: string }
   const order = { paymentIntentId: found.paymentIntentId }
   const outcome = sql`case when o.id is null then 'no_order' else 'disputed' end`
   return {
-    statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), personTask(event.id, order, 'dispute', ['disputed'], at), orphanDisputeTask(event.id, found.paymentIntentId, at)],
+    statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), personTask(event.id, order, 'dispute', ['disputed'], at), titleLock(orphanDisputeTitle(found.paymentIntentId)), orphanDisputeTask(event.id, found.paymentIntentId, at)],
     recordAt: 1,
   }
 }
