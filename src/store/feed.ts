@@ -72,6 +72,14 @@ export function photoAddress(
   return { src: photo.url, width: photo.width, height: photo.height }
 }
 
+/**
+ * A variant's title as the website knows it: its option values joined ' / ', or 'Default Title' for no options
+ * (rule 1: the value the site's pages already know from Shopify). The checkout's frozen lines use the same one.
+ */
+export function feedVariantTitle(optionNames: readonly string[], optionValues: readonly string[]): string {
+  return optionNames.length === 0 || optionValues.length === 0 ? 'Default Title' : variantTitle(optionValues)
+}
+
 /** Admin's rows as the feed. Products come in admin's order; a product with no variant is left out (the site refuses a feed holding one). */
 export function buildFeed(rows: FeedRows, settings: FeedSettings): Feed {
   const collectionById = new Map(rows.collections.map((c) => [c.id, c]))
@@ -113,8 +121,7 @@ export function buildFeed(rows: FeedRows, settings: FeedSettings): Feed {
       options,
       variants: variants.map((v) => ({
         id: v.id,
-        // 'Default Title' for no options (rule 1): the value the site's pages already know from Shopify
-        title: names.length === 0 || v.optionValues.length === 0 ? 'Default Title' : variantTitle(v.optionValues),
+        title: feedVariantTitle(names, v.optionValues),
         availableForSale: v.forSale,
         priceCents: v.priceCents,
         selectedOptions: names.flatMap((name, at) => (v.optionValues[at] === undefined ? [] : [{ name, value: v.optionValues[at] }])),
