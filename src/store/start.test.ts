@@ -127,14 +127,22 @@ describe('what is not set up', () => {
     }
   })
 
-  test('a pickup with no tax location is refused with retry, with the tax switch on or off; a delivery is not', async () => {
+  test('a pickup and the tax location, the four ways: refused only with the tax switch on and no location; with the switch off there are no tax details at all', async () => {
     const { ask } = setup()
-    for (const tax of [true, false]) {
+    const detailsOf = (deps: FakeDeps) => deps.stripe.of('create')[0].request.line_items.map((line) => (line.price_data.product_data as { tax_details?: unknown }).tax_details)
+    for (const [tax, pickupLocation] of [[true, null], [false, null], [true, 'taxloc_unit'], [false, 'taxloc_unit']] as const) {
       const deps = fakeDeps()
-      Object.assign(deps.tax, { tax, pickupLocation: null })
-      expect(await ask(deps, cart(ONE, { delivery: 'pickup' }))).toEqual({ status: 503, body: { problem: 'retry' } })
-      expect(deps.logs).toEqual(['Store checkout: STRIPE_TAX_PICKUP_LOCATION is not set, so a pickup cannot be started'])
-      expect(deps.stripe.calls).toEqual([])
+      Object.assign(deps.tax, { tax, pickupLocation })
+      const answer = await ask(deps, cart(ONE, { delivery: 'pickup' }))
+      if (tax && pickupLocation === null) {
+        expect(answer).toEqual({ status: 503, body: { problem: 'retry' } })
+        expect(deps.logs).toEqual(['Store checkout: STRIPE_TAX_PICKUP_LOCATION is not set, so a pickup cannot be started'])
+        expect(deps.stripe.calls).toEqual([])
+      } else {
+        expect(answer.status).toBe(200)
+        expect(detailsOf(deps)).toEqual(tax ? [{ tax_code: 'txcd_99999999', performance_location: 'taxloc_unit' }] : [undefined])
+      }
+      // a delivery never needs it
       expect((await ask(deps, cart(ONE))).status).toBe(200)
     }
   })

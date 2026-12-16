@@ -357,8 +357,9 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       deps.log('Store checkout: could not read the settings')
       return RETRY
     }
-    // A pickup is taxed at the studio's tax location: with none set it is refused, whatever the tax switch says
-    if (start.delivery === 'pickup' && settings.pickupLocation === null) {
+    // A pickup is taxed at the studio's tax location, as /pay needs it: with the tax switch on and none set it is
+    // refused. With the switch off the session carries no tax details at all.
+    if (start.delivery === 'pickup' && settings.tax && settings.pickupLocation === null) {
       deps.log('Store checkout: STRIPE_TAX_PICKUP_LOCATION is not set, so a pickup cannot be started')
       return RETRY
     }
