@@ -2,6 +2,7 @@
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { startFakeShippo } from '../../scripts/fakeShippo'
+import { RATE_BUDGET_MS } from './rates'
 import { CUSTOMER_PLACEHOLDER_NAME, SHIPPO_TIMEOUT_MS, ShippoError, failureClass, guardedKey, parseCents, quoteShipment, type Shipment } from './shippo'
 
 const TEST = 'shippo_test_fakekey123'
@@ -37,6 +38,8 @@ describe('the guard', () => {
 
 test('Shippo gets 5 seconds, well under the checkout\'s 8', () => {
   expect(SHIPPO_TIMEOUT_MS).toBe(5_000)
+  // Shippo must give up before the checkout does, or a slow carrier costs a local customer the local offer
+  expect(SHIPPO_TIMEOUT_MS).toBeLessThan(RATE_BUDGET_MS)
 })
 
 describe('cents', () => {
