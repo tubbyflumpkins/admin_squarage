@@ -1,0 +1,333 @@
+import { z } from 'zod'
+import { MIN_CHARGE_CENTS } from '@/payments/payment'
+import { elementsLineItems, shippingPart, type ElementsSessionRequest, type ElementsUpdate, type ShippingPart, type TaxSettings } from '@/payments/elementsSession'
+import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
+import type { OfferDraft } from '@/shipping/rates'
+import { bearerMatches } from './auth'
+import { CHECKOUT_ID, type AnswerLine, type Delivery, type ShippingMode, type ShipTo, type StoredOffers } from './checkout'
+import {
+  RETRY, TOO_MANY, UNAUTHORIZED, closedAnswer, customerAddress, expiryFrom, letGo, named, quoteOffers, replaceSession, requestFor, storedOffersOf, tryChange, why,
+  type Answer, type CheckoutDeps, type Turns, type storeLimits,
+} from './checkoutCore'
+import type { CheckoutRow } from './checkoutRows'
+import { MAX_CART_LINES, freezeCart, frozenLineCents, frozenLineName, withinOrderLimit, type Frozen, type FrozenLine } from './freeze'
+
+// POST /api/store/checkout, the start call: price a cart, freeze its lines in a `checkouts` row, and make (or
+// reuse, or update) its one Stripe session. The answer, branch by branch; the route hands in the request's parts
+// and the dependencies, so a test needs no server, database or Stripe.
+//
+// - No `checkoutId`, or one that is unknown, expired, of another kind, or whose session is gone: a new checkout.
+//   Nothing of the row that was named is said.
+// - An open one whose session is open and built as one is built now (its fingerprint): the same checkout.
+//   Unchanged lines: nothing is asked of Stripe that changes anything. Changed lines: the session's line_items
+//   are updated in place, and when an address is stored the offers are quoted again and sent with it in the SAME
+//   update. A changed delivery (or any other part that cannot be updated in place): the session is expired and
+//   one of the other shape is made on the same row, so the client secret differs from the last answer.
+// - Paid (the row completed, or Stripe says the session is complete): 409 `closed`, with the status token
+//   because the caller named that very checkout.
+// The order of every change is the row (compare-and-set on its marker), then Stripe, then Stripe's answer stored.
+
+const INVALID: Answer = { status: 422, body: { problem: 'invalid' } }
+const EMPTY: Answer = { status: 422, body: { problem: 'empty' } }
+
+/** A value typed into a contact field: trimmed, and nothing when empty. */
+const typed = (max: number) => z.string().trim().max(max).transform((value) => (value === '' ? undefined : value)).nullish()
+/** Loose on purpose: something, an at sign, something with a dot. Stripe takes the email itself, on the page. */
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+const cartLine = z.object({
+  variantId: z.string().min(1).max(255),
+  // Whole numbers only; one outside 1 to 99 is clamped by the freezer, not refused
+  quantity: z.number().int().min(-1_000_000).max(1_000_000),
+  // What the site showed, to say "the price changed": never used as a price
+  unitCents: z.number().int().min(0).max(999_999_999).nullish(),
+})
+
+const startBody = z.object({
+  checkoutId: z.string().max(255).nullish(),
+  source: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('cart'), lines: z.array(cartLine).max(MAX_CART_LINES) }),
+    z.object({ kind: z.literal('link'), token: z.string().min(1).max(64), option: z.number().int().min(0).max(1_000) }),
+  ]),
+  delivery: z.enum(['ship', 'pickup']),
+  contact: z.object({ name: typed(200), email: typed(320).refine((value) => value == null || EMAIL.test(value)), phone: typed(40) }).nullish(),
+})
+
+type Start = { checkoutId: string | null; lines: { variantId: string; quantity: number; unitCents?: number }[]; delivery: Delivery; contact: { name?: string; email?: string; phone?: string } }
+
+export type StartInput = {
+  authorization: string | null
+  /** The address the request itself came from (the website's server). */
+  callerIp: string
+  /** `X-Store-Client-IP`, as sent: trusted only once the secret matched, and only for the rate limit. */
+  clientIp: string | null
+  /** The body parsed as JSON, or anything else when it could not be read. */
+  body: unknown
+}
+
+type Ready = CheckoutDeps & { payments: CheckoutPayments; publishableKey: string }
+
+/** How a checkout's shipping is priced: a cart's delivery by carrier, a pickup with none. (A link's `fixed` and `free` come with task A5.) */
+const shippingModeOf = (delivery: Delivery): ShippingMode => (delivery === 'pickup' ? 'pickup' : 'calculated')
+
+const answerLines = (lines: readonly FrozenLine[]): AnswerLine[] =>
+  lines.map((line) => ({ variantId: line.variantId, title: line.title, variantTitle: line.variantTitle, quantity: line.quantity, unitCents: line.unitCents, lineCents: frozenLineCents(line), imageSrc: line.imageSrc }))
+
+type View = {
+  id: string
+  statusToken: string
+  clientSecret: string
+  publishableKey: string
+  expiresAt: Date
+  delivery: Delivery
+  frozen: Frozen
+  shipTo: ShipTo | null
+  offers: StoredOffers | null
+  selectedId: string | null
+}
+
+/** The 200: every field of the design's answer, and the publishable key. The client secret is in this body and nowhere else. */
+function started(view: View): Answer {
+  return {
+    status: 200,
+    body: {
+      checkoutId: view.id,
+      statusToken: view.statusToken,
+      clientSecret: view.clientSecret,
+      publishableKey: view.publishableKey,
+      expiresAt: view.expiresAt.toISOString(),
+      delivery: view.delivery,
+      lines: answerLines(view.frozen.lines),
+      subtotalCents: view.frozen.subtotalCents,
+      changes: view.frozen.changes,
+      shipping: { mode: shippingModeOf(view.delivery) },
+      shipTo: view.shipTo,
+      options: view.offers?.options ?? [],
+      selectedId: view.selectedId,
+    },
+  }
+}
+
+/** Whether Stripe would show or charge the two carts differently: the names, prices and quantities, in order. */
+function sameAtStripe(a: readonly FrozenLine[], b: readonly FrozenLine[]): boolean {
+  return a.length === b.length && a.every((line, at) => frozenLineName(line) === frozenLineName(b[at]) && line.unitCents === b[at].unitCents && line.quantity === b[at].quantity)
+}
+
+/** Whether the row would hold the same lines: every field of every line. */
+function sameLines(a: readonly FrozenLine[], b: readonly FrozenLine[]): boolean {
+  const flat = (line: FrozenLine) => JSON.stringify([line.variantId, line.productId, line.title, line.variantTitle, line.collection, line.quantity, line.unitCents, line.fromStock, line.imageSrc])
+  return a.length === b.length && a.every((line, at) => flat(line) === flat(b[at]))
+}
+
+/** The contact fields the request names that the row does not already hold as given. */
+function contactChange(row: CheckoutRow, contact: Start['contact']): Start['contact'] | undefined {
+  const change: Start['contact'] = {}
+  if (contact.name !== undefined && contact.name !== row.contact.name) change.name = contact.name
+  if (contact.email !== undefined && contact.email !== row.contact.email) change.email = contact.email
+  if (contact.phone !== undefined && contact.phone !== row.contact.phone) change.phone = contact.phone
+  return Object.keys(change).length > 0 ? change : undefined
+}
+
+/** One instance's limits and turns. The route makes one of each for both calls; a test makes its own. */
+export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTurn: Turns) {
+  /** The cart priced from the catalog as it is now, or the answer that ends the call: nothing to buy, or not an amount that can be charged. */
+  async function priced(start: Start, deps: Ready): Promise<Frozen | Answer> {
+    let frozen: Frozen
+    try {
+      frozen = freezeCart(start.lines, await deps.catalog(start.lines.map((line) => line.variantId)), deps.photos)
+    } catch {
+      // Never the error's message: a query's parameters can sit in it
+      deps.log('Store checkout: could not read the catalog')
+      return RETRY
+    }
+    if (frozen.lines.length === 0) return EMPTY
+    // Under Stripe's least charge, or past what an order can hold: not a cart that can be paid for
+    if (frozen.subtotalCents < MIN_CHARGE_CENTS || !withinOrderLimit(frozen)) return INVALID
+    return frozen
+  }
+
+  /** A new checkout: the row (no session yet), then the session, then its id on the row. */
+  async function fresh(start: Start, settings: TaxSettings, deps: Ready, now: Date): Promise<Answer> {
+    const frozen = await priced(start, deps)
+    if ('status' in frozen) return frozen
+    const minted = deps.mint()
+    const expiresAt = expiryFrom(now)
+    let request: ElementsSessionRequest
+    try {
+      request = requestFor({ id: minted.checkoutId, orderId: minted.orderId, statusToken: minted.statusToken, delivery: start.delivery, lines: frozen.lines, expiresAt }, settings, deps)
+    } catch (error) {
+      deps.log(`Store checkout ${minted.checkoutId}: no session request could be built: ${why(error)}`)
+      return RETRY
+    }
+
+    let marker: string
+    try {
+      marker = await deps.rows.insert({ id: minted.checkoutId, orderId: minted.orderId, projectId: minted.projectId, statusToken: minted.statusToken, lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact: start.contact, expiresAt })
+    } catch (error) {
+      deps.log(`Store checkout ${minted.checkoutId}: the checkout could not be saved: ${why(error)}`)
+      return RETRY
+    }
+    let made: { id: string; clientSecret: string }
+    try {
+      made = await deps.payments.createSession(request)
+    } catch (error) {
+      deps.log(`Store checkout ${minted.checkoutId}: no Stripe session was made: ${why(error)}`)
+      await tryChange(deps.rows, minted.checkoutId, marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
+      return RETRY
+    }
+    if ((await tryChange(deps.rows, minted.checkoutId, marker, { sessionId: made.id }, deps.log, 'the session could not be kept')) === null) {
+      await letGo(deps.payments, made.id, minted.checkoutId, deps.log)
+      return RETRY
+    }
+    return started({ id: minted.checkoutId, statusToken: minted.statusToken, clientSecret: made.clientSecret, publishableKey: deps.publishableKey, expiresAt, delivery: start.delivery, frozen, shipTo: null, offers: null, selectedId: null })
+  }
+
+  /** The checkout the request names, if it is still one: reused, updated in place, or given a new session. Otherwise a new checkout. */
+  async function resume(id: string, start: Start, settings: TaxSettings, deps: Ready, now: Date): Promise<Answer> {
+    let row: CheckoutRow | null
+    try {
+      row = await deps.rows.read(id)
+    } catch (error) {
+      deps.log(`Store checkout ${id}: the checkout could not be read: ${why(error)}`)
+      return RETRY
+    }
+    // Unknown, or not a cart's (a custom link's, task A5): a new checkout, and nothing of that row is said
+    if (row === null || row.kind !== 'cart') return fresh(start, settings, deps, now)
+    if (row.status === 'completed') return closedAnswer(row.statusToken)
+    const { sessionId, orderId, statusToken } = row
+    if (row.status !== 'open' || sessionId === null || orderId === null || statusToken === null) return fresh(start, settings, deps, now)
+
+    let session: ElementsSession
+    try {
+      session = await deps.payments.readSession(sessionId)
+    } catch (error) {
+      deps.log(`Store checkout ${id}: Stripe did not answer for session ${named(sessionId)}: ${why(error)}`)
+      return RETRY
+    }
+    // Stripe says paid while the row is still open (the webhook has not landed yet): closed too
+    if (session.status === 'complete') return closedAnswer(statusToken)
+    if (session.status !== 'open' || session.clientSecret === null || row.expiresAt.getTime() <= now.getTime()) {
+      // Its session is over, or its 4 hours are: the row is ended (best effort) and a new checkout begins
+      await tryChange(deps.rows, id, row.marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
+      return fresh(start, settings, deps, now)
+    }
+    const open = { ...row, sessionId, orderId, statusToken }
+
+    const frozen = await priced(start, deps)
+    if ('status' in frozen) return frozen
+    let wanted: ElementsSessionRequest
+    try {
+      wanted = requestFor({ id, orderId, statusToken, delivery: start.delivery, lines: frozen.lines, expiresAt: row.expiresAt }, settings, deps)
+    } catch (error) {
+      deps.log(`Store checkout ${id}: no session request could be built: ${why(error)}`)
+      return RETRY
+    }
+    const contact = contactChange(row, start.contact)
+    const view = { id, statusToken, publishableKey: deps.publishableKey, delivery: start.delivery, frozen }
+
+    // What cannot be updated in place differs (the delivery shape above all): a new session on the same row
+    if (session.fingerprint === null || session.fingerprint !== wanted.metadata.request_fingerprint) {
+      const replaced = await replaceSession(open, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact }, settings, deps, now)
+      if (!replaced.ok) return replaced.answer
+      return started({ ...view, clientSecret: replaced.clientSecret, expiresAt: replaced.expiresAt, shipTo: null, offers: null, selectedId: null })
+    }
+
+    // The same lines at Stripe: nothing is asked of Stripe. The row takes what only it holds (a photo, a contact).
+    if (sameAtStripe(row.lines, frozen.lines)) {
+      if (contact !== undefined || !sameLines(row.lines, frozen.lines)) {
+        const kept = await tryChange(deps.rows, id, row.marker, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, contact }, deps.log, 'the checkout could not be saved')
+        if (kept === null) return RETRY
+      }
+      // The option chosen now, when it is one of the stored offers (the customer may have picked another since)
+      const chosen = row.offers?.options.some((offer) => offer.id === session.selectedRateId) ? session.selectedRateId : (row.offers?.selectedId ?? null)
+      return started({ ...view, clientSecret: session.clientSecret, expiresAt: row.expiresAt, shipTo: row.shipTo, offers: row.offers, selectedId: chosen })
+    }
+
+    // Changed lines. With an address stored the offers are quoted again, for the new lines, and go in the same update.
+    let drafts: OfferDraft[] | null = null
+    let part: ShippingPart | null = null
+    if (row.shipTo !== null) {
+      const quote = await quoteOffers(deps.rates, frozen.lines, row.shipTo.address, (error) => deps.log(`Store checkout ${id}: the rates could not be read: ${why(error)}`))
+      if (quote === 'no_rates') {
+        // The new cart cannot be priced to the stored address: no payment may be possible on a session holding
+        // it, so that session goes and the address with it
+        const replaced = await replaceSession(open, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact }, settings, deps, now)
+        if (!replaced.ok) return replaced.answer
+        return started({ ...view, clientSecret: replaced.clientSecret, expiresAt: replaced.expiresAt, shipTo: null, offers: null, selectedId: null })
+      }
+      drafts = quote
+      part = shippingPart({ name: row.shipTo.name, address: row.shipTo.address }, quote, settings)
+    }
+    const lineItems = elementsLineItems(frozen.lines, start.delivery, settings)
+    const update: ElementsUpdate = part === null ? { line_items: lineItems } : { line_items: lineItems, ...part }
+
+    // The row first
+    const claimed = await tryChange(deps.rows, id, row.marker, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, contact }, deps.log, 'the checkout could not be saved')
+    if (claimed === null) return RETRY
+    // then Stripe
+    let updated: UpdatedSession
+    try {
+      updated = await deps.payments.updateSession(sessionId, update)
+    } catch (error) {
+      // Stripe did not take the change: the row is put back to the lines the session holds, so the two agree and
+      // the site's next try sends the change again. (Paid meanwhile: the order is then made from what was paid for.)
+      const back = await tryChange(deps.rows, id, claimed, { lines: row.lines, subtotalCents: row.subtotalCents }, deps.log, 'the checkout could not be put back')
+      const paid = error instanceof SessionNotOpen && error.status === 'complete'
+      if (back === null) deps.log(`Store checkout ${id}: its lines could not be put back after Stripe refused them${paid ? ', and it is paid' : ''}`)
+      if (paid) return closedAnswer(statusToken)
+      deps.log(`Store checkout ${id}: Stripe did not update session ${named(sessionId)}: ${why(error)}`)
+      return RETRY
+    }
+    // then Stripe's answer stored
+    let offers = row.offers
+    if (drafts !== null) {
+      offers = storedOffersOf(drafts, updated)
+      if (offers === null) deps.log(`Store checkout ${id}: Stripe's answer does not match the offers sent`)
+      if (offers === null || (await tryChange(deps.rows, id, claimed, { offers }, deps.log, 'the offers could not be saved')) === null) return RETRY
+    }
+    return started({ ...view, clientSecret: session.clientSecret, expiresAt: row.expiresAt, shipTo: row.shipTo, offers, selectedId: offers?.selectedId ?? null })
+  }
+
+  return async function handle(input: StartInput, deps: CheckoutDeps): Promise<Answer> {
+    const now = deps.now()
+    if (!bearerMatches(input.authorization, deps.secret)) return limits.wrongSecret(input.callerIp, now.getTime()) ? UNAUTHORIZED : TOO_MANY
+    if (!limits.start(customerAddress(input.clientIp, input.callerIp), now.getTime())) return TOO_MANY
+
+    const parsed = startBody.safeParse(input.body)
+    if (!parsed.success) return INVALID
+    // A custom link's checkout (`source.kind: 'link'`) is task A5: it starts here, beside the cart's
+    if (parsed.data.source.kind !== 'cart') return INVALID
+    const { contact } = parsed.data
+    const start: Start = {
+      checkoutId: parsed.data.checkoutId != null && CHECKOUT_ID.test(parsed.data.checkoutId) ? parsed.data.checkoutId : null,
+      lines: parsed.data.source.lines.map((line) => ({ variantId: line.variantId, quantity: line.quantity, ...(line.unitCents == null ? {} : { unitCents: line.unitCents }) })),
+      delivery: parsed.data.delivery,
+      contact: { ...(contact?.name ? { name: contact.name } : {}), ...(contact?.email ? { email: contact.email } : {}), ...(contact?.phone ? { phone: contact.phone } : {}) },
+    }
+
+    if (deps.siteUrl === null) {
+      deps.log('Store checkout: STORE_SITE_URL is not set, so no session can be made')
+      return RETRY
+    }
+    const { payments, publishableKey } = deps
+    if (payments === null || publishableKey === null) {
+      deps.log('Store checkout: Stripe is not connected (the secret key or the publishable key)')
+      return RETRY
+    }
+    let settings: TaxSettings
+    try {
+      settings = await deps.settings()
+    } catch {
+      deps.log('Store checkout: could not read the settings')
+      return RETRY
+    }
+    // A pickup is taxed at the studio's tax location: with none set it is refused, whatever the tax switch says
+    if (start.delivery === 'pickup' && settings.pickupLocation === null) {
+      deps.log('Store checkout: STRIPE_TAX_PICKUP_LOCATION is not set, so a pickup cannot be started')
+      return RETRY
+    }
+    const ready: Ready = { ...deps, payments, publishableKey }
+    const id = start.checkoutId
+    return id === null ? fresh(start, settings, ready, now) : inTurn(id, () => resume(id, start, settings, ready, now))
+  }
+}

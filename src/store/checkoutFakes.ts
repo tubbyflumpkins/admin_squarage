@@ -1,0 +1,242 @@
+import type { ElementsSessionRequest, ElementsUpdate, TaxSettings } from '@/payments/elementsSession'
+import { SessionNotOpen, type CheckoutPayments, type ElementsSession } from '@/payments/stripe'
+import type { RateSource } from '@/shipping/rates'
+import type { CheckoutDeps } from './checkoutCore'
+import type { CheckoutChange, CheckoutRow, CheckoutRows, NewCheckout } from './checkoutRows'
+import type { CartRows } from './freeze'
+
+// Stand-ins for the unit tests of the two checkout calls (start.test.ts, shipping.test.ts). Tests only: nothing
+// under src/app imports this. The rows keep the real rule (a write takes only while the row is open and its
+// marker is the one read, and every write moves the marker); the Stripe keeps sessions, gives each update new
+// rate ids, and records every call, so a test can say exactly what was asked of Stripe.
+
+export type RowCall = { op: 'read' | 'insert' | 'change'; id: string; change?: CheckoutChange; took?: boolean }
+
+export function fakeRows(seed: CheckoutRow[] = []) {
+  const held = new Map<string, CheckoutRow>(seed.map((row) => [row.id, row]))
+  const calls: RowCall[] = []
+  let tick = 0
+  const stamp = () => `marker-${++tick}`
+  const state = {
+    held,
+    calls,
+    /** Fails the next call of this kind once, as a database that did not answer. */
+    failNext: null as 'read' | 'insert' | 'change' | null,
+    /** Makes a change lose, as if another writer moved the marker first: by the number of the change (1 is the next one). */
+    loseChange: null as number | null,
+    changes: 0,
+    /** Another writer: sets fields and moves the marker, whatever the row's status. */
+    touch(id: string, over: Partial<CheckoutRow>) {
+      const row = held.get(id)
+      if (row) held.set(id, { ...row, ...over, marker: stamp() })
+    },
+  }
+  const failing = (kind: 'read' | 'insert' | 'change') => {
+    if (state.failNext !== kind) return
+    state.failNext = null
+    // A driver's error text carries the query's parameters: the calls must never log it
+    throw Object.assign(new Error('insert into checkouts … params: Test Customer, test@example.test, 1 Test St'), { name: 'NeonDbError' })
+  }
+  const rows: CheckoutRows = {
+    async read(id) {
+      calls.push({ op: 'read', id })
+      failing('read')
+      const row = held.get(id)
+      return row ? structuredClone(row) : null
+    },
+    async insert(row: NewCheckout) {
+      calls.push({ op: 'insert', id: row.id })
+      failing('insert')
+      if (held.has(row.id)) throw new Error('duplicate key')
+      const marker = stamp()
+      held.set(row.id, {
+        id: row.id, kind: 'cart', status: 'open', orderId: row.orderId, statusToken: row.statusToken, sessionId: null, lines: structuredClone(row.lines), subtotalCents: row.subtotalCents,
+        delivery: row.delivery, contact: { name: row.contact.name ?? null, email: row.contact.email ?? null, phone: row.contact.phone ?? null }, shipTo: null, offers: null, expiresAt: row.expiresAt, marker,
+      })
+      return marker
+    },
+    async change(id, marker, change) {
+      state.changes += 1
+      failing('change')
+      const row = held.get(id)
+      const lost = state.loseChange === state.changes
+      if (lost && row) held.set(id, { ...row, marker: stamp() })
+      const took = !lost && row !== undefined && row.status === 'open' && row.marker === marker
+      calls.push({ op: 'change', id, change, took })
+      if (!took || !row) return null
+      const next: CheckoutRow = { ...row, marker: stamp() }
+      if (change.lines !== undefined) next.lines = structuredClone(change.lines)
+      if (change.subtotalCents !== undefined) next.subtotalCents = change.subtotalCents
+      if (change.delivery !== undefined) next.delivery = change.delivery
+      if (change.contact?.name) next.contact = { ...next.contact, name: change.contact.name }
+      if (change.contact?.email) next.contact = { ...next.contact, email: change.contact.email }
+      if (change.contact?.phone) next.contact = { ...next.contact, phone: change.contact.phone }
+      if (change.shipTo !== undefined) next.shipTo = structuredClone(change.shipTo)
+      if (change.offers !== undefined) next.offers = structuredClone(change.offers)
+      if (change.sessionId !== undefined) next.sessionId = change.sessionId
+      if (change.expiresAt !== undefined) next.expiresAt = change.expiresAt
+      if (change.status !== undefined) next.status = change.status
+      held.set(id, next)
+      return next.marker
+    },
+  }
+  return Object.assign(state, { rows })
+}
+
+export type StripeCall =
+  | { op: 'create'; id: string; request: ElementsSessionRequest }
+  | { op: 'read'; id: string }
+  | { op: 'update'; id: string; update: ElementsUpdate }
+  | { op: 'expire'; id: string }
+
+type HeldSession = { status: 'open' | 'complete' | 'expired'; clientSecret: string; request: ElementsSessionRequest; lines: { amount: number; quantity: number }[]; rates: { id: string; amountCents: number }[]; hasAddress: boolean }
+
+/** A Stripe failure as the SDK throws one: its message quotes what was sent, which a log line must never carry. */
+export function stripeFailure(): Error {
+  return Object.assign(new Error('Invalid address: Test Customer, 1 Test St, cs_test_x_secret_y'), { name: 'StripeAPIError', type: 'StripeAPIError', rawType: 'api_error', code: 'fake_code', param: 'collected_information[shipping_details][address]', statusCode: 500 })
+}
+
+export function fakeStripe() {
+  const sessions = new Map<string, HeldSession>()
+  const calls: StripeCall[] = []
+  let made = 0
+  let rates = 0
+  const state = {
+    sessions,
+    calls,
+    /** Fails the next call of this kind once. */
+    failNext: null as 'create' | 'read' | 'update' | 'expire' | null,
+    /** Tax as a share of goods and shipping, so a total is never just our own sum. */
+    taxRate: 0.1,
+    /** Makes an update answer one rate fewer than it was sent. */
+    dropRate: false,
+    open: () => [...sessions].filter(([, session]) => session.status === 'open').map(([id]) => id),
+    of: <Op extends StripeCall['op']>(op: Op) => calls.filter((call): call is Extract<StripeCall, { op: Op }> => call.op === op),
+  }
+  const failing = (kind: 'create' | 'read' | 'update' | 'expire') => {
+    if (state.failNext !== kind) return
+    state.failNext = null
+    throw stripeFailure()
+  }
+  const linesOf = (items: ElementsSessionRequest['line_items']) => items.map((item) => ({ amount: item.price_data.unit_amount, quantity: item.quantity }))
+  const ratesOf = (options: { shipping_rate_data: { fixed_amount: { amount: number } } }[]) => options.map((option) => ({ id: `shr_fake${++rates}`, amountCents: option.shipping_rate_data.fixed_amount.amount }))
+  const payments: CheckoutPayments = {
+    async createSession(request) {
+      failing('create')
+      const id = `cs_test_fake${++made}`
+      calls.push({ op: 'create', id, request })
+      sessions.set(id, { status: 'open', clientSecret: `${id}_secret_fake${made}`, request, lines: linesOf(request.line_items), rates: ratesOf(request.shipping_options ?? []), hasAddress: false })
+      return { id, clientSecret: `${id}_secret_fake${made}` }
+    },
+    async readSession(id): Promise<ElementsSession> {
+      calls.push({ op: 'read', id })
+      failing('read')
+      const session = sessions.get(id)
+      if (!session) return { status: 'gone', clientSecret: null, fingerprint: null, expiresAt: null, selectedRateId: null }
+      return { status: session.status, clientSecret: session.clientSecret, fingerprint: session.request.metadata.request_fingerprint ?? null, expiresAt: session.request.expires_at, selectedRateId: session.rates[0]?.id ?? null }
+    },
+    async updateSession(id, update) {
+      calls.push({ op: 'update', id, update })
+      failing('update')
+      const session = sessions.get(id)
+      if (!session) throw new SessionNotOpen('gone')
+      if (session.status !== 'open') throw new SessionNotOpen(session.status)
+      if ('line_items' in update) session.lines = linesOf(update.line_items)
+      if ('collected_information' in update) {
+        session.hasAddress = true
+        session.rates = ratesOf(update.shipping_options)
+      }
+      const subtotalCents = session.lines.reduce((sum, line) => sum + line.amount * line.quantity, 0)
+      const shippingCents = session.rates[0]?.amountCents ?? 0
+      const taxCents = session.hasAddress ? Math.round((subtotalCents + shippingCents) * state.taxRate) : 0
+      return { subtotalCents, shippingCents, taxCents, totalCents: subtotalCents + shippingCents + taxCents, rates: state.dropRate ? session.rates.slice(1) : session.rates, selectedRateId: session.rates[0]?.id ?? null }
+    },
+    async expireSession(id) {
+      calls.push({ op: 'expire', id })
+      failing('expire')
+      const session = sessions.get(id)
+      if (!session) return 'gone'
+      if (session.status === 'complete') return 'complete'
+      session.status = 'expired'
+      return 'expired'
+    },
+  }
+  return Object.assign(state, { payments })
+}
+
+/** The catalog the tests' carts are priced from: two products On the website, three variants for sale and one not. */
+export const CATALOG: CartRows = {
+  collections: [{ id: 'c1', title: 'Warped' }],
+  products: [
+    { id: 'p1', title: 'Shelf', optionNames: ['Wood'], collectionId: 'c1' },
+    { id: 'p2', title: 'Stool', optionNames: [], collectionId: null },
+  ],
+  variants: [
+    { id: 'v-oak', productId: 'p1', optionValues: ['Oak'], priceCents: 20_000, forSale: true },
+    { id: 'v-birch', productId: 'p1', optionValues: ['Birch'], priceCents: 18_000, forSale: true },
+    { id: 'v-walnut', productId: 'p1', optionValues: ['Walnut'], priceCents: 30_000, forSale: false },
+    { id: 'v-stool', productId: 'p2', optionValues: [], priceCents: 4_500, forSale: true },
+  ],
+  photos: [{ id: 'f1', productId: 'p1', url: 'https://photos.test/shelf.jpg', pathname: 'catalog/shelf.jpg', width: 10, height: 10, isDimensions: false, variantId: null }],
+}
+
+/** What must never be in a log line or an error answer: the tests' secret, and what the tests use as a customer's. */
+export const SECRET = 'unit-store-secret-not-real'
+export const CUSTOMER = { name: 'Test Customer', email: 'test@example.test', phone: '512-555-0100', line1: '1 Test St', line2: 'Unit 9', city: 'Austin', state: 'TX', postal_code: '78701' }
+
+export type FakeDeps = CheckoutDeps & { logs: string[]; db: ReturnType<typeof fakeRows>; stripe: ReturnType<typeof fakeStripe>; minted: { checkoutId: string; orderId: string; projectId: string; statusToken: string }[]; at: { now: Date }; tax: TaxSettings; quote: { rates: RateSource } }
+
+/** A whole set of dependencies with nothing real in it. `over` replaces any of them. */
+export function fakeDeps(over: Partial<CheckoutDeps> = {}, seed: CheckoutRow[] = []): FakeDeps {
+  const logs: string[] = []
+  const db = fakeRows(seed)
+  const stripe = fakeStripe()
+  const minted: FakeDeps['minted'] = []
+  const at = { now: new Date('2026-12-16T10:00:00Z') }
+  const tax: TaxSettings = { tax: true, pickupLocation: 'taxloc_unit' }
+  const quote: { rates: RateSource } = { rates: { quote: async () => [{ kind: 'carrier', label: 'Ground', amountCents: 6_200, minDays: 3, maxDays: 5 }, { kind: 'carrier', label: 'Air', amountCents: 14_800 }] } }
+  const hex = (n: number) => n.toString(16).padStart(12, '0')
+  return {
+    secret: SECRET,
+    siteUrl: 'https://www.site.test',
+    payments: stripe.payments,
+    publishableKey: 'pk_test_unitPublishable',
+    apiVersion: '2026-11-18.endive',
+    settings: async () => ({ ...tax }),
+    catalog: async (ids) => ({ ...CATALOG, variants: CATALOG.variants.filter((variant) => ids.includes(variant.id)) }),
+    photos: { origin: null, backup: false, manifest: {} },
+    rows: db.rows,
+    rates: { quote: (lines, address) => quote.rates.quote(lines, address) },
+    mint: () => {
+      const n = minted.length + 1
+      const ids = { checkoutId: `00000000-0000-4000-8000-${hex(n)}`, orderId: `10000000-0000-4000-8000-${hex(n)}`, projectId: `20000000-0000-4000-8000-${hex(n)}`, statusToken: `statusTokenNumber${String(n).padStart(3, '0')}AbCdEfGhIjKl` }
+      minted.push(ids)
+      return ids
+    },
+    now: () => at.now,
+    log: (line) => {
+      logs.push(line)
+    },
+    ...over,
+    logs, db, stripe, minted, at, tax, quote,
+  }
+}
+
+/**
+ * Nothing a log line may hold is in these: the secret, any client secret or status token made so far, any
+ * session's whole id, or anything of the customer's. Call it at the end of a test that made a failure.
+ */
+export function expectCleanLogs(deps: FakeDeps): void {
+  const never = [
+    SECRET, 'Bearer', '_secret_', ...Object.values(CUSTOMER).filter((value) => value !== 'TX'),
+    ...deps.minted.map((ids) => ids.statusToken),
+    ...[...deps.stripe.sessions].flatMap(([id, session]) => [id, session.clientSecret]),
+    'params:', 'Invalid address',
+  ]
+  for (const line of deps.logs) {
+    for (const secret of never) expect(line, `a log line holds what it must not: ${secret.slice(0, 4)}…`).not.toContain(secret)
+    // one line, and short: never a dumped object or a stack
+    expect(line).not.toContain('\n')
+    expect(line.length).toBeLessThan(200)
+  }
+}

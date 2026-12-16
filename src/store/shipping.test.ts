@@ -1,0 +1,395 @@
+// @vitest-environment node
+import { TEST_FLAT_RATE_LABEL, testFlatRateSource } from '@/shipping/testFlatRate'
+import { CHECKOUT_SECONDS } from './checkout'
+import { createTurns, storeLimits } from './checkoutCore'
+import { CUSTOMER, SECRET, expectCleanLogs, fakeDeps, type FakeDeps } from './checkoutFakes'
+import { US_STATES, checkAddress, createShippingHandler, type ShippingInput } from './shipping'
+import { createStartHandler } from './start'
+
+const BEARER = `Bearer ${SECRET}`
+const GOOD = { name: CUSTOMER.name, phone: CUSTOMER.phone, address: { line1: CUSTOMER.line1, line2: CUSTOMER.line2, city: CUSTOMER.city, state: CUSTOMER.state, postal_code: CUSTOMER.postal_code, country: 'US' } }
+const SHIP_TO = { name: CUSTOMER.name, phone: CUSTOMER.phone, address: { line1: CUSTOMER.line1, line2: CUSTOMER.line2, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' } }
+const withAddress = (over: Record<string, unknown>) => ({ ...GOOD, address: { ...GOOD.address, ...over } })
+
+type Offered = { options: { id: string; kind: string; label: string; amountCents: number }[]; selectedId?: string; totals?: Record<string, number>; problem?: string; clientSecret?: string }
+
+/** A started checkout (a delivery unless told), and the shipping call against it. */
+async function begun(delivery: 'ship' | 'pickup' = 'ship') {
+  const limits = storeLimits()
+  const turns = createTurns()
+  const start = createStartHandler(limits, turns)
+  const shipping = createShippingHandler(limits, turns)
+  const deps = fakeDeps()
+  const first = (await start({ authorization: BEARER, callerIp: '10.0.0.1', clientIp: '203.0.113.7', body: { source: { kind: 'cart', lines: [{ variantId: 'v-oak', quantity: 1 }] }, delivery } }, deps)).body as { checkoutId: string; clientSecret: string; statusToken: string }
+  deps.db.calls.length = 0
+  deps.stripe.calls.length = 0
+  const id = first.checkoutId
+  const ask = (body: unknown = GOOD, over: Partial<ShippingInput> = {}, using: FakeDeps = deps) => shipping({ authorization: BEARER, callerIp: '10.0.0.1', clientIp: '203.0.113.7', checkoutId: id, body, ...over }, using)
+  return { deps, first, id, ask, row: () => deps.db.held.get(id)!, session: () => deps.stripe.sessions.get(deps.db.held.get(id)!.sessionId!)! }
+}
+
+describe('the address check', () => {
+  test('a whole address passes: trimmed, the state in capitals, a 9 digit ZIP as 12345-6789, no line 2 when blank', () => {
+    expect(checkAddress(GOOD)).toEqual({ ok: true, shipTo: SHIP_TO })
+    expect(checkAddress({ name: '  A B ', address: { line1: ' 1 Main ', line2: '  ', city: ' Austin ', state: ' tx ', postal_code: ' 787011234 ' } })).toEqual({
+      ok: true,
+      shipTo: { name: 'A B', address: { line1: '1 Main', city: 'Austin', state: 'TX', postal_code: '78701-1234', country: 'US' } },
+    })
+    expect(checkAddress(withAddress({ postal_code: '78701-1234' }))).toMatchObject({ ok: true, shipTo: { address: { postal_code: '78701-1234' } } })
+  })
+
+  test('every field that is missing or wrong is named, as the request names it', () => {
+    const wrong: [string, unknown][] = [
+      ['name', { ...GOOD, name: '' }], ['name', { ...GOOD, name: '   ' }], ['name', { ...GOOD, name: 7 }], ['name', { ...GOOD, name: 'x'.repeat(201) }], ['name', { address: GOOD.address }],
+      ['phone', { ...GOOD, phone: 'call me' }], ['phone', { ...GOOD, phone: '12345' }], ['phone', { ...GOOD, phone: 5125550100 }],
+      ['line1', withAddress({ line1: '' })], ['line1', withAddress({ line1: undefined })], ['line1', withAddress({ line1: 'x'.repeat(201) })],
+      ['line2', withAddress({ line2: 'x'.repeat(201) })], ['line2', withAddress({ line2: 4 })],
+      ['city', withAddress({ city: '' })], ['city', withAddress({ city: null })],
+      ['state', withAddress({ state: 'Texas' })], ['state', withAddress({ state: 'ZZ' })], ['state', withAddress({ state: 'PR' })], ['state', withAddress({ state: '' })], ['state', withAddress({ state: undefined })],
+      ['postal_code', withAddress({ postal_code: '7870' })], ['postal_code', withAddress({ postal_code: '787011' })], ['postal_code', withAddress({ postal_code: 'ABCDE' })], ['postal_code', withAddress({ postal_code: 78701 })],
+      ['postal_code', withAddress({ postal_code: '78701-12345' })], ['postal_code', withAddress({ postal_code: undefined })],
+      ['country', withAddress({ country: 'CA' })], ['country', withAddress({ country: 'us' })], ['country', withAddress({ country: null })],
+    ]
+    for (const [field, body] of wrong) expect(checkAddress(body), `${field}: ${JSON.stringify(body).slice(0, 80)}`).toEqual({ ok: false, fields: [field] })
+  })
+
+  test('several wrong at once are all named; a body that is no address names every required field', () => {
+    expect(checkAddress({ name: '', address: { line1: '1 Main', city: '', state: 'TX', postal_code: 'nope' } })).toEqual({ ok: false, fields: ['name', 'city', 'postal_code'] })
+    for (const body of [null, 'text', [], {}, { address: 'somewhere' }]) expect(checkAddress(body)).toEqual({ ok: false, fields: ['name', 'line1', 'city', 'state', 'postal_code'] })
+  })
+
+  test('the states are the 50 and the District of Columbia', () => {
+    expect(US_STATES.size).toBe(51)
+    for (const state of ['TX', 'CA', 'NY', 'DC', 'AK', 'HI']) expect(US_STATES.has(state)).toBe(true)
+    for (const not of ['PR', 'GU', 'VI', 'AA', 'XX']) expect(US_STATES.has(not)).toBe(false)
+  })
+})
+
+describe('the secret and the limits', () => {
+  test('401 without the secret, and for everyone while it is unset; nothing is read', async () => {
+    const { ask, deps, id } = await begun()
+    for (const authorization of [null, 'Bearer wrong', SECRET, 'Bearer ']) expect(await ask(GOOD, { authorization })).toEqual({ status: 401, body: { problem: 'unauthorized' } })
+    for (const secret of [undefined, '']) {
+      const unset = fakeDeps({ secret })
+      for (const authorization of [null, 'Bearer ', BEARER]) expect((await ask(GOOD, { authorization, checkoutId: id }, unset)).status).toBe(401)
+    }
+    expect(deps.db.calls).toEqual([])
+    expect(deps.stripe.calls).toEqual([])
+  })
+
+  test('limited per checkout: the 13th call in a minute for one checkout is 429, from whatever address; another checkout is not held up', async () => {
+    const { ask, deps } = await begun()
+    for (let n = 0; n < 12; n++) expect((await ask({ bad: true }, { clientIp: `203.0.113.${n}` })).status).toBe(422)
+    expect(await ask(GOOD, { clientIp: '203.0.113.99' })).toEqual({ status: 429, body: { problem: 'retry' }, headers: { 'Retry-After': '60' } })
+    expect(deps.stripe.calls).toEqual([])
+    expect((await ask({ bad: true }, { checkoutId: '99999999-9999-4999-8999-999999999999', clientIp: '203.0.113.99' })).status).toBe(422)
+    deps.at.now = new Date(deps.at.now.getTime() + 61_000)
+    expect((await ask(GOOD)).status).toBe(200)
+  })
+
+  test('limited per customer address too: 30 a minute across checkouts', async () => {
+    const { ask } = await begun()
+    const other = (n: number) => `99999999-9999-4999-8999-${String(n).padStart(12, '0')}`
+    for (let n = 0; n < 30; n++) expect((await ask({ bad: true }, { checkoutId: other(n) })).status).toBe(422)
+    expect((await ask(GOOD, { checkoutId: other(31) })).status).toBe(429)
+    expect((await ask({ bad: true }, { checkoutId: other(32), clientIp: '203.0.113.8' })).status).toBe(422)
+  })
+})
+
+describe('what it refuses', () => {
+  test('422 address with the fields, before anything is read or asked', async () => {
+    const { ask, deps } = await begun()
+    expect(await ask(withAddress({ state: 'Texas', postal_code: '1' }))).toEqual({ status: 422, body: { problem: 'address', fields: ['state', 'postal_code'] } })
+    expect(await ask({ ...GOOD, name: '' })).toEqual({ status: 422, body: { problem: 'address', fields: ['name'] } })
+    expect(deps.db.calls).toEqual([])
+    expect(deps.stripe.calls).toEqual([])
+  })
+
+  test('a pickup checkout: 409 pickup, nothing asked of Stripe', async () => {
+    const { ask, deps, row } = await begun('pickup')
+    expect(await ask()).toEqual({ status: 409, body: { problem: 'pickup' } })
+    expect(deps.stripe.calls).toEqual([])
+    expect(row().shipTo).toBeNull()
+  })
+
+  test('409 expired: no such checkout, not an id, an ended row, or past its four hours', async () => {
+    const { ask, deps, id } = await begun()
+    expect(await ask(GOOD, { checkoutId: '99999999-9999-4999-8999-999999999999' })).toEqual({ status: 409, body: { problem: 'expired' } })
+    deps.db.calls.length = 0
+    expect(await ask(GOOD, { checkoutId: "x' or 1=1 --" })).toEqual({ status: 409, body: { problem: 'expired' } })
+    expect(deps.db.calls).toEqual([])
+    deps.at.now = new Date(deps.at.now.getTime() + CHECKOUT_SECONDS * 1000)
+    expect(await ask()).toEqual({ status: 409, body: { problem: 'expired' } })
+    deps.at.now = new Date(deps.at.now.getTime() - CHECKOUT_SECONDS * 1000)
+    deps.db.touch(id, { status: 'expired' })
+    expect(await ask()).toEqual({ status: 409, body: { problem: 'expired' } })
+    expect(deps.stripe.calls).toEqual([])
+  })
+
+  test('409 closed for a completed checkout, with no token in it', async () => {
+    const { ask, deps, id } = await begun()
+    deps.db.touch(id, { status: 'completed' })
+    expect(await ask()).toEqual({ status: 409, body: { problem: 'closed' } })
+    expect(deps.stripe.calls).toEqual([])
+  })
+
+  test('Stripe says the session is not open: 409 expired (the row is ended), or closed when it is paid', async () => {
+    const expired = await begun()
+    expired.session().status = 'expired'
+    expect(await expired.ask()).toEqual({ status: 409, body: { problem: 'expired' } })
+    expect(expired.row()).toMatchObject({ status: 'expired', shipTo: null, offers: null })
+
+    const gone = await begun()
+    gone.deps.stripe.sessions.delete(gone.row().sessionId!)
+    expect(await gone.ask()).toEqual({ status: 409, body: { problem: 'expired' } })
+
+    const paid = await begun()
+    paid.session().status = 'complete'
+    expect(await paid.ask()).toEqual({ status: 409, body: { problem: 'closed' } })
+    expect(paid.row()).toMatchObject({ status: 'open', shipTo: null, offers: null })
+    for (const each of [expired, gone, paid]) expectCleanLogs(each.deps)
+  })
+
+  test('no Stripe: 503 retry', async () => {
+    const { ask, id } = await begun()
+    const off = fakeDeps({ payments: null })
+    expect(await ask(GOOD, { checkoutId: id }, off)).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(off.logs).toHaveLength(1)
+  })
+})
+
+describe('offers', () => {
+  test('ONE update carries the address and the options together; the answer is Stripe\'s rate ids in order and Stripe\'s totals; all of it is stored', async () => {
+    const { ask, deps, row } = await begun()
+    const quoted: unknown[] = []
+    deps.quote.rates = {
+      quote: async (lines, address) => {
+        quoted.push([lines, address])
+        // out of order on purpose: local delivery goes first, then by price
+        return [{ kind: 'carrier', label: 'Air', amountCents: 14_800, minDays: 1, maxDays: 2 }, { kind: 'carrier', label: 'Ground', amountCents: 6_200 }, { kind: 'local_delivery', label: 'Local delivery', amountCents: 9_000 }]
+      },
+    }
+    const answer = await ask()
+    expect(answer.status).toBe(200)
+
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['update'])
+    const [{ update }] = deps.stripe.of('update')
+    expect(update).toEqual({
+      collected_information: { shipping_details: { name: CUSTOMER.name, address: { line1: CUSTOMER.line1, line2: CUSTOMER.line2, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' } } },
+      shipping_options: [
+        { shipping_rate_data: { type: 'fixed_amount', display_name: 'Local delivery', fixed_amount: { amount: 9_000, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000' } },
+        { shipping_rate_data: { type: 'fixed_amount', display_name: 'Ground', fixed_amount: { amount: 6_200, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000' } },
+        { shipping_rate_data: { type: 'fixed_amount', display_name: 'Air', fixed_amount: { amount: 14_800, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000', delivery_estimate: { minimum: { unit: 'business_day', value: 1 }, maximum: { unit: 'business_day', value: 2 } } } },
+      ],
+    })
+    // the phone is ours to keep, never Stripe's to hold on the session
+    expect(JSON.stringify(update)).not.toContain(CUSTOMER.phone)
+    // quoted for the frozen lines and the checked address
+    expect(quoted).toEqual([[[{ variantId: 'v-oak', productId: 'p1', quantity: 1, unitCents: 20_000 }], SHIP_TO.address]])
+
+    const offered = answer.body as Offered
+    expect(offered.options.map((offer) => [offer.kind, offer.label, offer.amountCents])).toEqual([['local_delivery', 'Local delivery', 9_000], ['carrier', 'Ground', 6_200], ['carrier', 'Air', 14_800]])
+    const ids = offered.options.map((offer) => offer.id)
+    expect(new Set(ids).size).toBe(3)
+    for (const rate of ids) expect(rate).toMatch(/^shr_/)
+    expect(offered.selectedId).toBe(ids[0])
+    // Stripe's numbers: the fake's tax is in them, which no sum of ours would hold
+    expect(offered.totals).toEqual({ subtotalCents: 20_000, shippingCents: 9_000, taxCents: 2_900, totalCents: 31_900 })
+    expect(Object.keys(offered).sort()).toEqual(['options', 'selectedId', 'totals'])
+
+    expect(row()).toMatchObject({ shipTo: SHIP_TO, offers: { options: offered.options, selectedId: ids[0], totals: offered.totals }, contact: { name: CUSTOMER.name, phone: CUSTOMER.phone }, status: 'open' })
+    // the row's marker moved before Stripe was asked, and the answer was stored after
+    expect(deps.db.calls.map((call) => [call.op, call.took])).toEqual([['read', undefined], ['change', true], ['change', true]])
+    expect(deps.db.calls[1].change).toEqual({})
+    expect(deps.logs).toEqual([])
+  })
+
+  test('the tax switch off: no tax code and no tax behaviour on the options', async () => {
+    const { ask, deps } = await begun()
+    deps.tax.tax = false
+    // the session was made with tax on: this call does not replace it, it only writes what the switch says now
+    await ask()
+    const [{ update }] = deps.stripe.of('update')
+    expect('shipping_options' in update && update.shipping_options[0]).toEqual({ shipping_rate_data: { type: 'fixed_amount', display_name: 'Ground', fixed_amount: { amount: 6_200, currency: 'usd' }, delivery_estimate: { minimum: { unit: 'business_day', value: 3 }, maximum: { unit: 'business_day', value: 5 } } } })
+  })
+
+  test('more than five offers: the five that are sent are local delivery, then the cheapest', async () => {
+    const { ask, deps } = await begun()
+    deps.quote.rates = { quote: async () => [...[900, 300, 700, 100, 500, 800, 200].map((amountCents) => ({ kind: 'carrier' as const, label: `Rate ${amountCents}`, amountCents })), { kind: 'local_delivery' as const, label: 'Local delivery', amountCents: 5_000 }] }
+    const offered = (await ask()).body as Offered
+    expect(offered.options.map((offer) => offer.amountCents)).toEqual([5_000, 100, 200, 300, 500])
+    const [{ update }] = deps.stripe.of('update')
+    expect('shipping_options' in update && update.shipping_options).toHaveLength(5)
+  })
+
+  test('a second address: one update again, with new rate ids, and the stored address and offers are the new ones', async () => {
+    const { ask, deps, row } = await begun()
+    const first = (await ask()).body as Offered
+    const second = (await ask(withAddress({ line1: '2 Other Rd', line2: '', state: 'ca', postal_code: '90012' }))).body as Offered
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['update', 'update'])
+    expect(second.options.map((offer) => offer.id)).not.toEqual(first.options.map((offer) => offer.id))
+    expect(row().shipTo).toEqual({ name: CUSTOMER.name, phone: CUSTOMER.phone, address: { line1: '2 Other Rd', city: CUSTOMER.city, state: 'CA', postal_code: '90012', country: 'US' } })
+    expect(row().offers).toMatchObject({ options: second.options, selectedId: second.options[0].id })
+  })
+
+  test('our code never sends an address alone: every update in every path here that carries an address carries an offer', async () => {
+    const seen = []
+    for (const quote of [async () => 'no_rates' as const, async () => [], async () => { throw new Error('carrier down') }, async () => [{ kind: 'carrier' as const, label: '', amountCents: 5 }], async () => [{ kind: 'carrier' as const, label: 'Ground', amountCents: 6_200 }]]) {
+      const { ask, deps } = await begun()
+      await ask()
+      deps.quote.rates = { quote }
+      await ask(withAddress({ line1: '2 Other Rd' }))
+      seen.push(...deps.stripe.of('update'), ...deps.stripe.of('create'))
+    }
+    const updates = seen.filter((call) => call.op === 'update')
+    expect(updates.length).toBeGreaterThanOrEqual(6)
+    for (const { update } of updates) {
+      expect('collected_information' in update).toBe(true)
+      expect('shipping_options' in update && update.shipping_options.length).toBeGreaterThanOrEqual(1)
+    }
+    // and no session is ever made holding an address
+    for (const call of seen) if (call.op === 'create') expect(JSON.stringify(call.request)).not.toContain('collected_information')
+  })
+})
+
+describe('no rates', () => {
+  const none = [['the source says so', async () => 'no_rates' as const], ['the source has none', async () => []], ['the source fails', async () => { throw new Error(`carrier down for ${CUSTOMER.line1}`) }], ['the source answers what Stripe could not take', async () => [{ kind: 'carrier' as const, label: 'Bad', amountCents: -5 }]]] as const
+
+  test.each(none)('a checkout that never had an address (%s): the session is left alone, nothing is stored', async (_name, quote) => {
+    const { ask, deps, row } = await begun()
+    const before = structuredClone(row())
+    deps.quote.rates = { quote }
+    expect(await ask()).toEqual({ status: 200, body: { options: [], problem: 'no_rates' } })
+    expect(deps.stripe.calls).toEqual([])
+    expect(row()).toEqual(before)
+    expect(deps.stripe.open()).toEqual([before.sessionId])
+    expectCleanLogs(deps)
+  })
+
+  test.each(none)('a checkout that had an address (%s): its session is expired and replaced on the same row, the address and offers cleared, a new client secret answered', async (_name, quote) => {
+    const { ask, deps, row, first, id } = await begun()
+    await ask()
+    const old = row().sessionId!
+    deps.stripe.calls.length = 0
+    deps.quote.rates = { quote }
+    const answer = await ask(withAddress({ line1: '2 Other Rd' }))
+    expect(answer.status).toBe(200)
+    const offered = answer.body as Offered
+    expect(Object.keys(offered).sort()).toEqual(['clientSecret', 'options', 'problem'])
+    expect(offered).toMatchObject({ options: [], problem: 'no_rates' })
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['expire', 'create'])
+    expect(deps.stripe.of('expire')[0].id).toBe(old)
+    const created = deps.stripe.of('create')[0]
+    expect(offered.clientSecret).toBe(deps.stripe.sessions.get(created.id)!.clientSecret)
+    expect(offered.clientSecret).not.toBe(first.clientSecret)
+    // the same shape, the same order and checkout, no address and no option on it
+    expect(created.request).toMatchObject({ ui_mode: 'elements', permissions: { update_shipping_details: 'server_only' }, metadata: { checkout_id: id, order_id: deps.minted[0].orderId } })
+    expect(created.request).not.toHaveProperty('shipping_options')
+    expect(row()).toMatchObject({ id, sessionId: created.id, shipTo: null, offers: null, delivery: 'ship', status: 'open' })
+    expect(row().lines).toHaveLength(1)
+    expect(deps.stripe.open()).toEqual([created.id])
+    expectCleanLogs(deps)
+  })
+
+  test('paid while the old session was being replaced: closed, and the row keeps the address that was paid to', async () => {
+    const { ask, deps, row, session } = await begun()
+    await ask()
+    const before = structuredClone(row())
+    session().status = 'complete'
+    deps.quote.rates = { quote: async () => 'no_rates' }
+    expect(await ask(withAddress({ line1: '2 Other Rd' }))).toEqual({ status: 409, body: { problem: 'closed' } })
+    expect({ ...row(), marker: '' }).toEqual({ ...before, marker: '' })
+    expect(deps.stripe.of('create')).toEqual([])
+  })
+})
+
+describe('the test flat rate, behind the call', () => {
+  test('set: one carrier offer, "Standard shipping (test)", at that price', async () => {
+    const { ask, deps } = await begun()
+    deps.quote.rates = testFlatRateSource({ STORE_TEST_FLAT_RATE_CENTS: '1500' })
+    const offered = (await ask()).body as Offered
+    expect(offered.options.map(({ kind, label, amountCents }) => ({ kind, label, amountCents }))).toEqual([{ kind: 'carrier', label: TEST_FLAT_RATE_LABEL, amountCents: 1_500 }])
+    expect(offered.totals).toMatchObject({ shippingCents: 1_500 })
+  })
+
+  test.each([
+    ['unset', {}],
+    ['empty', { STORE_TEST_FLAT_RATE_CENTS: '' }],
+    ['not a number', { STORE_TEST_FLAT_RATE_CENTS: 'free' }],
+    ['in production, though set', { STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production' }],
+  ])('%s: off, so no rates, and nothing is written to Stripe', async (_name, env) => {
+    const { ask, deps } = await begun()
+    deps.quote.rates = testFlatRateSource(env)
+    expect(await ask()).toEqual({ status: 200, body: { options: [], problem: 'no_rates' } })
+    expect(deps.stripe.calls).toEqual([])
+  })
+})
+
+describe('what goes wrong', () => {
+  test('two calls at once for one checkout take turns: both answered, and the stored offers are the ones Stripe holds last', async () => {
+    const { ask, deps, row } = await begun()
+    const [a, b] = await Promise.all([ask(), ask(withAddress({ line1: '2 Other Rd' }))])
+    expect([a.status, b.status]).toEqual([200, 200])
+    expect(deps.stripe.of('update')).toHaveLength(2)
+    expect(row().shipTo?.address.line1).toBe('2 Other Rd')
+    expect(row().offers?.options).toEqual((b.body as Offered).options)
+  })
+
+  test('the row is lost to another writer before Stripe is asked: 503, and nothing is written', async () => {
+    const { ask, deps, row } = await begun()
+    deps.db.loseChange = deps.db.changes + 1
+    expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(deps.stripe.calls).toEqual([])
+    expect(row()).toMatchObject({ shipTo: null, offers: null })
+  })
+
+  test('Stripe fails: 503 retry, logged once with the checkout id and the error\'s type and code only', async () => {
+    const { ask, deps, id, row } = await begun()
+    deps.stripe.failNext = 'update'
+    expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(deps.logs).toEqual([`Store checkout ${id}: Stripe did not update session …${row().sessionId!.slice(-6)}: StripeAPIError (type api_error, code fake_code)`])
+    expect(row()).toMatchObject({ shipTo: null, offers: null, status: 'open' })
+    expectCleanLogs(deps)
+    // the next try goes through
+    expect((await ask()).status).toBe(200)
+  })
+
+  test('Stripe answers other rates than were sent: 503, and nothing is stored as an offer', async () => {
+    const { ask, deps, row } = await begun()
+    deps.stripe.dropRate = true
+    expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(row()).toMatchObject({ shipTo: null, offers: null })
+    expect(deps.logs).toHaveLength(1)
+    expectCleanLogs(deps)
+  })
+
+  test('the answer is not stored (the row lost after Stripe answered): 503, and the next call writes address and offers again', async () => {
+    const { ask, deps, row } = await begun()
+    deps.db.loseChange = deps.db.changes + 2
+    expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(row().offers).toBeNull()
+    const offered = (await ask()).body as Offered
+    expect(row().offers?.options).toEqual(offered.options)
+  })
+
+  test('the database fails: 503, and the log holds nothing of the error\'s text', async () => {
+    for (const kind of ['read', 'change'] as const) {
+      const { ask, deps } = await begun()
+      deps.db.failNext = kind
+      expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+      expect(deps.logs).toHaveLength(1)
+      expect(deps.logs[0]).toMatch(/NeonDbError$/)
+      expectCleanLogs(deps)
+    }
+  })
+
+  test('a failed replacement after no rates: 503, never an answer that says there are no rates while the old address can still be paid on', async () => {
+    const { ask, deps, row } = await begun()
+    await ask()
+    deps.quote.rates = { quote: async () => 'no_rates' }
+    deps.stripe.failNext = 'expire'
+    expect(await ask(withAddress({ line1: '2 Other Rd' }))).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(row().shipTo).toMatchObject({ address: { line1: CUSTOMER.line1 } })
+    expectCleanLogs(deps)
+  })
+})
