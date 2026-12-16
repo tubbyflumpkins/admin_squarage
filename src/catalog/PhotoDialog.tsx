@@ -13,7 +13,7 @@ import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { movePhoto, removePhoto, savePhoto } from './actions'
 import type { ProductPhoto, Variant } from './catalog'
-import { variantTitle } from './rules'
+import { altNamesOtherValues, variantTitle } from './rules'
 
 type PhotoForm = { alt: string; variantId: string | null; isDimensions: boolean }
 
@@ -61,6 +61,10 @@ function PhotoFields({ photo, place, optionNames, variants, onClose, guard }: { 
     void remove.run({ id: photo.id })
   }
 
+  // Every value the product has: the alt is read by the website, so one that names a value the photo is not marked
+  // as showing is warned about (the save still goes through)
+  const everyValue = [...new Set(variants.flatMap((v) => v.optionValues))]
+  const named = form.isDimensions ? [] : altNamesOtherValues(form.alt, photo.optionValues, everyValue)
   const failure = save.fields.alt ? null : (save.message ?? move.message ?? remove.message)
   const busy = save.busy || move.busy || remove.busy
   return (
@@ -79,7 +83,20 @@ function PhotoFields({ photo, place, optionNames, variants, onClose, guard }: { 
             </Button>
           </div>
         </div>
-        <TextField label="Alt text" name="alt" value={form.alt} onChange={(alt) => set({ alt })} placeholder="What the photo shows" error={save.fields.alt} autoFocus />
+        <div className="flex flex-col gap-1.5">
+          <TextField label="Alt text" name="alt" value={form.alt} onChange={(alt) => set({ alt })} placeholder="What the photo shows" error={save.fields.alt} autoFocus />
+          <p className="text-[13px] text-squarage-black/50">The website reads this text. Name an option here only when the photo shows it.</p>
+        </div>
+        {optionNames.length > 0 && (
+          <p className="text-[13px] text-squarage-black/60" data-testid="photo-shows">
+            {photo.optionValues.length > 0 ? `Shows: ${photo.optionValues.join(', ')}.` : 'Shows no option in particular.'}
+          </p>
+        )}
+        {named.length > 0 && (
+          <Notice tone="neutral">
+            The alt text names {named.join(', ')}, which this photo is not marked as showing. The website may pick it for the wrong option. You can still save.
+          </Notice>
+        )}
         {optionNames.length > 0 && (
           <Select
             label="Belongs to"

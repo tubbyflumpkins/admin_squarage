@@ -158,6 +158,7 @@ export async function getProduct(id: string): Promise<Product | null> {
         position: catalogPhotos.position,
         isDimensions: catalogPhotos.isDimensions,
         variantId: catalogPhotos.variantId,
+        optionValues: catalogPhotos.optionValues,
       })
       .from(catalogPhotos)
       .where(eq(catalogPhotos.productId, id))

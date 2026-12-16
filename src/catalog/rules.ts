@@ -146,6 +146,24 @@ export function containedValuesProblem(existing: readonly string[], incoming: re
   return null
 }
 
+/**
+ * The option values a photo's alt text names that the photo is not marked as showing. The website reads the alt
+ * text to pick a photo for a finish, size or colour, so an alt that says `Oak` on a photo that shows Birch would
+ * put it with the wrong option. Compared as text, without case. `all` is every value the product has; `shows`
+ * is the photo's own `optionValues`. A warning for the editor, never a refusal.
+ */
+export function altNamesOtherValues(alt: string, shows: readonly string[], all: readonly string[]): string[] {
+  const text = foldCase(alt)
+  const own = new Set(shows.map(keyOf))
+  const named: string[] = []
+  for (const value of all) {
+    const key = keyOf(value)
+    if (key === '' || own.has(key) || !text.includes(key) || named.some((n) => keyOf(n) === key)) continue
+    named.push(value.trim())
+  }
+  return named
+}
+
 /** What is wrong with a product's option names, or null: two at most, none blank, no two alike without case. */
 export function optionNamesProblem(names: readonly string[]): string | null {
   if (names.length > MAX_OPTIONS) return 'Two options at most.'

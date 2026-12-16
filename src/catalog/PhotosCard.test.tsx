@@ -15,9 +15,9 @@ const variants: Variant[] = [
   { id: 'v2', optionValues: ['Natural'], priceCents: 45000, weightLb: null, forSale: true },
 ]
 const photos: ProductPhoto[] = [
-  { id: 'ph1', url: '/images/kit/chair.svg', alt: 'The chair from the front', position: 0, isDimensions: false, variantId: null },
-  { id: 'ph2', url: '/images/kit/stool.svg', alt: '', position: 1, isDimensions: false, variantId: 'v1' },
-  { id: 'ph3', url: '/images/kit/table.svg', alt: 'Its sizes', position: 2, isDimensions: true, variantId: null },
+  { id: 'ph1', url: '/images/kit/chair.svg', alt: 'The chair from the front', position: 0, isDimensions: false, variantId: null, optionValues: [] },
+  { id: 'ph2', url: '/images/kit/stool.svg', alt: '', position: 1, isDimensions: false, variantId: 'v1', optionValues: ['Black'] },
+  { id: 'ph3', url: '/images/kit/table.svg', alt: 'Its sizes', position: 2, isDimensions: true, variantId: null, optionValues: [] },
 ]
 
 function card(over: Partial<Parameters<typeof PhotosCard>[0]> = {}) {
@@ -134,4 +134,26 @@ test('uploads paused (the repo backup is on): one line says so and Add photos is
   await userEvent.type(within(dialog).getByLabelText('Alt text'), 'The stool')
   await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
   expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'The stool', variantId: 'v1', isDimensions: false })
+})
+
+test('the alt text says the website reads it, and the photo shows the option values it is marked with', async () => {
+  card()
+  await userEvent.click(screen.getByRole('button', { name: 'Photo 2' }))
+  const dialog = screen.getByRole('dialog', { name: 'Photo' })
+  expect(within(dialog).getByText(/The website reads this text/)).toBeInTheDocument()
+  expect(within(dialog).getByTestId('photo-shows')).toHaveTextContent('Shows: Black.')
+})
+
+test('an alt that names a value the photo is not marked as showing warns, and still saves', async () => {
+  vi.mocked(savePhoto).mockResolvedValue({ ok: true, data: undefined })
+  card()
+  await userEvent.click(screen.getByRole('button', { name: 'Photo 2' }))
+  const dialog = screen.getByRole('dialog', { name: 'Photo' })
+  // Black is what it shows: no warning
+  await userEvent.type(within(dialog).getByLabelText('Alt text'), 'Black stool')
+  expect(within(dialog).queryByText(/not marked as showing/)).toBeNull()
+  await userEvent.type(within(dialog).getByLabelText('Alt text'), ' by the Natural wall')
+  expect(within(dialog).getByText(/names Natural, which this photo is not marked as showing/)).toBeInTheDocument()
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'Black stool by the Natural wall', variantId: 'v1', isDimensions: false })
 })

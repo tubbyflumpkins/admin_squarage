@@ -1,4 +1,5 @@
 import {
+  altNamesOtherValues,
   containedValuesProblem,
   HANDLE_MAX, MAX_OPTIONS, MAX_PHOTO_BYTES, PHOTO_SIDE_MAX, PHOTO_TYPES, uploadPath, OPTION_TEXT_MAX, firstFreeHandle, foldCase, handleProblem, lineTitle, numberedHandle, optionChange, optionNamesProblem, priceLine, sameValues, slugOf,
   valuesProblem, variantTitle, weightText,
@@ -221,5 +222,21 @@ describe('containedValuesProblem', () => {
     expect(containedValuesProblem(['Oak', 'Dark Oak'], ['Birch'])).toBeNull()
     expect(containedValuesProblem(['Oak', 'Dark Oak'], ['Oak'])).toBeNull()
     expect(containedValuesProblem(['Oak', 'Dark Oak'], ['Walnut Oak'])).not.toBeNull()
+  })
+})
+
+describe('altNamesOtherValues', () => {
+  const all = ['Birch', 'Oak', 'Walnut', 'Small', 'Large']
+  test('values the alt names that the photo does not show, as text and without case', () => {
+    expect(altNamesOtherValues('Oak shelf, large', ['Birch', 'Large'], all)).toEqual(['Oak'])
+    expect(altNamesOtherValues('The WALNUT one', [], all)).toEqual(['Walnut'])
+  })
+  test('what the photo shows is never named, and an alt with no value names nothing', () => {
+    expect(altNamesOtherValues('Birch, small', ['Birch', 'Small'], all)).toEqual([])
+    expect(altNamesOtherValues('Main view', ['Birch'], all)).toEqual([])
+    expect(altNamesOtherValues('', [], all)).toEqual([])
+  })
+  test('a value is named once', () => {
+    expect(altNamesOtherValues('Oak and oak again', [], ['Oak', 'oak '])).toEqual(['Oak'])
   })
 })
