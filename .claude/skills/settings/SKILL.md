@@ -18,6 +18,7 @@ src/settings/passwordStatement.ts  passwordUpdate: the one statement that sets a
 src/auth/cutoff.ts             passwordProof, sessionStillValid: a session's proof of its password, and the rule
 src/settings/actions.ts        addUser, setUserRole, resetUserPassword, saveLeadTime, saveBuildOwner, saveStripeTax (section settings); changeOwnPassword (section account)
 src/settings/UsersCard.tsx     the List (PersonChip, email, role Pill, row Menu), Add user and Reset password dialogs
+src/settings/ShipFromCard.tsx, LocalDeliveryCard.tsx, HandlingCard.tsx  the Shipping section's three cards (see the storefront skill)
 src/settings/LeadTimeCard.tsx  the Orders card: NumberField "Due after … days" with Save; Select "Build tasks go to", saved on change
 src/settings/PasswordForm.tsx  current, new, new again (again checked here, never sent)
 src/payments/StripeCard.tsx    the Payments card: Stripe's state (paymentsMode), the two Toggles, payments that matched no order
