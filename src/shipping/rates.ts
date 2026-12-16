@@ -1,0 +1,59 @@
+// Where a checkout's delivery offers come from, and the order they are offered in. Pure: no carrier, no Stripe,
+// no database. A rate source prices the frozen lines to an address; the shipping call (src/store/shipping.ts)
+// orders what it answers and writes it to Stripe with the address, in one update. Task A3 writes the real source
+// (carrier rates, freight, local delivery); until then the only one is the test flat rate (testFlatRate.ts).
+
+/** What an offer is: the studio's own delivery, a carrier's service, freight, or a custom link's fixed or free shipping. */
+export const OFFER_KINDS = ['local_delivery', 'carrier', 'freight', 'fixed', 'free'] as const
+export type OfferKind = (typeof OFFER_KINDS)[number]
+
+/** An offer before Stripe has given it an id: what it is, the words the customer reads, its price, and how long it takes (business days). */
+export type OfferDraft = { kind: OfferKind; label: string; amountCents: number; minDays?: number; maxDays?: number }
+
+/** An offer as the checkout answers it: `id` is Stripe's shipping rate id from the update that set it, good until the next update. */
+export type Offer = OfferDraft & { id: string }
+
+/** The address offers are priced to: what the shipping call checked (a US address). */
+export type RateAddress = { line1: string; line2?: string; city: string; state: string; postal_code: string; country: 'US' }
+
+/** What a rate source reads of a line: enough to find how the variant ships, and how many. */
+export type RateLine = { variantId: string | null; productId: string | null; quantity: number; unitCents: number }
+
+/** `no_rates`: nothing can be offered to this address (it cannot be priced, or the carrier failed). Never an error for the customer's address. */
+export type Quote = OfferDraft[] | 'no_rates'
+
+/** Prices a checkout's lines to an address. May throw: the caller takes a throw as `no_rates`. */
+export interface RateSource {
+  quote(lines: readonly RateLine[], address: RateAddress): Promise<Quote>
+}
+
+/** Stripe takes at most five shipping options on a session. */
+export const MAX_OFFERS = 5
+
+/**
+ * The offers in the order they are offered: local delivery first when there is one (Stripe selects the first, so
+ * it is the default), then the rest by price, cheapest first, ties in the order the source gave them. At most
+ * MAX_OFFERS: the cheapest are kept.
+ */
+export function orderOffers(drafts: readonly OfferDraft[]): OfferDraft[] {
+  const numbered = drafts.map((draft, at) => ({ draft, at }))
+  const rank = (kind: OfferKind) => (kind === 'local_delivery' ? 0 : 1)
+  numbered.sort((a, b) => rank(a.draft.kind) - rank(b.draft.kind) || a.draft.amountCents - b.draft.amountCents || a.at - b.at)
+  return numbered.slice(0, MAX_OFFERS).map(({ draft }) => draft)
+}
+
+/** Whether a draft is one Stripe can take: a label, a whole amount of cents from 0, whole days when given. */
+export function validDraft(draft: OfferDraft): boolean {
+  const days = (value: number | undefined) => value === undefined || (Number.isInteger(value) && value >= 1 && value <= 365)
+  return (
+    OFFER_KINDS.includes(draft.kind) &&
+    draft.label.trim() !== '' &&
+    draft.label.length <= 100 &&
+    Number.isInteger(draft.amountCents) &&
+    draft.amountCents >= 0 &&
+    draft.amountCents <= 99_999_999 &&
+    days(draft.minDays) &&
+    days(draft.maxDays) &&
+    (draft.minDays === undefined || draft.maxDays === undefined || draft.minDays <= draft.maxDays)
+  )
+}
