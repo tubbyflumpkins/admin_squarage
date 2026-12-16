@@ -236,8 +236,9 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
 
     const frozen = await priced(start, deps)
     if ('status' in frozen) {
-      if (frozen !== EMPTY) return frozen
-      // The customer emptied the cart: a payable session for lines they removed is not left open. Expired first,
+      // `retry` changes nothing and leaves the row open; `empty` and `invalid` mean no cart that can be paid for
+      if (frozen !== EMPTY && frozen !== INVALID) return frozen
+      // The customer emptied the cart (or it can no longer be charged): a payable session for lines they removed is not left open. Expired first,
       // then the row ended; if Stripe cannot be asked the row stays open, so the next call tries again.
       let closed: 'expired' | 'complete' | 'gone'
       try {
@@ -248,7 +249,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       }
       if (closed === 'complete') return closedAnswer(statusToken)
       await tryChange(deps.rows, id, row.marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
-      return EMPTY
+      return frozen
     }
     let wanted: ElementsSessionRequest
     try {

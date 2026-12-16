@@ -668,6 +668,21 @@ describe('an emptied cart', () => {
     expect(row().status).toBe('open')
   })
 
+  test('an invalid cart on a known open checkout (under 50 cents) is the same: expired, ended, 422 invalid; a catalog that cannot be read is retry and changes nothing', async () => {
+    const { ask, deps, id, row } = await begun()
+    const session = row().sessionId!
+    deps.catalog = async () => ({ collections: [], products: [{ id: 'p', title: 'Free', optionNames: [], collectionId: null }], variants: [{ id: 'v-free', productId: 'p', optionValues: [], priceCents: 10, forSale: true }], photos: [] })
+    expect(await ask(deps, cart([{ variantId: 'v-free', quantity: 1 }], { checkoutId: id }))).toEqual({ status: 422, body: { problem: 'invalid' } })
+    expect(deps.stripe.sessions.get(session)!.status).toBe('expired')
+    expect(row().status).toBe('expired')
+
+    const other = await begun()
+    other.deps.catalog = async () => { throw new Error('down') }
+    expect(await other.ask(other.deps, cart(ONE, { checkoutId: other.id }))).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(other.deps.stripe.open()).toHaveLength(1)
+    expect(other.row().status).toBe('open')
+  })
+
   test('with no checkout named there is nothing to expire: 422 empty, and Stripe is not asked', async () => {
     const { ask, deps } = await begun()
     deps.stripe.calls.length = 0
