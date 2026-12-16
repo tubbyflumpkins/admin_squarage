@@ -7,6 +7,7 @@ import { HANDLING_KEY, LOCAL_DELIVERY_KEY, SHIP_FROM_KEY, handlingOf, localDeliv
 import { BUILD_OWNER_KEY, LEAD_TIME_KEY, STRIPE_TAX_KEY, leadTimeDaysOf, stripeTaxOn } from './values'
 
 export { BUILD_OWNER_KEY, LEAD_TIME_KEY, STRIPE_TAX_KEY } from './values'
+export { HANDLING_KEY, LOCAL_DELIVERY_KEY, SHIP_FROM_KEY } from './shippingValues'
 
 /** A person who can sign in, as Settings lists them. Never their password hash. */
 export interface UserSummary {
