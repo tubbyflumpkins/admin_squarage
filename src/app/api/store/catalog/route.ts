@@ -17,7 +17,7 @@ export async function GET(request: NextRequest) {
     {
       read: readFeedRows,
       secret: process.env.STORE_API_SECRET,
-      origin: storeOrigin(process.env.STORE_PHOTO_ORIGIN, request.nextUrl.origin),
+      origin: storeOrigin(process.env.STORE_PHOTO_ORIGIN),
       backup: photoBackupOn({ PHOTO_BACKUP: process.env.PHOTO_BACKUP }),
       manifest,
       now: () => new Date(),

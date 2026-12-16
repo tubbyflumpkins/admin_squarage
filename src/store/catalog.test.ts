@@ -105,14 +105,29 @@ test('bearerMatches wants the exact scheme and secret', () => {
   expect(bearerMatches(null, 'abc')).toBe(false)
 })
 
-test('the photo origin is the variable when it is an origin, else the request\'s', () => {
-  expect(storeOrigin('https://img.test/', 'http://127.0.0.1:3100')).toBe('https://img.test')
-  expect(storeOrigin('https://img.test/path?q=1', 'http://r')).toBe('https://img.test')
-  expect(storeOrigin(undefined, 'http://r')).toBe('http://r')
-  expect(storeOrigin('  ', 'http://r')).toBe('http://r')
-  expect(storeOrigin('not an address', 'http://r')).toBe('http://r')
-  expect(storeOrigin('javascript:alert(1)', 'http://r')).toBe('http://r')
-  expect(storeOrigin('https://user:pw@img.test', 'http://r')).toBe('http://r')
+test('the photo origin is STORE_PHOTO_ORIGIN as an origin, and nothing else: never a guess', () => {
+  expect(storeOrigin('https://img.test/')).toBe('https://img.test')
+  expect(storeOrigin('https://img.test/path?q=1')).toBe('https://img.test')
+  expect(storeOrigin('http://127.0.0.1:3100')).toBe('http://127.0.0.1:3100')
+  for (const bad of [undefined, '', '  ', 'not an address', 'javascript:alert(1)', 'https://user:pw@img.test']) expect(storeOrigin(bad), String(bad)).toBeNull()
+})
+
+test('with the backup on and no photo origin the feed is 503 retry, logged once naming the variable, and nothing is read', async () => {
+  const d = deps({ backup: true, origin: null })
+  const answer = await createCatalogHandler()({ authorization: bearer('right-secret'), ip: 'a' }, d)
+  expect(answer).toEqual({ status: 503, body: { problem: 'retry' } })
+  expect(d.logs).toEqual(['Store feed: STORE_PHOTO_ORIGIN is not set, so photo addresses cannot be built'])
+  expect(d.reads).toBe(0)
+})
+
+test('with the backup off the origin is not needed: photos are the stored addresses', async () => {
+  expect((await createCatalogHandler()({ authorization: bearer('right-secret'), ip: 'a' }, deps({ backup: false, origin: null }))).status).toBe(200)
+})
+
+test('a caller without the secret never learns the origin is missing: 401 first', async () => {
+  const d = deps({ backup: true, origin: null })
+  expect((await createCatalogHandler()({ authorization: null, ip: 'a' }, d)).status).toBe(401)
+  expect(d.logs).toEqual([])
 })
 
 test('a backup file is found only with the backup on and the manifest holding the pathname itself', () => {

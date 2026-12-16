@@ -10,7 +10,8 @@ export type CatalogDeps = {
   /** Reads the rows of the products On the website. Throws on any failure. */
   read: () => Promise<FeedRows>
   secret: string | undefined
-  origin: string
+  /** From storeOrigin: null when STORE_PHOTO_ORIGIN is unset or not an address. Needed only while the backup is on. */
+  origin: string | null
   backup: boolean
   manifest: PhotoBackupManifest
   now: () => Date
@@ -35,11 +36,16 @@ export function createCatalogHandler() {
     if (!limit.allow(input.ip, now.getTime())) return { status: 429, body: { problem: 'retry' }, headers: { 'Retry-After': '60' } }
     if (!bearerMatches(input.authorization, deps.secret)) return { status: 401, body: { problem: 'unauthorized' } }
 
+    // Admin's own photo addresses need a fixed origin; without one the feed would carry a guess, so it says retry
+    if (deps.backup && deps.origin === null) {
+      deps.log('Store feed: STORE_PHOTO_ORIGIN is not set, so photo addresses cannot be built')
+      return { status: 503, body: { problem: 'retry' } }
+    }
     const key = `${deps.origin}|${deps.backup ? 'backup' : 'store'}`
     const held = cache.get(key)
     if (held && now.getTime() - held.at < CACHE_MS) return { status: 200, body: held.feed }
     try {
-      const feed = buildFeed(await deps.read(), { origin: deps.origin, backup: deps.backup, manifest: deps.manifest, now })
+      const feed = buildFeed(await deps.read(), { origin: deps.origin ?? '', backup: deps.backup, manifest: deps.manifest, now })
       cache.set(key, { at: now.getTime(), feed })
       return { status: 200, body: feed }
     } catch {
