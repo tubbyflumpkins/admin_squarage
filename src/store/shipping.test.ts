@@ -137,7 +137,7 @@ describe('what it refuses', () => {
     const expired = await begun()
     expired.session().status = 'expired'
     expect(await expired.ask()).toEqual({ status: 409, body: { problem: 'expired' } })
-    expect(expired.row()).toMatchObject({ status: 'expired', shipTo: null, offers: null })
+    expect(expired.row()).toMatchObject({ status: 'expired', offers: null })
 
     const gone = await begun()
     gone.deps.stripe.sessions.delete(gone.row().sessionId!)
@@ -146,8 +146,19 @@ describe('what it refuses', () => {
     const paid = await begun()
     paid.session().status = 'complete'
     expect(await paid.ask()).toEqual({ status: 409, body: { problem: 'closed' } })
+    // the address claimed for the update that never applied is taken back: the row names what was paid on
     expect(paid.row()).toMatchObject({ status: 'open', shipTo: null, offers: null })
     for (const each of [expired, gone, paid]) expectCleanLogs(each.deps)
+  })
+
+  test('paid while a second address is being written: closed, and the row names the address that was paid on', async () => {
+    const { ask, deps, row, session } = await begun()
+    await ask()
+    const before = structuredClone(row().offers)
+    session().status = 'complete'
+    expect(await ask(withAddress({ line1: '2 Other Rd' }))).toEqual({ status: 409, body: { problem: 'closed' } })
+    expect(row()).toMatchObject({ shipTo: SHIP_TO, offers: before })
+    expectCleanLogs(deps)
   })
 
   test('no Stripe: 503 retry', async () => {
@@ -200,7 +211,8 @@ describe('offers', () => {
     expect(row()).toMatchObject({ shipTo: SHIP_TO, offers: { options: offered.options, selectedId: ids[0], totals: offered.totals }, contact: { name: CUSTOMER.name, phone: CUSTOMER.phone }, status: 'open' })
     // the row's marker moved before Stripe was asked, and the answer was stored after
     expect(deps.db.calls.map((call) => [call.op, call.took])).toEqual([['read', undefined], ['change', true], ['change', true]])
-    expect(deps.db.calls[1].change).toEqual({})
+    // the claim says an address is in flight and its offers are not known yet
+    expect(deps.db.calls[1].change).toEqual({ shipTo: SHIP_TO, offers: null })
     expect(deps.logs).toEqual([])
   })
 
@@ -348,7 +360,7 @@ describe('what goes wrong', () => {
     deps.stripe.failNext = 'update'
     expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
     expect(deps.logs).toEqual([`Store checkout ${id}: Stripe did not update session …${row().sessionId!.slice(-6)}: StripeAPIError (type api_error, code fake_code)`])
-    expect(row()).toMatchObject({ shipTo: null, offers: null, status: 'open' })
+    expect(row()).toMatchObject({ shipTo: SHIP_TO, offers: null, status: 'open' })
     expectCleanLogs(deps)
     // the next try goes through
     expect((await ask()).status).toBe(200)
@@ -358,7 +370,7 @@ describe('what goes wrong', () => {
     const { ask, deps, row } = await begun()
     deps.stripe.dropRate = true
     expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
-    expect(row()).toMatchObject({ shipTo: null, offers: null })
+    expect(row()).toMatchObject({ shipTo: SHIP_TO, offers: null })
     expect(deps.logs).toHaveLength(1)
     expectCleanLogs(deps)
   })
@@ -370,6 +382,27 @@ describe('what goes wrong', () => {
     expect(row().offers).toBeNull()
     const offered = (await ask()).body as Offered
     expect(row().offers?.options).toEqual(offered.options)
+  })
+
+  // Stripe applied the update and the answer never came: the session holds the address and the offers, and the
+  // row says so (an address, offers unknown) instead of saying nothing
+  test('Stripe applies the update and the call fails: the row says an address is in flight, so a later no_rates replaces that session', async () => {
+    const { ask, deps, row, session } = await begun()
+    const first = row().sessionId!
+    deps.stripe.failNext = 'update-after'
+    expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(session().hasAddress).toBe(true)
+    expect(row()).toMatchObject({ shipTo: SHIP_TO, offers: null })
+
+    // Another address the rate source cannot price: the session that holds the address that went in is expired
+    deps.quote.rates = { quote: async () => 'no_rates' }
+    const answer = await ask(withAddress({ line1: '2 Other Rd' }))
+    expect(answer.status).toBe(200)
+    expect(answer.body).toMatchObject({ options: [], problem: 'no_rates', clientSecret: expect.any(String) })
+    expect(deps.stripe.sessions.get(first)!.status).toBe('expired')
+    expect(deps.stripe.open()).toEqual([row().sessionId])
+    expect(row()).toMatchObject({ shipTo: null, offers: null })
+    expectCleanLogs(deps)
   })
 
   test('the database fails: 503, and the log holds nothing of the error\'s text', async () => {

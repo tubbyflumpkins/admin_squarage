@@ -110,8 +110,11 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
       return { status: 200, body: { options: [], problem: 'no_rates', clientSecret: replaced.clientSecret } }
     }
 
-    // The row first: its marker moves, so of two calls for one checkout only one goes on to Stripe
-    const claimed = await tryChange(deps.rows, id, row.marker, {}, deps.log, 'the checkout could not be saved')
+    // The row first: its marker moves, so of two calls for one checkout only one goes on to Stripe. And it says
+    // "an address is in flight, its offers unknown" (offers null): if Stripe applies the update and the answer is
+    // never recorded, the row still says there may be an address on the session, so a later `no_rates` replaces
+    // the session and the start call's check against the session repairs it.
+    const claimed = await tryChange(deps.rows, id, row.marker, { shipTo, offers: null }, deps.log, 'the checkout could not be saved')
     if (claimed === null) return RETRY
     // then Stripe: the address and the offers, in one update, never the address alone
     let updated: UpdatedSession
@@ -119,7 +122,11 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
       updated = await stripe.updateSession(sessionId, shippingPart({ name: shipTo.name, address: shipTo.address }, drafts, settings))
     } catch (error) {
       if (error instanceof SessionNotOpen) {
-        if (error.status === 'complete') return CLOSED
+        if (error.status === 'complete') {
+          // Paid before this update: the address that was paid on is the old one, so the row says that again
+          await tryChange(deps.rows, id, claimed, { shipTo: row.shipTo, offers: row.offers }, deps.log, 'the checkout could not be put back')
+          return CLOSED
+        }
         // Its session is over: the row is ended (best effort), so the next start call begins a new checkout
         await tryChange(deps.rows, id, claimed, { status: 'expired' }, deps.log, 'the checkout could not be ended')
         return EXPIRED
