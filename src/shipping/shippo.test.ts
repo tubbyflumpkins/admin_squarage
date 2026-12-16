@@ -136,7 +136,7 @@ describe('a quote, against the fake Shippo', () => {
   })
 
   test('the fake is used only with a test key outside production: otherwise the call goes to Shippo itself', async () => {
-    const spy = vi.fn(async (_url: string) => new Response(JSON.stringify({ rates: [] }), { status: 200 }))
+    const spy = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ rates: [] }), { status: 200 }))
     await quoteShipment(shipment, undefined, { env: { SHIPPO_API_KEY: LIVE, VERCEL_ENV: 'production', SHIPPO_API_BASE: env.SHIPPO_API_BASE }, fetch: spy })
     await quoteShipment(shipment, undefined, { env: { SHIPPO_API_KEY: TEST, SHIPPO_API_BASE: 'https://evil.example/' }, fetch: spy })
     expect(spy.mock.calls.map((call) => call[0])).toEqual(['https://api.goshippo.com/shipments/', 'https://api.goshippo.com/shipments/'])
