@@ -246,6 +246,25 @@ describe('offers', () => {
     expect(deps.logs).toEqual([])
   })
 
+  test('a carrier offer is stored with its carrier and service, and answered without them: an option has exactly these keys', async () => {
+    const { ask, deps, row } = await begun()
+    deps.quote.rates = {
+      quote: async () => [
+        { kind: 'carrier', label: 'UPS Ground', amountCents: 6_200, minDays: 3, maxDays: 3, carrier: 'UPS', serviceToken: 'ups_ground' },
+        { kind: 'freight', label: 'Freight delivery', amountCents: 9_000 },
+      ],
+    }
+    const answer = await ask()
+    const offered = answer.body as Offered
+    expect(offered.options).toHaveLength(2)
+    expect(Object.keys(offered.options[0]).sort()).toEqual(['amountCents', 'id', 'kind', 'label', 'maxDays', 'minDays'])
+    expect(Object.keys(offered.options[1]).sort()).toEqual(['amountCents', 'id', 'kind', 'label'])
+    expect(JSON.stringify(answer.body)).not.toMatch(/ups_ground|"carrier":|serviceToken/)
+    // the row keeps them for the label task, with the Stripe id of this update
+    expect(row().offers!.options[0]).toMatchObject({ id: offered.options[0].id, carrier: 'UPS', serviceToken: 'ups_ground' })
+    expect(row().offers!.options[1]).not.toHaveProperty('carrier')
+  })
+
   test('a rate source that is too slow is no_rates (never address, never a 500): told to stop, given up on, logged once by its class only', async () => {
     const { ask, deps, id, row } = await begun()
     deps.rateBudgetMs = 20

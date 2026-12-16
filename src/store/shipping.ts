@@ -3,7 +3,7 @@ import { shippingPart, type TaxSettings } from '@/payments/elementsSession'
 import { refusesAddress } from '@/payments/refusal'
 import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
 import { bearerMatches } from './auth'
-import { CHECKOUT_ID, type ShipAddress, type ShipTo } from './checkout'
+import { CHECKOUT_ID, publicOption, type ShipAddress, type ShipTo } from './checkout'
 import {
   RETRY, TOO_MANY, UNAUTHORIZED, customerAddress, named, quoteOffers, replaceSession, requestFor, storedOffersOf, tryChange, why,
   type Answer, type CheckoutDeps, type Turns, type storeLimits,
@@ -175,7 +175,7 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
     }
     const kept = await tryChange(deps.rows, id, claimed, { shipTo, offers, contact: { name: shipTo.name, phone: shipTo.phone } }, deps.log, 'the offers could not be saved')
     if (kept === null) return RETRY
-    return { status: 200, body: { options: offers.options, selectedId: offers.selectedId, totals: offers.totals } }
+    return { status: 200, body: { options: offers.options.map(publicOption), selectedId: offers.selectedId, totals: offers.totals } }
   }
 
   return async function handle(input: ShippingInput, deps: CheckoutDeps): Promise<Answer> {

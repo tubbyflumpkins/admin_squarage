@@ -450,6 +450,20 @@ describe('the same checkout', () => {
     expect(row().shipTo).toMatchObject({ name: CUSTOMER.name })
   })
 
+  test('quoted again for changed lines, a carrier offer keeps its carrier and service in the row and is answered without them', async () => {
+    const { ask, address, deps, id, row } = await begun()
+    await address(deps, id)
+    deps.quote.rates = { quote: async () => [{ kind: 'carrier', label: 'UPS Ground', amountCents: 7_000, minDays: 3, maxDays: 3, carrier: 'UPS', serviceToken: 'ups_ground' }] }
+    const answer = await ask(deps, cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id }))
+    const next = body(answer)
+    expect(Object.keys(next.options[0]).sort()).toEqual(['amountCents', 'id', 'kind', 'label', 'maxDays', 'minDays'])
+    expect(row().offers!.options[0]).toMatchObject({ carrier: 'UPS', serviceToken: 'ups_ground' })
+    // a plain reload of the same cart answers the stored offer, still without them
+    const again = body(await ask(deps, cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id })))
+    expect(Object.keys(again.options[0]).sort()).toEqual(['amountCents', 'id', 'kind', 'label', 'maxDays', 'minDays'])
+    expect(row().offers!.options[0]).toMatchObject({ carrier: 'UPS', serviceToken: 'ups_ground' })
+  })
+
   test('changed lines with an address and a rate source that is too slow: the same as no rates, the session is replaced and the address cleared', async () => {
     const { ask, address, deps, first, id, row } = await begun()
     await address(deps, id)

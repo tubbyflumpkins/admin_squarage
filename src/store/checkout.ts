@@ -41,6 +41,21 @@ export type Totals = { subtotalCents: number; shippingCents: number; taxCents: n
  */
 export type StoredOffers = { options: Offer[]; selectedId: string | null; totals: Totals }
 
+/** An option as the website is answered it: exactly these keys. The stored offer also holds `carrier` and `serviceToken` (for a label), which never leave the server. */
+export type PublicOption = { id: string; kind: Offer['kind']; label: string; amountCents: number; minDays?: number; maxDays?: number }
+
+/** The offer as the browser may see it: named key by key, so a field added to an offer later cannot leak by accident. */
+export function publicOption(offer: Offer): PublicOption {
+  return {
+    id: offer.id,
+    kind: offer.kind,
+    label: offer.label,
+    amountCents: offer.amountCents,
+    ...(offer.minDays === undefined ? {} : { minDays: offer.minDays }),
+    ...(offer.maxDays === undefined ? {} : { maxDays: offer.maxDays }),
+  }
+}
+
 /** A line as the start call answers it: the frozen line, less what only the order needs, with its total. */
 export type AnswerLine = Pick<FrozenLine, 'variantId' | 'title' | 'variantTitle' | 'quantity' | 'unitCents' | 'imageSrc'> & { lineCents: number }
 

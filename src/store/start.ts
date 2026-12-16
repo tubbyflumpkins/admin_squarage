@@ -5,7 +5,7 @@ import { refusesAddress } from '@/payments/refusal'
 import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
 import type { OfferDraft } from '@/shipping/rates'
 import { bearerMatches } from './auth'
-import { CHECKOUT_ID, type AnswerLine, type Delivery, type ShippingMode, type ShipTo, type StoredOffers } from './checkout'
+import { CHECKOUT_ID, publicOption, type AnswerLine, type Delivery, type ShippingMode, type ShipTo, type StoredOffers } from './checkout'
 import {
   RETRY, TOO_MANY, UNAUTHORIZED, closedAnswer, customerAddress, expiryFrom, letGo, named, quoteOffers, replaceSession, requestFor, storedOffersOf, tryChange, why,
   type Answer, type CheckoutDeps, type Turns, type storeLimits,
@@ -105,7 +105,7 @@ function started(view: View): Answer {
       changes: view.frozen.changes,
       shipping: { mode: shippingModeOf(view.delivery) },
       shipTo: view.shipTo,
-      options: view.offers?.options ?? [],
+      options: view.offers?.options.map(publicOption) ?? [],
       selectedId: view.selectedId,
     },
   }

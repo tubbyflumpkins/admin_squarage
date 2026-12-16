@@ -24,6 +24,11 @@ describe('a stored row', () => {
     expect(checkoutRowOf({ ...FOUND, ship_to: null, offers: null })).toMatchObject({ shipTo: null, offers: null })
   })
 
+  test('an offer keeps its carrier and service when read back', () => {
+    const offers = { ...OFFERS, options: [{ ...OFFERS.options[0], carrier: 'UPS', serviceToken: 'ups_ground' }] }
+    expect(checkoutRowOf({ ...FOUND, offers: JSON.stringify(offers) })?.offers).toEqual(offers)
+  })
+
   test('a row that holds what this code does not write is no checkout, never a thrown error', () => {
     const not = [
       null, {}, { ...FOUND, lines: 'not json' }, { ...FOUND, lines: JSON.stringify([{ ...LINE, quantity: 0 }]) }, { ...FOUND, lines: JSON.stringify({}) },

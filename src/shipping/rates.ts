@@ -7,8 +7,12 @@
 export const OFFER_KINDS = ['local_delivery', 'carrier', 'freight', 'fixed', 'free'] as const
 export type OfferKind = (typeof OFFER_KINDS)[number]
 
-/** An offer before Stripe has given it an id: what it is, the words the customer reads, its price, and how long it takes (business days). */
-export type OfferDraft = { kind: OfferKind; label: string; amountCents: number; minDays?: number; maxDays?: number }
+/**
+ * An offer before Stripe has given it an id: what it is, the words the customer reads, its price, and how long it takes
+ * (business days). A carrier offer also names its carrier and service (`carrier`, `serviceToken`), for a later label
+ * purchase: they are stored with the checkout and never leave the server (`publicOption`, src/store/checkout.ts).
+ */
+export type OfferDraft = { kind: OfferKind; label: string; amountCents: number; minDays?: number; maxDays?: number; carrier?: string; serviceToken?: string }
 
 /** An offer as the checkout answers it: `id` is Stripe's shipping rate id from the update that set it, good until the next update. */
 export type Offer = OfferDraft & { id: string }
