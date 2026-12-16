@@ -39,3 +39,17 @@ export function typeAndCodeOf(error: unknown): string {
   const details = [word(fields.rawType) && `type ${word(fields.rawType)}`, word(fields.code) && `code ${word(fields.code)}`].filter((detail): detail is string => typeof detail === 'string')
   return details.length > 0 ? `${kind} (${details.join(', ')})` : kind
 }
+
+/**
+ * Whether Stripe refused the customer's ADDRESS itself (not the session or our request): an invalid request
+ * (HTTP 400) naming the shipping details (`param` `collected_information[shipping_details]…`), or Stripe Tax saying
+ * the location cannot be taxed (code `customer_tax_location_invalid`). Read by field name, as the rest here.
+ * Anything else, a 500, a timeout, a refusal of something else, is not the address.
+ */
+export function refusesAddress(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const fields = error as Error & { rawType?: unknown; type?: unknown; code?: unknown; param?: unknown; statusCode?: unknown }
+  const invalid = fields.rawType === 'invalid_request_error' || fields.type === 'StripeInvalidRequestError'
+  if (!invalid) return false
+  return fields.code === 'customer_tax_location_invalid' || (typeof fields.param === 'string' && fields.param.startsWith('collected_information[shipping_details]'))
+}

@@ -155,7 +155,8 @@ export function storedOffersOf(drafts: readonly OfferDraft[], updated: UpdatedSe
   if (updated.rates.length !== drafts.length || drafts.some((draft, at) => updated.rates[at].amountCents !== draft.amountCents)) return null
   return {
     options: drafts.map((draft, at) => ({ id: updated.rates[at].id, ...draft })),
-    selectedId: updated.selectedRateId,
+    // The one Stripe says it selected, whichever it is (not assumed to be the first); none when it named none
+    selectedId: updated.rates.some((rate) => rate.id === updated.selectedRateId) ? updated.selectedRateId : null,
     totals: { subtotalCents: updated.subtotalCents, shippingCents: updated.shippingCents, taxCents: updated.taxCents, totalCents: updated.totalCents },
   }
 }

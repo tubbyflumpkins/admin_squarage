@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { shippingPart, type TaxSettings } from '@/payments/elementsSession'
+import { refusesAddress } from '@/payments/refusal'
 import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
 import { bearerMatches } from './auth'
 import { CHECKOUT_ID, type ShipAddress, type ShipTo } from './checkout'
@@ -27,11 +28,14 @@ const ZIP = /^(\d{5})(?:-?(\d{4}))?$/
 /** A phone as typed: digits and the usual marks, with at least 7 digits. */
 const PHONE = /^[0-9+()\-. ]{7,30}$/
 
-/** A required field: the text trimmed, or null when it is missing, blank, not text or too long. */
+/** Control characters (a newline, a tab) and the zero-width ones: not part of any address. */
+const UNSEEN = /[\p{Cc}\u200B-\u200D\u2060\uFEFF]/u
+
+/** A required field: the text with its spaces collapsed and trimmed, or null when it is missing, blank, not text, too long, or holds a control or zero-width character. */
 const text = (value: unknown, max: number): string | null => {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  return trimmed.length >= 1 && trimmed.length <= max ? trimmed : null
+  if (typeof value !== 'string' || UNSEEN.test(value)) return null
+  const tidy = value.replace(/\s+/g, ' ').trim()
+  return tidy.length >= 1 && tidy.length <= max ? tidy : null
 }
 /** An optional field: undefined when it is absent, null or blank; null when it is given and wrong. */
 const optional = (value: unknown, max: number): string | null | undefined => (value === undefined || value === null || (typeof value === 'string' && value.trim() === '') ? undefined : text(value, max))
@@ -141,6 +145,12 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
     try {
       updated = await stripe.updateSession(sessionId, shippingPart({ name: shipTo.name, address: shipTo.address }, drafts, settings))
     } catch (error) {
+      if (refusesAddress(error)) {
+        // Stripe took the request and refused the address itself (nothing was applied): the row names what the
+        // session still holds, and the customer is told the address is the problem, not asked to retry for ever
+        await tryChange(deps.rows, id, claimed, { shipTo: row.shipTo, offers: row.offers }, deps.log, 'the checkout could not be put back')
+        return problem(422, 'address', { fields: ['address'] })
+      }
       if (error instanceof SessionNotOpen) {
         if (error.status === 'complete') {
           // Paid before this update: the address that was paid on is the old one, so the row says that again

@@ -59,6 +59,24 @@ describe('the address check', () => {
     for (const body of [null, 'text', [], {}, { address: 'somewhere' }]) expect(checkAddress(body)).toEqual({ ok: false, fields: ['name', 'line1', 'city', 'state', 'postal_code'] })
   })
 
+  test('a control or zero-width character in any field is refused as that field; spaces are trimmed and collapsed', () => {
+    for (const bad of ['Ann\nLee', 'Ann\tLee', 'Ann\u0000Lee', 'Ann\u200BLee', 'Ann\u200DLee', '\uFEFFAnn', 'Ann\u2060Lee', 'Ann\u0085Lee']) {
+      expect(checkAddress({ ...GOOD, name: bad }), JSON.stringify(bad)).toEqual({ ok: false, fields: ['name'] })
+      expect(checkAddress(withAddress({ line1: bad })), JSON.stringify(bad)).toEqual({ ok: false, fields: ['line1'] })
+      expect(checkAddress(withAddress({ line2: bad })), JSON.stringify(bad)).toEqual({ ok: false, fields: ['line2'] })
+      expect(checkAddress(withAddress({ city: bad })), JSON.stringify(bad)).toEqual({ ok: false, fields: ['city'] })
+    }
+    expect(checkAddress({ ...GOOD, phone: '512-555\n0100' })).toEqual({ ok: false, fields: ['phone'] })
+    expect(checkAddress({ name: '  Ann   Lee ', address: { line1: ' 12   Main \u00A0 St ', city: 'Salt   Lake  City', state: 'UT', postal_code: '84101' } })).toEqual({
+      ok: true,
+      shipTo: { name: 'Ann Lee', address: { line1: '12 Main St', city: 'Salt Lake City', state: 'UT', postal_code: '84101', country: 'US' } },
+    })
+  })
+
+  test('the owner\'s ruling: the 50 states and DC only, so territories and military codes are refused as the state', () => {
+    for (const state of ['PR', 'GU', 'VI', 'AS', 'MP', 'AA', 'AE', 'AP']) expect(checkAddress(withAddress({ state })), state).toEqual({ ok: false, fields: ['state'] })
+  })
+
   test('the states are the 50 and the District of Columbia', () => {
     expect(US_STATES.size).toBe(51)
     for (const state of ['TX', 'CA', 'NY', 'DC', 'AK', 'HI']) expect(US_STATES.has(state)).toBe(true)
@@ -226,6 +244,20 @@ describe('offers', () => {
     // the claim says an address is in flight and its offers are not known yet
     expect(deps.db.calls[1].change).toEqual({ shipTo: SHIP_TO, offers: null })
     expect(deps.logs).toEqual([])
+  })
+
+  test('the selected id is the one Stripe names, not assumed to be the first; none named means null, answered and stored', async () => {
+    const second = await begun()
+    second.deps.stripe.select = 'second'
+    const picked = (await second.ask()).body as Offered
+    expect(picked.selectedId).toBe(picked.options[1].id)
+    expect(second.row().offers!.selectedId).toBe(picked.options[1].id)
+
+    const none = await begun()
+    none.deps.stripe.select = 'none'
+    const unpicked = (await none.ask()).body as Offered
+    expect(unpicked.selectedId).toBeNull()
+    expect(none.row().offers!.selectedId).toBeNull()
   })
 
   test('the tax switch off: no tax code and no tax behaviour on the options', async () => {
@@ -402,6 +434,21 @@ describe('what goes wrong', () => {
     // Stripe was only read (the session's fingerprint), never written
     expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
     expect(row()).toMatchObject({ shipTo: null, offers: null })
+  })
+
+  test('Stripe refuses the address itself: 422 address, the row names the address it held before, and a refusal of anything else stays retry', async () => {
+    const { ask, deps, row } = await begun()
+    const first = (await ask()).body as Offered
+    const before = structuredClone(row())
+    deps.stripe.refuseAddress = true
+    expect(await ask(withAddress({ line1: '2 Other Rd' }))).toEqual({ status: 422, body: { problem: 'address', fields: ['address'] } })
+    expect(row()).toMatchObject({ shipTo: before.shipTo, offers: before.offers, status: 'open' })
+    expect(row().offers!.options).toEqual(first.options)
+    expectCleanLogs(deps)
+    // not the address: a Stripe failure of another kind is still a retry
+    deps.stripe.refuseAddress = false
+    deps.stripe.failNext = 'update'
+    expect((await ask(withAddress({ line1: '3 Third Rd' }))).status).toBe(503)
   })
 
   test('Stripe fails: 503 retry, logged once with the checkout id and the error\'s type and code only', async () => {
