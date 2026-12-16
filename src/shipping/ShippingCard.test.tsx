@@ -227,3 +227,17 @@ test('Saved goes away when anything is edited', async () => {
   await userEvent.type(field(boxNumber(1), 'Weight'), '1')
   expect(screen.queryByText('Saved')).toBeNull()
 })
+
+test('a refusal stays when the page refreshes under the card and the form opens afresh', async () => {
+  vi.mocked(saveProductShipping).mockResolvedValue({ ok: false, message: 'The options have changed. Close this and look again.' })
+  const start = chair({ shipping: parcel(box(20, 10, 8, 12)) })
+  const { rerender } = draw(start)
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByText('The options have changed. Close this and look again.')).toBeInTheDocument()
+  // the refresh brings a variant that was not there
+  rerender(<ShippingCard productId="p1" product={{ ...start, variants: [...start.variants, v('c3', ['Mint'])] }} />)
+  expect(screen.getByText('The options have changed. Close this and look again.')).toBeInTheDocument()
+  // typing in the fresh form clears it
+  await userEvent.type(field(boxNumber(1), 'Weight'), '1')
+  expect(screen.queryByText('The options have changed. Close this and look again.')).toBeNull()
+})

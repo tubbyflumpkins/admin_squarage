@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
 import ConfirmButton from '@/kit/ConfirmButton'
@@ -33,6 +33,8 @@ const NOT_SET = "Not set. This product can't be bought on the website until ship
 export default function ShippingCard({ productId, product }: { productId: string; product: CardProduct }) {
   const stored = storedModeOf(product)
   const [saved, setSaved] = useState(false)
+  // A refusal is kept here, not in the form: a refused save refreshes the page, and the form opens afresh from what is stored
+  const [refusal, setRefusal] = useState<string | null>(null)
   // What the card opened from: when the stored data changes (a save, another tab) the form opens afresh from it
   const opened = JSON.stringify([product.shipping, product.optionNames, product.sizeText, product.variants])
   const status = { unset: ['orange', 'Not set'], same: ['neutral', 'Boxes'], by: ['neutral', 'Boxes'], freight: ['neutral', 'Freight'], hand: ['neutral', 'Set by hand'] } as const
@@ -42,7 +44,7 @@ export default function ShippingCard({ productId, product }: { productId: string
       {stored.mode === 'hand' ? (
         <SetByHand productId={productId} rows={stored.rows} />
       ) : (
-        <ShippingForm key={opened} productId={productId} product={product} saved={saved} onSaved={setSaved} />
+        <ShippingForm key={opened} productId={productId} product={product} saved={saved} onSaved={setSaved} refusal={refusal} onRefusal={setRefusal} />
       )}
     </Card>
   )
@@ -64,14 +66,32 @@ function SetByHand({ productId, rows }: { productId: string; rows: { id: string;
   )
 }
 
-function ShippingForm({ productId, product, saved, onSaved }: { productId: string; product: CardProduct; saved: boolean; onSaved: (saved: boolean) => void }) {
+function ShippingForm({
+  productId,
+  product,
+  saved,
+  onSaved,
+  refusal,
+  onRefusal,
+}: {
+  productId: string
+  product: CardProduct
+  saved: boolean
+  onSaved: (saved: boolean) => void
+  refusal: string | null
+  onRefusal: (message: string | null) => void
+}) {
   const [draft, setDraft] = useState<Draft>(() => initialDraft(product)!)
   const [attempted, setAttempted] = useState(false)
   const save = useAction(saveProductShipping, { onDone: () => onSaved(true) })
 
+  useEffect(() => {
+    if (save.message) onRefusal(save.message)
+  }, [save.message, onRefusal])
   const change = (next: Draft) => {
     setDraft(next)
     onSaved(false)
+    onRefusal(null)
   }
   const optionChoices = product.optionNames.flatMap((name, index) => (optionValuesOf(product.variants, index).length >= 2 ? [{ value: String(index), label: `Boxes differ by: ${name}` }] : []))
   const lists = listsOf(draft)
@@ -82,6 +102,7 @@ function ShippingForm({ productId, product, saved, onSaved }: { productId: strin
     if (draft.kind === null) return
     const input = toSetupInput(draft)
     if (!checkSetup(input).ok) return
+    onRefusal(null)
     void save.run({ id: productId, ...input })
   }
 
@@ -150,7 +171,7 @@ function ShippingForm({ productId, product, saved, onSaved }: { productId: strin
         </div>
       )}
 
-      {save.message && <Notice tone="danger">{save.message}</Notice>}
+      {(save.message ?? refusal) && <Notice tone="danger">{save.message ?? refusal}</Notice>}
 
       {draft.kind !== null && (
         <div className="flex items-center gap-3">
