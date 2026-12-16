@@ -73,6 +73,15 @@ describe('Local delivery', () => {
     expect(screen.getByText(/within 40 miles of the ship-from ZIP/)).toBeInTheDocument()
   })
 
+  test('switched off, the sentence says it is off, and the rule only once it is on', async () => {
+    wrap(<LocalDeliveryCard localDelivery={{ enabled: false, radiusMiles: 25, feeCents: 0 }} shipFrom={known} />)
+    expect(screen.getByText('Off. No local delivery is offered.')).toBeInTheDocument()
+    expect(screen.queryByText(/Offered to addresses/)).toBeNull()
+    await userEvent.click(screen.getByRole('switch', { name: 'Offer local delivery' }))
+    expect(screen.getByText(/Offered to addresses in California within 25 miles/)).toBeInTheDocument()
+    expect(screen.queryByText('Off. No local delivery is offered.')).toBeNull()
+  })
+
   test('a fee of 0 is said to show as Free', async () => {
     wrap(<LocalDeliveryCard localDelivery={{ enabled: true, radiusMiles: 25, feeCents: 0 }} shipFrom={known} />)
     expect(screen.getByText(/^A fee of \$0 shows as Free\. Offered to addresses/)).toBeInTheDocument()
@@ -86,7 +95,7 @@ describe('Local delivery', () => {
   })
 
   test('a ship-from ZIP that is not in the table is told plainly; so is no ship-from', () => {
-    const { unmount } = wrap(<LocalDeliveryCard localDelivery={null} shipFrom={{ state: 'NY', zip: '10001', zipKnown: false }} />)
+    const { unmount } = wrap(<LocalDeliveryCard localDelivery={{ enabled: true, radiusMiles: 10, feeCents: 0 }} shipFrom={{ state: 'NY', zip: '10001', zipKnown: false }} />)
     expect(screen.getByText('Local delivery cannot be worked out for ZIP 10001. Only California ZIPs are known, so it is never offered.')).toBeInTheDocument()
     expect(screen.getByText(/in New York within/)).toBeInTheDocument()
     unmount()

@@ -53,8 +53,9 @@ function LocalDeliveryForm({ localDelivery, shipFrom }: { localDelivery: LocalDe
           </div>
         </div>
         <Text size="sm" tone="muted">
-          {fee === 0 ? 'A fee of $0 shows as Free. ' : ''}
-          {`Offered to addresses in ${where} within ${radius ?? '…'} miles of the ship-from ZIP, measured in a straight line.`}
+          {enabled
+            ? `${fee === 0 ? 'A fee of $0 shows as Free. ' : ''}Offered to addresses in ${where} within ${radius ?? '…'} miles of the ship-from ZIP, measured in a straight line.`
+            : 'Off. No local delivery is offered.'}
         </Text>
         {shipFrom === null && <Notice tone="neutral">Set where it ships from first. Local delivery is measured from that ZIP.</Notice>}
         {shipFrom !== null && !shipFrom.zipKnown && (
