@@ -1,4 +1,4 @@
-import { pgTable, text, varchar, timestamp, boolean, integer, jsonb, index, real, primaryKey, customType, date, smallint, check } from 'drizzle-orm/pg-core'
+import { pgTable, text, varchar, timestamp, boolean, integer, jsonb, index, real, primaryKey, customType, date, smallint, check, uniqueIndex } from 'drizzle-orm/pg-core'
 import { relations, sql } from 'drizzle-orm'
 
 export interface CollectionColor {
@@ -424,6 +424,9 @@ export const sharedDesigns = pgTable('shared_designs', {
   statusCheckedAt: timestamp('status_checked_at'),
   paidAt: timestamp('paid_at'),
   revokedAt: timestamp('revoked_at'),
+  // Storefront (migrations/0005_storefront.sql): the catalog variant a calculated link "ships like". Labs writes
+  // it; admin only reads this table. No foreign key: a labs table, and a variant may go.
+  shipsLikeVariantId: varchar('ships_like_variant_id', { length: 255 }),
   createdBy: varchar('created_by', { length: 255 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -656,9 +659,21 @@ export const orders = pgTable('orders', {
   paymentPendingAt: timestamp('payment_pending_at', { withTimezone: true }),
   refundedCents: integer('refunded_cents'),
   shareToken: varchar('share_token', { length: 64 }).unique(),
+  // Storefront (migrations/0005_storefront.sql): the page a customer reads their order on, the website checkout
+  // it came from (no foreign key), the option of the link it paid, the contact phone, the address as data, the
+  // shipping option picked, and a discount (reserved: nothing reads it until discount codes are built)
+  statusToken: varchar('status_token', { length: 64 }).unique(),
+  checkoutId: varchar('checkout_id', { length: 255 }).unique(),
+  shareOption: integer('share_option'),
+  customerPhone: text('customer_phone'),
+  shipTo: jsonb('ship_to').$type<Record<string, unknown>>(),
+  shippingService: text('shipping_service'),
+  discountCents: integer('discount_cents').notNull().default(0),
+  discountCode: text('discount_code'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [
+  check('orders_discount_cents_check', sql`${table.discountCents} >= 0`),
   check('orders_source_check', sql`${table.source} in ('manual', 'legacy', 'stripe', 'custom_link')`),
   check('orders_delivery_check', sql`${table.delivery} in ('shipping', 'local_delivery', 'pickup')`),
   check('orders_shipping_cents_check', sql`${table.shippingCents} >= 0`),
@@ -730,6 +745,8 @@ export const catalogProducts = pgTable('catalog_products', {
   onWebsite: boolean('on_website').notNull().default(false),
   position: integer('position').notNull().default(0),
   shopifyId: varchar('shopify_id', { length: 255 }).unique(),
+  // Storefront: how it ships (parcels or freight); null = not set
+  shipping: jsonb('shipping').$type<Record<string, unknown>>(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 })
@@ -743,6 +760,8 @@ export const catalogVariants = pgTable('catalog_variants', {
   weightLb: integer('weight_lb'),
   forSale: boolean('for_sale').notNull().default(true),
   shopifyId: varchar('shopify_id', { length: 255 }).unique(),
+  // Storefront: an override of the product's shipping; null = not set
+  shipping: jsonb('shipping').$type<Record<string, unknown>>(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [
@@ -765,6 +784,8 @@ export const catalogPhotos = pgTable('catalog_photos', {
   isDimensions: boolean('is_dimensions').notNull().default(false),
   variantId: varchar('variant_id', { length: 255 }).references(() => catalogVariants.id, { onDelete: 'set null' }),
   shopifyId: varchar('shopify_id', { length: 255 }).unique(),
+  // Storefront: the option values (sizes, finishes, colours) the photo shows, each one of the product's own
+  optionValues: jsonb('option_values').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [
@@ -772,6 +793,86 @@ export const catalogPhotos = pgTable('catalog_photos', {
   check('catalog_photos_width_check', sql`${table.width} > 0`),
   check('catalog_photos_height_check', sql`${table.height} > 0`),
   check('catalog_photos_bytes_check', sql`${table.bytes} >= 0`),
+])
+
+// Storefront (migrations/0005_storefront.sql). A website checkout: its frozen lines, contact, address, offers
+// and the one open Stripe session. order_id and project_id have no foreign key: the rows exist only after payment.
+export const CHECKOUT_KINDS = ['cart', 'link'] as const
+export const CHECKOUT_STATUSES = ['open', 'completed', 'expired'] as const
+export const CHECKOUT_DELIVERIES = ['ship', 'pickup'] as const
+export const checkouts = pgTable('checkouts', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  kind: varchar('kind', { length: 20, enum: CHECKOUT_KINDS }).notNull(),
+  status: varchar('status', { length: 20, enum: CHECKOUT_STATUSES }).notNull().default('open'),
+  orderId: varchar('order_id', { length: 255 }).unique(),
+  projectId: varchar('project_id', { length: 255 }),
+  statusToken: varchar('status_token', { length: 64 }).unique(),
+  stripeSessionId: text('stripe_session_id').unique(),
+  stripePaymentIntentId: text('stripe_payment_intent_id'),
+  shareToken: varchar('share_token', { length: 64 }),
+  shareOption: integer('share_option'),
+  shareFingerprint: text('share_fingerprint'),
+  lines: jsonb('lines').$type<unknown[]>().notNull().default(sql`'[]'::jsonb`),
+  subtotalCents: integer('subtotal_cents').notNull().default(0),
+  customerName: text('customer_name'),
+  customerEmail: text('customer_email'),
+  customerPhone: text('customer_phone'),
+  delivery: varchar('delivery', { length: 20, enum: CHECKOUT_DELIVERIES }).notNull().default('ship'),
+  shipTo: jsonb('ship_to').$type<Record<string, unknown>>(),
+  offers: jsonb('offers').$type<unknown[]>(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  index('checkouts_share_token_idx').on(table.shareToken),
+  check('checkouts_kind_check', sql`${table.kind} in ('cart', 'link')`),
+  check('checkouts_status_check', sql`${table.status} in ('open', 'completed', 'expired')`),
+  check('checkouts_delivery_check', sql`${table.delivery} in ('ship', 'pickup')`),
+  check('checkouts_subtotal_cents_check', sql`${table.subtotalCents} >= 0`),
+])
+
+// A parcel's label and tracking, bought in admin or pasted by hand. status has no check: carriers' words vary.
+export const shipments = pgTable('shipments', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  orderId: varchar('order_id', { length: 255 }).notNull().references(() => orders.id, { onDelete: 'cascade' }),
+  carrier: text('carrier'),
+  service: text('service'),
+  trackingNumber: text('tracking_number'),
+  trackingUrl: text('tracking_url'),
+  labelUrl: text('label_url'),
+  shippoTransactionId: text('shippo_transaction_id').unique(),
+  costCents: integer('cost_cents'),
+  status: varchar('status', { length: 20 }).notNull(),
+  shippedAt: timestamp('shipped_at', { withTimezone: true }),
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  index('shipments_order_id_idx').on(table.orderId),
+  check('shipments_cost_cents_check', sql`${table.costCents} is null or ${table.costCents} >= 0`),
+])
+
+// One row per email the storefront sends: the order's confirmation, and a shipped notice per shipment.
+export const ORDER_EMAIL_KINDS = ['confirmation', 'shipped'] as const
+export const ORDER_EMAIL_STATUSES = ['queued', 'sent', 'failed'] as const
+export const orderEmails = pgTable('order_emails', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  orderId: varchar('order_id', { length: 255 }).notNull().references(() => orders.id, { onDelete: 'cascade' }),
+  shipmentId: varchar('shipment_id', { length: 255 }).references(() => shipments.id, { onDelete: 'cascade' }),
+  kind: varchar('kind', { length: 20, enum: ORDER_EMAIL_KINDS }).notNull(),
+  toEmail: text('to_email').notNull(),
+  status: varchar('status', { length: 20, enum: ORDER_EMAIL_STATUSES }).notNull().default('queued'),
+  resendId: text('resend_id'),
+  error: text('error'),
+  createdAt: createdAt(),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+}, (table) => [
+  index('order_emails_order_id_idx').on(table.orderId),
+  uniqueIndex('order_emails_order_kind_unique').on(table.orderId, table.kind).where(sql`${table.shipmentId} is null`),
+  uniqueIndex('order_emails_shipment_kind_unique').on(table.shipmentId, table.kind).where(sql`${table.shipmentId} is not null`),
+  check('order_emails_kind_check', sql`${table.kind} in ('confirmation', 'shipped')`),
+  check('order_emails_status_check', sql`${table.status} in ('queued', 'sent', 'failed')`),
 ])
 
 // Type exports for new email tables
