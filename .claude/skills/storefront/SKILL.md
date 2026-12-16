@@ -24,7 +24,14 @@ src/payments/elementsSession.ts   pure: the session request (delivery and pickup
 src/payments/fingerprint.ts       elementsFingerprint: what cannot be updated in place
 src/payments/stripe.ts            checkoutPayments(): create, read, update, expire (the only importer of stripe)
 src/shipping/rates.ts        the seam: RateSource, OfferDraft, orderOffers (local delivery first, then price, five at most)
-src/shipping/testFlatRate.ts the one source so far: a flat test rate
+src/shipping/testFlatRate.ts a flat test rate, for development
+src/shipping/productShipping.ts   a product's shipping as data (zod), the resolver, boxes
+src/shipping/shippo.ts       the one file that talks to Shippo: guard, quote (rates only), errors by class
+src/shipping/priceShipping.ts     the rule (pure) and carrierRateSource, the real rate source
+src/shipping/zipDistance.ts, californiaZips.ts   miles between ZIP centres; the table (generated)
+src/settings/shippingValues.ts    the three shipping settings: keys, zod, readers of a stored value
+scripts/fakeShippo.ts        tests only: a fake Shippo (modes: ok, error, slow, norates, nonusd, mixed, malformed...)
+scripts/buildZipCentres.ts   rebuilds californiaZips.ts from the Census file
 src/app/api/store/checkout/route.ts, .../[checkoutId]/shipping/route.ts   thin; each starts // public:
 src/store/paidCheckout.ts    pure: what a checkout's session event says, the checks (row against paid session), the order's fields, the task words
 src/store/paidStatements.ts  the SQL of one paid checkout (one batch), an expiry, a payment for no checkout
@@ -89,6 +96,16 @@ src/store/orderStatusLive.ts the real database and Stripe behind it; src/app/api
 `state`: `refunded` when Stripe took money and all of it was refunded (before `cancelled`: an order both is shown refunded); `cancelled`; `delivered` when there is at least one shipment and every one has a delivered time or the status `delivered`; `shipped` when any shipment has a shipped time or a status of shipped, in transit, out for delivery or delivered; else `paid` (a label bought, a part refund, a pickup and a delivery in person are all `paid` until shipments or a later task say more).
 
 A checkout with no order: the row `completed` is `confirming`; the row ended or past `expires_at` is `expired`, unless Stripe says its session is complete (a payment in the last moments: `confirming`); a checkout ended or past its time for more than a day is `expired` with no Stripe read; else Stripe is asked for the session's status (`complete` is `confirming`, anything else `open`), cached five seconds per checkout and, for a burst, once (the cache keeps the pending read: plain data, nothing on `globalThis`). A Stripe failure, or payments off, is 503 `{ problem: 'retry' }`. This call makes and changes nothing.
+## Shipping prices (task A3: built, not yet wired in)
+
+- **A product's shipping** (`catalog_products.shipping`, a variant's overrides it; null = not set): `{ kind: 'parcel', boxes: [{ lengthIn, widthIn, heightIn, weightLb }] }` (1 to 10 boxes, sides 0 to 108 in, weight 0 to 150 lb, one decimal) or `{ kind: 'freight', priceCents }` (0 to 10,000,000). `resolveShipping(variant, product)`: the variant's if set, else the product's, else not set; a variant's value that is set but invalid is not set (never the product's). `shippedLines` resolves frozen lines against the rows by id.
+- **Three settings**, JSON in the `settings` table (`src/settings/shippingValues.ts`; read by `getShippingSettings`, written by `saveShipFrom`, `saveLocalDelivery`, `saveShippingHandling`): `ship_from` (business name, street, line 2, city, state, ZIP, phone), `local_delivery` (`enabled`, `radiusMiles`, `feeCents`), `shipping_handling` (`cents`, default 0, added to every carrier offer). A row that is missing or invalid reads as not set. Nothing is seeded.
+- **ZIP table**: `californiaZips.ts` is California's ZIP code tabulation areas with their centres, from the Census Bureau's 2025 Gazetteer file (public domain), fetched 2026-12-16. Rebuild: download `<year>_Gaz_zcta_national.zip` from www2.census.gov/geo/docs/maps-data/data/gazetteer/, unzip it into an empty folder, `npx tsx scripts/buildZipCentres.ts <file> <year> <date>`. `zipDistanceMiles` is haversine between centres, or `unknown` when either ZIP is not in the table (a ZIP outside California is never local).
+- **`shippo.ts` is the only file that knows Shippo's address or `SHIPPO_API_KEY`.** The guard runs before every call: outside production (`VERCEL_ENV` not `production`) only a `shippo_test_` key, in production only `shippo_live_`; otherwise the call is refused with no request. One operation, `quoteShipment` (POST /shipments, `async: false`, rates only; nothing is ever bought here). Cents are parsed from Shippo's decimal string, never through a float; non-USD and malformed rates are dropped. A failure is a `ShippoError` with a class (`refused`, `timeout`, `aborted`, `network`, `rate_limited`, `unauthorized`, `rejected`, `server`, `malformed`) and a status; its message never holds Shippo's text, a key or an address. `SHIPPO_API_BASE` (an `http://127.0.0.1:<port>` address) points it at `scripts/fakeShippo.ts`, only with a test key and never in production.
+- **Sent to Shippo**: the ship-from address (with the studio's phone), the customer's street, city, state, ZIP and country, and the parcels. Never the customer's name, email or phone: the address carries the name `Customer`. **Not sent**: anything else. Logged on a failure: the class and status.
+- **The rule** (`priceShipping`): a line not set, or no ship-from: `no_rates`. Local delivery on, both ZIPs in the table, distance at most the radius: one `local_delivery` offer at the fee. Any freight line: one `freight` offer, the sum of price times quantity, parcels ride free, no Shippo call. Otherwise one quote for every box (a unit's boxes repeated by quantity, at most 20), USD rates only, whole positive cents, the cheapest of each carrier and service, handling added, the three cheapest, labelled `<Carrier> <Service>` (the registered mark UPS puts in names is dropped), days from `estimated_days`. A carrier failing adds no offer (logged once, by class); local delivery still stands; no offer at all is `no_rates`. Then `orderOffers`: at most five, local first.
+- **Carrier offers carry `carrier` and `serviceToken`** (a later label purchase names them). The stored `offers` zod in `checkoutRows.ts` drops unknown keys on read, and `storedOffersOf` spreads the whole draft into the answer: see the A3 report before wiring.
+- Shippo's test mode answers two parcels with UPS services only (no USPS), one parcel with UPS and USPS.
 
 ## Answers
 
@@ -100,7 +117,7 @@ A key, a client secret, a status token (the status call never logs one; the webh
 
 ## Environment
 
-`STORE_API_SECRET` (the bearer secret, shared with the feed), `STORE_SITE_URL` (the site's origin: the session's return address is `<origin>/checkout/done?t=<status token>`), `STORE_TEST_FLAT_RATE_CENTS` (development only), `STORE_PHOTO_ORIGIN` and `PHOTO_BACKUP` (a frozen line's photo, as the feed), and the payments skill's Stripe variables (the publishable key is sent to the site in the start call's answer).
+`STORE_API_SECRET` (the bearer secret, shared with the feed), `STORE_SITE_URL` (the site's origin: the session's return address is `<origin>/checkout/done?t=<status token>`), `STORE_TEST_FLAT_RATE_CENTS` (development only), `SHIPPO_API_KEY` (a `shippo_test_` key outside production, `shippo_live_` in it; `SHIPPO_API_BASE` is the fake's address, tests only), `STORE_PHOTO_ORIGIN` and `PHOTO_BACKUP` (a frozen line's photo, as the feed), and the payments skill's Stripe variables (the publishable key is sent to the site in the start call's answer).
 
 ## Tests
 

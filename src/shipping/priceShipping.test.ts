@@ -151,6 +151,11 @@ describe('carrier offers', () => {
     expect(carrierOffers([rate('UPS', 'Ground', 1000), rate('FedEx', 'Ground', 1100)], 0)).toHaveLength(2)
   })
 
+  test('a registered mark in a service name is dropped from the label, and the two spellings are one service', () => {
+    const offers = carrierOffers([rate('UPS', 'Next Day Air®', 9000, 1), rate('UPS', 'Next Day Air', 8000, 1), rate('UPS', '2nd Day Air A.M.®', 9500, 2)], 0)
+    expect(offers.map((offer) => [offer.label, offer.amountCents])).toEqual([['UPS Next Day Air', 8000], ['UPS 2nd Day Air A.M.', 9500]])
+  })
+
   test('a rate that is not USD, or whose amount is not a positive whole number of cents, is dropped', () => {
     const offers = carrierOffers(
       [

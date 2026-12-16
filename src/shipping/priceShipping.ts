@@ -30,18 +30,21 @@ export type PriceInput = {
   log?: (line: string) => void
 }
 
+/** A carrier's or service's name as the customer reads it: UPS writes `2nd Day Air®`; the mark is dropped. */
+const plain = (name: string) => name.replace(/[®™℠]/g, '').replace(/\s+/g, ' ').trim()
+
 /** The rates of an answer as offers: USD, whole positive cents, the cheapest of each carrier and service, handling added, the three cheapest. */
 export function carrierOffers(rates: readonly ShippoRate[], handlingCents: number): CarrierOfferDraft[] {
   const cheapest = new Map<string, ShippoRate>()
   for (const rate of rates) {
     if (rate.currency !== 'USD' || !Number.isInteger(rate.amountCents) || rate.amountCents <= 0) continue
-    const key = `${rate.carrier}\u0000${rate.service}`
+    const key = `${plain(rate.carrier)}\u0000${plain(rate.service)}`
     const held = cheapest.get(key)
     if (held === undefined || rate.amountCents < held.amountCents) cheapest.set(key, rate)
   }
   const offers: CarrierOfferDraft[] = []
   for (const rate of [...cheapest.values()].sort((a, b) => a.amountCents - b.amountCents)) {
-    const label = `${rate.carrier} ${rate.service}`
+    const label = `${plain(rate.carrier)} ${plain(rate.service)}`
     const amountCents = rate.amountCents + handlingCents
     if (label.length > 100 || amountCents > MAX_AMOUNT_CENTS) continue
     const days = rate.estimatedDays !== null && Number.isInteger(rate.estimatedDays) && rate.estimatedDays >= 1 && rate.estimatedDays <= 365 ? rate.estimatedDays : null
