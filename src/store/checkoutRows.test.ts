@@ -27,10 +27,26 @@ describe('a stored row', () => {
   test('a row that holds what this code does not write is no checkout, never a thrown error', () => {
     const not = [
       null, {}, { ...FOUND, lines: 'not json' }, { ...FOUND, lines: JSON.stringify([{ ...LINE, quantity: 0 }]) }, { ...FOUND, lines: JSON.stringify({}) },
-      { ...FOUND, ship_to: JSON.stringify({ name: 'x' }) }, { ...FOUND, offers: JSON.stringify([]) }, { ...FOUND, offers: JSON.stringify({ ...OFFERS, options: [{ id: 'x' }] }) },
       { ...FOUND, status: 'paid' }, { ...FOUND, marker: null }, { ...FOUND, kind: 'other' },
     ]
     for (const found of not) expect(checkoutRowOf(found)).toBeNull()
+  })
+})
+
+describe('a row read tolerantly', () => {
+  test('an address or offers this code cannot read are none (the paid check fails closed on them): the row is still a checkout', () => {
+    for (const over of [{ ship_to: JSON.stringify({ name: 'x' }) }, { ship_to: 'not json' }]) expect(checkoutRowOf({ ...FOUND, ...over })).toMatchObject({ id: 'c1', shipTo: null })
+    for (const over of [{ offers: JSON.stringify([]) }, { offers: JSON.stringify({ ...OFFERS, options: [{ id: 'x' }] }) }, { offers: 'not json' }, { offers: JSON.stringify({ ...OFFERS, options: [{ ...OFFERS.options[0], kind: 'a_new_kind' }] }) }]) {
+      expect(checkoutRowOf({ ...FOUND, ...over })).toMatchObject({ id: 'c1', offers: null })
+    }
+  })
+
+  test('an offer keeps every key it has: carrier and serviceToken survive a read, so a write of the read-back copy loses nothing', () => {
+    const extra = { ...OFFERS, options: [{ ...OFFERS.options[0], carrier: 'UPS', serviceToken: 'ups_ground' }] }
+    const row = checkoutRowOf({ ...FOUND, offers: JSON.stringify(extra) })
+    expect(row?.offers?.options[0]).toMatchObject({ carrier: 'UPS', serviceToken: 'ups_ground' })
+    const { params } = query(changeStatement('c1', 'm', { offers: row!.offers }))
+    expect(JSON.parse(params.find((one) => typeof one === 'string' && one.includes('ups_ground')) as string)).toEqual(extra)
   })
 })
 
