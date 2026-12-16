@@ -9,12 +9,19 @@ export const E2E_PHOTO_HOST = 'photos.e2e.invalid'
 // (tests/e2e/store.spec.ts) on the second server (E2E_NO_PUBLISHABLE_PORT), which has the backup ON and an invented
 // photo origin of its own (E2E_BACKUP_ENV). The feed's secret is invented too, so the run never takes the studio's.
 export const E2E_STORE_API_SECRET = 'e2e-store-feed-not-a-real-secret'
+// The website checkout (tests/e2e/checkout.spec.ts): the site a paid customer comes back to is invented (never the
+// studio's, and `.invalid` never resolves), and the main server has the flat test rate as its one rate source.
+// The second server has none (E2E_BACKUP_ENV), so the spec sees an address that cannot be priced on the same rows.
+export const E2E_STORE_SITE_URL = 'https://site.e2e.invalid'
+export const E2E_TEST_FLAT_RATE_CENTS = 1500
 export const E2E_STORE_ENV = {
   BLOB_READ_WRITE_TOKEN: '',
   NEXT_PUBLIC_PHOTO_HOST: E2E_PHOTO_HOST,
   PHOTO_BACKUP: '',
   STORE_API_SECRET: E2E_STORE_API_SECRET,
   STORE_PHOTO_ORIGIN: '',
+  STORE_SITE_URL: E2E_STORE_SITE_URL,
+  STORE_TEST_FLAT_RATE_CENTS: String(E2E_TEST_FLAT_RATE_CENTS),
 }
 // And Stripe stood in: the run's server never takes a key, a signing secret or an address from .env.local. It has
 // an invented test key (it looks like one, so payments are on in test mode, but Stripe would refuse it) and is
@@ -47,5 +54,5 @@ export const E2E_STRIPE_ENV = {
   STRIPE_TAX_PICKUP_LOCATION: E2E_TAX_PICKUP_LOCATION,
 }
 
-/** The second server's own: the repo backup on, and photo addresses on its own origin (the store spec's). */
-export const E2E_BACKUP_ENV = { PHOTO_BACKUP: 'on', STORE_PHOTO_ORIGIN: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}` }
+/** The second server's own: the repo backup on, photo addresses on its own origin (the store spec's), and no rate source (the checkout spec's). */
+export const E2E_BACKUP_ENV = { PHOTO_BACKUP: 'on', STORE_PHOTO_ORIGIN: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`, STORE_TEST_FLAT_RATE_CENTS: '' }
