@@ -40,6 +40,18 @@ describe('the secret and the limits', () => {
     expect(deps.stripe.calls).toEqual([])
   })
 
+  test('the body is read only after the secret matched and the limit allowed', async () => {
+    const { ask } = setup()
+    const deps = fakeDeps()
+    let reads = 0
+    const readBody = async () => { reads += 1; return cart(ONE) }
+    expect((await ask(deps, undefined, { authorization: 'Bearer wrong', readBody })).status).toBe(401)
+    expect((await ask(deps, undefined, { authorization: null, readBody })).status).toBe(401)
+    expect(reads).toBe(0)
+    expect((await ask(deps, undefined, { readBody })).status).toBe(200)
+    expect(reads).toBe(1)
+  })
+
   test('wrong secrets are slowed: past 30 a minute from one address the answer is 429, and the right secret still works', async () => {
     const { ask } = setup()
     const deps = fakeDeps()
@@ -102,8 +114,12 @@ describe('the body', () => {
     expect(await ask(cheap, cart([{ variantId: 'v-free', quantity: 3 }]))).toEqual({ status: 422, body: { problem: 'invalid' } })
     const dear = fakeDeps({ catalog: async () => ({ collections: [], products: [{ id: 'p', title: 'Dear', optionNames: [], collectionId: null }], variants: [{ id: 'v-dear', productId: 'p', optionValues: [], priceCents: 999_999_999, forSale: true }], photos: [] }) })
     expect(await ask(dear, cart([{ variantId: 'v-dear', quantity: 2 }]))).toEqual({ status: 422, body: { problem: 'invalid' } })
+    // one unit past Stripe's own most, though the order could hold it: invalid, not a retry that never ends
+    const dearUnit = fakeDeps({ catalog: async () => ({ collections: [], products: [{ id: 'p', title: 'Dear', optionNames: [], collectionId: null }], variants: [{ id: 'v-dear', productId: 'p', optionValues: [], priceCents: 100_000_000, forSale: true }], photos: [] }) })
+    expect(await ask(dearUnit, cart([{ variantId: 'v-dear', quantity: 1 }]))).toEqual({ status: 422, body: { problem: 'invalid' } })
     expect(cheap.stripe.calls).toEqual([])
     expect(dear.stripe.calls).toEqual([])
+    expect(dearUnit.stripe.calls).toEqual([])
   })
 })
 

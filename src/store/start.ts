@@ -62,7 +62,9 @@ export type StartInput = {
   /** `X-Store-Client-IP`, as sent: trusted only once the secret matched, and only for the rate limit. */
   clientIp: string | null
   /** The body parsed as JSON, or anything else when it could not be read. */
-  body: unknown
+  body?: unknown
+  /** Reads the body: called only after the secret matched and the limit allowed, so a caller without the secret never has its body buffered. Wins over `body`. */
+  readBody?: () => Promise<unknown>
 }
 
 type Ready = CheckoutDeps & { payments: CheckoutPayments; publishableKey: string }
@@ -329,7 +331,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     if (!bearerMatches(input.authorization, deps.secret)) return limits.wrongSecret(input.callerIp, now.getTime()) ? UNAUTHORIZED : TOO_MANY
     if (!limits.start(customerAddress(input.clientIp, input.callerIp), now.getTime())) return TOO_MANY
 
-    const parsed = startBody.safeParse(input.body)
+    const parsed = startBody.safeParse(input.readBody ? await input.readBody() : input.body)
     if (!parsed.success) return INVALID
     // A custom link's checkout (`source.kind: 'link'`) is task A5: it starts here, beside the cart's
     if (parsed.data.source.kind !== 'cart') return INVALID

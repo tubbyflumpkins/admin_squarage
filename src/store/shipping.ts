@@ -73,7 +73,9 @@ export type ShippingInput = {
   clientIp: string | null
   /** The `<checkoutId>` of the path, as it came. */
   checkoutId: string
-  body: unknown
+  body?: unknown
+  /** Reads the body: called only after the secret matched and the limits allowed. Wins over `body`. */
+  readBody?: () => Promise<unknown>
 }
 
 const problem = (status: number, name: string, more: Record<string, unknown> = {}): Answer => ({ status, body: { problem: name, ...more } })
@@ -171,7 +173,7 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
     if (!id.success) return EXPIRED
     if (!limits.shipping(id.data, customerAddress(input.clientIp, input.callerIp), now.getTime())) return TOO_MANY
 
-    const checked = checkAddress(input.body)
+    const checked = checkAddress(input.readBody ? await input.readBody() : input.body)
     if (!checked.ok) return problem(422, 'address', { fields: checked.fields })
 
     const { payments } = deps

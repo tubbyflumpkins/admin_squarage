@@ -78,6 +78,17 @@ describe('the secret and the limits', () => {
     expect(deps.stripe.calls).toEqual([])
   })
 
+  test('the body is read only after the secret matched and the limits allowed', async () => {
+    const { ask } = await begun()
+    let reads = 0
+    const readBody = async () => { reads += 1; return GOOD }
+    expect((await ask(undefined, { authorization: 'Bearer wrong', readBody })).status).toBe(401)
+    expect((await ask(undefined, { authorization: null, readBody })).status).toBe(401)
+    expect(reads).toBe(0)
+    expect((await ask(undefined, { readBody })).status).toBe(200)
+    expect(reads).toBe(1)
+  })
+
   test('limited per checkout: the 13th call in a minute for one checkout is 429, from whatever address; another checkout is not held up', async () => {
     const { ask, deps } = await begun()
     for (let n = 0; n < 12; n++) expect((await ask({ bad: true }, { clientIp: `203.0.113.${n}` })).status).toBe(422)

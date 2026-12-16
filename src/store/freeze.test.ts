@@ -115,4 +115,7 @@ test('nothing left to buy: no lines and a subtotal of nothing, with every line n
 test('a subtotal past what an order can hold is not within the limit', () => {
   expect(withinOrderLimit({ subtotalCents: 999_999_999 })).toBe(true)
   expect(withinOrderLimit({ subtotalCents: 1_000_000_000 })).toBe(false)
+  // a unit amount past Stripe's own most is not one that can be charged, though the order could hold it
+  expect(withinOrderLimit({ subtotalCents: 100_000_000, lines: [{ unitCents: 100_000_000 }] })).toBe(false)
+  expect(withinOrderLimit({ subtotalCents: 99_999_999, lines: [{ unitCents: 99_999_999 }] })).toBe(true)
 })

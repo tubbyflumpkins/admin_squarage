@@ -116,7 +116,10 @@ export function freezeCart(cart: readonly CartLine[], rows: CartRows, photos: Ph
   return { lines, subtotalCents: lines.reduce((sum, line) => sum + frozenLineCents(line), 0), changes }
 }
 
-/** Whether a frozen cart's subtotal is one an order can hold (orders' own most). */
-export function withinOrderLimit(frozen: Pick<Frozen, 'subtotalCents'>): boolean {
-  return frozen.subtotalCents <= MAX_ORDER_CENTS
+/** Stripe's most for one unit amount (`unit_amount`: 8 digits). The order's own most (MAX_ORDER_CENTS) is separate. */
+export const MAX_UNIT_CENTS = 99_999_999
+
+/** Whether a frozen cart is one an order can hold (orders' own most) and one Stripe can charge (no unit amount past its own most). */
+export function withinOrderLimit(frozen: Pick<Frozen, 'subtotalCents'> & { lines?: readonly Pick<FrozenLine, 'unitCents'>[] }): boolean {
+  return frozen.subtotalCents <= MAX_ORDER_CENTS && (frozen.lines ?? []).every((line) => line.unitCents <= MAX_UNIT_CENTS)
 }

@@ -62,12 +62,10 @@ const respond = (answer: Answer) => Response.json(answer.body, { status: answer.
 const partsOf = (request: Request) => ({ authorization: request.headers.get('authorization'), callerIp: clientIp(request.headers), clientIp: request.headers.get('x-store-client-ip') })
 
 export async function startCheckout(request: Request): Promise<Response> {
-  // The body is read whoever asks (at most 32 KB); the handler checks the secret before it looks at it
-  const body = await readJsonBody(request, MAX_BODY_BYTES)
-  return respond(await handlers().start({ ...partsOf(request), body }, liveDeps()))
+  // The body (at most 32 KB) is read by the handler, after it has checked the secret
+  return respond(await handlers().start({ ...partsOf(request), readBody: () => readJsonBody(request, MAX_BODY_BYTES) }, liveDeps()))
 }
 
 export async function quoteShipping(request: Request, checkoutId: string): Promise<Response> {
-  const body = await readJsonBody(request, MAX_BODY_BYTES)
-  return respond(await handlers().shipping({ ...partsOf(request), checkoutId, body }, liveDeps()))
+  return respond(await handlers().shipping({ ...partsOf(request), checkoutId, readBody: () => readJsonBody(request, MAX_BODY_BYTES) }, liveDeps()))
 }
