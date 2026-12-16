@@ -276,7 +276,8 @@ test("back from Stripe a moment before the payment's event lands: confirming, th
   expect(errors).toEqual([])
 })
 
-test("a re-read that fails (the limit's 429, a server failure, no connection) leaves the confirming page as it is, and the next one that works says paid", async ({ page, request, baseURL }) => {
+test("a re-read that fails (the limit's 429, a server failure, no connection, an action this build does not know) leaves the confirming page as it is, and the next one that works says paid", async ({ page, request, baseURL }) => {
+  test.setTimeout(60_000)
   const token = tokenFor(28)
   const order = await linkedOrder(token)
   expect((await ask(request, token)).body.clientSecret).toMatch(/_secret_/)
@@ -288,15 +289,25 @@ test("a re-read that fails (the limit's 429, a server failure, no connection) le
   const thrown: string[] = []
   page.on('pageerror', (error) => thrown.push(error.message))
 
-  // From here every request for the page fails, each way in turn: the limit's own answer, a gateway's, and no
-  // connection at all. A navigation the page fell back to would meet the same and show it in place of the page
+  // From here every request for the page fails, each way in turn: the limit's own answer, a gateway's, no
+  // connection at all, and the answer of a build that does not know the action (a deployment landed while the page
+  // was open: Next's action ids change with a build). The last is the server's own answer, not a made-up one: the
+  // ask goes on to the run's real server with an action id no build has. A navigation the page fell back to would
+  // meet the same failures and show them in place of the page
+  const UNKNOWN_ACTION = '00'.repeat(21)
   const failures: ((route: Route) => Promise<void>)[] = [
     (route) => route.fulfill({ status: 429, contentType: 'text/plain; charset=utf-8', body: 'Too many tries. Wait a minute and try again.' }),
     (route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' }),
     (route) => route.abort('internetdisconnected'),
+    (route) => route.continue({ headers: { ...route.request().headers(), 'next-action': UNKNOWN_ACTION } }),
   ]
   let failed = 0
   const thePage = (url: URL) => url.pathname === `/pay/${token}`
+  /** What the server itself answered an ask: its status, and Next's mark for an action it does not know. */
+  const answered: [number, string | null][] = []
+  page.on('response', (response) => {
+    if (response.request().method() === 'POST' && thePage(new URL(response.url()))) answered.push([response.status(), response.headers()['x-nextjs-action-not-found'] ?? null])
+  })
   await page.route(thePage, (route) => failures[failed++ % failures.length](route))
 
   // The payment lands while nothing gets through
@@ -304,7 +315,9 @@ test("a re-read that fails (the limit's 429, a server failure, no connection) le
   expect(await deliver(request, paid.body)).toBe(200)
   // Each kind of failure met at least once (a read every 3 seconds), and the page is as it was: the same words,
   // the same document, the same address
-  await expect.poll(() => failed, { timeout: 20_000 }).toBeGreaterThanOrEqual(failures.length)
+  await expect.poll(() => failed, { timeout: 30_000 }).toBeGreaterThanOrEqual(failures.length)
+  // The stale-build answer was the real one: 404, marked by Next as an action it did not find
+  await expect.poll(() => answered, { timeout: 10_000 }).toContainEqual([404, '1'])
   await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
   await expect(page.getByRole('link', { name: PAY_SHOW_FORM })).toBeVisible()
   expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
