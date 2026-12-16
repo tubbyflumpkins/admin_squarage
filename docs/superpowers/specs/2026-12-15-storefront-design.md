@@ -243,6 +243,7 @@ Behind a switch (`LINKS_CHECKOUT`, `shopify` default or `site`): no draft orders
 | new `order_emails` | `id`, `order_id`, `shipment_id`, `kind`, `to_email`, `status`, `resend_id`, `error`, `created_at`, `sent_at` |
 | `catalog_products`, `catalog_variants` | `shipping` jsonb, null = not set |
 | `catalog_photos` | `option_values` jsonb, default `[]`, filled from the imported file names and each photo's linked variant |
+| `shared_designs` | `ships_like_variant_id`, nullable (labs writes it; admin only reads this table) |
 
 `orders.share_token` is unique today (one order per link); it stays so. Ship-from, the local delivery rule and handling are rows in the existing `settings`. The database is shared with labs: only additions, written by hand as `migrations/0005_storefront.sql` with the declarations added to `src/db/schema.ts`; never `drizzle-kit`. It is applied to the development copy only, until the owner says otherwise.
 
@@ -253,10 +254,55 @@ Behind a switch (`LINKS_CHECKOUT`, `shopify` default or `site`): no draft orders
 - With its switch off, each site behaves exactly as it does today. That is the rollback.
 - Admin: `npm run check`, then `npm run e2e`, then `npm run build:check`.
 
+## Settled after the builder check (2026-12-16)
+
+A second reader checked this document against the three repos. These settle what it found; where they differ from the text above, these win.
+
+**Money and the webhook**
+
+- **The paid check compares the pre-tax part only.** `amount_total` minus `total_details.amount_tax` must equal the frozen subtotal plus the amount of the stored offer whose id is `shipping_cost.shipping_rate` (0 for a pickup). The customer may pick any offered option, and a pickup's tax appears only at the card's ZIP, so the whole total cannot be compared with the last update's answer. Tax is stored as what Stripe took.
+- **The batch locks the `checkouts` row** (`select … for update` by `order_id`) since the order does not exist yet, and the event's outcome is decided from that row: `paid` when it is open with no order, `already_paid` when the order holds this payment.
+- **A refund that arrives before the order exists** finds the open checkout by the charge's `metadata.order_id` and waits, as today's code waits for a payment. **A dispute with no order** is recorded and raises a task for the owner naming the payment; no Stripe read is made for it.
+- **One open checkout per link.** Starting a checkout for a link expires that link's other open checkouts and their sessions first. After a link's first payment its other checkouts are expired. If two payments land anyway, the second is recorded on the order that holds the link (`paid_twice`, with the existing refund task); the insert never fails on the unique `share_token`.
+- **Session reuse for a checkout is keyed on the `checkouts` row.** `checkouts.updated_at` is the compare-and-set marker. A checkout has one session at a time; it is reused while the row is open, Stripe says the session is open, and a fingerprint of what cannot be updated in place (kind, delivery shape, return address, excluded methods, the Link flag, the API version) matches. Lines, address and offers are updated in place and are not in the fingerprint. Order of a change: the row, then Stripe, then Stripe's answer stored.
+- **Tax follows admin's existing Settings switch,** exactly as `/pay` does. A pickup is refused with `retry` when the studio's tax location is not set.
+- A frozen line whose variant was deleted before payment is inserted with its ids nulled; the order is never lost to a missing catalog row.
+- The order's name: the shipping name, else the contact's, else the link's customer name, else "Website customer". Both `orders.address` (text) and `orders.ship_to` are filled from the stored address.
+
+**The calls**
+
+- The start call's answer also carries `publishableKey`, so the site's key can never disagree with admin's mode.
+- `closed` is 409 (the plan said 410). Its `statusToken` is sent only when the request's `checkoutId` is the one that was paid; a caller holding only a link token gets `closed` with no token.
+- A checkout that Stripe says is complete while the row is still open answers `closed` too.
+- `shipping.mode` is `calculated`, `fixed`, `free` or `pickup` (the plan's `none` is `free`).
+- `changes[].reason: 'quantity'` is used only when a quantity was clamped to 1 to 99.
+- A frozen line is `{ variantId|null, productId|null, title, variantTitle, collection, quantity, unitCents, fromStock, imageSrc|null }`.
+- Address check: name, line 1, city, a two-letter US state and a 5 or 9 digit ZIP. A Shippo failure is `no_rates`, never `address`. A link with fixed or free shipping makes no Shippo call.
+- `/api/store/*` is public to the sign-in middleware and checks its own bearer secret.
+- Rate limits are in memory per server instance: enough on one Mac; a database counter is a go-live item.
+
+**Links**
+
+- **"Ships like" stores a catalog variant.** `0005` adds `shared_designs.ships_like_variant_id` (nullable); labs writes it when a product is picked (task C2), and a calculated link is priced from that variant's boxes. A calculated link without it answers `no_rates`; open links made before this are a go-live item.
+- **A link customer does not choose Pick up.** A shelf link ships (local delivery is offered when the address qualifies and the link's shipping is calculated). A fixed or free link has exactly one offer. An invoice with delivery `none` is the pickup shape.
+- The link fingerprint covers `price_cents`, `currency`, `shipping_cents`, `shipping_weight_lb`, `ships_like`, `ships_like_variant_id`, `variant`, `finish`, `render`, `status` and `revoked_at`.
+
+**Database, beyond the table above**
+
+- Ids `varchar(255)`; tokens `varchar(64)` unique; cents `integer`; times `timestamptz`; enumerations `varchar(20)` with a named check.
+- `checkouts.order_id` and `project_id` have no foreign key (the rows do not exist until payment). `orders.checkout_id` is unique. `order_emails` is unique on (`order_id`, `kind`) where `shipment_id` is null, and on (`shipment_id`, `kind`) otherwise.
+- `discount_cents` and `discount_code` are reserved: nothing reads them until discount codes are built.
+- An order made before this (typed in admin, carried over, paid on `/pay`) gets a `status_token` the first time an email is sent for it.
+
+**Emails**
+
+- A `queued` row older than ten minutes shows in the Emails tab as stuck, with Send again.
+
 ## Calls made in this design (the owner can change any)
 
 - **No Link on the website checkout in the first test version.** With bank debit left out, Link adds a "Bank / $5 back" entry, and its "save my information" box comes ticked when the email is known, which makes Pay fail until a phone number is typed. One flag brings Link back.
 - **Pickup is its own session shape**, chosen before the address step; switching between Deliver and Pick up makes a new session.
+- **A custom link's customer is not offered Pick up** (Shopify's links had none).
 - **Freight is priced per unit**: a freight product's flat price times its quantity; parcels in the same order ride with it at no extra charge.
 - **A checkout lives 4 hours.**
 - Cards, wallets and Klarna only on website carts, so an order always means paid.
@@ -270,6 +316,7 @@ Behind a switch (`LINKS_CHECKOUT`, `shopify` default or `site`): no draft orders
 3. Stripe's own receipt email has no per-session switch: "Successful payments" must stay off in the live Dashboard.
 4. Whether Apple Pay and Google Pay show inside the payment fields of a server-only session could not be tested on a Mac with no https. It needs a preview on a registered domain and a real phone.
 5. Box sizes and weights per product, the local delivery radius and fee, and the email wording.
+6. Whether a custom link's customer should be able to choose Pick up.
 
 ## Not settled by the spike
 
