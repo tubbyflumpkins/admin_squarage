@@ -1,0 +1,270 @@
+import 'server-only'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
+import { db } from '@/db'
+import { orderItems, orders, tasks } from '@/db/schema'
+import type { Day } from '@/kit/days'
+import type { BuildItem } from './buildTasks'
+import { totalsOf } from './money'
+import { countedLines, type CountedOrder, type PaidLine } from './numbers'
+import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
+import { listGroupOf, orderStatus, refundedInFull } from './rules'
+import { stripePaymentWaiting } from './statements'
+
+export type { Order, OrderItem, OrderSummary } from './order'
+
+function database() {
+  if (!db) throw new Error('No database: the orders cannot be read.')
+  return db
+}
+
+/**
+ * Orders with their lines in their order: every one, or the one with `orderId`. Two reads, put together here
+ * (the studio has a few dozen orders).
+ */
+async function readOrders(orderId?: string): Promise<Order[]> {
+  const store = database()
+  const [rows, items] = await Promise.all([
+    store
+      .select({
+        id: orders.id,
+        number: orders.number,
+        source: orders.source,
+        customerName: orders.customerName,
+        customerEmail: orders.customerEmail,
+        delivery: orders.delivery,
+        address: orders.address,
+        channel: orders.channel,
+        shippingCents: orders.shippingCents,
+        taxCents: orders.taxCents,
+        placedDay: orders.placedDay,
+        paidDay: orders.paidDay,
+        paidVia: orders.paidVia,
+        dueDay: orders.dueDay,
+        cancelledAt: orders.cancelledAt,
+        projectId: orders.projectId,
+        paymentPendingAt: orders.paymentPendingAt,
+        stripePaymentWaiting,
+        stripePaidCents: orders.stripePaidCents,
+        stripePaidAt: orders.stripePaidAt,
+        refundedCents: orders.refundedCents,
+      })
+      .from(orders)
+      .where(orderId === undefined ? undefined : eq(orders.id, orderId)),
+    store
+      .select({
+        id: orderItems.id,
+        orderId: orderItems.orderId,
+        title: orderItems.title,
+        collection: orderItems.collection,
+        quantity: orderItems.quantity,
+        unitCents: orderItems.unitCents,
+        fromStock: orderItems.fromStock,
+        state: orderItems.state,
+        taskId: orderItems.taskId,
+        productId: orderItems.productId,
+      })
+      .from(orderItems)
+      .where(orderId === undefined ? undefined : eq(orderItems.orderId, orderId))
+      .orderBy(asc(orderItems.position), asc(orderItems.createdAt)),
+  ])
+  const byOrder = new Map<string, OrderItem[]>()
+  for (const { orderId: owner, ...item } of items) byOrder.set(owner, [...(byOrder.get(owner) ?? []), item])
+  return rows.map(({ cancelledAt, ...row }) => ({ ...row, cancelled: cancelledAt !== null, items: byOrder.get(row.id) ?? [] }))
+}
+
+/** Every order as the list shows it, in no order: the list groups and sorts them (groupOrders). */
+export async function listOrders(): Promise<OrderSummary[]> {
+  return (await readOrders()).map((order) => ({
+    id: order.id,
+    number: order.number,
+    customerName: order.customerName,
+    status: orderStatus(order),
+    group: listGroupOf(order),
+    itemsLine: itemsLine(order.items.map((item) => item.title)),
+    totalCents: totalsOf(order).totalCents,
+    placedDay: order.placedDay,
+    paidDay: order.paidDay,
+    dueDay: order.dueDay,
+  }))
+}
+
+/** One order with its lines; null when there is none with that id. */
+export async function getOrder(id: string): Promise<Order | null> {
+  const [order] = await readOrders(id)
+  return order ?? null
+}
+
+/** An order as planBuildTasks reads it: whether it is paid, due and cancelled, and each line with its task. */
+export type BuildOrder = {
+  id: string
+  projectId: string
+  paidDay: Day | null
+  dueDay: Day | null
+  cancelled: boolean
+  /** What Stripe took of the order, and what it refunded (stripeHolds): to word the refusals of Not paid after all. */
+  stripePaidCents: number | null
+  refundedCents: number | null
+  items: BuildItem[]
+}
+
+/**
+ * The order with this id, or the one this line belongs to, as planBuildTasks reads it: each line with whether
+ * it has a build task and whether that task is still open. Null when there is no such order (or line). Two
+ * reads, and stale by the time a write runs: an action uses it only to word a refusal and to find a line's
+ * order, never to decide what is written (the write's own WHERE and the reconcile do that).
+ */
+export async function getBuildOrder(by: { orderId: string } | { itemId: string }): Promise<BuildOrder | null> {
+  const store = database()
+  const orderId = 'orderId' in by ? sql`${by.orderId}` : sql`(select line.order_id from order_items line where line.id = ${by.itemId})`
+  const [[order], items] = await Promise.all([
+    store
+      .select({
+        id: orders.id,
+        projectId: orders.projectId,
+        paidDay: orders.paidDay,
+        dueDay: orders.dueDay,
+        cancelledAt: orders.cancelledAt,
+        stripePaidCents: orders.stripePaidCents,
+        refundedCents: orders.refundedCents,
+      })
+      .from(orders)
+      .where(sql`${orders.id} = ${orderId}`)
+      .limit(1),
+    store
+      .select({
+        id: orderItems.id,
+        title: orderItems.title,
+        quantity: orderItems.quantity,
+        fromStock: orderItems.fromStock,
+        state: orderItems.state,
+        taskId: orderItems.taskId,
+        taskDone: sql<boolean | null>`${tasks.completedAt} is not null`,
+      })
+      .from(orderItems)
+      .leftJoin(tasks, eq(tasks.id, orderItems.taskId))
+      .where(sql`${orderItems.orderId} = ${orderId}`)
+      .orderBy(asc(orderItems.position), asc(orderItems.createdAt)),
+  ])
+  if (!order) return null
+  const { cancelledAt, ...row } = order
+  return { ...row, cancelled: cancelledAt !== null, items: items.map(({ taskDone, ...item }) => ({ ...item, taskOpen: item.taskId === null ? null : !taskDone })) }
+}
+
+/** One line of a paid order as the Schedule shows it: what it is, whose, bought on, due on, and where it stands. */
+export type ScheduleRow = {
+  itemId: string
+  orderId: string
+  orderNumber: number
+  customerName: string
+  title: string
+  quantity: number
+  fromStock: boolean
+  state: ItemState
+  paidDay: Day
+  dueDay: Day
+  /** Stripe paid the order and refunded all of it (refundedInFull): the line stays, with a Refunded mark, for a person to decide. */
+  refunded: boolean
+}
+
+/** The lines the Schedule lists first: by the day they are due, then the order's number, then their place on the order. */
+const BY_DUE = [asc(orders.dueDay), asc(orders.number), asc(orderItems.position), asc(orderItems.createdAt)]
+
+/**
+ * Lines of paid orders that are not cancelled, in the states asked for. A paid order has both its days (the
+ * table holds them set together); a row without one is left out, so the days are never null to a page. An order
+ * Stripe refunded in full is still here (refunds are recorded, not acted on), its rows marked `refunded`.
+ */
+async function scheduleLines(states: SQL, orderBy: SQL[], limit?: number): Promise<ScheduleRow[]> {
+  const read = database()
+    .select({
+      itemId: orderItems.id,
+      orderId: orders.id,
+      orderNumber: orders.number,
+      customerName: orders.customerName,
+      title: orderItems.title,
+      quantity: orderItems.quantity,
+      fromStock: orderItems.fromStock,
+      state: orderItems.state,
+      paidDay: orders.paidDay,
+      dueDay: orders.dueDay,
+      paidVia: orders.paidVia,
+      stripePaidCents: orders.stripePaidCents,
+      refundedCents: orders.refundedCents,
+    })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(and(isNotNull(orders.paidDay), isNotNull(orders.dueDay), isNull(orders.cancelledAt), states))
+    .orderBy(...orderBy)
+  const rows = await (limit === undefined ? read : read.limit(limit))
+  return rows.flatMap(({ paidVia, stripePaidCents, refundedCents, ...row }) =>
+    row.paidDay !== null && row.dueDay !== null
+      ? [{ ...row, paidDay: row.paidDay, dueDay: row.dueDay, refunded: refundedInFull({ paidVia, stripePaidCents, refundedCents }) }]
+      : [],
+  )
+}
+
+/** How many delivered lines the Schedule keeps in view. */
+const DELIVERED_SHOWN = 30
+
+/**
+ * The Schedule: every line of a paid order that is not cancelled. `toMake` is every line not delivered yet (a
+ * line from stock too: it still has to be delivered), by due day, then order number. `delivered` is the 30
+ * delivered lines most recently paid.
+ */
+export async function listSchedule(): Promise<{ toMake: ScheduleRow[]; delivered: ScheduleRow[] }> {
+  const [toMake, delivered] = await Promise.all([
+    scheduleLines(ne(orderItems.state, 'delivered'), BY_DUE),
+    scheduleLines(eq(orderItems.state, 'delivered'), [desc(orders.paidDay), desc(orders.number), asc(orderItems.position), asc(orderItems.createdAt)], DELIVERED_SHOWN),
+  ])
+  return { toMake, delivered }
+}
+
+/** The first `limit` lines of the Schedule still to build or being built: Home's To build card. */
+export async function listToBuild(limit: number): Promise<ScheduleRow[]> {
+  return scheduleLines(inArray(orderItems.state, ['to_build', 'building']), BY_DUE, limit)
+}
+
+/** Paid and not cancelled: the orders Numbers counts. */
+const COUNTED = () => and(isNotNull(orders.paidDay), isNull(orders.cancelledAt))
+
+/**
+ * Every line of a paid order that is not cancelled, for Numbers: its order's paid day, its collection, where the
+ * order came from, and its total (quantity times price each; shipping and tax are not revenue), less its share
+ * of what Stripe refunded. An order refunded in full adds no line (countedLines decides, per order).
+ */
+export async function listPaidLines(): Promise<PaidLine[]> {
+  const rows = await database()
+    .select({
+      paidDay: orders.paidDay,
+      collection: orderItems.collection,
+      channel: orders.channel,
+      quantity: orderItems.quantity,
+      unitCents: orderItems.unitCents,
+      state: orderItems.state,
+      orderId: orders.id,
+      paidVia: orders.paidVia,
+      paymentPendingAt: orders.paymentPendingAt,
+      stripePaidCents: orders.stripePaidCents,
+      refundedCents: orders.refundedCents,
+    })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(COUNTED())
+  const byOrder = new Map<string, CountedOrder & { items: CountedOrder['items'][number][] }>()
+  for (const { collection, quantity, unitCents, state, orderId, ...order } of rows) {
+    // the read leaves cancelled orders out
+    const counted = byOrder.get(orderId) ?? { ...order, id: orderId, cancelled: false, items: [] }
+    counted.items.push({ collection, quantity, unitCents, state })
+    byOrder.set(orderId, counted)
+  }
+  return [...byOrder.values()].flatMap(countedLines)
+}
+
+/** Every year a paid order that is not cancelled was paid in, newest first. */
+export async function orderYears(): Promise<number[]> {
+  const rows = await database()
+    .selectDistinct({ year: sql<number>`extract(year from ${orders.paidDay})::int` })
+    .from(orders)
+    .where(COUNTED())
+  return rows.map((r) => Number(r.year)).sort((a, b) => b - a)
+}

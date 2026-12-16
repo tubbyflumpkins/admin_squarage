@@ -1,0 +1,38 @@
+// What npm run e2e's server is told about the photo store, over whatever .env.local holds. Tests never reach the
+// store, so the run has none: no token (the Photos card says it is not connected, the token route answers 503),
+// whether or not this machine's .env.local has one. And an invented host for the image optimizer's rule, so the
+// browser spec can see a store photo asked of the optimizer: `.invalid` never resolves (RFC 6761), and the spec
+// answers the optimizer's address itself, so nothing is fetched from it.
+export const E2E_PHOTO_HOST = 'photos.e2e.invalid'
+// And the repo backup off (PHOTO_BACKUP, photoDisplay.ts), so the specs see the stored addresses they put in.
+export const E2E_STORE_ENV = { BLOB_READ_WRITE_TOKEN: '', NEXT_PUBLIC_PHOTO_HOST: E2E_PHOTO_HOST, PHOTO_BACKUP: '' }
+// And Stripe stood in: the run's server never takes a key, a signing secret or an address from .env.local. It has
+// an invented test key (it looks like one, so payments are on in test mode, but Stripe would refuse it) and is
+// pointed at the fake Stripe scripts/e2e-server.ts starts on E2E_FAKE_STRIPE_PORT (scripts/fakeStripe.ts).
+// stripe.ts honours STRIPE_API_BASE only with a test key and outside production, so nothing here can reach Stripe.
+export const E2E_FAKE_STRIPE_PORT = 3102
+export const E2E_FAKE_STRIPE = `http://127.0.0.1:${E2E_FAKE_STRIPE_PORT}`
+// The webhook's signing secret is invented too: tests/e2e/webhook.spec.ts signs its own events with it, by Stripe's
+// documented scheme, and the run's server verifies them with the SDK. No event from Stripe could carry it.
+// Each invented value is built from Stripe's prefix and the rest, here and nowhere else (the others import them),
+// so no tracked file holds a string a secret scanner takes for a real one (scripts/secretScan.ts, in npm run check).
+export const E2E_WEBHOOK_SECRET = 'whsec_' + 'e2eInventedNotARealSigningSecret'
+export const E2E_STRIPE_KEY = 'sk_test_' + 'e2eInventedNotARealKey'
+// The studio's pickup tax location is invented too (not a secret, but the run must never take the sandbox's).
+export const E2E_TAX_PICKUP_LOCATION = 'taxloc_' + 'e2eInventedPickupPlace'
+// The publishable key is invented too (public by design, so not a secret, but the run must never take the
+// sandbox's). STRIPE_API_BASE pointing at the fake also makes the pay page mount a stand-in in place of Stripe's
+// form (embeddedStandIn, stripe.ts), so no page of the run loads Stripe.js.
+export const E2E_PUBLISHABLE_KEY = 'pk_test_' + 'e2eInventedPublishableKey'
+// A second server on the same build, with the publishable key blank (set, so Next's reading of .env.local keeps
+// it blank): the pay page's calm closed state while the key is missing (pay.spec.ts). Started by e2e-server.ts.
+export const E2E_NO_PUBLISHABLE_PORT = 3103
+export const E2E_STRIPE_ENV = {
+  NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: E2E_PUBLISHABLE_KEY,
+  // Never the studio's public site: links and Stripe's return come back to the run's own server
+  PAY_LINK_BASE: '',
+  STRIPE_SECRET_KEY: E2E_STRIPE_KEY,
+  STRIPE_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET,
+  STRIPE_API_BASE: E2E_FAKE_STRIPE,
+  STRIPE_TAX_PICKUP_LOCATION: E2E_TAX_PICKUP_LOCATION,
+}

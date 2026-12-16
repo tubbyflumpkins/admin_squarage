@@ -1,0 +1,806 @@
+{
+  "catalog/shopify/corner-shelf-full/37145149898889-corner_full_birch01.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145149898889-corner_full_birch01.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 119358
+  },
+  "catalog/shopify/corner-shelf-full/37145149931657-corner_full_birch02.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145149931657-corner_full_birch02.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 136653
+  },
+  "catalog/shopify/corner-shelf-full/37145149964425-corner_full_birch03.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145149964425-corner_full_birch03.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 125351
+  },
+  "catalog/shopify/corner-shelf-full/37145149997193-corner_full_birch04.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145149997193-corner_full_birch04.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 127552
+  },
+  "catalog/shopify/corner-shelf-full/37145150029961-corner_full_birch05.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145150029961-corner_full_birch05.png.png",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 1640628
+  },
+  "catalog/shopify/corner-shelf-full/37145154093193-corner_full_oak01.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145154093193-corner_full_oak01.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 131953
+  },
+  "catalog/shopify/corner-shelf-full/37145154125961-corner_full_oak02.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145154125961-corner_full_oak02.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 159688
+  },
+  "catalog/shopify/corner-shelf-full/37145154158729-corner_full_oak04.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145154158729-corner_full_oak04.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 140654
+  },
+  "catalog/shopify/corner-shelf-full/37145154191497-corner_full_oak03.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145154191497-corner_full_oak03.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 137828
+  },
+  "catalog/shopify/corner-shelf-full/37145154224265-corner_full_oak05.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145154224265-corner_full_oak05.png.png",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 1727520
+  },
+  "catalog/shopify/corner-shelf-full/37145162023049-corner_full_walnut04.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145162023049-corner_full_walnut04.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 116798
+  },
+  "catalog/shopify/corner-shelf-full/37145162055817-corner_full_walnut02.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145162055817-corner_full_walnut02.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 122687
+  },
+  "catalog/shopify/corner-shelf-full/37145162088585-corner_full_walnut01.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145162088585-corner_full_walnut01.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 120274
+  },
+  "catalog/shopify/corner-shelf-full/37145162121353-corner_full_walnut03.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145162121353-corner_full_walnut03.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 118680
+  },
+  "catalog/shopify/corner-shelf-full/37145162154121-corner_full_walnut05.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37145162154121-corner_full_walnut05.png.png",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 1583723
+  },
+  "catalog/shopify/corner-shelf-full/37578325786761-corner_shelf_full_dimensions.png": {
+    "path": "/photo-backup/catalog/shopify/corner-shelf-full/37578325786761-corner_shelf_full_dimensions.png.png",
+    "width": 660,
+    "height": 737,
+    "bytes": 38103
+  },
+  "catalog/shopify/mateo-diner/40088411603081-untitled_view_45.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-diner/40088411603081-untitled_view_45.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 106967
+  },
+  "catalog/shopify/mateo-diner/40088411668617-untitled_view_50.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-diner/40088411668617-untitled_view_50.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 105107
+  },
+  "catalog/shopify/mateo-diner/40088411701385-untitled_view_52.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-diner/40088411701385-untitled_view_52.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 112648
+  },
+  "catalog/shopify/mateo-diner/40088411734153-untitled_view_53.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-diner/40088411734153-untitled_view_53.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 129294
+  },
+  "catalog/shopify/mateo-diner/40088411766921-untitled_view_49.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-diner/40088411766921-untitled_view_49.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 117449
+  },
+  "catalog/shopify/mateo-diner/40088411799689-untitled_view_46.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-diner/40088411799689-untitled_view_46.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 131712
+  },
+  "catalog/shopify/mateo-diner/40088411832457-untitled_view_47.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-diner/40088411832457-untitled_view_47.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 126810
+  },
+  "catalog/shopify/mateo-diner/40088411865225-untitled_view_51.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-diner/40088411865225-untitled_view_51.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 124769
+  },
+  "catalog/shopify/mateo-diner/40088411897993-untitled_view_48.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-diner/40088411897993-untitled_view_48.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 143817
+  },
+  "catalog/shopify/mateo-pose/40088403312777-untitled_view_34.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-pose/40088403312777-untitled_view_34.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 142969
+  },
+  "catalog/shopify/mateo-pose/40088406851721-untitled_view_36_9bc24851-5942-4477-aa09-e72ae51400fe.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-pose/40088406851721-untitled_view_36_9bc24851-5942-4477-aa09-e72ae51400fe.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 123658
+  },
+  "catalog/shopify/mateo-pose/40088406884489-untitled_view_44_a9d165b6-c057-4a2b-a852-11d9bf12e445.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-pose/40088406884489-untitled_view_44_a9d165b6-c057-4a2b-a852-11d9bf12e445.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 119136
+  },
+  "catalog/shopify/mateo-pose/40088406950025-untitled_view_42_efbd56d4-62c7-41a9-8a56-d8310b43b85d.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-pose/40088406950025-untitled_view_42_efbd56d4-62c7-41a9-8a56-d8310b43b85d.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 145869
+  },
+  "catalog/shopify/mateo-pose/40088406982793-untitled_view_41_b7c96eba-c318-4c59-83e7-5adbec20e264.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-pose/40088406982793-untitled_view_41_b7c96eba-c318-4c59-83e7-5adbec20e264.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 139570
+  },
+  "catalog/shopify/mateo-pose/40088407015561-untitled_view_40_b1b56136-1c75-4452-85e6-3cb284c14ac9.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-pose/40088407015561-untitled_view_40_b1b56136-1c75-4452-85e6-3cb284c14ac9.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 159062
+  },
+  "catalog/shopify/mateo-pose/40088407048329-untitled_view_39_4064ff39-844a-47d0-9c6c-540ea1d029db.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-pose/40088407048329-untitled_view_39_4064ff39-844a-47d0-9c6c-540ea1d029db.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 129371
+  },
+  "catalog/shopify/mateo-pose/40088407081097-untitled_view_38_f3566e83-c126-4f52-a26c-63adf5a2d401.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-pose/40088407081097-untitled_view_38_f3566e83-c126-4f52-a26c-63adf5a2d401.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 116294
+  },
+  "catalog/shopify/mateo-pose/40088407113865-untitled_view_37_d36d82a7-5a40-4565-8303-1417d276096b.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-pose/40088407113865-untitled_view_37_d36d82a7-5a40-4565-8303-1417d276096b.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 137502
+  },
+  "catalog/shopify/mateo-tabouret/40088416125065-untitled_view_62.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-tabouret/40088416125065-untitled_view_62.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 90037
+  },
+  "catalog/shopify/mateo-tabouret/40088416157833-untitled_view_61.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-tabouret/40088416157833-untitled_view_61.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 108298
+  },
+  "catalog/shopify/mateo-tabouret/40088416190601-untitled_view_55.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-tabouret/40088416190601-untitled_view_55.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 94767
+  },
+  "catalog/shopify/mateo-tabouret/40088416223369-untitled_view_57.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-tabouret/40088416223369-untitled_view_57.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 89839
+  },
+  "catalog/shopify/mateo-tabouret/40088416256137-untitled_view_58.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-tabouret/40088416256137-untitled_view_58.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 97991
+  },
+  "catalog/shopify/mateo-tabouret/40088416288905-untitled_view_56.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-tabouret/40088416288905-untitled_view_56.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 103318
+  },
+  "catalog/shopify/mateo-tabouret/40088416321673-untitled_view_54.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-tabouret/40088416321673-untitled_view_54.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 106967
+  },
+  "catalog/shopify/mateo-tabouret/40088416354441-untitled_view_60.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-tabouret/40088416354441-untitled_view_60.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 105279
+  },
+  "catalog/shopify/mateo-tabouret/40088416387209-untitled_view_59.jpg": {
+    "path": "/photo-backup/catalog/shopify/mateo-tabouret/40088416387209-untitled_view_59.jpg.jpg",
+    "width": 1600,
+    "height": 1600,
+    "bytes": 116862
+  },
+  "catalog/shopify/shoe-rack/37145211404425-shoerack_birchlarge.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37145211404425-shoerack_birchlarge.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 110320
+  },
+  "catalog/shopify/shoe-rack/37145211437193-shoerack_birchmedium.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37145211437193-shoerack_birchmedium.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 87803
+  },
+  "catalog/shopify/shoe-rack/37145211469961-shoerack_birchsmall.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37145211469961-shoerack_birchsmall.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 72557
+  },
+  "catalog/shopify/shoe-rack/37145211994249-shoerack_oaklarge.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37145211994249-shoerack_oaklarge.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 121715
+  },
+  "catalog/shopify/shoe-rack/37145212027017-shoerack_oakmedium.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37145212027017-shoerack_oakmedium.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 96914
+  },
+  "catalog/shopify/shoe-rack/37145212059785-shoerack_oaksmall.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37145212059785-shoerack_oaksmall.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 81410
+  },
+  "catalog/shopify/shoe-rack/37145212289161-shoerack_walnutmedium.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37145212289161-shoerack_walnutmedium.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 74073
+  },
+  "catalog/shopify/shoe-rack/37145212321929-shoerack_walnutlarge.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37145212321929-shoerack_walnutlarge.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 89164
+  },
+  "catalog/shopify/shoe-rack/37145212354697-shoerack_walnutsmall.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37145212354697-shoerack_walnutsmall.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 60961
+  },
+  "catalog/shopify/shoe-rack/37281597653129-shoerack1.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37281597653129-shoerack1.png.jpg",
+    "width": 896,
+    "height": 1120,
+    "bytes": 64150
+  },
+  "catalog/shopify/shoe-rack/37281598505097-shoerack3.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37281598505097-shoerack3.png.jpg",
+    "width": 896,
+    "height": 1120,
+    "bytes": 124810
+  },
+  "catalog/shopify/shoe-rack/37281599062153-shoerack2.png": {
+    "path": "/photo-backup/catalog/shopify/shoe-rack/37281599062153-shoerack2.png.jpg",
+    "width": 896,
+    "height": 1120,
+    "bytes": 82382
+  },
+  "catalog/shopify/the-arielle/37267766837385-arielle_black.png": {
+    "path": "/photo-backup/catalog/shopify/the-arielle/37267766837385-arielle_black.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 71620
+  },
+  "catalog/shopify/the-arielle/37267766870153-arielle_blue.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-arielle/37267766870153-arielle_blue.jpg.jpg",
+    "width": 1600,
+    "height": 2000,
+    "bytes": 208817
+  },
+  "catalog/shopify/the-arielle/37267766902921-arielle_green.png": {
+    "path": "/photo-backup/catalog/shopify/the-arielle/37267766902921-arielle_green.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 107028
+  },
+  "catalog/shopify/the-arielle/37267766935689-arielle_orange.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-arielle/37267766935689-arielle_orange.jpg.jpg",
+    "width": 1600,
+    "height": 2000,
+    "bytes": 196385
+  },
+  "catalog/shopify/the-arielle/37267766968457-arielle_red.png": {
+    "path": "/photo-backup/catalog/shopify/the-arielle/37267766968457-arielle_red.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 119475
+  },
+  "catalog/shopify/the-arielle/37267767001225-arielle_white.png": {
+    "path": "/photo-backup/catalog/shopify/the-arielle/37267767001225-arielle_white.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 64610
+  },
+  "catalog/shopify/the-arielle/37267767033993-arielle_yellow.png": {
+    "path": "/photo-backup/catalog/shopify/the-arielle/37267767033993-arielle_yellow.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 105629
+  },
+  "catalog/shopify/the-bookcase/37025074446473-birch4.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025074446473-birch4.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 121889
+  },
+  "catalog/shopify/the-bookcase/37025074479241-birch3.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025074479241-birch3.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 114152
+  },
+  "catalog/shopify/the-bookcase/37025074512009-birch1.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025074512009-birch1.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 122988
+  },
+  "catalog/shopify/the-bookcase/37025074544777-birch2.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025074544777-birch2.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 189166
+  },
+  "catalog/shopify/the-bookcase/37025074708617-walnut4.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025074708617-walnut4.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 88629
+  },
+  "catalog/shopify/the-bookcase/37025074741385-walnut1.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025074741385-walnut1.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 91057
+  },
+  "catalog/shopify/the-bookcase/37025074774153-walnut2.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025074774153-walnut2.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 124429
+  },
+  "catalog/shopify/the-bookcase/37025074806921-walnut3.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025074806921-walnut3.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 84583
+  },
+  "catalog/shopify/the-bookcase/37025074970761-oak3.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025074970761-oak3.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 111716
+  },
+  "catalog/shopify/the-bookcase/37025075003529-oak4.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025075003529-oak4.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 114667
+  },
+  "catalog/shopify/the-bookcase/37025075036297-oak1.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025075036297-oak1.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 118394
+  },
+  "catalog/shopify/the-bookcase/37025075069065-oak2.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37025075069065-oak2.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 183009
+  },
+  "catalog/shopify/the-bookcase/37281751761033-bookcase1.png": {
+    "path": "/photo-backup/catalog/shopify/the-bookcase/37281751761033-bookcase1.png.jpg",
+    "width": 865,
+    "height": 1080,
+    "bytes": 147043
+  },
+  "catalog/shopify/the-chuck/37345948336265-chuck_white.png": {
+    "path": "/photo-backup/catalog/shopify/the-chuck/37345948336265-chuck_white.png.jpg",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 63050
+  },
+  "catalog/shopify/the-chuck/37345948369033-chuck_yellow.png": {
+    "path": "/photo-backup/catalog/shopify/the-chuck/37345948369033-chuck_yellow.png.jpg",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 96277
+  },
+  "catalog/shopify/the-chuck/37345948434569-chuck_orange.png": {
+    "path": "/photo-backup/catalog/shopify/the-chuck/37345948434569-chuck_orange.png.jpg",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 117233
+  },
+  "catalog/shopify/the-chuck/37345948467337-chuck_red.png": {
+    "path": "/photo-backup/catalog/shopify/the-chuck/37345948467337-chuck_red.png.jpg",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 106000
+  },
+  "catalog/shopify/the-chuck/37345948500105-chuck_blue.png": {
+    "path": "/photo-backup/catalog/shopify/the-chuck/37345948500105-chuck_blue.png.jpg",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 97687
+  },
+  "catalog/shopify/the-chuck/37345948532873-chuck_green.png": {
+    "path": "/photo-backup/catalog/shopify/the-chuck/37345948532873-chuck_green.png.jpg",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 93136
+  },
+  "catalog/shopify/the-chuck/37345948729481-chuck_black_63e2768a-4f5a-4648-b953-6ba9e0c08321.png": {
+    "path": "/photo-backup/catalog/shopify/the-chuck/37345948729481-chuck_black_63e2768a-4f5a-4648-b953-6ba9e0c08321.png.jpg",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 63501
+  },
+  "catalog/shopify/the-chuck/37345950007433-chuck_blue_b2ace441-2f04-4859-9743-52dba62e518e.png": {
+    "path": "/photo-backup/catalog/shopify/the-chuck/37345950007433-chuck_blue_b2ace441-2f04-4859-9743-52dba62e518e.png.jpg",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 97687
+  },
+  "catalog/shopify/the-harper/37267775651977-harper_black.png": {
+    "path": "/photo-backup/catalog/shopify/the-harper/37267775651977-harper_black.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 73226
+  },
+  "catalog/shopify/the-harper/37267775684745-harper_blue.png": {
+    "path": "/photo-backup/catalog/shopify/the-harper/37267775684745-harper_blue.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 110276
+  },
+  "catalog/shopify/the-harper/37267775717513-harper_green.png": {
+    "path": "/photo-backup/catalog/shopify/the-harper/37267775717513-harper_green.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 99971
+  },
+  "catalog/shopify/the-harper/37267775750281-harper_orange.png": {
+    "path": "/photo-backup/catalog/shopify/the-harper/37267775750281-harper_orange.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 120942
+  },
+  "catalog/shopify/the-harper/37267775783049-harper_red.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-harper/37267775783049-harper_red.jpg.jpg",
+    "width": 1600,
+    "height": 2000,
+    "bytes": 203515
+  },
+  "catalog/shopify/the-harper/37267775815817-harper_white.png": {
+    "path": "/photo-backup/catalog/shopify/the-harper/37267775815817-harper_white.png.jpg",
+    "width": 819,
+    "height": 1024,
+    "bytes": 71187
+  },
+  "catalog/shopify/the-harper/37267775848585-harper_yellow.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-harper/37267775848585-harper_yellow.jpg.jpg",
+    "width": 1600,
+    "height": 2000,
+    "bytes": 159057
+  },
+  "catalog/shopify/the-holly/37261988855945-squarage3575.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-holly/37261988855945-squarage3575.jpg.jpg",
+    "width": 1600,
+    "height": 2400,
+    "bytes": 240574
+  },
+  "catalog/shopify/the-holly/37296874225801-sprinkle-side-table2_5b319715-02b7-4dd8-adcd-a060b3128ad0.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-holly/37296874225801-sprinkle-side-table2_5b319715-02b7-4dd8-adcd-a060b3128ad0.jpg.jpg",
+    "width": 1600,
+    "height": 2000,
+    "bytes": 94405
+  },
+  "catalog/shopify/the-matis/36549124423817-product_1_green.png": {
+    "path": "/photo-backup/catalog/shopify/the-matis/36549124423817-product_1_green.png.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 123351
+  },
+  "catalog/shopify/the-matis/36549124456585-product_1_yellow.png": {
+    "path": "/photo-backup/catalog/shopify/the-matis/36549124456585-product_1_yellow.png.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 107915
+  },
+  "catalog/shopify/the-matis/36549124489353-product_1_blue.png": {
+    "path": "/photo-backup/catalog/shopify/the-matis/36549124489353-product_1_blue.png.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 122597
+  },
+  "catalog/shopify/the-matis/36549124522121-product_1_orange.png": {
+    "path": "/photo-backup/catalog/shopify/the-matis/36549124522121-product_1_orange.png.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 127179
+  },
+  "catalog/shopify/the-matis/36549124685961-product_1_red.png": {
+    "path": "/photo-backup/catalog/shopify/the-matis/36549124685961-product_1_red.png.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 139922
+  },
+  "catalog/shopify/the-matis/36549124817033-product_1_white_blackgrout.png": {
+    "path": "/photo-backup/catalog/shopify/the-matis/36549124817033-product_1_white_blackgrout.png.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 102202
+  },
+  "catalog/shopify/the-matis/36549124849801-shape2_angle_2.png": {
+    "path": "/photo-backup/catalog/shopify/the-matis/36549124849801-shape2_angle_2.png.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 119693
+  },
+  "catalog/shopify/the-saskia/36549087363209-orange.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-saskia/36549087363209-orange.jpg.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 241546
+  },
+  "catalog/shopify/the-saskia/36549087395977-red_rotated.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-saskia/36549087395977-red_rotated.jpg.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 258154
+  },
+  "catalog/shopify/the-saskia/36549087428745-black.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-saskia/36549087428745-black.jpg.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 252663
+  },
+  "catalog/shopify/the-saskia/36549087461513-blue_rotated.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-saskia/36549087461513-blue_rotated.jpg.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 232166
+  },
+  "catalog/shopify/the-saskia/36549087494281-yellow.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-saskia/36549087494281-yellow.jpg.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 227763
+  },
+  "catalog/shopify/the-saskia/36549087527049-white_rotated.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-saskia/36549087527049-white_rotated.jpg.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 224590
+  },
+  "catalog/shopify/the-saskia/36549087559817-green.jpg": {
+    "path": "/photo-backup/catalog/shopify/the-saskia/36549087559817-green.jpg.jpg",
+    "width": 1600,
+    "height": 2019,
+    "bytes": 257965
+  },
+  "catalog/shopify/wall-mounted-shelf/37145269993609-birch1_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145269993609-birch1_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 66963
+  },
+  "catalog/shopify/wall-mounted-shelf/37145270026377-birch2_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145270026377-birch2_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 84309
+  },
+  "catalog/shopify/wall-mounted-shelf/37145270059145-birch3_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145270059145-birch3_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 72862
+  },
+  "catalog/shopify/wall-mounted-shelf/37145270091913-birch4_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145270091913-birch4_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 111753
+  },
+  "catalog/shopify/wall-mounted-shelf/37145270386825-oak1_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145270386825-oak1_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 76218
+  },
+  "catalog/shopify/wall-mounted-shelf/37145270419593-oak4_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145270419593-oak4_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 142885
+  },
+  "catalog/shopify/wall-mounted-shelf/37145270452361-oak3_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145270452361-oak3_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 90348
+  },
+  "catalog/shopify/wall-mounted-shelf/37145270485129-oak2_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145270485129-oak2_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 99733
+  },
+  "catalog/shopify/wall-mounted-shelf/37145271042185-walnut1_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145271042185-walnut1_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 63606
+  },
+  "catalog/shopify/wall-mounted-shelf/37145271074953-walnut3_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145271074953-walnut3_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 70102
+  },
+  "catalog/shopify/wall-mounted-shelf/37145271107721-walnut2_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145271107721-walnut2_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 78453
+  },
+  "catalog/shopify/wall-mounted-shelf/37145271140489-walnut4_floating.png": {
+    "path": "/photo-backup/catalog/shopify/wall-mounted-shelf/37145271140489-walnut4_floating.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 93639
+  },
+  "catalog/shopify/warped-corner-shelf/37024579027081-birch_5.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579027081-birch_5.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 65350
+  },
+  "catalog/shopify/warped-corner-shelf/37024579059849-birch_2.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579059849-birch_2.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 69006
+  },
+  "catalog/shopify/warped-corner-shelf/37024579092617-birch_4.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579092617-birch_4.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 72270
+  },
+  "catalog/shopify/warped-corner-shelf/37024579125385-birch_3.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579125385-birch_3.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 84491
+  },
+  "catalog/shopify/warped-corner-shelf/37024579158153-birch_1.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579158153-birch_1.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 109214
+  },
+  "catalog/shopify/warped-corner-shelf/37024579190921-oak_5.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579190921-oak_5.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 65968
+  },
+  "catalog/shopify/warped-corner-shelf/37024579223689-oak_4.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579223689-oak_4.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 73881
+  },
+  "catalog/shopify/warped-corner-shelf/37024579256457-oak_2.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579256457-oak_2.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 70638
+  },
+  "catalog/shopify/warped-corner-shelf/37024579289225-oak_1.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579289225-oak_1.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 112822
+  },
+  "catalog/shopify/warped-corner-shelf/37024579321993-oak_3.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579321993-oak_3.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 90084
+  },
+  "catalog/shopify/warped-corner-shelf/37024579354761-walnut_5.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579354761-walnut_5.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 61588
+  },
+  "catalog/shopify/warped-corner-shelf/37024579387529-walnut_4.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579387529-walnut_4.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 66407
+  },
+  "catalog/shopify/warped-corner-shelf/37024579420297-walnut_2.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579420297-walnut_2.png.jpg",
+    "width": 1080,
+    "height": 1350,
+    "bytes": 64837
+  },
+  "catalog/shopify/warped-corner-shelf/37024579453065-walnut_3.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579453065-walnut_3.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 76027
+  },
+  "catalog/shopify/warped-corner-shelf/37024579485833-walnut_1.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37024579485833-walnut_1.png.jpg",
+    "width": 1080,
+    "height": 1360,
+    "bytes": 89432
+  },
+  "catalog/shopify/warped-corner-shelf/37581237256329-corner_shelf_dimensions.png": {
+    "path": "/photo-backup/catalog/shopify/warped-corner-shelf/37581237256329-corner_shelf_dimensions.png.png",
+    "width": 643,
+    "height": 357,
+    "bytes": 21131
+  }
+}

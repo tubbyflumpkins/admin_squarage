@@ -1,0 +1,135 @@
+import { MAX_ORDER_CENTS } from '@/orders/money'
+import { LINK_MAX_CENTS, linkProblem, strayPayment, stripeDifference, stripeHolds, stripeKeepsOrder } from './rules'
+
+const open = {
+  paidDay: null,
+  cancelled: false,
+  paymentPendingAt: null,
+  stripePaidCents: null,
+  refundedCents: null,
+  shippingCents: 0,
+  taxCents: 0,
+  items: [{ quantity: 1, unitCents: 45_000 }],
+} as const
+const off = { tax: false }
+
+test('an unpaid order with a line and a total from 50 cents may have a link', () => {
+  expect(linkProblem(open, off)).toBeNull()
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: 50 }] }, off)).toBeNull()
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: 0 }], shippingCents: 30, taxCents: 20 }, off)).toBeNull()
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: LINK_MAX_CENTS }] }, off)).toBeNull()
+})
+
+test('past Stripe\'s most for a bank payment, $999,999.99, no link', () => {
+  expect(LINK_MAX_CENTS).toBe(99_999_999)
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: LINK_MAX_CENTS }], shippingCents: 1 }, off)).toBe('The total is too large for a payment link.')
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: MAX_ORDER_CENTS }] }, off)).toBe('The total is too large for a payment link.')
+})
+
+test('49 cents is under what Stripe charges', () => {
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: 49 }] }, off)).toBe('The total is under 50 cents.')
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: 0 }], shippingCents: 49 }, off)).toBe('The total is under 50 cents.')
+})
+
+test('no line, no link', () => {
+  expect(linkProblem({ ...open, items: [] }, off)).toBe('Add an item first.')
+  expect(linkProblem({ ...open, items: [], shippingCents: 5_000 }, off)).toBe('Add an item first.')
+})
+
+test('a paid order, a cancelled one, and one whose bank payment is clearing have none', () => {
+  expect(linkProblem({ ...open, paidDay: '2026-12-01' }, off)).toBe('This order is paid.')
+  expect(linkProblem({ ...open, cancelled: true }, off)).toBe('This order is cancelled.')
+  expect(linkProblem({ ...open, paymentPendingAt: new Date('2026-12-10T15:00:00Z') }, off)).toBe('A bank payment is clearing.')
+})
+
+test('cancelled is said first, then paid', () => {
+  expect(linkProblem({ ...open, cancelled: true, paidDay: '2026-12-01', items: [] }, off)).toBe('This order is cancelled.')
+  expect(linkProblem({ ...open, paidDay: '2026-12-01', paymentPendingAt: new Date('2026-12-10T15:00:00Z'), items: [] }, off)).toBe('This order is paid.')
+})
+
+test('past what an order can hold, no link', () => {
+  expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: MAX_ORDER_CENTS }], shippingCents: 1 }, off)).toBe('That is more than an order can hold.')
+})
+
+const paid = { paidVia: 'stripe', cancelled: false, stripePaidCents: 45_000, refundedCents: null } as const
+
+test('no stray payment when Stripe paid the order, or took nothing', () => {
+  expect(strayPayment(paid)).toBeNull()
+  expect(strayPayment({ paidVia: null, cancelled: false, stripePaidCents: null, refundedCents: null })).toBeNull()
+  expect(strayPayment({ paidVia: 'cash', cancelled: true, stripePaidCents: null, refundedCents: null })).toBeNull()
+})
+
+test('Stripe took money on an order paid another way, or not paid at all: stray', () => {
+  expect(strayPayment({ ...paid, paidVia: 'transfer' })).toEqual({ takenCents: 45_000, refundedCents: 0, leftCents: 45_000 })
+  expect(strayPayment({ ...paid, paidVia: null })).toEqual({ takenCents: 45_000, refundedCents: 0, leftCents: 45_000 })
+})
+
+test('Stripe took money on a cancelled order: stray, even one Stripe paid', () => {
+  expect(strayPayment({ ...paid, cancelled: true })).toEqual({ takenCents: 45_000, refundedCents: 0, leftCents: 45_000 })
+})
+
+test('past the 100 lines Stripe takes, no link: the typed tax is a line of its own unless Stripe works it out', () => {
+  const lines = (n: number) => Array.from({ length: n }, () => ({ quantity: 1, unitCents: 100 }))
+  expect(linkProblem({ ...open, items: lines(100) }, off)).toBeNull()
+  expect(linkProblem({ ...open, items: lines(101) }, off)).toBe('This order has too many items for a payment link.')
+  expect(linkProblem({ ...open, items: lines(100), taxCents: 500 }, off)).toBe('This order has too many items for a payment link.')
+  expect(linkProblem({ ...open, items: lines(100), taxCents: 500 }, { tax: true })).toBeNull()
+})
+
+test('a stray payment refunded in full, or one of $0, is settled: nothing to say', () => {
+  expect(strayPayment({ ...paid, paidVia: 'cash', stripePaidCents: 0 })).toBeNull()
+  expect(strayPayment({ ...paid, paidVia: 'cash', refundedCents: 45_000 })).toBeNull()
+  expect(strayPayment({ ...paid, cancelled: true, refundedCents: 50_000 })).toBeNull()
+  // Part refunded: the rest is still to refund
+  expect(strayPayment({ ...paid, paidVia: 'cash', refundedCents: 5_000 })).toEqual({ takenCents: 45_000, refundedCents: 5_000, leftCents: 40_000 })
+})
+
+describe('stripeDifference', () => {
+  // Lines $900 + shipping $50 + tax $50: a total of $1,000
+  const stripePaid = {
+    paidVia: 'stripe', cancelled: false, stripePaidCents: 100_000, items: [{ quantity: 2, unitCents: 45_000 }], shippingCents: 5_000, taxCents: 5_000,
+  } as const
+
+  test('Stripe paid the order its total: nothing to say', () => {
+    expect(stripeDifference(stripePaid)).toBeNull()
+  })
+
+  test('Stripe paid the order another amount than its total (taken, or the total changed since): both', () => {
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: 95_000 })).toEqual({ takenCents: 95_000, totalCents: 100_000 })
+    expect(stripeDifference({ ...stripePaid, shippingCents: 7_500 })).toEqual({ takenCents: 100_000, totalCents: 102_500 })
+  })
+
+  test('only on an order Stripe paid and not cancelled: otherwise it is a stray payment, or none', () => {
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: 1, paidVia: 'cash' })).toBeNull()
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: 1, paidVia: null })).toBeNull()
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: 1, cancelled: true })).toBeNull()
+    expect(stripeDifference({ ...stripePaid, stripePaidCents: null })).toBeNull()
+  })
+})
+
+test('linkProblem: no link while Stripe holds money of the order (a stray payment), until it is refunded in full', () => {
+  const HOLDS = 'Stripe holds a payment for this order. Refund it in Stripe first.'
+  expect(linkProblem({ ...open, stripePaidCents: 125_000 }, off)).toBe(HOLDS)
+  expect(linkProblem({ ...open, stripePaidCents: 125_000, refundedCents: 25_000 }, off)).toBe(HOLDS)
+  expect(linkProblem({ ...open, stripePaidCents: 125_000, refundedCents: 125_000 }, off)).toBeNull()
+  // A stray on an order left with no lines: still the money first
+  expect(linkProblem({ ...open, stripePaidCents: 125_000, items: [] }, off)).toBe(HOLDS)
+})
+
+test('stripeHolds: Stripe took money and has not refunded all of it', () => {
+  expect(stripeHolds({ stripePaidCents: null, refundedCents: null })).toBe(false)
+  expect(stripeHolds({ stripePaidCents: 125_000, refundedCents: null })).toBe(true)
+  expect(stripeHolds({ stripePaidCents: 125_000, refundedCents: 25_000 })).toBe(true)
+  expect(stripeHolds({ stripePaidCents: 125_000, refundedCents: 125_000 })).toBe(false)
+  expect(stripeHolds({ stripePaidCents: 0, refundedCents: null })).toBe(false)
+})
+
+test('stripeKeepsOrder: a bank payment clearing, a payment that has taken nothing yet, or money Stripe holds', () => {
+  const none = { paymentPendingAt: null, stripePaymentWaiting: false, stripePaidCents: null, refundedCents: null }
+  expect(stripeKeepsOrder(none)).toBe(false)
+  expect(stripeKeepsOrder({ ...none, paymentPendingAt: new Date() })).toBe(true)
+  // Stop waiting pressed: not clearing, but the payment is still Stripe's, and its success must find the order
+  expect(stripeKeepsOrder({ ...none, stripePaymentWaiting: true })).toBe(true)
+  expect(stripeKeepsOrder({ ...none, stripePaidCents: 100 })).toBe(true)
+  expect(stripeKeepsOrder({ ...none, stripePaidCents: 100, refundedCents: 100 })).toBe(false)
+})

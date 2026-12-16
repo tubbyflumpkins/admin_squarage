@@ -1,27 +1,48 @@
-import { defineConfig, devices } from '@playwright/test'
+import { defineConfig } from '@playwright/test'
+import { config } from 'dotenv'
+import { e2eDatabaseUrl } from './scripts/e2eDatabase'
+import { databaseLabel, safeErrorLine } from './scripts/migrations'
+
+// The server and the minted session cookie must share NEXTAUTH_SECRET (from .env.local). 127.0.0.1, never
+// localhost: cookies ignore ports, and a localhost cookie from this app would clobber the website's dev session
+config({ path: '.env.local', quiet: true })
+
+// The tests have a database of their own (E2E_DATABASE_URL), never the copy Dylan looks at (DATABASE_URL). The
+// server (scripts/e2e-server.ts), the global setup and the specs all take it from e2eDatabaseUrl, which refuses
+// anything else; a refusal stops the run here, before a build
+try {
+  const label = databaseLabel(e2eDatabaseUrl({ E2E_DATABASE_URL: process.env.E2E_DATABASE_URL, E2E_ALLOWED_DB_HOST: process.env.E2E_ALLOWED_DB_HOST, DATABASE_URL: process.env.DATABASE_URL }), 'E2E_DATABASE_URL')
+  // Once, from the runner: a worker loads this file again
+  if (process.env.TEST_WORKER_INDEX === undefined) console.log(`E2E database: ${label}`)
+} catch (error) {
+  console.error(safeErrorLine(error, "The tests' database could not be read. Refusing."))
+  process.exit(1)
+}
+
+// Playwright starts its own production server on 3101 (scripts/e2e-server.ts), never the dev server on 3100:
+// a production build compiles nothing on demand and hydrates at once, so a first click lands and saves are quick
+const E2E_URL = 'http://127.0.0.1:3101'
+process.env.NEXTAUTH_URL = E2E_URL
 
 export default defineConfig({
-  testDir: './e2e',
-  fullyParallel: false,
-  forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
+  testDir: 'tests/e2e',
+  // One at a time: with three, the bursts of queries stalled the remote database copy for many seconds at a
+  // time (one probe query took 110s), and saves and page loads timed out at random
   workers: 1,
-  reporter: 'html',
-  use: {
-    baseURL: 'http://localhost:3000',
-    trace: 'on-first-retry',
-    screenshot: 'only-on-failure',
-  },
-  projects: [
-    {
-      name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
-    },
-  ],
+  // Server actions make a round trip to the remote database
+  expect: { timeout: 10_000 },
+  // Makes the E2E users the minted sessions name, and deletes them after the run
+  globalSetup: './tests/e2e/users.ts',
+  use: { baseURL: E2E_URL },
   webServer: {
-    command: 'npm run dev',
-    url: 'http://localhost:3000',
-    reuseExistingServer: !process.env.CI,
-    timeout: 30000,
+    // node itself, not tsx's wrapper: tsx's parent process gives the script about 60 ms to acknowledge a signal
+    // and then kills it, before it can stop its server and remove its build folder
+    command: 'node --import tsx scripts/e2e-server.ts',
+    url: `${E2E_URL}/login`,
+    reuseExistingServer: false,
+    // The production build comes first
+    timeout: 300_000,
+    // SIGTERM, so the server script removes its build folder
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
   },
 })

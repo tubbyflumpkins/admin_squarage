@@ -1,0 +1,344 @@
+import { sql, type SQL } from 'drizzle-orm'
+import type { Day } from '@/kit/days'
+import { MAX_ORDER_CENTS } from './money'
+import type { ItemState, OrderSource, PaidVia } from './order'
+import { taskAfterState } from './rules'
+
+// The SQL of every order write that can change which lines have a build task. The Neon HTTP driver has no
+// interactive transactions: a batch of statements is handed over at once. So nothing here is planned from a read
+// taken before the batch. Each write is `orderWrite`: the order's row locked, the action's own guarded statement,
+// then the build tasks reconciled from the rows as they are at that moment. The rule the reconcile writes is
+// planBuildTasks (buildTasks.ts); the browser spec holds the two equal on a real database.
+
+/**
+ * The order's row, locked until the transaction ends: the first statement of every order write. Writes to one
+ * order then run one after another, and each later statement (which sees what was committed before it began)
+ * reads the order and its lines as the write before left them.
+ */
+export function lockOrder(orderId: string): SQL {
+  return sql`select id from orders where id = ${orderId} for update`
+}
+
+/**
+ * The row of the order whose line points at this task, locked until the transaction ends: the first statement
+ * of a task-side write (the tasks' completeTask and reopenTask), which moves that line's state with the task.
+ * It takes the same lock as lockOrder, first, so the two sides run one after another on one order, and neither
+ * holds a line or a task while it waits for the order. A task no line points at finds no order and locks nothing.
+ */
+export function lockOrderOfTask(taskId: string): SQL {
+  return sql`select o.id from orders o where o.id = (select line.order_id from order_items line where line.task_id = ${taskId}) for update`
+}
+
+/**
+ * An order's project's name from its row, aliased `alias`: "Order 23 · Sarah K." (orderLabel, in SQL: change
+ * both together). The one copy: createOrder and saveOrderDetails name the project with it, and so does the
+ * sales carry-over (scripts/carryOverDatabase.ts).
+ */
+export const projectNameOf = (alias: 'o' | 'saved') => sql.raw(`'Order ' || ${alias}.number || ' · ' || ${alias}.customer_name`)
+
+/** A new order's own row and its project's, as createOrder and a labs link's order (addLinkToOrders) write them. */
+export type NewOrderRow = {
+  id: string
+  projectId: string
+  source: OrderSource
+  customerName: string
+  placedDay: Day
+  customerEmail?: string
+  shippingCents?: number
+  /** The labs link the order is made from (orders_share_token_unique: one order per link). */
+  shareToken?: string
+}
+
+/**
+ * A new order and its own project, three statements for one transaction: the project with an empty name, the
+ * order (its number the database's), then the project named from the order's row (projectNameOf), so the
+ * placeholder is never seen. The one copy: createOrder and addLinkToOrders send these.
+ */
+export function newOrderRows(order: NewOrderRow): [SQL, SQL, SQL] {
+  return [
+    sql`insert into projects (id, name) values (${order.projectId}, '')`,
+    sql`
+      insert into orders (id, source, customer_name, customer_email, shipping_cents, placed_day, project_id, share_token)
+      values (${order.id}, ${order.source}, ${order.customerName}, ${order.customerEmail ?? ''}, ${order.shippingCents ?? 0}, ${order.placedDay},
+        ${order.projectId}, ${order.shareToken ?? null})`,
+    sql`update projects set name = (select ${projectNameOf('o')} from orders o where o.id = ${order.id}) where id = ${order.projectId}`,
+  ]
+}
+
+/** buildTaskTitle, in SQL, from the line aliased `line`: change both together. */
+export const buildTitleOf = (line: 'it' | 'saved') =>
+  sql.raw(`case when ${line}.quantity = 1 then 'Build ' || ${line}.title else 'Build ' || ${line}.quantity || ' × ' || ${line}.title end`)
+
+/**
+ * Makes an order's build tasks what planBuildTasks says they should be, from the rows as they are. Two
+ * statements, run behind the order's lock:
+ * - every open build task goes whose line is from stock, or whose order is not paid, or cancelled (the line's
+ *   task_id clears by its foreign key). A finished task never goes.
+ * - every line to make that has no task (not from stock, to build or building, on a paid order that is not
+ *   cancelled) is pointed at a new task, and the task is inserted only from a row that claim took: titled from
+ *   the line as stored now, due on the order's due day, owned by `ownerId`, in the order's project. The line's
+ *   foreign key to the task is checked when the statement ends, by when both rows are there.
+ * Run again, it changes nothing.
+ */
+export function reconcileBuildTasks(orderId: string, ownerId: string | null): [SQL, SQL] {
+  return [
+    sql`
+      delete from tasks t using order_items it, orders o
+      where o.id = ${orderId} and it.order_id = o.id and t.id = it.task_id and t.completed_at is null
+        and (it.from_stock or o.paid_day is null or o.cancelled_at is not null)
+      returning t.id`,
+    sql`
+      with claimed as (
+        update order_items it set task_id = gen_random_uuid()::text, updated_at = now()
+        from orders o
+        where o.id = ${orderId} and it.order_id = o.id
+          and o.paid_day is not null and o.cancelled_at is null and o.due_day is not null
+          and it.task_id is null and not it.from_stock and it.state in ('to_build', 'building')
+        returning it.task_id, ${buildTitleOf('it')} as title, o.due_day, o.project_id
+      ), made as (
+        insert into tasks (id, title, owner_id, due_day, project_id)
+        select task_id, title, ${ownerId}::varchar, due_day, project_id from claimed
+        returning id
+      )
+      select count(*)::int as made from made`,
+  ]
+}
+
+/**
+ * One order write, whole: the lock, the write, the reconcile. A write that closed the order's open Stripe
+ * session first carries `guard` (sessionGuard, src/payments/statements.ts) right after the lock. The write's
+ * answer follows the lock and the guard.
+ */
+export function orderWrite(orderId: string, write: SQL, ownerId: string | null, guard: readonly SQL[] = []): SQL[] {
+  return [lockOrder(orderId), ...guard, write, ...reconcileBuildTasks(orderId, ownerId)]
+}
+
+/** The lines of the order `o` added up, as a bigint, leaving out the line `except` when given. */
+export function linesOf(except?: string): SQL {
+  const leaveOut = except === undefined ? sql`` : sql` and i.id <> ${except}`
+  return sql`(select coalesce(sum(i.quantity::bigint * i.unit_cents), 0) from order_items i where i.order_id = o.id${leaveOut})`
+}
+
+/**
+ * Marks an order paid: only while it is not paid, not cancelled and has a line. A bank payment clearing is
+ * cleared with it (paid by hand anyway, the order then never reads clearing again; the payment stays recorded,
+ * so its success lands as a stray payment). A line from stock still to build or being built becomes ready, only
+ * on the order this statement paid. Answers `paid`: 1 when this call
+ * paid it, 0 when it took nothing (a second press, another tab). The build tasks are the reconcile's.
+ * `onlyIf`, a condition of the caller's added to the WHERE: the Stripe webhook's, that its event was recorded
+ * as one that pays (src/payments/statements.ts). Marking paid by hand has none.
+ */
+export function payOrder(order: { id: string; paidDay: Day; paidVia: PaidVia; dueDay: Day }, onlyIf?: SQL): SQL {
+  const also = onlyIf ? sql` and ${onlyIf}` : sql``
+  return sql`
+    with paid as (
+      update orders o set paid_day = ${order.paidDay}, paid_via = ${order.paidVia}, due_day = ${order.dueDay}, payment_pending_at = null, updated_at = now()
+      where o.id = ${order.id} and o.paid_day is null and o.cancelled_at is null
+        and exists (select 1 from order_items i where i.order_id = o.id)${also}
+      returning o.id
+    ), stocked as (
+      update order_items it set state = 'ready', updated_at = now()
+      from paid
+      where it.order_id = paid.id and it.from_stock and it.state in ('to_build', 'building')
+      returning it.id
+    )
+    select count(*)::int as paid from paid`
+}
+
+/**
+ * Not paid after all: clears the paid day, how and the due day, only while nothing has started (unpayProblem,
+ * in SQL: change both together) and Stripe holds none of the order's money (stripeHolds, src/payments/rules.ts:
+ * all it took refunded). The Stripe columns stay: a late event of a payment refunded in full must still find it
+ * (`already_paid`), and a new payment replaces them whole (src/payments/statements.ts). Returns the order's id
+ * when it took.
+ */
+export function unpayOrder(orderId: string): SQL {
+  return sql`
+    update orders o set paid_day = null, paid_via = null, due_day = null, updated_at = now()
+    where o.id = ${orderId} and o.paid_day is not null and o.cancelled_at is null
+      and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0)
+      and not exists (
+        select 1 from order_items it left join tasks t on t.id = it.task_id
+        where it.order_id = o.id
+          and (not (it.state = 'to_build' or (it.from_stock and it.state = 'ready')) or t.completed_at is not null)
+      )
+    returning o.id`
+}
+
+/**
+ * Whether the order holds a Stripe payment that has taken nothing yet: its payment id is set and nothing was taken
+ * on it (a bank payment clearing, or one someone stopped waiting for). Read as Order.stripePaymentWaiting, so the
+ * id itself never reaches a page, and held in deleteOrderRows' WHERE. Unqualified columns of `orders`.
+ */
+export const stripePaymentWaiting = sql<boolean>`(stripe_payment_intent_id is not null and stripe_paid_cents is null)`
+
+/**
+ * Deletes an order that is not paid (its lines cascade), then its project (its tasks and links cascade) only
+ * if no order points at it. Not while Stripe holds a payment for it: a bank payment clearing, a payment that has
+ * taken nothing yet (one someone stopped waiting for), or money taken and not all refunded (stripeKeepsOrder,
+ * src/payments/rules.ts: change both together), or its record would go and the payment match no order.
+ * The first answers the order's id when it went.
+ */
+export function deleteOrderRows(orderId: string, projectId: string): [SQL, SQL] {
+  return [
+    sql`delete from orders where id = ${orderId} and paid_day is null and payment_pending_at is null
+      and not ${stripePaymentWaiting}
+      and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0) returning id`,
+    sql`delete from projects where id = ${projectId} and not exists (select 1 from orders o where o.project_id = ${projectId})`,
+  ]
+}
+
+/** Cancels an order, once. Returns its id when this call cancelled it. */
+export function cancelOrderRow(orderId: string): SQL {
+  return sql`update orders set cancelled_at = now(), updated_at = now() where id = ${orderId} and cancelled_at is null returning id`
+}
+
+/**
+ * The due day of a paid order that is not cancelled, never before the day it was paid. Every open build task
+ * of the order moves to it in the same statement; a finished one keeps its day. Answers `saved`: 1 when it took.
+ */
+export function setDueDay(orderId: string, dueDay: Day): SQL {
+  return sql`
+    with due as (
+      update orders set due_day = ${dueDay}, updated_at = now()
+      where id = ${orderId} and paid_day is not null and cancelled_at is null and paid_day <= ${dueDay}::date
+      returning id
+    ), moved as (
+      update tasks t set due_day = ${dueDay}, updated_at = now()
+      from order_items it, due
+      where it.order_id = due.id and t.id = it.task_id and t.completed_at is null
+      returning t.id
+    )
+    select count(*)::int as saved from due`
+}
+
+/**
+ * A line's state, set from the Schedule: only on a paid order that is not cancelled, and never to build or
+ * building on a line from stock (stateProblem, in SQL: change both together). Its build task follows in the same
+ * statement (taskAfterState): an open one is finished when the line is ready or delivered, a finished one
+ * reopened when it is to build or building. So the reconcile after it finds the line has its task and makes no
+ * second; a line with no task just changes state, and gets one from the reconcile if it now has to be made.
+ * A reopened task takes the line's title and the order's due day as they are now: a finished task keeps its
+ * own when either changes, so reopened as it was it could name the wrong thing or the wrong day.
+ * Answers `moved`: 1 when it took.
+ */
+export function setLineState(itemId: string, state: ItemState): SQL {
+  const tick =
+    taskAfterState(state) === 'done'
+      ? sql`update tasks t set completed_at = now(), updated_at = now() from moved where t.id = moved.task_id and t.completed_at is null returning t.id`
+      : sql`
+          update tasks t set completed_at = null, title = moved.title, due_day = moved.due_day, updated_at = now()
+          from moved where t.id = moved.task_id and t.completed_at is not null returning t.id`
+  return sql`
+    with moved as (
+      update order_items it set state = ${state}, updated_at = now()
+      from orders o
+      where it.id = ${itemId} and o.id = it.order_id
+        and o.paid_day is not null and o.cancelled_at is null
+        and (not it.from_stock or ${state}::text in ('ready', 'delivered'))
+      returning it.task_id, ${buildTitleOf('it')} as title, o.due_day
+    ), ticked as (
+      ${tick}
+    )
+    select count(*)::int as moved from moved`
+}
+
+/**
+ * lineTitle (src/catalog/rules.ts), in SQL: the product's title, then the variant's option values joined by
+ * ` / ` after a comma, or the bare title with none. Change both together: the browser spec holds them equal.
+ */
+export function lineTitleOf(title: SQL, values: SQL): SQL {
+  return sql`(${title} || coalesce(', ' || (
+    select string_agg(e.value, ' / ' order by e.n) from jsonb_array_elements_text(${values}) with ordinality as e(value, n)
+  ), ''))`
+}
+
+/** A line typed by hand: its title and price each. */
+export type TypedLine = { id: string; orderId: string; title: string; unitCents: number }
+/** A line picked from the products: everything it has comes from the variant and its product. */
+export type PickedLine = { id: string; orderId: string; variantId: string }
+
+/**
+ * A new line, last, one of it, only while the order's total stays within what an order can hold. Typed, it
+ * has the title and price given. Picked from a variant, it copies from the variant and its product as they are
+ * now: the title (lineTitleOf), the product's collection's title or '' with none, the variant's price, and both
+ * pointers, taken from the one variant row so they cannot disagree. A variant (or its product) that is gone
+ * inserts nothing; the rows read are held (`for key share`) so neither can go between the read and the insert,
+ * the product first and then the variant, the order every catalog writer takes them in (so a variant removed
+ * meanwhile is waited for while holding nothing of it, and reads as gone).
+ * From then on the line is its own: nothing changes it when the product does. Returns its id when added.
+ */
+export function addLine(line: TypedLine | PickedLine): SQL {
+  const position = sql`(select coalesce(max(i.position), -1) + 1 from order_items i where i.order_id = o.id)`
+  if ('variantId' in line) {
+    return sql`
+      insert into order_items (id, order_id, position, title, collection, unit_cents, product_id, variant_id)
+      select ${line.id}, o.id, ${position}, ${lineTitleOf(sql`p.title`, sql`v.option_values`)}, coalesce(c.title, ''), v.price_cents, v.product_id, v.id
+      from orders o, catalog_variants v
+        join catalog_products p on p.id = v.product_id
+        left join catalog_collections c on c.id = p.collection_id
+      where o.id = ${line.orderId} and v.id = ${line.variantId}
+        and o.shipping_cents::bigint + o.tax_cents + ${linesOf()} + v.price_cents::bigint <= ${MAX_ORDER_CENTS}
+      for key share of p, v
+      returning id`
+  }
+  return sql`
+    insert into order_items (id, order_id, position, title, unit_cents)
+    select ${line.id}, o.id, ${position}, ${line.title}, ${line.unitCents}
+    from orders o
+    where o.id = ${line.orderId}
+      and o.shipping_cents::bigint + o.tax_cents + ${linesOf()} + ${line.unitCents}::bigint <= ${MAX_ORDER_CENTS}
+    returning id`
+}
+
+/**
+ * Everything a line has, only while the order's total stays within what an order can hold. Its state follows
+ * From stock, from the stored row (stateAfterStock, in SQL: change both together). Its open build task is
+ * retitled when the title or quantity it had stored differs from the one saved: decided here, from the row as
+ * it is, so a second tab or a build task made a moment ago cannot leave the two disagreeing. Returns the
+ * line's id when saved.
+ */
+export function saveLine(line: { id: string; title: string; collection: string; quantity: number; unitCents: number; fromStock: boolean }): SQL {
+  return sql`
+    with before as (
+      select b.title, b.quantity from order_items b where b.id = ${line.id}
+    ), saved as (
+      update order_items it set title = ${line.title}, collection = ${line.collection}, quantity = ${line.quantity},
+        unit_cents = ${line.unitCents}, from_stock = ${line.fromStock},
+        state = case
+          when ${line.fromStock}::boolean and not it.from_stock and it.state in ('to_build', 'building') then 'ready'
+          when not ${line.fromStock}::boolean and it.from_stock and it.state = 'ready'
+            and not exists (select 1 from tasks t where t.id = it.task_id and t.completed_at is not null) then 'to_build'
+          else it.state end,
+        updated_at = now()
+      from orders o
+      where it.id = ${line.id} and o.id = it.order_id
+        and o.shipping_cents::bigint + o.tax_cents + ${linesOf(line.id)} + ${line.quantity}::bigint * ${line.unitCents} <= ${MAX_ORDER_CENTS}
+      returning it.id, it.task_id, it.title, it.quantity
+    ), retitled as (
+      update tasks t set title = ${buildTitleOf('saved')}, updated_at = now()
+      from saved, before
+      where t.id = saved.task_id and t.completed_at is null
+        and (before.title <> saved.title or before.quantity <> saved.quantity)
+      returning t.id
+    )
+    select id from saved`
+}
+
+/**
+ * Removes a line, and its open build task with it (a finished one stays, in the order's to-dos). A paid order
+ * keeps at least one line: the count is in the delete itself. Answers `gone`: 1 when the line went.
+ */
+export function removeLine(itemId: string): SQL {
+  return sql`
+    with gone as (
+      delete from order_items it using orders o
+      where it.id = ${itemId} and o.id = it.order_id
+        and (o.paid_day is null or (select count(*) from order_items x where x.order_id = o.id) > 1)
+      returning it.task_id
+    ), dropped as (
+      delete from tasks t using gone where t.id = gone.task_id and t.completed_at is null
+      returning t.id
+    )
+    select count(*)::int as gone from gone`
+}

@@ -1,0 +1,73 @@
+// Stripe payments' types and constants. Pure and client-safe: no database, no Stripe.
+
+/**
+ * What handling a Stripe event did, as stripe_events.outcome records it (varchar(40), no check: a new one needs no
+ * migration). The webhook's (webhook.ts, statements.ts):
+ * - `paid`: the order is paid by Stripe; `paid_differs`: paid, but Stripe took other than the order's total (the
+ *   Money card says so);
+ * - `pending`: a bank payment started, the order is clearing; `failed`: the bank payment the order held failed,
+ *   so it is no longer clearing (unpaid again, or still paid if it was marked paid by hand meanwhile);
+ *   `expired`: the order's stored session expired and is forgotten;
+ * - `refunded`: what Stripe refunded is on the order; `disputed`: a dispute, and a task for it;
+ * - `already_paid`: this payment is already on the order (the other event of one payment, or a bank payment
+ *   that began after it was paid): nothing changed;
+ * - a payment where it should not be, recorded on the order with a refund task: `paid_by_hand` (paid another way),
+ *   `paid_twice` (Stripe paid it already, by another payment), `cancelled`, `no_items` (an unpaid order with no
+ *   line, which cannot be paid);
+ * - `no_order`: no order to match (never one, or deleted); `stale`: older than what the order already holds;
+ *   `ignored`: nothing to do;
+ * - `live_outside_production` / `test_in_production`: a live event outside production, or a test one in it:
+ *   recorded, and no order is touched.
+ */
+export const OUTCOMES = [
+  'paid', 'paid_differs', 'pending', 'failed', 'expired', 'refunded', 'disputed', 'already_paid', 'paid_by_hand', 'paid_twice',
+  'cancelled', 'no_items', 'no_order', 'stale', 'ignored', 'live_outside_production', 'test_in_production',
+] as const
+export type Outcome = (typeof OUTCOMES)[number]
+
+/** The least Stripe charges in US dollars: 50 cents. An order totalling less has no payment link. */
+export const MIN_CHARGE_CENTS = 50
+
+/** A payment link's token: 22 url-safe characters (16 random bytes, base64url), as labs' share tokens are. */
+export const PAY_TOKEN = /^[A-Za-z0-9_-]{22}$/
+
+/** A new payment link's token: 16 random bytes from the platform's secure source, base64url without padding. */
+export function newPayToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+/**
+ * What the customer's page is told by the address it is sent back to (`?note=`): `back` from Stripe's form (its
+ * return_url, after paying or after a payment method's own site): "Thank you. We are confirming your payment."
+ * while the order holds a session; `retry`, an old address from before the form was on the page: "That did not
+ * work. Reload the page to try again.". Words only: the page never decides anything from it.
+ */
+export const PAY_NOTES = ['back', 'retry'] as const
+export type PayNote = (typeof PAY_NOTES)[number]
+
+/** A payment link's address on this site, from its token: the customer's page (/pay/[token]), with a note for it. */
+export function payPath(token: string, note?: PayNote): string {
+  return note ? `/pay/${token}?note=${note}` : `/pay/${token}`
+}
+
+/** A payment link's whole address on the payment link base (payBaseUrl): what an admin copies, and Stripe returns to. */
+export function payAddress(baseUrl: string, token: string, note?: PayNote): string {
+  return new URL(payPath(token, note), baseUrl).toString()
+}
+
+/**
+ * The tasks the webhook adds for a person, in the order's project, each at most once per order: the title is
+ * this and the order's number. A payment Stripe took where it should not have, a bank payment that failed, a
+ * dispute.
+ */
+export const PERSON_TASKS = {
+  refund: 'Refund a Stripe payment: order #',
+  failed: 'A bank payment failed: order #',
+  dispute: 'Stripe dispute: order #',
+} as const
+
+/** A person's task for an order: "Refund a Stripe payment: order #12". */
+export function personTaskTitle(kind: keyof typeof PERSON_TASKS, orderNumber: number): string {
+  return `${PERSON_TASKS[kind]}${orderNumber}`
+}

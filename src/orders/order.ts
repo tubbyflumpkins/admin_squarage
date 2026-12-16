@@ -1,0 +1,114 @@
+import type { Day } from '@/kit/days'
+
+// Pure and client-safe: no database, no schema. The lists below mirror the schema's (a test holds them equal),
+// so client code never imports src/db/schema.ts.
+
+export const ORDER_SOURCES = ['manual', 'legacy', 'stripe', 'custom_link'] as const
+export const DELIVERIES = ['shipping', 'local_delivery', 'pickup'] as const
+export const PAID_VIAS = ['shopify', 'cash', 'transfer', 'stripe', 'other'] as const
+export const ITEM_STATES = ['to_build', 'building', 'ready', 'delivered'] as const
+
+export type OrderSource = (typeof ORDER_SOURCES)[number]
+export type Delivery = (typeof DELIVERIES)[number]
+export type PaidVia = (typeof PAID_VIAS)[number]
+export type ItemState = (typeof ITEM_STATES)[number]
+/** Where an order stands (rules.ts works it out). `clearing`: a bank payment on its way; `refunded`: Stripe gave it all back. */
+export type OrderStatus = 'unpaid' | 'clearing' | 'to_make' | 'delivered' | 'refunded' | 'cancelled'
+/** The list's groups. Stripe's two states have none of their own: each sits in another, with a badge. */
+export type ListGroup = Exclude<OrderStatus, 'clearing' | 'refunded'>
+
+export const DELIVERY_LABELS: Record<Delivery, string> = { shipping: 'Shipping', local_delivery: 'Local delivery', pickup: 'Pickup' }
+
+/** The studio's own collection names: offered for a line's collection after the catalog's (collectionChoices). */
+export const COLLECTIONS = ['Tiled', 'Warped', 'Posé', 'Blob', 'Lighting', 'Custom'] as const
+/** Where an order came from (the old tracker's channels, and the website). */
+export const CHANNELS = ['Flea', 'Personal', 'Outreach', 'Ads', 'Website'] as const
+
+export type OrderItem = {
+  id: string
+  title: string
+  collection: string
+  quantity: number
+  unitCents: number
+  fromStock: boolean
+  state: ItemState
+  taskId: string | null
+  /** The catalog product it was picked from, or null: typed by hand, or the product since deleted. */
+  productId: string | null
+}
+
+export type Order = {
+  id: string
+  number: number
+  source: OrderSource
+  customerName: string
+  customerEmail: string
+  delivery: Delivery
+  address: string
+  channel: string
+  shippingCents: number
+  taxCents: number
+  placedDay: Day
+  paidDay: Day | null
+  paidVia: PaidVia | null
+  dueDay: Day | null
+  cancelled: boolean
+  projectId: string
+  items: OrderItem[]
+  // Stripe (stage 5), null until Stripe touches the order
+  /** Since when a bank payment has been clearing; null when none is. */
+  paymentPendingAt: Date | null
+  /**
+   * The order holds a Stripe payment that has taken nothing yet (`stripe_payment_intent_id` set,
+   * `stripe_paid_cents` null): a bank payment clearing, or one someone stopped waiting for. A yes or no: the id
+   * itself is on no type a page holds.
+   */
+  stripePaymentWaiting: boolean
+  /** What Stripe took, and when: on an order Stripe paid, or a stray payment on one paid another way. */
+  stripePaidCents: number | null
+  stripePaidAt: Date | null
+  /** What Stripe has refunded of what it took. */
+  refundedCents: number | null
+}
+
+/** One order as the list shows it. */
+export type OrderSummary = {
+  id: string
+  number: number
+  customerName: string
+  status: OrderStatus
+  /** Where the list puts it (listGroupOf): a clearing order with Unpaid, a refunded one in its paid group. */
+  group: ListGroup
+  itemsLine: string
+  totalCents: number
+  placedDay: Day
+  paidDay: Day | null
+  dueDay: Day | null
+}
+
+/**
+ * What a line's collection is picked from: the catalog's collection titles in their order, then the names of
+ * COLLECTIONS the catalog lacks, then the line's stored one if neither has it (an old order's), never twice.
+ */
+export function collectionChoices(catalog: readonly string[], stored: string): string[] {
+  const choices: string[] = []
+  for (const name of [...catalog, ...COLLECTIONS, stored]) if (name !== '' && !choices.includes(name)) choices.push(name)
+  return choices
+}
+
+/** "Order 23 · Sarah K.": the order's title, and always its project's name. */
+export function orderLabel(number: number, customerName: string): string {
+  return `Order ${number} · ${customerName}`
+}
+
+/** One line in a few words: "Chuck, Green"; more than one says how many: "4 × Mateo chair". */
+export function itemLabel(item: { title: string; quantity: number }): string {
+  return item.quantity === 1 ? item.title : `${item.quantity} × ${item.title}`
+}
+
+/** The lines in a few words: "Chuck, Green", or "Chuck, Green and 2 more"; none is empty. */
+export function itemsLine(titles: readonly string[]): string {
+  const named = titles.slice(0, 2).join(', ')
+  const more = titles.length - 2
+  return more > 0 ? `${named} and ${more} more` : named
+}

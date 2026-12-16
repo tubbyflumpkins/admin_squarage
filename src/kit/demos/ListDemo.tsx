@@ -1,0 +1,331 @@
+'use client'
+
+import { useState, type ReactNode } from 'react'
+import Card from '../Card'
+import CheckCircle from '../CheckCircle'
+import LinkTiles, { type LinkTile } from '../LinkTiles'
+import MediaCard from '../MediaCard'
+import List, { type ListColumn, type ListGroup } from '../List'
+import Menu from '../Menu'
+import PersonChip from '../PersonChip'
+import PickGrid from '../PickGrid'
+import Pill from '../Pill'
+import SectionLabel from '../SectionLabel'
+import Text from '../Text'
+import TextLink from '../TextLink'
+
+function Part({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-4">
+      <SectionLabel>{name}</SectionLabel>
+      {children}
+    </section>
+  )
+}
+
+type Task = { id: string; title: string; owner: string | null; due: string; overdue?: boolean }
+
+const taskGroups: ListGroup<Task>[] = [
+  {
+    key: 'overdue',
+    label: 'Overdue',
+    tone: 'danger',
+    rows: [
+      { id: 't1', title: 'File sales tax', owner: 'Dylan Selden', due: 'Oct 31', overdue: true },
+      { id: 't2', title: 'Call the powder coater about the Warped legs', owner: 'Thomas Reed', due: 'Nov 28', overdue: true },
+    ],
+  },
+  {
+    key: 'week',
+    label: 'This week',
+    rows: [
+      { id: 't3', title: 'Print price cards', owner: 'Mateo', due: 'Tomorrow' },
+      { id: 't4', title: 'Order walnut for the Tiled run', owner: 'Thomas Reed', due: 'Dec 9' },
+      { id: 't5', title: 'Photograph the new shelf', owner: null, due: 'Dec 12' },
+    ],
+  },
+  { key: 'today', label: 'Today', rows: [] },
+  {
+    key: 'later',
+    label: 'Later',
+    rows: [
+      { id: 't6', title: 'Plan the spring show', owner: 'Dylan Selden', due: 'Jan 15' },
+      { id: 't7', title: 'Renew the shop insurance', owner: null, due: 'Feb 2' },
+    ],
+  },
+]
+
+const taskColumns: ListColumn<Task>[] = [
+  { key: 'title', render: (t) => t.title },
+  { key: 'owner', render: (t) => <PersonChip name={t.owner} /> },
+  {
+    key: 'due',
+    align: 'right',
+    render: (t) => (
+      <Text as="span" size="sm" tone={t.overdue ? 'danger' : 'muted'}>
+        {t.due}
+      </Text>
+    ),
+  },
+]
+
+const doneLink = <TextLink href="/kit">Done (14)</TextLink>
+
+function TodoList({ dense = false }: { dense?: boolean }) {
+  const [done, setDone] = useState<ReadonlySet<string>>(new Set())
+  const toggle = (id: string, checked: boolean) =>
+    setDone((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  return (
+    <List
+      columns={taskColumns}
+      groups={taskGroups}
+      rowKey={(t) => t.id}
+      rowHref={() => '/kit'}
+      leading={(t) => <CheckCircle checked={done.has(t.id)} onChange={(c) => toggle(t.id, c)} label={`Done: ${t.title}`} />}
+      trailing={(t) => (
+        <Menu
+          label={`Actions: ${t.title}`}
+          items={[{ label: 'Edit', href: '/kit' }, { label: 'Delete', onSelect: () => {}, tone: 'danger' }]}
+        />
+      )}
+      dense={dense}
+      empty={{ title: 'Nothing to do', hint: 'Add a task above.' }}
+      footer={doneLink}
+    />
+  )
+}
+
+/** The to-do list with rows that select instead of opening a page: pressing a row names it beneath. */
+function SelectableList() {
+  const [done, setDone] = useState<ReadonlySet<string>>(new Set())
+  const [selected, setSelected] = useState<Task | null>(null)
+  return (
+    <div className="flex flex-col gap-3">
+      <List
+        columns={taskColumns}
+        rows={taskGroups[1].rows}
+        rowKey={(t) => t.id}
+        onRowSelect={setSelected}
+        leading={(t) => (
+          <CheckCircle
+            checked={done.has(t.id)}
+            onChange={(c) => setDone((prev) => (c ? new Set(prev).add(t.id) : new Set([...prev].filter((id) => id !== t.id))))}
+            label={`Done: ${t.title}`}
+          />
+        )}
+        empty={{ title: 'Nothing to do' }}
+      />
+      <Text size="sm" tone="muted">{selected ? `Selected: ${selected.title}` : 'Press a row, or Tab to it and press Enter.'}</Text>
+    </div>
+  )
+}
+
+type Order = { id: string; number: string; customer: string; status: 'Paid' | 'Waiting' | 'Shipped'; total: string }
+
+const orders: Order[] = [
+  { id: 'o1', number: '#1042', customer: 'Ana Ruiz', status: 'Paid', total: '$1,280.00' },
+  { id: 'o2', number: '#1041', customer: 'Marcus Lee', status: 'Waiting', total: '$640.00' },
+  { id: 'o3', number: '#1040', customer: 'Juniper Studio', status: 'Shipped', total: '$12,450.00' },
+  { id: 'o4', number: '#1039', customer: 'Sam Okafor', status: 'Paid', total: '$95.00' },
+]
+
+const statusTone = { Paid: 'green', Waiting: 'orange', Shipped: 'blue' } as const
+
+const orderColumns: ListColumn<Order>[] = [
+  { key: 'number', header: 'Order', width: '80px', render: (o) => o.number },
+  { key: 'customer', header: 'Customer', width: '1fr', render: (o) => o.customer },
+  { key: 'status', header: 'Status', render: (o) => <Pill tone={statusTone[o.status]}>{o.status}</Pill> },
+  {
+    key: 'total',
+    header: 'Total',
+    align: 'right',
+    render: (o) => (
+      <Text as="span" numeric>
+        {o.total}
+      </Text>
+    ),
+  },
+]
+
+// The same orders with a fixed-width last column: its cell gets the whole 120px
+const fixedTotalColumns: ListColumn<Order>[] = orderColumns.map((c) => (c.key === 'total' ? { ...c, width: '120px' } : c))
+
+// Link tiles, as Home's quick links: stored site icons, one with none (its letter) and one refused address
+type Design = { id: string; name: string; size: string; drawing: string | null }
+
+const designs: Design[] = [
+  { id: 'd1', name: 'Tall shelf', size: '36 by 72 in', drawing: '/images/kit/shelf.svg' },
+  { id: 'd2', name: 'Dining table', size: '72 by 30 in', drawing: '/images/kit/table.svg' },
+  { id: 'd3', name: 'Bar stool', size: '14 by 30 in', drawing: '/images/kit/stool.svg' },
+  { id: 'd4', name: 'Low shelf', size: '48 by 24 in', drawing: '/images/kit/shelf.svg' },
+  { id: 'd5', name: 'Side table', size: '18 by 22 in', drawing: '/images/kit/table.svg' },
+  { id: 'd6', name: 'No drawing yet', size: '20 by 20 in', drawing: null },
+  { id: 'd7', name: 'Counter stool', size: '14 by 26 in', drawing: '/images/kit/stool.svg' },
+]
+
+/** Labs designs to pick from, the picked one held here as a page would hold it. */
+function DesignPicker() {
+  const [picked, setPicked] = useState<Design | null>(null)
+  return (
+    <div className="flex flex-col gap-4">
+      <PickGrid
+        label="Labs designs"
+        items={designs}
+        itemKey={(d) => d.id}
+        photoOf={(d) => d.drawing}
+        titleOf={(d) => d.name}
+        metaOf={(d) => d.size}
+        selected={picked?.id ?? null}
+        onSelect={setPicked}
+        empty={{ title: 'No designs yet.' }}
+      />
+      <Text size="sm" tone="muted">
+        {picked ? `Picked: ${picked.name}` : 'Nothing picked yet.'}
+      </Text>
+    </div>
+  )
+}
+
+/** A product's photos as its Photos card shows them: each card opens (here it only counts the presses). */
+function PhotoCards() {
+  const [opened, setOpened] = useState<string | null>(null)
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-4 items-start gap-4">
+        <MediaCard onSelect={() => setOpened('The chair from the front')} photo={{ src: '/images/kit/chair.svg', alt: '' }} title="Every option" meta="The chair from the front" />
+        <MediaCard onSelect={() => setOpened('The stool in green')} photo={{ src: '/images/kit/stool.svg', alt: '' }} title="Green" meta="The stool in green" />
+        <MediaCard onSelect={() => setOpened('Its sizes')} photo={{ src: '/images/kit/table.svg', alt: '' }} title="Every option" meta="Its sizes" pill={<Pill>Dimensions</Pill>} />
+      </div>
+      <Text size="sm" tone="muted">
+        {opened ? `Opened: ${opened}` : 'Nothing opened yet.'}
+      </Text>
+    </div>
+  )
+}
+
+const demoTiles: LinkTile[] = [
+  ['Squarage.com', 'squarage.com'],
+  ['Labs', 'labs.squarage.com'],
+  ['Shopify', 'shopify.com'],
+  ['Stripe', 'stripe.com'],
+  ['Figma', 'figma.com'],
+  ['GitHub', 'github.com'],
+  ['Vercel', 'vercel.com'],
+].map(([name, site]) => ({
+  key: site,
+  name,
+  href: `https://${site}`,
+  icon: `https://www.google.com/s2/favicons?domain=${site}&sz=64`,
+  menu: { label: `Tile actions: ${name}`, items: [{ label: 'Edit', onSelect: () => {} }, { label: 'Move earlier', onSelect: () => {} }, { label: 'Remove', onSelect: () => {}, tone: 'danger' as const }] },
+}))
+demoTiles.push(
+  { key: 'drive', name: 'Drive', href: 'https://example.com/drive', icon: null, menu: { label: 'Tile actions: Drive', items: [{ label: 'Edit', onSelect: () => {} }] } },
+  { key: 'refused', name: 'Refused address', href: 'javascript:alert(1)', icon: null },
+)
+
+const longTitle =
+  'Measure the stairwell, the landing and the turn at the top before the client signs off on the walnut bookcase, because the last one we built for that building had to come apart at the top to fit through'
+
+/** The List in each variant: the to-do list grouped, orders with a header, the Home card, empty, link tiles, a pick grid, and a very long title. */
+export default function ListDemo() {
+  return (
+    <div className="flex flex-col gap-12">
+      <Part name="List, grouped">
+        <Card>
+          <TodoList />
+        </Card>
+      </Part>
+
+      <Part name="List, rows that select">
+        <Card>
+          <SelectableList />
+        </Card>
+      </Part>
+
+      <Part name="List with a header">
+        <Card>
+          <List
+            columns={orderColumns}
+            rows={orders}
+            rowKey={(o) => o.id}
+            rowHref={() => '/kit'}
+            showHeader
+            empty={{ title: 'No orders yet' }}
+          />
+        </Card>
+      </Part>
+
+      <Part name="List, a fixed last column">
+        <Card>
+          <List columns={fixedTotalColumns} rows={orders} rowKey={(o) => o.id} rowHref={() => '/kit'} showHeader empty={{ title: 'No orders yet' }} />
+        </Card>
+      </Part>
+
+      <Part name="List, dense">
+        <div className="grid grid-cols-2 gap-4">
+          <Card title="To-do" href="/kit">
+            <TodoList dense />
+          </Card>
+        </div>
+      </Part>
+
+      <Part name="List, empty">
+        <Card>
+          <List columns={orderColumns} rows={[]} rowKey={(o) => o.id} showHeader empty={{ title: 'No orders yet', hint: 'New orders show up here.' }} />
+        </Card>
+      </Part>
+
+      <Part name="Link tiles">
+        {/* Home's third column: a tile's menu opens to the left, over the column beside it */}
+        <div className="grid grid-cols-3 items-start gap-6">
+          <Card title="No links">
+            <LinkTiles tiles={[]} empty={{ title: 'No links yet.' }} />
+          </Card>
+          <div className="col-start-3">
+            <Card title="Quick links">
+              <LinkTiles tiles={demoTiles} empty={{ title: 'No links yet.' }} />
+            </Card>
+          </div>
+        </div>
+      </Part>
+
+      <Part name="Pick grid">
+        {/* As in a dialog: a few across, the arrows move between tiles, a click or Enter picks */}
+        <div className="max-w-3xl">
+          <Card>
+            <DesignPicker />
+          </Card>
+        </div>
+        <div className="max-w-3xl">
+          <Card>
+            <PickGrid label="Products" items={[]} itemKey={(d: Design) => d.id} photoOf={(d) => d.drawing} titleOf={(d) => d.name} selected={null} onSelect={() => {}} empty={{ title: 'No products yet.', hint: 'Add one on the Products page.' }} />
+          </Card>
+        </div>
+      </Part>
+
+      <Part name="Media cards that open">
+        {/* A product's Photos card: each card a button that opens the photo's dialog */}
+        <Card>
+          <PhotoCards />
+        </Card>
+      </Part>
+
+      <Part name="List, a long title">
+        <Card>
+          <List
+            columns={taskColumns}
+            rows={[{ id: 'long', title: longTitle.slice(0, 200), owner: 'Thomas Reed', due: 'Dec 13' }, taskGroups[1].rows[0]]}
+            rowKey={(t) => t.id}
+            rowHref={() => '/kit'}
+            empty={{ title: 'Nothing to do' }}
+          />
+        </Card>
+      </Part>
+    </div>
+  )
+}

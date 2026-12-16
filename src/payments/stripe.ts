@@ -1,0 +1,319 @@
+import 'server-only'
+import Stripe from 'stripe'
+import { FINGERPRINT_KEY } from './fingerprint'
+import type { SessionRequest } from './session'
+
+// The one file that talks to Stripe, and the only importer of the `stripe` package (scripts/stripeImports.ts
+// holds that). Everything else takes the Payments interface, so every test stands it in. Never log a key, a
+// signing secret or a session's address from here.
+
+/** The API version every request is made at (the version stripe@23.3.0 was built for). */
+export const STRIPE_API_VERSION = '2026-11-18.endive' satisfies Stripe.LatestApiVersion
+
+/**
+ * How long one request to Stripe may take, and how many times a failed one is tried again (the SDK's own
+ * defaults are 80 seconds and 2). The pay page's checkout or an admin's save waits at most about 20 seconds for a Stripe that
+ * does not answer; then the request throws (StripeConnectionError, as for a dropped connection), which the
+ * callers already take as "unreachable" (closeOpenSession) or "try again" (the checkout).
+ */
+export const STRIPE_TIMEOUT_MS = 10_000
+export const STRIPE_RETRIES = 1
+
+/** A webhook body whose signature does not verify (wrong secret, changed body, too old, missing), or that is not an event. */
+export class BadSignature extends Error {
+  constructor() {
+    super('The Stripe signature did not verify.')
+    this.name = 'BadSignature'
+  }
+}
+
+/**
+ * An event, as the event reader hands it on: the handler checks `data.object` itself (with zod) before reading a
+ * field. `livemode`: Stripe's own word on whether it is a live event (Event.livemode).
+ */
+export type StripeEvent = { id: string; type: string; created: number; livemode: boolean; data: { object: unknown } }
+
+/** Reads a webhook body. Needs only the signing secret, never the API key. */
+export interface EventReader {
+  /** The event in a webhook body, after verifying its signature. Throws BadSignature. */
+  read(rawBody: string, signature: string): StripeEvent
+}
+
+/**
+ * A stored session as Stripe has it now (readSession): its status (`gone`: Stripe has no such session), its client
+ * secret (an embedded session's, while Stripe gives one; null otherwise, as for an old hosted session), the address
+ * it returns the customer to, whether Stripe works out its tax, and when it expires (seconds since 1970).
+ */
+export type StoredSession = {
+  status: 'open' | 'complete' | 'expired' | 'gone'
+  clientSecret: string | null
+  returnUrl: string | null
+  automaticTax: boolean
+  expiresAt: number | null
+  /** The request fingerprint in its metadata (fingerprint.ts), or null (none: made before fingerprints, or not by this app). */
+  fingerprint: string | null
+}
+
+export interface Payments {
+  /** Makes an embedded Checkout Session; its id and the client secret the customer's page mounts it with. */
+  createSession(request: SessionRequest): Promise<{ id: string; clientSecret: string }>
+  /** Reads a session (GET /v1/checkout/sessions/:id), to reuse it while it is open. Throws when Stripe cannot be asked. */
+  readSession(id: string): Promise<StoredSession>
+  /**
+   * Closes a session so it can no longer be paid. `expired`: closed now, or already; `complete`: it has been paid
+   * (or a bank payment is on its way); `gone`: Stripe has no such session. Throws when Stripe cannot be asked.
+   */
+  expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
+}
+
+/** The environment read here: STRIPE_SECRET_KEY, STRIPE_API_BASE, VERCEL_ENV (payments); STRIPE_WEBHOOK_SECRET (eventReader). */
+type Env = { [name: string]: string | undefined }
+
+const TEST_KEY = /^(?:sk|rk)_test_/
+const LIVE_KEY = /^(?:sk|rk)_live_/
+/** The browser tests' fake Stripe: plain http on this machine, a port, nothing else. */
+const LOCAL_BASE = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/?$/
+
+/** A Checkout Session's id as Stripe writes them (cs_test_…, cs_live_…). */
+const SESSION_ID = /^cs_[A-Za-z0-9_]{1,250}$/
+
+const keyOf = (env: Env) => env.STRIPE_SECRET_KEY?.trim() ?? ''
+
+export type PaymentsMode = 'off' | 'test' | 'live' | 'invalid'
+
+/**
+ * off with no key; test for a test key (sk_test_, rk_test_); live for a live one (sk_live_, rk_live_); invalid
+ * for anything else that is set (a publishable key, a webhook secret, a typo), which is off everywhere but the
+ * Settings card, which says so.
+ */
+export function paymentsMode(env: Env = process.env): PaymentsMode {
+  const key = keyOf(env)
+  if (key === '') return 'off'
+  if (TEST_KEY.test(key)) return 'test'
+  return LIVE_KEY.test(key) ? 'live' : 'invalid'
+}
+
+/**
+ * The key and the SDK's options. Outside production only a test key is taken: anything else throws, before any
+ * call. STRIPE_API_BASE (an http://127.0.0.1:<port> address) points the SDK at the browser tests' fake, but only
+ * with a test key and never in production; otherwise it is ignored.
+ */
+export function clientOptions(env: Env = process.env): { key: string; options: Stripe.StripeConfig } {
+  const key = keyOf(env)
+  const production = env.VERCEL_ENV === 'production'
+  const test = TEST_KEY.test(key)
+  if (!test && !production) throw new Error('Only a Stripe test key is used outside production.')
+  const options: Stripe.StripeConfig = { apiVersion: STRIPE_API_VERSION, timeout: STRIPE_TIMEOUT_MS, maxNetworkRetries: STRIPE_RETRIES }
+  const local = test && !production ? LOCAL_BASE.exec(env.STRIPE_API_BASE?.trim() ?? '') : null
+  const port = local ? Number(local[1]) : 0
+  if (port >= 1 && port <= 65_535) Object.assign(options, { host: '127.0.0.1', port, protocol: 'http' })
+  return { key, options }
+}
+
+// The client, made once for a key and its options (tests change them; a server never does)
+let made: { signature: string; stripe: Stripe } | null = null
+function client(env: Env): Stripe {
+  const { key, options } = clientOptions(env)
+  const signature = JSON.stringify([key, options])
+  if (made?.signature !== signature) made = { signature, stripe: new Stripe(key, options) }
+  return made.stripe
+}
+
+function isStripeError(error: unknown): error is { type: string; statusCode?: number; code?: string } {
+  return error instanceof Stripe.errors.StripeError
+}
+
+/** Stripe's answer for a session it does not have. */
+function isMissing(error: unknown): boolean {
+  return isStripeError(error) && error.type === 'StripeInvalidRequestError' && (error.code === 'resource_missing' || error.statusCode === 404)
+}
+
+/**
+ * Payments through Stripe, or null when STRIPE_SECRET_KEY is unset or does not look like a secret key
+ * (paymentsMode off or invalid). The key is checked at each call, before it is made: outside production a live
+ * one throws there.
+ */
+export function payments(env: Env = process.env): Payments | null {
+  const mode = paymentsMode(env)
+  if (mode === 'off' || mode === 'invalid') return null
+  return {
+    async createSession(request) {
+      const params: Stripe.Checkout.SessionCreateParams = request
+      const stripe = client(env)
+      const session = await stripe.checkout.sessions.create(params)
+      if (!session.client_secret) {
+        // No form could mount it: let it go (best effort) rather than leave an open session no one holds
+        await stripe.checkout.sessions.expire(session.id).catch(() => {})
+        throw new Error('Stripe made a session with no client secret.')
+      }
+      return { id: session.id, clientSecret: session.client_secret }
+    },
+
+    async readSession(id) {
+      if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
+      let session: Stripe.Checkout.Session
+      try {
+        session = await client(env).checkout.sessions.retrieve(id)
+      } catch (error) {
+        if (isMissing(error)) return { status: 'gone', clientSecret: null, returnUrl: null, automaticTax: false, expiresAt: null, fingerprint: null }
+        throw error
+      }
+      // A status this API version does not name counts as expired: never handed back, never taken as paid
+      const status: StoredSession['status'] = session.status === 'open' ? 'open' : session.status === 'complete' ? 'complete' : 'expired'
+      return {
+        status,
+        clientSecret: session.ui_mode === 'embedded_page' ? session.client_secret : null,
+        returnUrl: session.return_url ?? null,
+        automaticTax: session.automatic_tax?.enabled === true,
+        expiresAt: typeof session.expires_at === 'number' ? session.expires_at : null,
+        fingerprint: session.metadata?.[FINGERPRINT_KEY] ?? null,
+      }
+    },
+
+    async expireSession(id) {
+      if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
+      const stripe = client(env)
+      try {
+        await stripe.checkout.sessions.expire(id)
+        return 'expired'
+      } catch (error) {
+        if (isMissing(error)) return 'gone'
+        // Only an open session can be expired (docs.stripe.com/api/checkout/sessions/expire): ask what it is now
+        if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
+      }
+      let status: Stripe.Checkout.Session.Status | null
+      try {
+        status = (await stripe.checkout.sessions.retrieve(id)).status
+      } catch (error) {
+        if (isMissing(error)) return 'gone'
+        throw error
+      }
+      if (status === 'complete') return 'complete'
+      if (status === 'expired') return 'expired'
+      throw new Error('Stripe would not expire an open session.')
+    },
+  }
+}
+
+/** A publishable key (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY): public by design, it only lets a page mount Stripe's form. */
+const PUBLISHABLE_KEY = /^pk_(test|live)_[A-Za-z0-9]{1,250}$/
+
+/** What is wrong with the publishable key beside the secret key: `missing` (unset or blank), `mismatch` (another mode, or not a publishable key). */
+export type PublishableKeyProblem = 'missing' | 'mismatch'
+
+/**
+ * The publishable key's problem, or null when it is right: set, shaped as one, and of the secret key's own mode
+ * (pk_test_ beside a test key, pk_live_ beside a live one). Null too with payments off or invalid (no key to match:
+ * the card says that first). While it has a problem the customer's page shows its calm closed state and the checkout makes
+ * no session. Read from `env` at run time, never inlined into a bundle.
+ */
+export function publishableKeyProblem(env: Env = process.env): PublishableKeyProblem | null {
+  const mode = paymentsMode(env)
+  if (mode !== 'test' && mode !== 'live') return null
+  const key = env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.trim() ?? ''
+  if (key === '') return 'missing'
+  const shaped = PUBLISHABLE_KEY.exec(key)
+  return shaped && shaped[1] === mode ? null : 'mismatch'
+}
+
+/** The publishable key the customer's page mounts Stripe's form with, or null while publishableKeyProblem has one (or payments are off). */
+export function publishableKey(env: Env = process.env): string | null {
+  const mode = paymentsMode(env)
+  if ((mode !== 'test' && mode !== 'live') || publishableKeyProblem(env) !== null) return null
+  return env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY!.trim()
+}
+
+/**
+ * The browser tests' one seam: true only when STRIPE_API_BASE is honoured (clientOptions: a test key, outside
+ * production, an http://127.0.0.1:<port> address), so the customer's page mounts a plain stand-in in place of
+ * Stripe's form and never loads Stripe.js. A live key, or VERCEL_ENV production, can never switch it on.
+ */
+export function embeddedStandIn(env: Env = process.env): boolean {
+  if (paymentsMode(env) !== 'test' || env.VERCEL_ENV === 'production') return false
+  const local = LOCAL_BASE.exec(env.STRIPE_API_BASE?.trim() ?? '')
+  const port = local ? Number(local[1]) : 0
+  return port >= 1 && port <= 65_535
+}
+
+/** A Stripe tax location's id: `taxloc_` and letters, digits or underscores. */
+const TAX_LOCATION = /^taxloc_[A-Za-z0-9_]{1,200}$/
+
+/**
+ * The studio's tax location for a pickup (STRIPE_TAX_PICKUP_LOCATION, server only): a Stripe tax location of type
+ * `performance` at the pickup address, made once per Stripe environment (`POST /v1/tax/locations`), so its id
+ * differs between the sandbox and live: configuration, never a constant. Trimmed; null when unset or when it does
+ * not look like a tax location's id (it then counts as not set). Not a secret.
+ */
+export function taxPickupLocation(env: Env = process.env): string | null {
+  const value = env.STRIPE_TAX_PICKUP_LOCATION?.trim() ?? ''
+  return TAX_LOCATION.test(value) ? value : null
+}
+
+/** What taxReadiness answers (below). */
+export type TaxReadiness = 'ready' | 'not_set_up' | 'no_registration' | 'unknown'
+
+/**
+ * How long each of Stripe Tax's two reads may take, and how many times one is tried again: 3 seconds and none,
+ * per request (the SDK's RequestOptions `timeout` and `maxNetworkRetries`), so a Stripe that does not answer
+ * holds the Settings page about 3 seconds, not the client's 10 twice.
+ */
+export const TAX_READ_TIMEOUT_MS = 3_000
+export const TAX_READ_RETRIES = 0
+
+/**
+ * Whether Stripe Tax can work out tax for a session (Settings' Payments card, and turning the tax switch on):
+ * `ready` (tax settings active and at least one active registration), `not_set_up` (the settings are not
+ * `active`: Stripe refuses every session asking for automatic tax, as the head office address is missing),
+ * `no_registration` (active, but no active registration: by Stripe's docs it would then charge no tax; not seen
+ * in a run), or `unknown` (a read failed or timed out, the key lacks read access to Tax settings or Tax
+ * registrations, or the key guard refused). Null with no key (or one that is not a key): nothing to read. Two
+ * reads in parallel, GET /v1/tax/settings and GET /v1/tax/registrations?status=active, each TAX_READ_TIMEOUT_MS
+ * and TAX_READ_RETRIES. Never throws.
+ */
+export async function taxReadiness(env: Env = process.env): Promise<TaxReadiness | null> {
+  const mode = paymentsMode(env)
+  if (mode === 'off' || mode === 'invalid') return null
+  try {
+    const stripe = client(env)
+    const quick: Stripe.RequestOptions = { timeout: TAX_READ_TIMEOUT_MS, maxNetworkRetries: TAX_READ_RETRIES }
+    const [settings, active] = await Promise.all([stripe.tax.settings.retrieve({}, quick), stripe.tax.registrations.list({ status: 'active', limit: 1 }, quick)])
+    if (settings.status !== 'active') return 'not_set_up'
+    return active.data.length > 0 ? 'ready' : 'no_registration'
+  } catch {
+    return 'unknown'
+  }
+}
+
+/**
+ * The webhook's reader, from STRIPE_WEBHOOK_SECRET alone (no API key needed), or null when no secret is set: the
+ * route then reads nothing and answers 500, so Stripe retries once it is set. The signature is checked by the
+ * SDK (`webhooks.constructEvent`, its default tolerance of 300 seconds) over the raw body, before anything is
+ * parsed; a body that verifies but is not an event is a BadSignature too. Never logs the secret.
+ */
+export function eventReader(env: Env = process.env): EventReader | null {
+  const secret = env.STRIPE_WEBHOOK_SECRET?.trim()
+  if (!secret) return null
+  return {
+    read(rawBody, signature) {
+      let event: unknown
+      try {
+        event = Stripe.webhooks.constructEvent(rawBody, signature, secret)
+      } catch {
+        throw new BadSignature()
+      }
+      const { id, type, created, livemode, data } = (event ?? {}) as Partial<StripeEvent>
+      if (typeof id !== 'string' || typeof type !== 'string' || typeof created !== 'number' || typeof livemode !== 'boolean') throw new BadSignature()
+      if (!data || typeof data !== 'object' || !('object' in data)) throw new BadSignature()
+      return { id, type, created, livemode, data: { object: data.object } }
+    },
+  }
+}
+
+/**
+ * A Stripe-Signature header for `payload` signed with `secret` at `timestamp` (seconds; now by default), by the
+ * SDK's own test helper (`webhooks.generateTestHeaderString`). For tests only, which sign their own events with a
+ * secret they own: nothing in the app signs anything.
+ */
+export function testSignatureHeader(payload: string, secret: string, timestamp?: number): string {
+  return Stripe.webhooks.generateTestHeaderString({ payload, secret, ...(timestamp === undefined ? {} : { timestamp }) })
+}

@@ -1,0 +1,167 @@
+/* Classes come from the app's own code only: src/, its .ts and .tsx files, tests left out. Docs, scripts
+   and tests mention classes they do not use, and must not put them in the built CSS. */
+@import "tailwindcss" source(none);
+@source "../**/*.{ts,tsx}";
+@source not "../**/*.test.{ts,tsx}";
+
+/* Popover.tsx (a verbatim labs copy) builds its anchored panel's classes at run time when `sheet` is
+   false, by stripping `lg:` from the classes below. Tailwind only sees the `lg:` forms in the source,
+   so the plain ones are listed here, or the Menu's panel loses its place and width. Menu's width
+   classes are included. */
+@source inline("absolute z-50 inset-x-auto top-full bottom-auto mt-2 bottom-full top-auto mb-2 right-0 left-0 w-full w-max min-w-[200px] rounded-2xl");
+
+@theme {
+  --color-cream: #fffaf4;
+  --color-squarage-green: #4A9B4E;
+  --color-squarage-orange: #F7901E;
+  --color-squarage-red: #F04E23;
+  --color-squarage-black: #333333;
+  --color-squarage-yellow: #F5B74C;
+  --color-squarage-blue: #2C6BC0;
+  --font-sans: 'neue-haas-grotesk', sans-serif;
+  --font-neue-haas: 'neue-haas-grotesk', sans-serif;
+
+  --animate-slideInRight: slideInRight 300ms ease-out;
+  --animate-fadeIn: fadeIn 160ms ease-out;
+  --animate-popIn: popIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes slideInRight {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes slideOutRight {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes popIn {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* Neue Haas Grotesk, self-hosted (copied from labs) */
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayThin.woff2') format('woff2');
+  font-weight: 100;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayThinItalic.woff2') format('woff2');
+  font-weight: 100;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayXThin.woff2') format('woff2');
+  font-weight: 200;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayLight.woff2') format('woff2');
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayLightItalic.woff2') format('woff2');
+  font-weight: 300;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayRoman.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayRomanItalic.woff2') format('woff2');
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayMediu.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayMediumItalic.woff2') format('woff2');
+  font-weight: 500;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayBold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayBoldItalic.woff2') format('woff2');
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayBlack.woff2') format('woff2');
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'neue-haas-grotesk';
+  src: url('/fonts/neue-haas-grotesk/NeueHaasDisplayBlackItalic.woff2') format('woff2');
+  font-weight: 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@layer base {
+  body {
+    @apply bg-cream text-squarage-black font-sans antialiased;
+  }
+}
+
+/* Soap, the logo's letters (copied from labs with AnimatedLogo) */
+@font-face {
+  font-family: 'Soap Regular';
+  src: url('/fonts/Soap Regular.ttf') format('truetype');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
