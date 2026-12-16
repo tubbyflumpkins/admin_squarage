@@ -97,3 +97,8 @@ test('building twice from the same rows gives the same feed, and the rows are no
   expect(buildFeed(rows, settings)).toEqual(buildFeed(rows, settings))
   expect(JSON.stringify(rows)).toBe(copy)
 })
+
+test('a photo tied to a variant of another product is tied to none', () => {
+  const stray = { ...rows, photos: [{ ...rows.photos[0], variantId: 'v4' }] }
+  expect(buildFeed(stray, settings).products[0].images[0].variantId).toBeNull()
+})

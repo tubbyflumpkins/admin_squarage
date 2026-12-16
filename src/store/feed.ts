@@ -126,7 +126,8 @@ export function buildFeed(rows: FeedRows, settings: FeedSettings): Feed {
         ...photoAddress(p, settings),
         alt: p.alt,
         role: p.isDimensions ? ('dimensions' as const) : ('photo' as const),
-        variantId: p.variantId,
+        // a photo tied to a variant of another product (nothing in the database forbids it) is tied to none
+        variantId: p.variantId !== null && variants.some((v) => v.id === p.variantId) ? p.variantId : null,
         optionValues: [...p.optionValues],
       })),
     })
