@@ -46,9 +46,12 @@ src/email-capture/                         the website's public subscribe endpoi
 src/app/api/email-capture/public/subscribe/route.ts   its route: public, the old admin's contract
 src/app/api/catalog/upload/route.ts        a product photo's upload token (guarded, products; the products skill)
 src/app/pay/[token]/page.tsx, not-found.tsx, error.tsx   a customer's payment link (public; outside (office): root layout only; the orders skill)
-src/app/pay/[token]/checkout/route.ts      its Pay button (public, POST, rate-limited): 303 to Stripe's Checkout or back to the page
+src/app/pay/[token]/checkout/route.ts      its payment form's checkout (public, POST, rate-limited): JSON, the client secret of the order's
+                                           embedded Checkout Session, or the words the page shows (src/payments/checkout.ts)
 src/app/api/stripe/webhook/route.ts        Stripe's webhook (public, POST, signature first, no rate limit): src/payments/webhook.ts (the orders skill)
-src/payments/                              Stripe: stripe.ts (the one importer of stripe), the session, the link, the pay page and its checkout (the payments skill; the orders skill has the detail)
+src/payments/                              Stripe: stripe.ts (the one importer of stripe), PayForm.tsx (the one client file that imports
+                                           @stripe/*: Stripe's embedded form), the session, the link, the pay page and its checkout
+                                           (the payments skill; the orders skill has the detail)
 src/lib/result.ts                          ActionResult, ok, fail: what every action returns (pure)
 src/lib/action.ts                          failureOf (an action's catch, turned into what the person is told) and failureLine (the log line) (server only)
 src/lib/url.ts                             safeHttpUrl: a typed address, only if it is http or https (pure)
@@ -64,8 +67,9 @@ scripts/guards.ts, verify-guards.ts        every server action and route handler
 scripts/blobImports.ts                     the three files that use @vercel/blob: src/catalog/blob.ts, src/catalog/upload.ts and
                                            scripts/importShopifyBlob.ts (put only, the one that may overwrite, only under
                                            catalog/shopify/); never del (its test walks src/, scripts/)
-scripts/stripeImports.ts                   src/payments/stripe.ts alone imports stripe (its default); nothing imports @stripe/* (its test
-                                           walks src/, scripts/, and a temporary repo)
+scripts/stripeImports.ts                   src/payments/stripe.ts alone imports stripe (its default); src/payments/PayForm.tsx alone imports
+                                           @stripe/* (@stripe/react-stripe-js, @stripe/stripe-js/pure, types from @stripe/stripe-js), and only
+                                           the pay page imports PayForm (its test walks src/, scripts/, and a temporary repo)
 next.config.ts                             security headers on every answer; no powered-by; images.remotePatterns: the photo store's host alone (src/kit/photoHost.ts); distDir from NEXT_DIST_DIR (build:check); the webpack rule that sends Next's own React through the ping backport
 scripts/reactPingBackport.cjs              the webpack loader: React 19.3's fix for a ping that lands mid-render, carried into the React Next 15.5 bundles; refuseTurbopack
 scripts/reactPingMinimal.cjs               the stuck update at its smallest, on Next's own React, as shipped or through the loader (the test runs both)
