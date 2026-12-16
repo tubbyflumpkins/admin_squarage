@@ -4,8 +4,10 @@ import manifest from '@/catalog/photoBackup.json'
 import { photoBackupOn } from '@/catalog/photoDisplay'
 import { clientIp, readJsonBody } from '@/email-capture/request'
 import { STRIPE_API_VERSION, checkoutPayments, publishableKey, taxPickupLocation } from '@/payments/stripe'
-import { getStripeSettings } from '@/settings/queries'
-import { testFlatRateSource } from '@/shipping/testFlatRate'
+import { getShippingSettings, getStripeSettings } from '@/settings/queries'
+import { composedRateSource } from '@/shipping/composedSource'
+import { shippingOf } from '@/shipping/queries'
+import { quoteShipment } from '@/shipping/shippo'
 import { newStatusToken } from './checkout'
 import { createTurns, storeLimits, type Answer, type CheckoutDeps } from './checkoutCore'
 import { liveCheckoutRows } from './checkoutRows'
@@ -36,7 +38,7 @@ function handlers() {
   return { start: createStartHandler(limits, turns), shipping: createShippingHandler(limits, turns) }
 }
 
-/** Read at each request, so a changed variable needs no rebuild. The rate source is the seam: the carriers come in beside the test flat rate (src/shipping). */
+/** Read at each request, so a changed variable needs no rebuild. The rate source is the real one (local delivery, carriers, freight) with the dev-only flat test rate behind it for products not set up yet (src/shipping/composedSource.ts). */
 export function liveDeps(): CheckoutDeps {
   return {
     secret: process.env.STORE_API_SECRET,
@@ -48,7 +50,7 @@ export function liveDeps(): CheckoutDeps {
     catalog: readCartRows,
     photos: { origin: storeOrigin(process.env.STORE_PHOTO_ORIGIN), backup: photoBackupOn({ PHOTO_BACKUP: process.env.PHOTO_BACKUP }), manifest },
     rows: liveCheckoutRows(),
-    rates: testFlatRateSource(),
+    rates: composedRateSource({ shippingOf, settings: getShippingSettings, quote: quoteShipment, log: (line) => console.error(line) }),
     mint: () => ({ checkoutId: randomUUID(), orderId: randomUUID(), projectId: randomUUID(), statusToken: newStatusToken() }),
     now: () => new Date(),
     log: (line) => console.error(line),
