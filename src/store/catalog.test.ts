@@ -102,6 +102,9 @@ test('bearerMatches wants the exact scheme and secret', () => {
   expect(bearerMatches('Bearer abcd', 'abc')).toBe(false)
   expect(bearerMatches('Bearer abc', '')).toBe(false)
   expect(bearerMatches('Bearer abc', undefined)).toBe(false)
+  expect(bearerMatches('Bearer   ', '   ')).toBe(false)
+  expect(bearerMatches('Bearer  ', ' \n')).toBe(false)
+  expect(bearerMatches('Bearer abc', 'abc\n')).toBe(true)
   expect(bearerMatches(null, 'abc')).toBe(false)
 })
 
