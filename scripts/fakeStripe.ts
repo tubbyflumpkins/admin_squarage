@@ -21,17 +21,39 @@
  *   `registration` false: no active tax registration)
  * - POST /__fake/sessions `{ id, status }`: a session it holds, made or invented (`open`, `complete`, `expired`); an
  *   invented one is embedded with a client secret, no return address, no tax and no metadata, expiring in a day
+ * - GET /__fake/sessions: every session it holds, `{ id, status }`
+ *
+ * Its own events. Real Stripe sends `checkout.session.expired` for a session the app expires, within about half a
+ * second: seen landing on the webhook before the checkout that expired it had kept its replacement (2026-12-15).
+ * So the fake can send that event too, signed by Stripe's documented scheme, when a spec asks:
+ * - POST /__fake/events `{ to, secret, prefix, when }`: from now until reset, every session expired through the
+ *   API makes one `checkout.session.expired` event (id `<prefix>…`), posted to `to` (an address on 127.0.0.1 only)
+ *   and signed with `secret`. `when` `at_create`: it is delivered, and its answer waited for, before the next
+ *   session is made (so between the app's expire call and its keeping the new session); `held`: only when told
+ * - POST /__fake/deliver: delivers the events waiting, now; answers `{ sent }`, each `{ id, type, session, status }`
+ * - GET /__fake/events: every event delivered so far, the same shape (`status`: what the endpoint answered; 0: nothing)
  * Nothing it holds is real: no key reaches it but the invented one.
  */
+import { createHmac } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 type Status = 'open' | 'complete' | 'expired'
 export type FakeCall = { method: string; path: string; form: [string, string][] }
 /** A session the fake holds: what retrieve answers. */
-type Held = { status: Status; clientSecret: string | null; returnUrl: string | null; automaticTax: boolean; expiresAt: number; metadata: Record<string, string> }
+type Held = { status: Status; clientSecret: string | null; returnUrl: string | null; automaticTax: boolean; expiresAt: number; metadata: Record<string, string>; reference: string | null }
+/** An event the fake delivered: its id and type, the session it is about, and the status its endpoint answered (0: no answer). */
+export type FakeEvent = { id: string; type: string; session: string; status: number }
+/** Where the fake's own events go, the secret they are signed with, their ids' prefix, and when they are delivered. */
+type Sending = { to: string; secret: string; prefix: string; when: 'at_create' | 'held' }
 type State = {
   calls: FakeCall[]
   sessions: Map<string, Held>
+  sending: Sending | null
+  /** Events made and not yet delivered, oldest first. */
+  waiting: { id: string; type: string; session: string; body: string }[]
+  sent: FakeEvent[]
+  /** The delivery under way, if any: deliveries go one after another, so a session made `at_create` is made after all of them. */
+  delivering: Promise<unknown>
   create: 'ok' | 'error' | 'nosecret'
   expire: 'ok' | 'error'
   tax: 'active' | 'pending' | 'error'
@@ -41,9 +63,13 @@ type State = {
 
 const STATUSES: readonly Status[] = ['open', 'complete', 'expired']
 const SESSION_PATH = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire)?$/
+/** The only place the fake posts an event to: this machine. */
+const LOCAL_ENDPOINT = /^http:\/\/127\.0\.0\.1:\d{1,5}\//
+/** The API version the events say they are at (the app's pinned one). */
+const EVENT_API_VERSION = '2026-11-18.endive'
 
 function fresh(): State {
-  return { calls: [], sessions: new Map(), create: 'ok', expire: 'ok', tax: 'active', registration: true, made: 0 }
+  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', tax: 'active', registration: true, made: 0 }
 }
 
 function reply(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -62,7 +88,48 @@ const sessionOf = (id: string, held: Held) => ({
   automatic_tax: { enabled: held.automaticTax, status: null },
   expires_at: held.expiresAt,
   metadata: held.metadata,
+  client_reference_id: held.reference,
 })
+
+/** `checkout.session.expired` for a session just expired, waiting to be delivered: the session as its event carries it, unpaid. */
+function expiredEvent(state: State, sending: Sending, id: string, held: Held) {
+  const event = {
+    id: `${sending.prefix}${state.waiting.length + state.sent.length + 1}x${Math.random().toString(36).slice(2, 10)}`,
+    object: 'event',
+    api_version: EVENT_API_VERSION,
+    created: Math.floor(Date.now() / 1000),
+    livemode: false,
+    pending_webhooks: 1,
+    request: null,
+    type: 'checkout.session.expired',
+    data: { object: { ...sessionOf(id, held), mode: 'payment', payment_status: 'unpaid', currency: 'usd', payment_intent: null, amount_total: null } },
+  }
+  state.waiting.push({ id: event.id, type: event.type, session: id, body: JSON.stringify(event) })
+}
+
+/** Stripe's signature header for a body (docs.stripe.com/webhooks, "verify manually"): t=<seconds>,v1=<HMAC-SHA256 of "t.body">. */
+function signatureOf(body: string, secret: string): string {
+  const at = Math.floor(Date.now() / 1000)
+  return `t=${at},v1=${createHmac('sha256', secret).update(`${at}.${body}`).digest('hex')}`
+}
+
+/** Delivers every event waiting, oldest first, each answered before the next (and after any delivery under way); what this call delivered. */
+function deliverWaiting(state: State): Promise<FakeEvent[]> {
+  const run = state.delivering.then(async () => {
+    const sending = state.sending
+    const delivered: FakeEvent[] = []
+    while (sending && state.waiting.length > 0) {
+      const { body, ...event } = state.waiting.shift()!
+      const status = await fetch(sending.to, { method: 'POST', body, headers: { 'content-type': 'application/json', 'stripe-signature': signatureOf(body, sending.secret) } }).then((answer) => answer.status, () => 0)
+      const sent = { ...event, status }
+      state.sent.push(sent)
+      delivered.push(sent)
+    }
+    return delivered
+  })
+  state.delivering = run.catch(() => {})
+  return run
+}
 const inADay = () => Math.floor(Date.now() / 1000) + 24 * 60 * 60
 /** Stripe Tax's settings as GET /v1/tax/settings answers them (docs.stripe.com/api/tax/settings/retrieve). */
 const taxSettingsOf = (status: 'active' | 'pending') => ({
@@ -89,15 +156,26 @@ function readBody(request: IncomingMessage): Promise<string> {
   })
 }
 
-function control(state: State, request: IncomingMessage, path: string, body: string, response: ServerResponse): boolean {
-  if (request.method === 'GET' && path === '/__fake/requests') {
-    reply(response, 200, state.calls)
-    return true
+async function control(state: State, request: IncomingMessage, path: string, body: string, response: ServerResponse): Promise<boolean> {
+  if (request.method === 'GET') {
+    const read = path === '/__fake/requests' ? state.calls : path === '/__fake/events' ? state.sent : path === '/__fake/sessions' ? [...state.sessions].map(([id, held]) => ({ id, status: held.status })) : null
+    if (read) reply(response, 200, read)
+    return read !== null
   }
   if (request.method !== 'POST') return false
   const asked = (body ? JSON.parse(body) : {}) as Record<string, unknown>
   if (path === '/__fake/reset') {
     Object.assign(state, fresh())
+  } else if (path === '/__fake/events') {
+    const { to, secret, prefix, when } = asked
+    if (typeof to !== 'string' || !LOCAL_ENDPOINT.test(to) || typeof secret !== 'string' || secret === '' || typeof prefix !== 'string' || prefix === '' || (when !== 'at_create' && when !== 'held')) {
+      reply(response, 400, { error: 'to (http://127.0.0.1:<port>/…), secret, prefix and when (at_create, held)' })
+      return true
+    }
+    state.sending = { to, secret, prefix, when }
+  } else if (path === '/__fake/deliver') {
+    reply(response, 200, { sent: await deliverWaiting(state) })
+    return true
   } else if (path === '/__fake/answer') {
     if (asked.create === 'ok' || asked.create === 'error' || asked.create === 'nosecret') state.create = asked.create
     if (asked.expire === 'ok' || asked.expire === 'error') state.expire = asked.expire
@@ -110,7 +188,7 @@ function control(state: State, request: IncomingMessage, path: string, body: str
     }
     const held = state.sessions.get(asked.id)
     const status = asked.status as Status
-    state.sessions.set(asked.id, held ? { ...held, status } : { status, clientSecret: `${asked.id}_secret_fakeInvented`, returnUrl: null, automaticTax: false, expiresAt: inADay(), metadata: {} })
+    state.sessions.set(asked.id, held ? { ...held, status } : { status, clientSecret: `${asked.id}_secret_fakeInvented`, returnUrl: null, automaticTax: false, expiresAt: inADay(), metadata: {}, reference: null })
   } else {
     return false
   }
@@ -119,9 +197,11 @@ function control(state: State, request: IncomingMessage, path: string, body: str
 }
 
 /** Answers one Stripe call. */
-function stripe(state: State, request: IncomingMessage, path: string, body: string, response: ServerResponse) {
+async function stripe(state: State, request: IncomingMessage, path: string, body: string, response: ServerResponse) {
   const noRetry = { 'stripe-should-retry': 'false' }
   if (request.method === 'POST' && path === '/v1/checkout/sessions') {
+    // As Stripe was seen to: the expiry event of the session just closed lands while its replacement is being made
+    if (state.sending?.when === 'at_create') await deliverWaiting(state)
     if (state.create === 'error') return reply(response, 500, failing, noRetry)
     state.made += 1
     const id = `cs_test_fake${state.made}_${Math.random().toString(36).slice(2, 10)}`
@@ -137,6 +217,7 @@ function stripe(state: State, request: IncomingMessage, path: string, body: stri
         const named = /^metadata\[([^\]]+)\]$/.exec(key)
         return named ? [[named[1], value]] : []
       })),
+      reference: form.get('client_reference_id'),
     }
     state.sessions.set(id, held)
     return reply(response, 200, sessionOf(id, held))
@@ -156,6 +237,7 @@ function stripe(state: State, request: IncomingMessage, path: string, body: stri
     if (!held) return reply(response, 404, missing)
     if (held.status !== 'open') return reply(response, 400, { error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status of open can be expired.' } })
     held.status = 'expired'
+    if (state.sending) expiredEvent(state, state.sending, id, held)
     return reply(response, 200, sessionOf(id, held))
   }
   if (!expire && request.method === 'GET') return held ? reply(response, 200, sessionOf(id, held)) : reply(response, 404, missing)
@@ -168,13 +250,13 @@ export function startFakeStripe(port: number): Promise<Server> {
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
     readBody(request)
-      .then((body) => {
+      .then(async (body) => {
         if (path.startsWith('/__fake/')) {
-          if (!control(state, request, path, body, response)) reply(response, 404, { error: 'no such control' })
+          if (!(await control(state, request, path, body, response))) reply(response, 404, { error: 'no such control' })
           return
         }
         state.calls.push({ method: request.method ?? '', path, form: [...new URLSearchParams(body)] })
-        stripe(state, request, path, body, response)
+        await stripe(state, request, path, body, response)
       })
       .catch(() => reply(response, 400, { error: 'unreadable request' }))
   })

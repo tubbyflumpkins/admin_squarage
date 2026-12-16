@@ -18,7 +18,9 @@ import { payments, publishableKeyProblem, taxPickupLocation, type Payments, type
 // and its stored session. A stored session still open, made for the order as it is now, is handed back again
 // (reuse: no new session, nothing written, not counted against the link's hourly limit). Otherwise: close the
 // stored session, make a new one at Stripe, and keep it only if the order is still as it was read (storeSession,
-// one statement); if anything moved in between, the new session is expired and the page says to reload. Never
+// one statement); if anything moved in between, the new session is expired and the page says to reload. Stripe's
+// own `checkout.session.expired` for the session closed here may land on the webhook before the new one is kept,
+// or after: storeSession keeps it either way, and the event never clears the new one (expiredBatch). Never
 // log the token or a client secret; an order is named by its number, a session by its id's last 6 characters.
 
 /** Why there is no form to show, for the page's words: nothing to pay here now, a payment being confirmed, or try again. */

@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
-import { E2E_FAKE_STRIPE } from '../../scripts/e2eEnv'
-import type { FakeCall } from '../../scripts/fakeStripe'
+import { E2E_FAKE_STRIPE, E2E_WEBHOOK_SECRET } from '../../scripts/e2eEnv'
+import type { FakeCall, FakeEvent } from '../../scripts/fakeStripe'
 
 // The fake Stripe the run's server talks to (scripts/fakeStripe.ts, started by scripts/e2e-server.ts). A spec
 // reads what it was sent and sets what it answers next. One worker: the specs take it one at a time.
@@ -20,6 +20,27 @@ export const fakeStripe = {
   answer: (next: { create?: 'ok' | 'error' | 'nosecret'; expire?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean }) => control('answer', next),
   /** A session the fake holds, made by it or invented. */
   session: (id: string, status: 'open' | 'complete' | 'expired') => control('sessions', { id, status }),
+  /**
+   * A session made at the fake by the spec itself, not by the app (recorded as a call): the form as Stripe's API
+   * takes it. For a stored session the app did not build as it builds one now (one from before fingerprints, say).
+   */
+  make: async (form: Record<string, string>): Promise<string> => {
+    const response = await fetch(`${E2E_FAKE_STRIPE}/v1/checkout/sessions`, { method: 'POST', body: new URLSearchParams(form) })
+    expect(response.ok, 'the fake Stripe made a session').toBe(true)
+    return ((await response.json()) as { id: string }).id
+  },
+  /** Every session the fake holds, and its status. */
+  sessions: async () => (await control('sessions')) as { id: string; status: 'open' | 'complete' | 'expired' }[],
+  /**
+   * From now until reset the fake sends `checkout.session.expired`, signed with the run's secret, to the server at
+   * `base` for every session expired through its API, as Stripe does (ids `<prefix>…`, for the spec to delete).
+   * `at_create`: delivered, and answered, before the next session is made; `held`: when deliverHeld is called.
+   */
+  sendsExpired: (base: string | undefined, when: 'at_create' | 'held', prefix: string) => control('events', { to: `${base}/api/stripe/webhook`, secret: E2E_WEBHOOK_SECRET, prefix, when }),
+  /** Delivers the events held, now; what was delivered and what the server answered each. */
+  deliverHeld: async () => ((await control('deliver', {})) as { sent: FakeEvent[] }).sent,
+  /** Every event the fake has delivered since the last reset. */
+  sent: async () => (await control('events')) as FakeEvent[],
   /** A session's client secret as the fake holds it (read straight from it, as Stripe's GET answers; recorded as a call). */
   clientSecretOf: async (id: string): Promise<string | null> => {
     const response = await fetch(`${E2E_FAKE_STRIPE}/v1/checkout/sessions/${id}`)

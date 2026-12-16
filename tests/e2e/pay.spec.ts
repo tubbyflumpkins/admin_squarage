@@ -303,6 +303,97 @@ test('the keep and the reuse are compare-and-set on the real database: by the ma
   // A keep for another link takes nothing either
   expect((await send([storeSession(order.id, { token: tokenFor(7), marker: after.marker, read: null }, 'cs_test_e2eInventedOther')]))[0]).toHaveLength(0)
   expect((await storedOf(order.id)).session).toBeNull()
+
+  // A replacement (the checkout read a session, expired it and made another). The order now holds none: Stripe's
+  // expiry event for the one read got there first (it leaves the marker alone). The new one is kept all the same
+  expect((await send([storeSession(order.id, { token, marker: after.marker, read: 'cs_test_e2eInventedRead' }, 'cs_test_e2eInventedNew')]))[0]).toHaveLength(1)
+  // A second replacement from the same read (another tab): the order holds a session that is not the one read, so it takes nothing
+  expect((await send([storeSession(order.id, { token, marker: after.marker, read: 'cs_test_e2eInventedRead' }, 'cs_test_e2eInventedLoser')]))[0]).toHaveLength(0)
+  expect((await storedOf(order.id)).session).toBe('cs_test_e2eInventedNew')
+  // Still holding the one read (the event has not landed yet): the replacement takes its place
+  expect((await send([storeSession(order.id, { token, marker: after.marker, read: 'cs_test_e2eInventedNew' }, 'cs_test_e2eInventedNewer')]))[0]).toHaveLength(1)
+  // An absent session does not excuse a changed order: after a line change, a replacement from before it takes nothing
+  await send(orderWrite(order.id, addLine({ id: crypto.randomUUID(), orderId: order.id, title: `${PAY}Blue`, unitCents: 1_000 }), null, sessionGuard(order.id, 'cs_test_e2eInventedNewer')))
+  expect((await send([storeSession(order.id, { token, marker: after.marker, read: 'cs_test_e2eInventedNewer' }, 'cs_test_e2eInventedLate')]))[0]).toHaveLength(0)
+  expect((await storedOf(order.id)).session).toBeNull()
+})
+
+// Replacing a stored session, with Stripe's own expiry event for the old one in the way. Real Stripe sends
+// `checkout.session.expired` about half a second after the checkout expires the stored session: it was seen landing
+// on the webhook while the new session was still being made, clearing the order's stored session before the
+// checkout kept the new one (2026-12-15). The fake sends that event here, at either moment.
+
+/** An open order holding a session Stripe has open that the app did not build as it builds one now: no fingerprint, as every session made before fingerprints. */
+async function orderWithOldSession(token: string, baseURL: string | undefined) {
+  const order = await linkedOrder(token)
+  const old = await fakeStripe.make({ mode: 'payment', ui_mode: 'embedded_page', client_reference_id: order.id, 'metadata[order_id]': order.id, return_url: `${baseURL}/pay/${token}?note=back` })
+  await database()`update orders set stripe_session_id = ${old} where id = ${order.id}`
+  return { order, old, before: await storedOf(order.id) }
+}
+const outcomeOf = async (eventId: string) => (await database()`select outcome from stripe_events where id = ${eventId}`)[0]?.outcome as string | undefined
+
+test("a stored session replaced on the first load, with Stripe's expiry event for the old one landing before the new one is kept: the form's secret, and the new session is the stored one", async ({ request, baseURL }) => {
+  const token = tokenFor(24)
+  const { order, old, before } = await orderWithOldSession(token, baseURL)
+  await fakeStripe.sendsExpired(baseURL, 'at_create', EVENT_PREFIX)
+
+  const asked = await ask(request, token)
+  // The old session's event landed between the expire and the keep, and forgot the session the order then held
+  const sent = await fakeStripe.sent()
+  expect(sent).toEqual([{ id: expect.stringContaining(EVENT_PREFIX), type: 'checkout.session.expired', session: old, status: 200 }])
+  expect(await outcomeOf(sent[0].id)).toBe('expired')
+  // And the replacement was kept all the same: its secret answered, the order holding it, open at Stripe
+  expect([asked.status, Object.keys(asked.body)]).toEqual([200, ['clientSecret']])
+  const kept = await storedOf(order.id)
+  expect(kept.session).not.toBe(old)
+  expect(kept.session).toMatch(/^cs_test_fake/)
+  expect(kept.marker).toBe(before.marker)
+  expect(asked.body.clientSecret).toBe(await fakeStripe.clientSecretOf(kept.session!))
+  expect((await fakeStripe.sessions()).sort((a, b) => a.status.localeCompare(b.status))).toEqual([{ id: old, status: 'expired' }, { id: kept.session, status: 'open' }])
+  // A reload hands the same one back: nothing more made, nothing more expired
+  expect((await ask(request, token)).body).toEqual(asked.body)
+  expect((await callsSaid()).filter((call) => call.startsWith('POST'))).toEqual(['POST /v1/checkout/sessions', `POST /v1/checkout/sessions/${old}/expire`, 'POST /v1/checkout/sessions'])
+})
+
+test("the same, with the old session's expiry event landing after the new one is kept: it is not the order's, and clears nothing", async ({ request, baseURL }) => {
+  const token = tokenFor(25)
+  const { order, old } = await orderWithOldSession(token, baseURL)
+  await fakeStripe.sendsExpired(baseURL, 'held', EVENT_PREFIX)
+
+  const asked = await ask(request, token)
+  expect([asked.status, Object.keys(asked.body)]).toEqual([200, ['clientSecret']])
+  const kept = await storedOf(order.id)
+  expect(kept.session).not.toBe(old)
+  expect(asked.body.clientSecret).toBe(await fakeStripe.clientSecretOf(kept.session!))
+
+  const sent = await fakeStripe.deliverHeld()
+  expect(sent).toEqual([{ id: expect.stringContaining(EVENT_PREFIX), type: 'checkout.session.expired', session: old, status: 200 }])
+  expect(await outcomeOf(sent[0].id)).toBe('ignored')
+  expect(await storedOf(order.id)).toEqual(kept)
+  expect((await ask(request, token)).body).toEqual(asked.body)
+})
+
+test("two loads at once replacing one stored session, Stripe's expiry events landing as they go: one session stored and open, every other expired, and no secret answered but the stored one's", async ({ request, baseURL }) => {
+  const token = tokenFor(26)
+  const { order, old } = await orderWithOldSession(token, baseURL)
+  await fakeStripe.sendsExpired(baseURL, 'at_create', EVENT_PREFIX)
+
+  const answers = await Promise.all([ask(request, token), ask(request, token)])
+  await fakeStripe.deliverHeld()
+  const kept = await storedOf(order.id)
+  expect(kept.session).toMatch(/^cs_test_fake/)
+  expect(kept.session).not.toBe(old)
+  const secret = await fakeStripe.clientSecretOf(kept.session!)
+  // Each load got the stored session's secret or the try-again words, and at least one got the secret
+  for (const answer of answers) expect([{ clientSecret: secret }, { problem: PAY_RETRY }]).toContainEqual(answer.body)
+  expect(answers.map((answer) => answer.body)).toContainEqual({ clientSecret: secret })
+  // Exactly one open session at Stripe, the stored one: the old one and any loser are expired
+  expect((await fakeStripe.sessions()).filter((session) => session.status === 'open')).toEqual([{ id: kept.session, status: 'open' }])
+  // No event cleared the session the order keeps: the old session's own was the order's when it landed (before any
+  // new one was made), and a loser's is not the order's
+  const sent = await fakeStripe.sent()
+  expect(sent.filter((event) => event.session === old)).toHaveLength(1)
+  for (const event of sent) expect(await outcomeOf(event.id), event.session === old ? 'the old session' : 'a loser').toBe(event.session === old ? 'expired' : 'ignored')
 })
 
 test('a link that never existed, a malformed one, a replaced one, one turned off and a cancelled order all answer alike: 404 and the calm words, no form', async ({ page, request }) => {

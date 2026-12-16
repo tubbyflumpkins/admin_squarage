@@ -87,17 +87,22 @@ export function clearPayToken(orderId: string): SQL {
 /**
  * The order's new open Checkout Session, kept only if the order is still as the checkout read it: its link is
  * this token, its `updated_at` is `marker` (read as text, so no precision is lost; every write of lines,
- * shipping or tax moves it, through clearSession) and its stored session is still `read` (null: none). One
- * statement, so it is all or nothing; a checkout in between, or any change to what is paid, makes it take
- * nothing, and the checkout expires the session it made. It leaves `updated_at` alone: a session kept changes
- * nothing a customer pays. Answers the order's id when it took.
+ * shipping or tax moves it, through clearSession) and it holds the session `read` (null: none) or none at all.
+ * None at all, where one was read, is a replacement whose old session's expiry event got here first: the checkout
+ * expired `read` at Stripe before it made this one, Stripe sends `checkout.session.expired` for it at once, and
+ * expiredBatch forgets it (seen against the sandbox: the event landed while the new session was being made, and
+ * the new one was then let go). That is safe to keep over: the only writes that empty the session and leave the
+ * marker alone are expiredBatch's, and with the marker unmoved nothing a customer pays has changed. A session
+ * that is neither (another checkout's, kept in between) makes it take nothing, so two at once keep one. One
+ * statement, so it is all or nothing; when it takes nothing the checkout expires the session it made. It leaves
+ * `updated_at` alone: a session kept changes nothing a customer pays. Answers the order's id when it took.
  */
 export function storeSession(orderId: string, at: { token: string; marker: string; read: string | null }, sessionId: string): SQL {
   return sql`
     update orders o set stripe_session_id = ${sessionId}
     where o.id = ${orderId} and o.pay_token = ${at.token}
       and o.updated_at = ${at.marker}::timestamptz
-      and o.stripe_session_id is not distinct from ${at.read}::text
+      and (o.stripe_session_id is null or o.stripe_session_id = ${at.read}::text)
     returning o.id`
 }
 
@@ -325,9 +330,10 @@ export function failedBatch(event: EventRow, found: { sessionId: string; payment
 
 /**
  * A session expired: forgotten if it is the one the order holds (the customer's page then shows the form, not
- * "confirming"); any other is `ignored`. It leaves `updated_at` alone, as storeSession does: a session going
- * changes nothing a customer pays, and a checkout that read it stores nothing over its absence (storeSession
- * compares the stored session too).
+ * "confirming"); any other is `ignored`, so the event of a session a checkout has already replaced never clears
+ * the new one. It leaves `updated_at` alone, as storeSession does: a session going changes nothing a customer
+ * pays. A checkout that expired this session to replace it may still be making the new one when this lands:
+ * storeSession keeps the new one over the absence this leaves (and over nothing else).
  */
 export function expiredBatch(event: EventRow, found: { sessionId: string; orderId: string | null }, at: { ownerId: string | null }): EventBatch {
   if (found.orderId === null) return recordOnly(event, 'no_order')

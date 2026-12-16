@@ -110,7 +110,8 @@ test('an open order with no session: one made from the order, counted against th
   const kept = query(stored[0])
   expect(kept.sql).toContain('update orders o set stripe_session_id = $1')
   expect(kept.sql).toContain('o.updated_at = $4::timestamptz')
-  expect(kept.sql).toContain('o.stripe_session_id is not distinct from $5::text')
+  // The order holds no session, or the one read (here none): never another checkout's
+  expect(kept.sql).toContain('(o.stripe_session_id is null or o.stripe_session_id = $5::text)')
   expect(kept.params).toEqual([MADE, 'order-1', TOKEN, MARKER, null])
 })
 
