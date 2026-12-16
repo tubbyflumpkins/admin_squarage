@@ -55,7 +55,7 @@ src/catalog/blob.ts           the photo store's server side, the one file using 
 src/catalog/upload.ts         the browser's side, the one file calling the SDK's upload: UPLOAD_ROUTE, measure, sendPhotos
 src/app/api/catalog/upload/route.ts   POST: the upload's client token (guarded, section products)
 src/catalog/PhotosCard.tsx    Photos: Add photos (FilePicker), Uploading 2 of 5, the failures, the photos as MediaCards that open
-src/catalog/PhotoDialog.tsx   a photo: Alt text, Belongs to, Dimensions drawing, Move earlier, Move later, Remove, Save
+src/catalog/PhotoDialog.tsx   a photo: Alt text (with its help line and the warning), the option values it shows, Belongs to, Dimensions drawing, Move earlier, Move later, Remove, Save
 scripts/blobImports.ts        who may import the SDK, and what (its test walks src/ and scripts/)
 src/catalog/photoDisplay.ts   displayAddress, backupSitePath, photoBackupOn, UPLOADS_PAUSED: the repo backup's switch (pure)
 src/catalog/photoBackup.json  the repo backup's manifest, by import pathname; written by backup-photos, never by hand
@@ -144,6 +144,20 @@ On 2026-12-14 Vercel suspended the photo store (the free plan's monthly allowanc
 2. Remove `PHOTO_BACKUP` from `.env.local` and from Production and Preview in Vercel (then restart the dev server and redeploy).
 3. Look at Products: the photos load through the optimizer (`/_next/image`), Add photos is on.
 4. Optionally, in one commit, delete `public/photo-backup/`, put `{}` back in `src/catalog/photoBackup.json`, and delete `src/catalog/photoBackupManifest.test.ts` (it holds the committed manifest: 134 entries, each shown by `displayAddress`, each file of its size).
+
+## The storefront feed (A1, 2026-12)
+
+The public website reads its products from admin: `GET /api/store/catalog` (the design is `docs/superpowers/specs/2026-12-15-storefront-design.md`, Part 1).
+
+- **Files.** `src/store/feed.ts` (pure: rows to the feed, `buildFeed`, `photoAddress`), `src/store/catalog.ts` (the answer: secret, rate limit, 60 second cache per origin, 503 `{ "problem": "retry" }` logged as one fixed line), `src/store/read.ts` (the reads: the products On the website, their variants and photos, in admin's order), `src/store/auth.ts` (`bearerMatches`), `src/store/origin.ts`, `src/store/photoFile.ts`. Routes: `src/app/api/store/catalog/route.ts` and `src/app/api/store/photo/[id]/route.ts`. `/api/store` is in `PUBLIC_PREFIXES`; each route starts `// public:` and checks for itself.
+- **The secret.** `Authorization: Bearer <STORE_API_SECRET>`, constant time. Unset or empty: 401 to everyone. 120 asks a minute per address (`createRateLimit`), wrong guesses counted.
+- **What is in it.** Products with On the website on, a variant not for sale kept with `availableForSale: false`, a product with no variant left out (the site refuses a feed holding one), a collection with no such product left out. A product with no options has `options: []` and one `Default Title` variant. `variant.imageId` is the first non-drawing photo tied to the variant.
+- **Photo addresses.** Admin's `src` is `<origin>/api/store/photo/<photo id>` (never a file name). While `PHOTO_BACKUP=on` and the manifest has the photo, `src` is that route and `width` and `height` are the manifest's, not the row's: the backup copies are light JPEGs, and 47 of the 134 rows described the originals at other sizes. Any other photo is its stored address with the row's size. The route reads the backup file under `public/photo-backup/` by the photo's id, only for a photo of a product On the website and only when the backup has it (else 404), with no session, no cookie and a year's cache. It never calls the photo store.
+- **Origin.** `STORE_PHOTO_ORIGIN` when set to a plain http(s) origin, else the request's own.
+- **Environment.** `STORE_API_SECRET` (the site's `ADMIN_STORE_SECRET`), `STORE_SITE_URL` (the site's origin, used by the checkout work), `STORE_PHOTO_ORIGIN` (optional).
+- **`catalog_photos.option_values`** (jsonb, default `[]`): the option values a photo shows, so the site can find a finish's, size's or colour's photo. Filled by `scripts/backfill-photo-options.ts` (dry run unless `--apply --host <label>`; a photo that already holds values is left alone) with the rules in `src/catalog/photoOptionValues.ts`: the drawing shows none; a photo tied to a variant shows that variant's values; an untied photo shows the one value of an option its file name contains (two in one name says neither); only the product's own values. The Photos dialog shows them read-only.
+- **Two guards in the editor.** (1) No option value of a product may be part of another value of it, as text without case (`Oak` in `Dark Oak`): `containedValuesProblem` in `rules.ts`, checked in `addVariant`, `saveVariant` and the fill of `saveOptionNames` against the product's saved variants (before the write: the owner works alone, so no lock is taken for it); only a clash that involves a new value is refused. (2) A photo whose Alt names an option value that is not among its `optionValues` shows a warning in the dialog (`altNamesOtherValues`), never a refusal; the Alt field's help line says the website reads it.
+- **Migration `0005`** holds every storefront table and column (the checkout work uses the rest); only `catalog_photos.option_values` is read by this feed.
 
 ## The Shopify import
 
