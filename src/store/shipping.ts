@@ -1,10 +1,10 @@
 import { z } from 'zod'
 import { shippingPart, type TaxSettings } from '@/payments/elementsSession'
-import { SessionNotOpen, type CheckoutPayments, type UpdatedSession } from '@/payments/stripe'
+import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
 import { bearerMatches } from './auth'
 import { CHECKOUT_ID, type ShipAddress, type ShipTo } from './checkout'
 import {
-  RETRY, TOO_MANY, UNAUTHORIZED, customerAddress, named, quoteOffers, replaceSession, storedOffersOf, tryChange, why,
+  RETRY, TOO_MANY, UNAUTHORIZED, customerAddress, named, quoteOffers, replaceSession, requestFor, storedOffersOf, tryChange, why,
   type Answer, type CheckoutDeps, type Turns, type storeLimits,
 } from './checkoutCore'
 import type { CheckoutRow } from './checkoutRows'
@@ -109,6 +109,24 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
       if (!replaced.ok) return replaced.answer.status === 409 ? CLOSED : replaced.answer
       return { status: 200, body: { options: [], problem: 'no_rates', clientSecret: replaced.clientSecret } }
     }
+
+    // The session as it is built now: a session made under another tax switch (or any other part that cannot be
+    // updated in place) never gets options shaped for the setting it was not made with. The start call replaces it.
+    let session: ElementsSession
+    let wanted: string | undefined
+    try {
+      session = await stripe.readSession(sessionId)
+      wanted = requestFor({ id, orderId, statusToken, delivery: row.delivery, lines: row.lines, expiresAt: row.expiresAt }, settings, deps).metadata.request_fingerprint
+    } catch (error) {
+      deps.log(`Store checkout ${named(id)}: the session could not be checked: ${why(error)}`)
+      return RETRY
+    }
+    if (session.status === 'complete') return CLOSED
+    if (session.status !== 'open') {
+      await tryChange(deps.rows, id, row.marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
+      return EXPIRED
+    }
+    if (session.fingerprint === null || session.fingerprint !== wanted) return EXPIRED
 
     // The row first: its marker moves, so of two calls for one checkout only one goes on to Stripe. And it says
     // "an address is in flight, its offers unknown" (offers null): if Stripe applies the update and the answer is

@@ -14,12 +14,13 @@ const withAddress = (over: Record<string, unknown>) => ({ ...GOOD, address: { ..
 type Offered = { options: { id: string; kind: string; label: string; amountCents: number }[]; selectedId?: string; totals?: Record<string, number>; problem?: string; clientSecret?: string }
 
 /** A started checkout (a delivery unless told), and the shipping call against it. */
-async function begun(delivery: 'ship' | 'pickup' = 'ship') {
+async function begun(delivery: 'ship' | 'pickup' = 'ship', tax = true) {
   const limits = storeLimits()
   const turns = createTurns()
   const start = createStartHandler(limits, turns)
   const shipping = createShippingHandler(limits, turns)
   const deps = fakeDeps()
+  deps.tax.tax = tax
   const first = (await start({ authorization: BEARER, callerIp: '10.0.0.1', clientIp: '203.0.113.7', body: { source: { kind: 'cart', lines: [{ variantId: 'v-oak', quantity: 1 }] }, delivery } }, deps)).body as { checkoutId: string; clientSecret: string; statusToken: string }
   deps.db.calls.length = 0
   deps.stripe.calls.length = 0
@@ -183,7 +184,7 @@ describe('offers', () => {
     const answer = await ask()
     expect(answer.status).toBe(200)
 
-    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['update'])
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update'])
     const [{ update }] = deps.stripe.of('update')
     expect(update).toEqual({
       collected_information: { shipping_details: { name: CUSTOMER.name, address: { line1: CUSTOMER.line1, line2: CUSTOMER.line2, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' } } },
@@ -217,12 +218,48 @@ describe('offers', () => {
   })
 
   test('the tax switch off: no tax code and no tax behaviour on the options', async () => {
-    const { ask, deps } = await begun()
-    deps.tax.tax = false
-    // the session was made with tax on: this call does not replace it, it only writes what the switch says now
+    const { ask, deps } = await begun('ship', false)
     await ask()
     const [{ update }] = deps.stripe.of('update')
     expect('shipping_options' in update && update.shipping_options[0]).toEqual({ shipping_rate_data: { type: 'fixed_amount', display_name: 'Ground', fixed_amount: { amount: 6_200, currency: 'usd' }, delivery_estimate: { minimum: { unit: 'business_day', value: 3 }, maximum: { unit: 'business_day', value: 5 } } } })
+  })
+
+  test('the tax switch changed since the session was made: 409 expired, nothing is written, and the start call then replaces the session', async () => {
+    for (const [made, now] of [[true, false], [false, true]] as const) {
+      const { ask, deps, first, id, row } = await begun('ship', made)
+      deps.tax.tax = now
+      const before = structuredClone(row())
+      expect(await ask()).toEqual({ status: 409, body: { problem: 'expired' } })
+      expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+      expect(row()).toEqual(before)
+      // the page starts again through the start call: a new session, the new switch
+      const start = createStartHandler(storeLimits(), createTurns())
+      const again = (await start({ authorization: BEARER, callerIp: '10.0.0.1', clientIp: '203.0.113.7', body: { source: { kind: 'cart', lines: [{ variantId: 'v-oak', quantity: 1 }] }, delivery: 'ship', checkoutId: id } }, deps)).body as { clientSecret: string }
+      expect(again.clientSecret).not.toBe(first.clientSecret)
+      expect((await ask()).status).toBe(200)
+    }
+  })
+
+  test('the session is over when the call reads it: expired (the row is ended), or closed when paid; nothing is written to Stripe', async () => {
+    const expired = await begun()
+    expired.session().status = 'expired'
+    expect(await expired.ask()).toEqual({ status: 409, body: { problem: 'expired' } })
+    expect(expired.row().status).toBe('expired')
+    expect(expired.deps.stripe.of('update')).toEqual([])
+    const paid = await begun()
+    paid.session().status = 'complete'
+    expect(await paid.ask()).toEqual({ status: 409, body: { problem: 'closed' } })
+    expect(paid.row().status).toBe('open')
+    expect(paid.deps.stripe.of('update')).toEqual([])
+  })
+
+  test('the read of the session fails: 503, and nothing is claimed or written', async () => {
+    const { ask, deps, row } = await begun()
+    const before = structuredClone(row())
+    deps.stripe.failNext = 'read'
+    expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(row()).toEqual(before)
+    expectCleanLogs(deps)
   })
 
   test('more than five offers: the five that are sent are local delivery, then the cheapest', async () => {
@@ -238,7 +275,7 @@ describe('offers', () => {
     const { ask, deps, row } = await begun()
     const first = (await ask()).body as Offered
     const second = (await ask(withAddress({ line1: '2 Other Rd', line2: '', state: 'ca', postal_code: '90012' }))).body as Offered
-    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['update', 'update'])
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update', 'read', 'update'])
     expect(second.options.map((offer) => offer.id)).not.toEqual(first.options.map((offer) => offer.id))
     expect(row().shipTo).toEqual({ name: CUSTOMER.name, phone: CUSTOMER.phone, address: { line1: '2 Other Rd', city: CUSTOMER.city, state: 'CA', postal_code: '90012', country: 'US' } })
     expect(row().offers).toMatchObject({ options: second.options, selectedId: second.options[0].id })
@@ -351,7 +388,8 @@ describe('what goes wrong', () => {
     const { ask, deps, row } = await begun()
     deps.db.loseChange = deps.db.changes + 1
     expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
-    expect(deps.stripe.calls).toEqual([])
+    // Stripe was only read (the session's fingerprint), never written
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
     expect(row()).toMatchObject({ shipTo: null, offers: null })
   })
 
