@@ -1,4 +1,4 @@
-import { planBackfill, summaryLines, type BackfillRows } from './backfillPhotoOptions'
+import { planBackfill, productionCheck, summaryLines, type BackfillRows } from './backfillPhotoOptions'
 
 const rows: BackfillRows = {
   products: [
@@ -45,4 +45,11 @@ test('the summary names handles and counts only', () => {
   const lines = summaryLines(planBackfill(rows))
   expect(lines[0]).toBe('rack: 2 of 4 photos show option values (1 already held values, left as they are)')
   expect(lines.at(-1)).toBe('1 photos to fill, of 5 photos in 2 products')
+})
+
+test('--production refuses a connection read from .env.local, and a run on the environment without it is cautioned', () => {
+  expect(() => productionCheck(['--production'], '.env.local')).toThrow(/came from \.env\.local/)
+  expect(productionCheck(['--production'], 'environment')).toBeNull()
+  expect(productionCheck([], '.env.local')).toBeNull()
+  expect(productionCheck(['--apply'], 'environment')).toMatch(/add --production/)
 })

@@ -1,4 +1,5 @@
 import { photoOptionValues } from '@/catalog/photoOptionValues'
+import { RunnerError } from './migrations'
 
 // The plan of the option_values backfill (storefront A1): for each photo, the option values it shows, by the
 // website's own rules (src/catalog/photoOptionValues.ts). Pure: rows in, the updates and the per-product summary out.
@@ -80,4 +81,17 @@ export function summaryLines(plan: BackfillPlan): string[] {
   const total = plan.products.reduce((n, p) => n + p.photos, 0)
   lines.push(`${plan.updates.length} photos to fill, of ${total} photos in ${plan.products.length} products`)
   return lines
+}
+
+/**
+ * The house rule of the writing scripts (import-shopify, carry-over): the copy is what .env.local names, and
+ * production only with `--production` and a connection given in the command's own environment. Throws before
+ * anything is read; the caution is returned for a run that is not reading .env.local without saying so.
+ */
+export function productionCheck(args: readonly string[], source: '.env.local' | 'environment'): string | null {
+  const production = args.includes('--production')
+  if (production && source === '.env.local') {
+    throw new RunnerError("--production, but DATABASE_URL came from .env.local, which is the copy. Nothing read. Give production's DATABASE_URL in this command's environment.")
+  }
+  return !production && source === 'environment' ? 'Caution: this run is not reading .env.local. If this database is production, add --production.' : null
 }
