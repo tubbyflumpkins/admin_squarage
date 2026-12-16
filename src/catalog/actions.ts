@@ -12,7 +12,7 @@ import { photoStoreConfigured, storedPhoto } from './blob'
 import { photoBackupOn, UPLOADS_PAUSED } from './photoDisplay'
 import { tagsOf } from './catalog'
 import { getDesign } from './queries'
-import { COLLECTION_TEXT_MAX, HANDLE_MAX, OPTION_TEXT_MAX, PHOTO_SIDE_MAX, TAGS_MAX, TAG_MAX, TITLE_MAX, firstFreeHandle, handleProblemWithin, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
+import { COLLECTION_TEXT_MAX, HANDLE_MAX, OPTION_TEXT_MAX, PHOTO_SIDE_MAX, TAGS_MAX, TAG_MAX, TITLE_MAX, containedValuesProblem, firstFreeHandle, handleProblemWithin, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
 import {
   deletePhoto, deleteVariant, insertPhoto, insertVariant, lockProduct, lockProductOfPhoto, lockProductOfVariant, movePhotoRow, moveVariantRow, updatePhoto, updateVariant,
   writeOptionNames,
@@ -397,6 +397,27 @@ async function valuesRefusal(productId: string, values: readonly string[], excep
 }
 
 /**
+ * Refuses (a ZodError, which `failureOf` answers as the marked field) values that are part of another value of
+ * the product, or have another in them: the website finds a photo for a finish or size by the value's text (rule
+ * 4 of the storefront feed). Reads the product's variants first, so a clash with a value already saved is told.
+ * A product that already holds a clash is not blamed for it: only the new values are checked. `except` is a
+ * variant being saved, whose own old values no longer count.
+ */
+async function notPartOfAnother(productId: string, incoming: readonly string[], field: 'values' | 'fill', except?: string): Promise<void> {
+  const rows = await database()
+    .select({ id: catalogVariants.id, optionValues: catalogVariants.optionValues })
+    .from(catalogVariants)
+    .where(eq(catalogVariants.productId, productId))
+  const existing = rows.filter((row) => row.id !== except).flatMap((row) => row.optionValues)
+  z.object({
+    [field]: z.unknown().superRefine((_, ctx) => {
+      const problem = containedValuesProblem(existing, incoming)
+      if (problem) ctx.addIssue({ code: 'custom', message: problem })
+    }),
+  }).parse({ [field]: null })
+}
+
+/**
  * A product's option names (two at most: Color, or Color and Size), and every variant's values with them, in one
  * statement behind the product's lock. Planned from the names as read (`optionChange`), and taken only while the
  * stored names are still those: one more name is added at the end, and every variant gets `fill` as its value
@@ -417,6 +438,7 @@ export async function saveOptionNames(input: unknown): Promise<ActionResult> {
     if (change.kind === 'refused') return fail(change.message)
     const fill = data.fill === undefined || data.fill === '' ? null : data.fill
     if (change.kind === 'add' && fill === null) return fail(CHECK, { fill: FILL_NEEDED })
+    if (change.kind === 'add' && fill !== null) await notPartOfAnother(data.id, [fill], 'fill')
     const written = await lockedWrite(lockProduct(data.id), writeOptionNames({ productId: data.id, stored, names: data.names, change, fill }))
     if (!written.locked) return refused(GONE)
     if (Number(written.rows[0]?.saved) !== 1) {
@@ -439,6 +461,7 @@ export async function addVariant(input: unknown): Promise<ActionResult<{ id: str
   try {
     await requireSectionForAction('products')
     const data = addVariantSchema.parse(input)
+    await notPartOfAnother(data.productId, data.values, 'values')
     const newId = crypto.randomUUID()
     const written = await lockedWrite(lockProduct(data.productId), insertVariant({ id: newId, ...data }))
     if (!written.locked) return refused(GONE)
@@ -455,6 +478,9 @@ export async function saveVariant(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('products')
     const data = saveVariantSchema.parse(input)
+    const [own] = await database().select({ productId: catalogVariants.productId }).from(catalogVariants).where(eq(catalogVariants.id, data.id)).limit(1)
+    if (!own) return refused(VARIANT_GONE)
+    await notPartOfAnother(own.productId, data.values, 'values', data.id)
     const written = await lockedWrite(lockProductOfVariant(data.id), updateVariant(data))
     if (!written.locked) return refused(VARIANT_GONE)
     if (written.rows.length === 0) {

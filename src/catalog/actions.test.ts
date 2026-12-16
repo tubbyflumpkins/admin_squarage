@@ -394,15 +394,15 @@ describe('addVariant', () => {
   const variant = { productId: 'p1', values: [' Black '], priceCents: 45000, weightLb: 30, forSale: true }
 
   test('the lock, then the insert that checks the option count and that no other has these values, in one batch; its id answered', async () => {
-    fake.results = [[rows({ id: 'p1' }), rows({ id: 'new' })]]
+    fake.results = [[], [rows({ id: 'p1' }), rows({ id: 'new' })]]
     const result = await addVariant(variant)
     expect(result.ok).toBe(true)
     expect(result.ok && result.data.id).toMatch(/^[0-9a-f-]{36}$/)
-    expect(kinds()).toEqual(['execute', 'execute', 'batch'])
+    expect(kinds()).toEqual(['select', 'execute', 'execute', 'batch'])
     const [lock, insert] = batchSql()
     expect(lock).toBe(LOCK_PRODUCT)
     expect(insert).toMatch(/^insert into catalog_variants .* where p\.id = \$\d+ and jsonb_array_length\(p\.option_names\) = jsonb_array_length\(.*\) and not exists \(/)
-    const params = dialect.sqlToQuery(fake.calls[1].args[0][0] as SQL).params
+    const params = dialect.sqlToQuery(fake.calls[2].args[0][0] as SQL).params
     expect(params).toContain('["Black"]')
   })
 
@@ -417,18 +417,61 @@ describe('addVariant', () => {
   })
 
   test('values another variant already has: the insert took nothing, and a read says why', async () => {
-    fake.results = [[rows({ id: 'p1' }), rows()], [{ optionNames: ['Color'] }], [{ optionValues: ['black'] }, { optionValues: ['Natural'] }]]
+    fake.results = [[], [rows({ id: 'p1' }), rows()], [{ optionNames: ['Color'] }], [{ optionValues: ['black'] }, { optionValues: ['Natural'] }]]
     expect(await addVariant(variant)).toEqual({ ok: false, message: 'Another one already has these options.' })
   })
 
   test('the options changed since the dialog opened: one value for each option', async () => {
-    fake.results = [[rows({ id: 'p1' }), rows()], [{ optionNames: ['Color', 'Size'] }], [{ optionValues: ['Natural', 'Large'] }]]
+    fake.results = [[], [rows({ id: 'p1' }), rows()], [{ optionNames: ['Color', 'Size'] }], [{ optionValues: ['Natural', 'Large'] }]]
     expect(await addVariant(variant)).toEqual({ ok: false, message: 'Give it one value for each option.' })
   })
 
   test('a product that is gone locks nothing: That product is gone.', async () => {
-    fake.results = [[rows(), rows()]]
+    fake.results = [[], [rows(), rows()]]
     expect(await addVariant(variant)).toEqual({ ok: false, message: 'That product is gone.' })
+  })
+})
+
+describe('values that are part of another value of the product (storefront rule 4)', () => {
+  const variant = { productId: 'p1', values: ['Dark Oak'], priceCents: 45000, weightLb: 30, forSale: true }
+
+  test('a new variant whose value contains one the product has is refused on the values, before the lock', async () => {
+    fake.results = [[{ id: 'v0', optionValues: ['Oak'] }, { id: 'v9', optionValues: ['Birch'] }]]
+    expect(await addVariant(variant)).toEqual({
+      ok: false,
+      message: 'Check the marked fields.',
+      fields: { values: '"Oak" is part of "Dark Oak". Use names that are not part of each other.' },
+    })
+    expect(kinds()).toEqual(['select'])
+  })
+
+  test('a value that sits inside one the product has is refused too, in either option', async () => {
+    fake.results = [[{ id: 'v0', optionValues: ['Oak', 'Extra Large'] }]]
+    const result = await addVariant({ ...variant, values: ['Birch', 'Large'] })
+    expect(result).toMatchObject({ ok: false, fields: { values: '"Large" is part of "Extra Large". Use names that are not part of each other.' } })
+  })
+
+  test('saving a variant ignores its own old values, so an edit that keeps its value passes', async () => {
+    fake.results = [[{ productId: 'p1' }], [{ id: 'v1', optionValues: ['Oak'] }, { id: 'v2', optionValues: ['Birch'] }], [rows({ id: 'p1' }), rows({ id: 'v1' })]]
+    expect(await saveVariant({ id: 'v1', values: ['Oak'], priceCents: 1, weightLb: null, forSale: true })).toEqual({ ok: true, data: undefined })
+  })
+
+  test('saving a variant to a value another one contains is refused', async () => {
+    fake.results = [[{ productId: 'p1' }], [{ id: 'v1', optionValues: ['Oak'] }, { id: 'v2', optionValues: ['Walnut'] }]]
+    expect(await saveVariant({ id: 'v1', values: ['Wal'], priceCents: 1, weightLb: null, forSale: true })).toMatchObject({ ok: false, fields: { values: expect.stringContaining('"Wal" is part of "Walnut"') } })
+  })
+
+  test('a product that already holds a clash is not blamed when the new values are clear of it', async () => {
+    fake.results = [[{ id: 'v0', optionValues: ['Oak'] }, { id: 'v8', optionValues: ['Dark Oak'] }], [rows({ id: 'p1' }), rows({ id: 'new' })]]
+    expect((await addVariant({ ...variant, values: ['Birch'] })).ok).toBe(true)
+  })
+
+  test('the fill for an added option is checked against every value the product has', async () => {
+    fake.results = [[{ optionNames: ['Color'] }], [{ id: 'v0', optionValues: ['Oak'] }]]
+    expect(await saveOptionNames({ id: 'p1', names: ['Color', 'Size'], fill: 'Large Oak' })).toMatchObject({
+      ok: false,
+      fields: { fill: '"Oak" is part of "Large Oak". Use names that are not part of each other.' },
+    })
   })
 })
 
@@ -436,7 +479,7 @@ describe('saveVariant', () => {
   const variant = { id: 'v1', values: ['Black'], priceCents: 45000, weightLb: null, forSale: false }
 
   test("the product's lock found from the variant, then the update that checks the count and the other variants' values", async () => {
-    fake.results = [[rows({ id: 'p1' }), rows({ id: 'v1' })]]
+    fake.results = [[{ productId: 'p1' }], [], [rows({ id: 'p1' }), rows({ id: 'v1' })]]
     expect(await saveVariant(variant)).toEqual({ ok: true, data: undefined })
     const [lock, update] = batchSql()
     expect(lock).toBe(LOCK_OF_VARIANT)
@@ -444,15 +487,15 @@ describe('saveVariant', () => {
   })
 
   test('values another variant has are refused, said from a read of the others', async () => {
-    fake.results = [[rows({ id: 'p1' }), rows()], [{ productId: 'p1' }], [{ optionNames: ['Color'] }], [{ optionValues: ['BLACK '] }]]
+    fake.results = [[{ productId: 'p1' }], [], [rows({ id: 'p1' }), rows()], [{ productId: 'p1' }], [{ optionNames: ['Color'] }], [{ optionValues: ['BLACK '] }]]
     expect(await saveVariant(variant)).toEqual({ ok: false, message: 'Another one already has these options.' })
     // gone while it waited for the lock
-    fake.results = [[rows({ id: 'p1' }), rows()], []]
+    fake.results = [[{ productId: 'p1' }], [], [rows({ id: 'p1' }), rows()], []]
     expect(await saveVariant(variant)).toEqual({ ok: false, message: 'That one is gone.' })
   })
 
   test('one that is gone says so', async () => {
-    fake.results = [[rows(), rows()]]
+    fake.results = [[{ productId: 'p1' }], [], [rows(), rows()]]
     expect(await saveVariant(variant)).toEqual({ ok: false, message: 'That one is gone.' })
   })
 })
@@ -492,13 +535,13 @@ test('moveVariant: the lock, then the trade with its neighbour; one gone says so
 
 describe('saveOptionNames', () => {
   test('a name added: the stored names read, then the lock and one statement that gives every variant the fill', async () => {
-    fake.results = [[{ optionNames: [] }], [rows({ id: 'p1' }), rows({ saved: 1 })]]
+    fake.results = [[{ optionNames: [] }], [], [rows({ id: 'p1' }), rows({ saved: 1 })]]
     expect(await saveOptionNames({ id: 'p1', names: [' Color '], fill: ' Natural ' })).toEqual({ ok: true, data: undefined })
-    expect(kinds()).toEqual(['select', 'execute', 'execute', 'batch'])
+    expect(kinds()).toEqual(['select', 'select', 'execute', 'execute', 'batch'])
     const [lock, write] = batchSql()
     expect(lock).toBe(LOCK_PRODUCT)
     expect(write).toContain('option_values = v.option_values || jsonb_build_array(')
-    const params = dialect.sqlToQuery(fake.calls[2].args[0][0] as SQL).params
+    const params = dialect.sqlToQuery(fake.calls[3].args[0][0] as SQL).params
     // planned from what was read, and taken only while the names are still that
     expect(params).toEqual(expect.arrayContaining(['[]', '["Color"]', 'Natural']))
   })

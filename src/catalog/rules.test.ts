@@ -1,4 +1,5 @@
 import {
+  containedValuesProblem,
   HANDLE_MAX, MAX_OPTIONS, MAX_PHOTO_BYTES, PHOTO_SIDE_MAX, PHOTO_TYPES, uploadPath, OPTION_TEXT_MAX, firstFreeHandle, foldCase, handleProblem, lineTitle, numberedHandle, optionChange, optionNamesProblem, priceLine, sameValues, slugOf,
   valuesProblem, variantTitle, weightText,
 } from './rules'
@@ -204,4 +205,21 @@ test('the photo store takes JPEG, PNG and WebP, at most 25 MB, sides 1 to 20,000
   expect(PHOTO_TYPES).toEqual(['image/jpeg', 'image/png', 'image/webp'])
   expect(MAX_PHOTO_BYTES).toBe(25 * 1024 * 1024)
   expect(PHOTO_SIDE_MAX).toBe(20_000)
+})
+
+describe('containedValuesProblem', () => {
+  test('a value inside another, as text and without case, is a clash; the shorter is named first', () => {
+    expect(containedValuesProblem(['Oak'], ['Dark Oak'])).toBe('"Oak" is part of "Dark Oak". Use names that are not part of each other.')
+    expect(containedValuesProblem(['LARGE'], ['extra large'])).toBe('"LARGE" is part of "extra large". Use names that are not part of each other.')
+    expect(containedValuesProblem([], ['Small', 'Smaller'])).toContain('"Small" is part of "Smaller"')
+  })
+  test('the same value again is not a clash, nor are unrelated values', () => {
+    expect(containedValuesProblem(['Oak', 'Large'], ['oak ', 'Large'])).toBeNull()
+    expect(containedValuesProblem(['Birch', 'Oak', 'Walnut'], ['Small', 'Medium', 'Large'])).toBeNull()
+  })
+  test('a clash already among the existing values is not reported unless a new value is in it', () => {
+    expect(containedValuesProblem(['Oak', 'Dark Oak'], ['Birch'])).toBeNull()
+    expect(containedValuesProblem(['Oak', 'Dark Oak'], ['Oak'])).toBeNull()
+    expect(containedValuesProblem(['Oak', 'Dark Oak'], ['Walnut Oak'])).not.toBeNull()
+  })
 })
