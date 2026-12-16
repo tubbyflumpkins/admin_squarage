@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
 import { e2eDatabaseUrl } from './e2eDatabase'
-import { E2E_FAKE_STRIPE_PORT, E2E_NO_PUBLISHABLE_PORT, E2E_STORE_ENV, E2E_STRIPE_ENV } from './e2eEnv'
+import { E2E_BACKUP_ENV, E2E_FAKE_STRIPE_PORT, E2E_NO_PUBLISHABLE_PORT, E2E_STORE_ENV, E2E_STRIPE_ENV } from './e2eEnv'
 import { startFakeStripe } from './fakeStripe'
 import { safeErrorLine } from './migrations'
 
@@ -121,7 +121,7 @@ if (!(await portFree(E2E_NO_PUBLISHABLE_PORT))) failRun(`Port ${E2E_NO_PUBLISHAB
 keyless = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_NO_PUBLISHABLE_PORT)], {
   cwd: root,
   stdio: 'inherit',
-  env: { ...env, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}` },
+  env: { ...env, ...E2E_BACKUP_ENV, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}` },
 })
 // Ending at any time before the run stops fails the run, before the main server starts or after
 keyless.on('exit', (code, signal) => {

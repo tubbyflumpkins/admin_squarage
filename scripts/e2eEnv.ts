@@ -4,8 +4,18 @@
 // browser spec can see a store photo asked of the optimizer: `.invalid` never resolves (RFC 6761), and the spec
 // answers the optimizer's address itself, so nothing is fetched from it.
 export const E2E_PHOTO_HOST = 'photos.e2e.invalid'
-// And the repo backup off (PHOTO_BACKUP, photoDisplay.ts), so the specs see the stored addresses they put in.
-export const E2E_STORE_ENV = { BLOB_READ_WRITE_TOKEN: '', NEXT_PUBLIC_PHOTO_HOST: E2E_PHOTO_HOST, PHOTO_BACKUP: '' }
+// The repo backup stays OFF for the main server (PHOTO_BACKUP, photoDisplay.ts), so the specs see the stored addresses
+// they put in and the Photos card says the store is not connected. The website's feed and photo route are checked
+// (tests/e2e/store.spec.ts) on the second server (E2E_NO_PUBLISHABLE_PORT), which has the backup ON and an invented
+// photo origin of its own (E2E_BACKUP_ENV). The feed's secret is invented too, so the run never takes the studio's.
+export const E2E_STORE_API_SECRET = 'e2e-store-feed-not-a-real-secret'
+export const E2E_STORE_ENV = {
+  BLOB_READ_WRITE_TOKEN: '',
+  NEXT_PUBLIC_PHOTO_HOST: E2E_PHOTO_HOST,
+  PHOTO_BACKUP: '',
+  STORE_API_SECRET: E2E_STORE_API_SECRET,
+  STORE_PHOTO_ORIGIN: '',
+}
 // And Stripe stood in: the run's server never takes a key, a signing secret or an address from .env.local. It has
 // an invented test key (it looks like one, so payments are on in test mode, but Stripe would refuse it) and is
 // pointed at the fake Stripe scripts/e2e-server.ts starts on E2E_FAKE_STRIPE_PORT (scripts/fakeStripe.ts).
@@ -36,3 +46,6 @@ export const E2E_STRIPE_ENV = {
   STRIPE_API_BASE: E2E_FAKE_STRIPE,
   STRIPE_TAX_PICKUP_LOCATION: E2E_TAX_PICKUP_LOCATION,
 }
+
+/** The second server's own: the repo backup on, and photo addresses on its own origin (the store spec's). */
+export const E2E_BACKUP_ENV = { PHOTO_BACKUP: 'on', STORE_PHOTO_ORIGIN: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}` }
