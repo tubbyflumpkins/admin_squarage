@@ -159,8 +159,11 @@ test('under React strict mode on the real path (as next dev runs it): one form m
   )
   await waitFor(() => expect(stripe.createEmbeddedCheckoutPage).toHaveBeenCalled())
   await settled()
+  // One form, and Stripe.js asked for it once: the effect's first run was gone before its turn and made nothing
+  expect(madeWith()).toEqual([SECRET])
   expect(screen.queryByText(PAY_RETRY)).toBeNull()
   expect(embedded.mount).toHaveBeenCalledTimes(1)
+  expect(embedded.destroy).not.toHaveBeenCalled()
   expect(page.living).toBe(1)
   const [into] = embedded.mount.mock.calls[0] as unknown as [HTMLElement]
   expect(into).toBe(container.querySelector('[data-pay-form="stripe"]'))
