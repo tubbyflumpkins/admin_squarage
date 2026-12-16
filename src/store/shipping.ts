@@ -133,6 +133,9 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
       return EXPIRED
     }
     if (session.fingerprint === null || session.fingerprint !== wanted) return EXPIRED
+    // Its lines are not the row's (a line update Stripe applied and never answered): nothing is written, the page
+    // starts again through the start call, which writes the row's lines back
+    if (session.subtotalCents !== row.subtotalCents) return EXPIRED
 
     // The row first: its marker moves, so of two calls for one checkout only one goes on to Stripe. And it says
     // "an address is in flight, its offers unknown" (offers null): if Stripe applies the update and the answer is

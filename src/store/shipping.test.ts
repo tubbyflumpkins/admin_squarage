@@ -308,6 +308,26 @@ describe('offers', () => {
     }
   })
 
+  test('the session holds other lines than the row (an applied, unanswered line update): 409 expired, nothing written, and the start call repairs it', async () => {
+    const { ask, deps, first, id, row, session } = await begun()
+    const start = createStartHandler(storeLimits(), createTurns())
+    const cartOf = (quantity: number) => ({ source: { kind: 'cart', lines: [{ variantId: 'v-oak', quantity }] }, delivery: 'ship', checkoutId: id })
+    const callStart = (quantity: number) => start({ authorization: BEARER, callerIp: '10.0.0.1', clientIp: '203.0.113.7', body: cartOf(quantity) }, deps)
+    deps.stripe.failNext = 'update-after'
+    expect((await callStart(2)).status).toBe(503)
+    expect(session().lines).toEqual([{ amount: 20_000, quantity: 2 }])
+    const before = structuredClone(row())
+    deps.stripe.calls.length = 0
+    expect(await ask()).toEqual({ status: 409, body: { problem: 'expired' } })
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+    expect(row()).toEqual(before)
+    expect((await callStart(1)).status).toBe(200)
+    expect(session().lines).toEqual([{ amount: 20_000, quantity: 1 }])
+    expect(row().sessionId).toBe(before.sessionId)
+    expect(first.clientSecret).toBeTruthy()
+    expect((await ask()).status).toBe(200)
+  })
+
   test('the session is over when the call reads it: expired (the row is ended), or closed when paid; nothing is written to Stripe', async () => {
     const expired = await begun()
     expired.session().status = 'expired'
