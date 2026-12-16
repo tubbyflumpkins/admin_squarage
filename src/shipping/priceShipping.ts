@@ -95,7 +95,8 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
 
   if (freight) {
     // A freight total that cannot be charged cannot be priced: the whole cart, not a missing offer with others standing
-    if (freightCents <= MAX_AMOUNT_CENTS) offers.push({ kind: 'freight', label: FREIGHT_LABEL, amountCents: freightCents })
+    if (freightCents > MAX_AMOUNT_CENTS) return 'no_rates'
+    offers.push({ kind: 'freight', label: FREIGHT_LABEL, amountCents: freightCents })
   } else if (boxes.length >= 1 && boxes.length <= MAX_PARCELS) {
     try {
       const rates = await quote(

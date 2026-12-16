@@ -124,8 +124,13 @@ describe('freight', () => {
     expect(await run({ lines: [line(freight(100))], settings: settings({ handling: { cents: 500 } }) }).result).toEqual([{ kind: 'freight', label: FREIGHT_LABEL, amountCents: 100 }])
   })
 
-  test('a sum no offer can hold is not offered', async () => {
+  test('a sum no offer can hold makes the whole cart no_rates, even with local delivery that would stand', async () => {
     expect(await run({ lines: [line(freight(10_000_000), 99)] }).result).toBe('no_rates')
+    const withLocal = run({ lines: [line(freight(10_000_000), 99), line(parcel)], address: pasadena, settings: settings({ localDelivery: { enabled: true, radiusMiles: 50, feeCents: 0 } }) })
+    expect(await withLocal.result).toBe('no_rates')
+    expect(withLocal.asked).toEqual([])
+    // Just under the ceiling is still a freight offer
+    expect(await run({ lines: [line(freight(9_999_999), 10)] }).result).toEqual([{ kind: 'freight', label: FREIGHT_LABEL, amountCents: 99_999_990 }])
   })
 })
 
