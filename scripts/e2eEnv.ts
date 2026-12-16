@@ -54,5 +54,13 @@ export const E2E_STRIPE_ENV = {
   STRIPE_TAX_PICKUP_LOCATION: E2E_TAX_PICKUP_LOCATION,
 }
 
+// Shippo stood in the same way: an invented test key (shippo.ts takes SHIPPO_API_BASE only with a `shippo_test_` key,
+// outside production) and the fake Shippo scripts/e2e-server.ts starts on E2E_FAKE_SHIPPO_PORT (scripts/fakeShippo.ts).
+// Both servers get it, so no run takes the studio's key, and nothing in a run can reach Shippo.
+export const E2E_FAKE_SHIPPO_PORT = 3104
+export const E2E_FAKE_SHIPPO = `http://127.0.0.1:${E2E_FAKE_SHIPPO_PORT}`
+export const E2E_SHIPPO_KEY = 'shippo_test_' + 'e2eInventedNotARealKey'
+export const E2E_SHIPPO_ENV = { SHIPPO_API_KEY: E2E_SHIPPO_KEY, SHIPPO_API_BASE: E2E_FAKE_SHIPPO }
+
 /** The second server's own: the repo backup on, photo addresses on its own origin (the store spec's), and no rate source (the checkout spec's). */
 export const E2E_BACKUP_ENV = { PHOTO_BACKUP: 'on', STORE_PHOTO_ORIGIN: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`, STORE_TEST_FLAT_RATE_CENTS: '' }
