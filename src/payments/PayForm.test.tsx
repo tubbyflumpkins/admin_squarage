@@ -19,9 +19,13 @@ const stripe = vi.hoisted(() => ({
     return {
       mount: (into: HTMLElement) => embedded.mount(into),
       destroy: () => {
-        embedded.destroy()
-        if (!destroyed) page.living -= 1
-        destroyed = true
+        try {
+          // A test may make this throw: the object is gone all the same
+          embedded.destroy()
+        } finally {
+          if (!destroyed) page.living -= 1
+          destroyed = true
+        }
       },
     }
   }),
@@ -74,7 +78,7 @@ afterEach(async () => {
     loadStripe.mockClear()
     stripe.createEmbeddedCheckoutPage.mockClear()
     embedded.mount.mockReset()
-    embedded.destroy.mockClear()
+    embedded.destroy.mockReset()
   }
 })
 
@@ -252,6 +256,49 @@ test('a form Stripe.js cannot mount is destroyed, not left half-made: the try-ag
   await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(2))
   expect(page.living).toBe(1)
   expect(screen.queryByText(PAY_RETRY)).toBeNull()
+})
+
+test('a destroy that throws is swallowed and never holds the turn: the next form still mounts, from a mounted form and from a half-made one', async () => {
+  answerEach({ [ENDPOINT]: SECRET, [OTHER_ENDPOINT]: OTHER_SECRET })
+  const key = freshKey()
+  const unhandled = vi.fn()
+  process.on('unhandledRejection', unhandled)
+  const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    // A mounted form whose destroy throws as the page goes
+    const first = render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+    await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(1))
+    embedded.destroy.mockImplementationOnce(() => {
+      throw new Error('IntegrationError')
+    })
+    expect(() => first.unmount()).not.toThrow()
+    expect(embedded.destroy).toHaveBeenCalledTimes(1)
+
+    // A form still being made when its page goes, whose destroy throws as Stripe.js hands it over
+    const letGo = holdCreates()
+    const second = render(<PayForm endpoint={OTHER_ENDPOINT} publishableKey={key} standIn={false} />)
+    await waitFor(() => expect(madeWith()).toEqual([SECRET, OTHER_SECRET]))
+    second.unmount()
+    embedded.destroy.mockImplementationOnce(() => {
+      throw new Error('IntegrationError')
+    })
+    letGo()
+    page.wait = null
+    await waitFor(() => expect(embedded.destroy).toHaveBeenCalledTimes(2))
+
+    // The turn was passed on both times: a third form is made and mounted, with no try-again words
+    render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+    await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(2))
+    expect(madeWith()).toEqual([SECRET, OTHER_SECRET, SECRET])
+    expect(page.living).toBe(1)
+    expect(screen.queryByText(PAY_RETRY)).toBeNull()
+    await settled()
+    expect(unhandled).not.toHaveBeenCalled()
+    expect(said).not.toHaveBeenCalled()
+  } finally {
+    process.off('unhandledRejection', unhandled)
+    said.mockRestore()
+  }
 })
 
 test.each([
