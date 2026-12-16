@@ -276,9 +276,35 @@ test('what cannot be started says so: nothing to buy, a link, no publishable key
     // Stripe failing on the shipping update: retry, nothing stored, and the next try goes through
     await fakeStripe.answer({ update: 'error' })
     expect(await address(request, fresh.body.checkoutId, TEXAS)).toMatchObject({ status: 503, body: { problem: 'retry' } })
-    expect(await rowOf(fresh.body.checkoutId)).toMatchObject({ ship_to: null, offers: null, status: 'open' })
+    // (the row says an address is in flight and its offers are unknown)
+    expect(await rowOf(fresh.body.checkoutId)).toMatchObject({ offers: null, status: 'open' })
+    expect((await rowOf(fresh.body.checkoutId)).ship_to).not.toBeNull()
     await fakeStripe.answer({ update: 'ok' })
     expect((await address(request, fresh.body.checkoutId, TEXAS)).body.options).toHaveLength(1)
+
+    // Stripe refusing the address itself: 422 address, the row keeps what it held
+    const held = (await rowOf(fresh.body.checkoutId)).offers
+    await fakeStripe.answer({ address: 'refuse' })
+    expect(await address(request, fresh.body.checkoutId, TEXAS)).toMatchObject({ status: 422, body: { problem: 'address', fields: ['address'] } })
+    expect((await rowOf(fresh.body.checkoutId)).offers).toEqual(held)
+    await fakeStripe.answer({ address: 'ok' })
+
+    // Stripe applies a change and the answer is lost: the next call, with the cart the row holds, writes it back
+    await fakeStripe.answer({ update: 'after' })
+    expect(await start(request, { ...cart, checkoutId: fresh.body.checkoutId, source: { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 3 }] } })).toMatchObject({ status: 503, body: { problem: 'retry' } })
+    await fakeStripe.answer({ update: 'ok' })
+    const repaired = await start(request, { ...cart, checkoutId: fresh.body.checkoutId })
+    expect(repaired.status).toBe(200)
+    expect(repaired.body.subtotalCents).toBe(12_300)
+    const last = (await writes()).at(-1)!
+    expect(last[0]).toBe('update')
+    expect(last[1]).toMatchObject({ 'line_items[0][quantity]': '1', 'collected_information[shipping_details][address][state]': 'TX' })
+
+    // an emptied cart: the session is expired and the row ended
+    const second = await start(request, cart)
+    expect(await start(request, { source: { kind: 'cart', lines: [] }, delivery: 'ship', checkoutId: second.body.checkoutId })).toMatchObject({ status: 422, body: { problem: 'empty' } })
+    expect((await rowOf(second.body.checkoutId)).status).toBe('expired')
+    expect((await writes()).at(-1)![0]).toBe('expire')
 
     // a checkout whose session Stripe has ended: the shipping call says expired, and the next start begins anew
     await fakeStripe.session((await rowOf(fresh.body.checkoutId)).session as string, 'expired')
