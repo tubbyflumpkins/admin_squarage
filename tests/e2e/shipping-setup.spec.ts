@@ -120,6 +120,52 @@ test('boxes, too big, differ by an option, back to the same boxes, freight: each
   await expect(page.getByRole('link', { name: `${PREFIX}Rack` })).toContainText('Freight')
 })
 
+test('boxes that differ by an option, then freight: every variant ships as freight and no override is left', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const { id } = await makeProduct('Differ then freight')
+  await page.goto(`/products/${id}`)
+  const shipping = card(page)
+  await shipping.getByRole('button', { name: 'Boxes' }).click()
+  await shipping.getByLabel('Which boxes').selectOption({ label: 'Boxes differ by: Size' })
+  for (const size of ['Small', 'Large']) {
+    const group = shipping.getByRole('group', { name: size })
+    for (const [label, value] of [['Length', '30'], ['Width', '10'], ['Height', '8'], ['Weight', size === 'Small' ? '12' : '20']]) await group.getByLabel(label).fill(value)
+  }
+  await shipping.getByRole('button', { name: 'Save' }).click()
+  await expect(shipping.getByText('Saved')).toBeVisible()
+  await expect.poll(async () => (await stored(id)).variants.map((v) => v.shipping !== null)).toEqual([true, true])
+
+  await shipping.getByRole('button', { name: 'Freight' }).click()
+  await shipping.getByLabel('Freight price, each').fill('400')
+  await shipping.getByRole('button', { name: 'Save' }).click()
+  await expect(shipping.getByText('Saved')).toBeVisible()
+  await page.reload()
+  await expect(shipping.getByLabel('Freight price, each')).toHaveValue('$400')
+  await expect(shipping.getByText('Set by hand', { exact: true })).toHaveCount(0)
+  expect(await stored(id)).toEqual({ product: { kind: 'freight', priceCents: 40000 }, variants: [{ size: 'Small', shipping: null }, { size: 'Large', shipping: null }] })
+})
+
+test('a variant added since the card was opened: the save is refused, and nothing is written', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const { id } = await makeProduct('Stale')
+  await page.goto(`/products/${id}`)
+  const shipping = card(page)
+  await shipping.getByRole('button', { name: 'Boxes' }).click()
+  await shipping.getByLabel('Which boxes').selectOption({ label: 'Boxes differ by: Size' })
+  for (const size of ['Small', 'Large']) {
+    const group = shipping.getByRole('group', { name: size })
+    for (const [label, value] of [['Length', '30'], ['Width', '10'], ['Height', '8'], ['Weight', '12']]) await group.getByLabel(label).fill(value)
+  }
+  // Someone adds a Medium while the card is open
+  await database()`insert into catalog_variants (id, product_id, position, option_values, price_cents) values (${crypto.randomUUID()}, ${id}, 2, '["Medium"]'::jsonb, 150)`
+  await shipping.getByRole('button', { name: 'Save' }).click()
+  await expect(shipping.getByText('The options have changed. Close this and look again.')).toBeVisible()
+  await expect(shipping.getByText('Saved')).toHaveCount(0)
+  const after = await stored(id)
+  expect(after.product).toBeNull()
+  expect(after.variants.map((v) => v.shipping)).toEqual([null, null, null])
+})
+
 test('a product set by hand is shown, and Start over clears the variants after a confirm', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const { id, small, large } = await makeProduct('Hand')
@@ -159,6 +205,7 @@ test('the Shopify suggestion opens filled and is stored only when saved', async 
 
 test('Settings: each of the three cards saves on its own and is still there after a reload', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
+  // Independent of the other tests and of their order: it clears the three keys itself first (playwright.config.ts also runs one worker)
   await database()`delete from settings where key = any(${KEYS})`
   await page.goto('/settings')
   await expect(page.getByText('Not set. Carrier prices and local delivery need this.')).toBeVisible()
