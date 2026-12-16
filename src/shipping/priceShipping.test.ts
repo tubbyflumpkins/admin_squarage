@@ -91,6 +91,12 @@ describe('local delivery', () => {
     }
   })
 
+  test('the address must be in the ship-from\'s state: a California ZIP typed with another state is not local', async () => {
+    const wrongState = await run({ address: { ...pasadena, state: 'TX' }, settings: local(50) }).result
+    expect(wrongState).not.toContainEqual(expect.objectContaining({ kind: 'local_delivery' }))
+    expect(await run({ address: { ...pasadena, state: ' ca ' }, settings: local(50) }).result).toContainEqual(expect.objectContaining({ kind: 'local_delivery' }))
+  })
+
   test('local delivery alone is a quote when the carrier fails', async () => {
     const result = await priceShipping({ lines: [line(parcel)], address: pasadena, settings: local(50), quote: async () => { throw new ShippoError('server', 500) } })
     expect(result).toEqual([{ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 2500 }])

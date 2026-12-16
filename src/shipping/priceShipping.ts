@@ -58,8 +58,8 @@ export function carrierOffers(rates: readonly ShippoRate[], handlingCents: numbe
  * The offers for a cart sent to an address, in the order they are offered, or `no_rates`.
  *
  * - A line whose shipping is not set, or no ship-from: `no_rates`.
- * - Local delivery, when it is on and both ZIPs are in the table and within the radius (at it counts): one offer at its fee.
- * - Any freight line: one freight offer, the sum of price times quantity over the freight lines; parcel lines ride
+ * - Local delivery, when it is on, the address is in the ship-from's state, and both ZIPs are in the table and within the radius (at it counts): one offer at its fee.
+ * - Any freight line: one freight offer, the sum of price times quantity over the freight lines (a sum no offer can hold: `no_rates`); parcel lines ride
  *   with it free; no carrier is asked.
  * - Otherwise one quote for every box of every line (at most 20); the three cheapest, handling added.
  * - A carrier that fails, is slow, or answers nothing usable adds no offer, and is logged once by its class. Local
@@ -76,7 +76,9 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
 
   if (localDelivery !== null && localDelivery.enabled) {
     const miles = zipDistanceMiles(shipFrom.zip, address.postal_code)
-    if (miles !== 'unknown' && miles <= localDelivery.radiusMiles) offers.push({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: localDelivery.feeCents })
+    // A ZIP typed with another state than the studio's is not local, whatever the table says of the ZIP
+    const sameState = address.state.trim().toUpperCase() === shipFrom.state.trim().toUpperCase()
+    if (sameState && miles !== 'unknown' && miles <= localDelivery.radiusMiles) offers.push({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: localDelivery.feeCents })
   }
 
   let freightCents = 0
@@ -92,6 +94,7 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
   }
 
   if (freight) {
+    // A freight total that cannot be charged cannot be priced: the whole cart, not a missing offer with others standing
     if (freightCents <= MAX_AMOUNT_CENTS) offers.push({ kind: 'freight', label: FREIGHT_LABEL, amountCents: freightCents })
   } else if (boxes.length >= 1 && boxes.length <= MAX_PARCELS) {
     try {
