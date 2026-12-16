@@ -819,7 +819,9 @@ export const checkouts = pgTable('checkouts', {
   customerPhone: text('customer_phone'),
   delivery: varchar('delivery', { length: 20, enum: CHECKOUT_DELIVERIES }).notNull().default('ship'),
   shipTo: jsonb('ship_to').$type<Record<string, unknown>>(),
-  offers: jsonb('offers').$type<unknown[]>(),
+  // An object, never an array: { options, selectedId, totals } (src/store/checkout.ts StoredOffers); null while an
+  // address is in flight or none is stored. Read with raw SQL and zod. A type only: no migration.
+  offers: jsonb('offers').$type<Record<string, unknown>>(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   completedAt: timestamp('completed_at', { withTimezone: true }),
   createdAt: createdAt(),
