@@ -1,0 +1,122 @@
+// @vitest-environment node
+import type { ShippingSettings } from '@/settings/shippingValues'
+import { composedRateSource, setupGap } from './composedSource'
+import type { ProductShipping, ShippedLine } from './productShipping'
+import type { RateAddress, RateLine } from './rates'
+import type { Shipment, ShippoRate } from './shippo'
+
+const SHIP_FROM = { name: 'Test Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555-010-0100' }
+const SETTINGS: ShippingSettings = { shipFrom: SHIP_FROM, localDelivery: { enabled: true, radiusMiles: 30, feeCents: 9_000 }, handling: { cents: 0 } }
+const PARCEL: ProductShipping = { kind: 'parcel', boxes: [{ lengthIn: 40, widthIn: 20, heightIn: 8, weightLb: 35 }] }
+const FREIGHT: ProductShipping = { kind: 'freight', priceCents: 30_000 }
+const FAR: RateAddress = { line1: '9 Far Rd', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' }
+const NEAR: RateAddress = { line1: '2 Near St', city: 'Los Angeles', state: 'CA', postal_code: '90013', country: 'US' }
+const line = (productId: string): RateLine => ({ variantId: `v-${productId}`, productId, quantity: 1, unitCents: 10_000 })
+const RATES: ShippoRate[] = [{ carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 6_000, currency: 'USD', estimatedDays: 4 }]
+
+function build(shipping: (ProductShipping | null)[], settings: ShippingSettings, env: { [name: string]: string | undefined }, quote?: (shipment: Shipment, signal?: AbortSignal) => Promise<ShippoRate[]>) {
+  const logs: string[] = []
+  const asked: Shipment[] = []
+  const source = composedRateSource({
+    shippingOf: async (lines) => lines.map((one, at): ShippedLine => ({ quantity: one.quantity, shipping: shipping[at] })),
+    settings: async () => settings,
+    quote: quote ?? (async (shipment) => { asked.push(shipment); return RATES }),
+    log: (text) => logs.push(text),
+    env,
+  })
+  return { source, logs, asked }
+}
+
+describe('setupGap: the one rule that lets the flat test rate answer', () => {
+  const shipped = (...shipping: (ProductShipping | null)[]): ShippedLine[] => shipping.map((one) => ({ quantity: 1, shipping: one }))
+  test('every line set and a ship-from: no gap', () => {
+    expect(setupGap(shipped(PARCEL, FREIGHT), SETTINGS)).toBeNull()
+  })
+  test('a line not set: its index; ship-from not set: the flag; both: both', () => {
+    expect(setupGap(shipped(PARCEL, null, null), SETTINGS)).toEqual({ lines: [1, 2], shipFrom: false })
+    expect(setupGap(shipped(PARCEL), { ...SETTINGS, shipFrom: null })).toEqual({ lines: [], shipFrom: true })
+    expect(setupGap(shipped(null), { ...SETTINGS, shipFrom: null })).toEqual({ lines: [0], shipFrom: true })
+  })
+  test('an empty cart is not a set-up reason', () => {
+    expect(setupGap([], { shipFrom: null })).toBeNull()
+  })
+})
+
+describe('the composed source', () => {
+  test('everything set up: carriers answer, with carrier and service on the offer, and the flat rate is never used even when on', async () => {
+    const { source, asked } = build([PARCEL], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: '1500' })
+    expect(await source.quote([line('p1')], FAR)).toEqual([{ kind: 'carrier', label: 'UPS Ground', amountCents: 6_000, minDays: 4, maxDays: 4, carrier: 'UPS', serviceToken: 'ups_ground' }])
+    expect(asked).toHaveLength(1)
+  })
+
+  test('a real no_rates stays no_rates: the fallback never hides an address the carriers cannot price', async () => {
+    const { source, logs } = build([PARCEL], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: '1500' }, async () => [])
+    expect(await source.quote([line('p1')], FAR)).toBe('no_rates')
+    const failing = build([PARCEL], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: '1500' }, async () => { throw new Error('down') })
+    expect(await failing.source.quote([line('p1')], FAR)).toBe('no_rates')
+    expect(logs).toEqual([])
+  })
+
+  test('a line not set up, with the variable: the flat test offer; without it: no_rates and one log line naming the product by id', async () => {
+    const withFlat = build([PARCEL, null], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: '1500' })
+    expect(await withFlat.source.quote([line('p1'), line('p2')], FAR)).toEqual([{ kind: 'carrier', label: 'Standard shipping (test)', amountCents: 1_500 }])
+    expect(withFlat.asked).toEqual([])
+    expect(withFlat.logs).toEqual([])
+    const without = build([PARCEL, null, null], SETTINGS, {})
+    expect(await without.source.quote([line('p1'), line('p2'), line('p2')], FAR)).toBe('no_rates')
+    expect(without.logs).toEqual(['Shipping rates: no rates, shipping is not set for product p2'])
+    expect(without.asked).toEqual([])
+  })
+
+  test('ship-from not set: the same pair, and the log says so', async () => {
+    const none = { ...SETTINGS, shipFrom: null }
+    expect(await build([PARCEL], none, { STORE_TEST_FLAT_RATE_CENTS: '1500' }).source.quote([line('p1')], NEAR)).toEqual([{ kind: 'carrier', label: 'Standard shipping (test)', amountCents: 1_500 }])
+    const without = build([PARCEL, null], none, {})
+    expect(await without.source.quote([line('p1'), line('p2')], NEAR)).toBe('no_rates')
+    expect(without.logs).toEqual(['Shipping rates: no rates, shipping is not set for product p2; the ship-from address is not set in Settings'])
+  })
+
+  test('production ignores the variable: the flat rate never answers', async () => {
+    const { source, logs } = build([null], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production' })
+    expect(await source.quote([line('p1')], FAR)).toBe('no_rates')
+    expect(logs).toHaveLength(1)
+  })
+
+  test('a variable that is not a whole number is off', async () => {
+    const { source } = build([null], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: 'abc' })
+    expect(await source.quote([line('p1')], FAR)).toBe('no_rates')
+  })
+
+  test('a near address gets local delivery first, then the carrier; a freight product gets the freight offer and no Shippo call', async () => {
+    const near = build([PARCEL], SETTINGS, {})
+    expect((await near.source.quote([line('p1')], NEAR) as { kind: string }[]).map((offer) => offer.kind)).toEqual(['local_delivery', 'carrier'])
+    const freight = build([FREIGHT], SETTINGS, {})
+    expect(await freight.source.quote([line('p1')], FAR)).toEqual([{ kind: 'freight', label: 'Freight delivery', amountCents: 30_000 }])
+    expect(freight.asked).toEqual([])
+  })
+
+  test('the carriers time out: local delivery alone for a near address, no_rates for a far one; the signal reaches the quote', async () => {
+    let given: AbortSignal | undefined
+    const slow = async (_shipment: Shipment, signal?: AbortSignal): Promise<ShippoRate[]> => {
+      given = signal
+      throw new Error('timeout')
+    }
+    const controller = new AbortController()
+    const near = build([PARCEL], SETTINGS, {}, slow)
+    expect(await near.source.quote([line('p1')], NEAR, controller.signal)).toEqual([{ kind: 'local_delivery', label: 'Local delivery', amountCents: 9_000 }])
+    expect(given).toBe(controller.signal)
+    expect(await build([PARCEL], SETTINGS, {}, slow).source.quote([line('p1')], FAR)).toBe('no_rates')
+  })
+
+  test('only street, city, state, ZIP and parcels go to the carrier (the customer is a placeholder)', async () => {
+    const { source, asked } = build([PARCEL], SETTINGS, {})
+    await source.quote([line('p1')], { ...FAR, line2: 'Unit 4' })
+    expect(Object.keys(asked[0].to).sort()).toEqual(['city', 'state', 'street1', 'street2', 'zip'])
+    expect(Object.keys(asked[0]).sort()).toEqual(['from', 'parcels', 'to'])
+  })
+
+  test('rows or settings that cannot be read throw: the caller takes it as no_rates', async () => {
+    const source = composedRateSource({ shippingOf: async () => { throw new Error('db down') }, settings: async () => SETTINGS, quote: async () => [], env: { STORE_TEST_FLAT_RATE_CENTS: '1500' } })
+    await expect(source.quote([line('p1')], FAR)).rejects.toThrow('db down')
+  })
+})
