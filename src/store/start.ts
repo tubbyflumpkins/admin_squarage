@@ -285,7 +285,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     let drafts: OfferDraft[] | null = null
     let part: ShippingPart | null = null
     if (row.shipTo !== null) {
-      const quote = await quoteOffers(deps.rates, frozen.lines, row.shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`))
+      const quote = await quoteOffers(deps.rates, frozen.lines, row.shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`), deps.rateBudgetMs)
       if (quote === 'no_rates') {
         // The new cart cannot be priced to the stored address: no payment may be possible on a session holding
         // it, so that session goes and the address with it

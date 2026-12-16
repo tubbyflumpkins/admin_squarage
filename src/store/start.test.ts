@@ -450,6 +450,18 @@ describe('the same checkout', () => {
     expect(row().shipTo).toMatchObject({ name: CUSTOMER.name })
   })
 
+  test('changed lines with an address and a rate source that is too slow: the same as no rates, the session is replaced and the address cleared', async () => {
+    const { ask, address, deps, first, id, row } = await begun()
+    await address(deps, id)
+    deps.rateBudgetMs = 20
+    deps.quote.rates = { quote: async () => { await new Promise((resolve) => setTimeout(resolve, 300)); return [{ kind: 'carrier', label: 'Late', amountCents: 100 }] } }
+    const answer = body(await ask(deps, cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id })))
+    expect(answer.clientSecret).not.toBe(first.clientSecret)
+    expect(answer).toMatchObject({ shipTo: null, options: [] })
+    expect(row()).toMatchObject({ shipTo: null, offers: null })
+    expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: the rates could not be read: RateSourceTimeout`])
+  })
+
   test('changed lines with an address that can no longer be priced: the session is replaced and the address cleared, never an address with no offer', async () => {
     const { ask, address, deps, first, id, row } = await begun()
     await address(deps, id)

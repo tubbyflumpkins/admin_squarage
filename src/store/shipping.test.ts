@@ -246,6 +246,31 @@ describe('offers', () => {
     expect(deps.logs).toEqual([])
   })
 
+  test('a rate source that is too slow is no_rates (never address, never a 500): told to stop, given up on, logged once by its class only', async () => {
+    const { ask, deps, id, row } = await begun()
+    deps.rateBudgetMs = 20
+    let signal: AbortSignal | undefined
+    deps.quote.rates = { quote: async (_lines, _address, given) => { signal = given; await new Promise((resolve) => setTimeout(resolve, 300)); return [{ kind: 'carrier', label: 'Late', amountCents: 100 }] } }
+    const started = Date.now()
+    expect(await ask()).toEqual({ status: 200, body: { options: [], problem: 'no_rates' } })
+    expect(Date.now() - started).toBeLessThan(250)
+    expect(signal?.aborted).toBe(true)
+    expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: the rates could not be read: RateSourceTimeout`])
+    expect(deps.stripe.of('update')).toEqual([])
+    expect(row()).toMatchObject({ shipTo: null, offers: null })
+    expectCleanLogs(deps)
+  })
+
+  test('a rate source that is slow and then fails does not leave an unhandled rejection; a fast one is untouched by the budget', async () => {
+    const { ask, deps } = await begun()
+    deps.rateBudgetMs = 20
+    deps.quote.rates = { quote: async () => { await new Promise((resolve) => setTimeout(resolve, 60)); throw new Error('carrier down') } }
+    expect((await ask()).body).toEqual({ options: [], problem: 'no_rates' })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    deps.quote.rates = { quote: async () => [{ kind: 'carrier', label: 'Quick', amountCents: 100 }] }
+    expect(((await ask()).body as Offered).options).toHaveLength(1)
+  })
+
   test('the selected id is the one Stripe names, not assumed to be the first; none named means null, answered and stored', async () => {
     const second = await begun()
     second.deps.stripe.select = 'second'

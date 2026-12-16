@@ -3,7 +3,7 @@ import { elementsFingerprinted } from '@/payments/fingerprint'
 import { elementsSessionRequest, type ElementsSessionRequest, type TaxSettings } from '@/payments/elementsSession'
 import { typeAndCodeOf } from '@/payments/refusal'
 import type { CheckoutPayments, UpdatedSession } from '@/payments/stripe'
-import { orderOffers, validDraft, type OfferDraft, type RateSource } from '@/shipping/rates'
+import { RATE_BUDGET_MS, orderOffers, validDraft, type OfferDraft, type RateSource } from '@/shipping/rates'
 import { CHECKOUT_SECONDS, type Delivery, type ShipAddress, type StoredOffers } from './checkout'
 import type { CheckoutChange, CheckoutRow, CheckoutRows } from './checkoutRows'
 import type { CartRows, FrozenLine, PhotoSettings } from './freeze'
@@ -36,6 +36,8 @@ export type CheckoutDeps = {
   photos: PhotoSettings
   rows: CheckoutRows
   rates: RateSource
+  /** How long a rate source may take before it counts as `no_rates` (RATE_BUDGET_MS when left out). */
+  rateBudgetMs?: number
   /** A new checkout's ids and its status token, minted now: no order or project row is made. */
   mint: () => { checkoutId: string; orderId: string; projectId: string; statusToken: string }
   now: () => Date
@@ -134,15 +136,36 @@ export const expiryFrom = (now: Date) => new Date(now.getTime() + CHECKOUT_SECON
  * by price) and at most five. `no_rates` when the source has none, fails (a carrier's failure is never the
  * customer's address at fault), or answers something Stripe could not take.
  */
-export async function quoteOffers(source: RateSource, lines: readonly FrozenLine[], address: ShipAddress, failed: (error: unknown) => void): Promise<OfferDraft[] | 'no_rates'> {
+export async function quoteOffers(source: RateSource, lines: readonly FrozenLine[], address: ShipAddress, failed: (error: unknown) => void, budgetMs: number = RATE_BUDGET_MS): Promise<OfferDraft[] | 'no_rates'> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const quote = await source.quote(lines.map(({ variantId, productId, quantity, unitCents }) => ({ variantId, productId, quantity, unitCents })), address)
+    // A source that is too slow is given up on (and told to stop): `no_rates`, never the customer's address at fault
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        reject(new RateSourceTimeout())
+      }, budgetMs)
+    })
+    const asked = source.quote(lines.map(({ variantId, productId, quantity, unitCents }) => ({ variantId, productId, quantity, unitCents })), address, controller.signal)
+    asked.catch(() => {}) // a late failure of an answer no one waits for
+    const quote = await Promise.race([asked, late])
     if (quote === 'no_rates' || quote.length === 0) return 'no_rates'
     if (!quote.every(validDraft)) throw new Error('The rate source answered an offer Stripe could not take.')
     return orderOffers(quote)
   } catch (error) {
     failed(error)
     return 'no_rates'
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The rate source did not answer within its budget. */
+export class RateSourceTimeout extends Error {
+  constructor() {
+    super('The rate source took too long.')
+    this.name = 'RateSourceTimeout'
   }
 }
 

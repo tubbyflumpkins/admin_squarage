@@ -105,7 +105,7 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
     if (row.delivery === 'pickup') return PICKUP
     const stripe = deps.payments
 
-    const drafts = await quoteOffers(deps.rates, row.lines, shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`))
+    const drafts = await quoteOffers(deps.rates, row.lines, shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`), deps.rateBudgetMs)
     if (drafts === 'no_rates') {
       // Never had an address: the session is left alone (it cannot be confirmed), and nothing is stored
       if (row.shipTo === null) return { status: 200, body: { options: [], problem: 'no_rates' } }
