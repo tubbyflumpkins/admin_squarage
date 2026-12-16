@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto'
 import type { SessionRequest } from './session'
 
 // A session's fingerprint: what the checkout reuses a stored session by (checkout.ts). A stored open session is
-// handed back only when it was built from the request the order makes now, so a deploy that changes
-// sessionRequest (a tax code, say), a changed STRIPE_TAX_PICKUP_LOCATION, or any change to the order's lines,
-// shipping or email never leaves a customer paying under the old request.
+// handed back only when it was built from the request the order makes now, at the Stripe API version requests are
+// made at now: so a deploy that changes sessionRequest (a tax code, say), a changed STRIPE_TAX_PICKUP_LOCATION,
+// a bump of the API version alone (the same request can mean another session under another version), or any
+// change to the order's lines, shipping or email never leaves a customer paying under the old request.
 
 /** The one key the fingerprint goes under in the session's own metadata (never the payment intent's). */
 export const FINGERPRINT_KEY = 'request_fingerprint'
@@ -20,16 +21,16 @@ function canonical(value: unknown): unknown {
 }
 
 /**
- * The fingerprint of a session request: SHA-256, hex, of its canonical JSON, with `expires_at` (a clock, not
- * content) and the fingerprint itself left out.
+ * The fingerprint of a session request made at the Stripe API version `apiVersion` (stripe.ts's STRIPE_API_VERSION:
+ * the checkout passes it): SHA-256, hex, of the canonical JSON of the version and the request, with `expires_at`
+ * (a clock, not content) and the fingerprint itself left out (JSON leaves out a key whose value is undefined).
  */
-export function requestFingerprint(request: SessionRequest): string {
-  const { expires_at: _expires, metadata, ...rest } = request
-  const { [FINGERPRINT_KEY]: _own, ...ownMetadata } = metadata as Record<string, string>
-  return createHash('sha256').update(JSON.stringify(canonical({ ...rest, metadata: ownMetadata }))).digest('hex')
+export function requestFingerprint(request: SessionRequest, apiVersion: string): string {
+  const content = { ...request, expires_at: undefined, metadata: { ...request.metadata, [FINGERPRINT_KEY]: undefined } }
+  return createHash('sha256').update(JSON.stringify(canonical({ api_version: apiVersion, request: content }))).digest('hex')
 }
 
-/** The request with its fingerprint in the session's metadata, as the checkout sends it. */
-export function fingerprinted(request: SessionRequest): SessionRequest {
-  return { ...request, metadata: { ...request.metadata, [FINGERPRINT_KEY]: requestFingerprint(request) } }
+/** The request with its fingerprint in the session's metadata, as the checkout sends it. The version is not sent with it. */
+export function fingerprinted(request: SessionRequest, apiVersion: string): SessionRequest {
+  return { ...request, metadata: { ...request.metadata, [FINGERPRINT_KEY]: requestFingerprint(request, apiVersion) } }
 }

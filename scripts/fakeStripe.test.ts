@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fingerprinted } from '@/payments/fingerprint'
 import { sessionRequest } from '@/payments/session'
-import { eventReader, payments, taxReadiness, type Payments, type StripeEvent } from '@/payments/stripe'
+import { eventReader, payments, STRIPE_API_VERSION, taxReadiness, type Payments, type StripeEvent } from '@/payments/stripe'
 import { E2E_STRIPE_KEY, E2E_WEBHOOK_SECRET } from './e2eEnv'
 import { startFakeStripe, type FakeCall, type FakeEvent } from './fakeStripe'
 
@@ -43,7 +43,7 @@ test('an embedded session is made with a client secret, read back as it was made
   expect(Object.fromEntries(calls[0].form)).toMatchObject({ mode: 'payment', ui_mode: 'embedded_page', integration_identifier: 'hosted_web_0001', client_reference_id: 'order-1', 'line_items[0][price_data][unit_amount]': '500' })
   expect(await stripe.readSession(made.id)).toEqual({ status: 'open', clientSecret: made.clientSecret, returnUrl: request.return_url, automaticTax: false, expiresAt: request.expires_at, fingerprint: null })
   // A fingerprinted request: read back with its fingerprint
-  const sent = fingerprinted(request)
+  const sent = fingerprinted(request, STRIPE_API_VERSION)
   const second = await stripe.createSession(sent)
   expect((await stripe.readSession(second.id)).fingerprint).toBe(sent.metadata.request_fingerprint)
   await stripe.expireSession(made.id)

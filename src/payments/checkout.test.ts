@@ -10,7 +10,8 @@ import type { PayOrder } from './view'
 vi.mock('@/db', () => ({ db: null }))
 vi.mock('@/settings/queries', () => ({ getStripeSettings: vi.fn() }))
 vi.mock('./queries', () => ({ readPayOrder: vi.fn() }))
-vi.mock('./stripe', () => ({ payments: vi.fn(), publishableKeyProblem: vi.fn(), taxPickupLocation: vi.fn() }))
+// The API version is invented: the checkout must take whatever stripe.ts makes its requests at
+vi.mock('./stripe', () => ({ payments: vi.fn(), publishableKeyProblem: vi.fn(), taxPickupLocation: vi.fn(), STRIPE_API_VERSION: '2026-11-18.unitInvented' }))
 
 // Every token, session id, secret and address here is invented
 const TOKEN = 'e2eInventedPayTokenAAA'
@@ -43,7 +44,10 @@ const order: PayOrder = {
 
 /** What the checkout builds for `order` now (tax off, no pickup location), and its fingerprint. */
 const requestNow = () => sessionRequest(order, { tax: false }, { baseUrl: BASE, token: TOKEN, now: NOW })
-const FINGERPRINT_NOW = requestFingerprint(requestNow())
+/** The mocked stripe.ts's API version, and one from before a bump. */
+const API_VERSION = '2026-11-18.unitInvented'
+const OLDER_API_VERSION = '2026-06-24.unitInventedOlder'
+const FINGERPRINT_NOW = requestFingerprint(requestNow(), API_VERSION)
 
 /** The stored session as Stripe has it: open, embedded, made from the request the order makes now, 20 hours left. */
 const openStored = (over: Partial<StoredSession> = {}): StoredSession => ({
@@ -105,7 +109,7 @@ test('an open order with no session: one made from the order, counted against th
   expect(stripe.readSession).not.toHaveBeenCalled()
   expect(stripe.expireSession).not.toHaveBeenCalled()
   // The request as sessionRequest builds it, with its fingerprint in the session's metadata
-  expect(stripe.createSession.mock.calls).toEqual([[fingerprinted(requestNow())]])
+  expect(stripe.createSession.mock.calls).toEqual([[fingerprinted(requestNow(), API_VERSION)]])
   expect(stored).toHaveLength(1)
   const kept = query(stored[0])
   expect(kept.sql).toContain('update orders o set stripe_session_id = $1')
@@ -166,9 +170,10 @@ test('a stored session is handed back only when it was built from the request th
   otherCode.shipping_options[0].shipping_rate_data.tax_code = 'txcd_92010001'
   const unfit: [string, string | null][] = [
     ['made before fingerprints (none in its metadata)', null],
-    ['made under another shipping tax code (a deploy changed sessionRequest)', requestFingerprint(otherCode)],
-    ['made with another pickup location', requestFingerprint(sessionRequest({ ...order, delivery: 'pickup' }, { tax: true, pickupLocation: 'taxloc_' + 'unitInventedOld' }, { baseUrl: BASE, token: TOKEN, now: NOW }))],
-    ['made before a line changed', requestFingerprint(sessionRequest({ ...order, items: [{ ...order.items[0], quantity: 3 }] }, { tax: false }, { baseUrl: BASE, token: TOKEN, now: NOW }))],
+    ['made under another shipping tax code (a deploy changed sessionRequest)', requestFingerprint(otherCode, API_VERSION)],
+    ['made with another pickup location', requestFingerprint(sessionRequest({ ...order, delivery: 'pickup' }, { tax: true, pickupLocation: 'taxloc_' + 'unitInventedOld' }, { baseUrl: BASE, token: TOKEN, now: NOW }), API_VERSION)],
+    ['made before a line changed', requestFingerprint(sessionRequest({ ...order, items: [{ ...order.items[0], quantity: 3 }] }, { tax: false }, { baseUrl: BASE, token: TOKEN, now: NOW }), API_VERSION)],
+    ['made from the very same request at another Stripe API version (a version bump alone)', requestFingerprint(requestNow(), OLDER_API_VERSION)],
   ]
   for (const [why, fingerprint] of unfit) {
     stripe = standIn()
