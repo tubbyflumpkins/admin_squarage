@@ -90,6 +90,8 @@ describe('its own checkout.session.expired events', () => {
   let endpoint: Server
   let to: string
   let received: StripeEvent[]
+  /** Each event's body as it was posted, in step with `received`. */
+  let bodies: string[]
   let order: string[]
   const reader = eventReader({ STRIPE_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET })!
 
@@ -101,6 +103,7 @@ describe('its own checkout.session.expired events', () => {
       request.on('end', () => {
         try {
           received.push(reader.read(body, String(request.headers['stripe-signature'])))
+          bodies.push(body)
           order.push('event')
           response.writeHead(200).end()
         } catch {
@@ -114,6 +117,7 @@ describe('its own checkout.session.expired events', () => {
   afterAll(() => new Promise<void>((resolve) => endpoint.close(() => resolve())))
   beforeEach(() => {
     received = []
+    bodies = []
     order = []
   })
 
@@ -136,6 +140,8 @@ describe('its own checkout.session.expired events', () => {
     expect(order).toEqual(['event', 'made'])
     expect(received).toHaveLength(1)
     expect(received[0]).toMatchObject({ type: 'checkout.session.expired', livemode: false })
+    // At the API version the app's own calls are made at: the fake reads it off the expire call, and keeps no copy
+    expect((JSON.parse(bodies[0]) as { api_version: unknown }).api_version).toBe(STRIPE_API_VERSION)
     expect(received[0].id).toMatch(/^evt_unitFake/)
     // The session as the app's handler reads one: its id, its order by both names, unpaid, in dollars
     expect(received[0].data.object).toMatchObject({ id: old.id, status: 'expired', mode: 'payment', payment_status: 'unpaid', currency: 'usd', client_reference_id: 'order-1', metadata: { order_id: 'order-1' }, payment_intent: null })

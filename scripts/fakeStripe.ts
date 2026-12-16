@@ -65,8 +65,6 @@ const STATUSES: readonly Status[] = ['open', 'complete', 'expired']
 const SESSION_PATH = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire)?$/
 /** The only place the fake posts an event to: this machine. */
 const LOCAL_ENDPOINT = /^http:\/\/127\.0\.0\.1:\d{1,5}\//
-/** The API version the events say they are at (the app's pinned one). */
-const EVENT_API_VERSION = '2026-11-18.endive'
 
 function fresh(): State {
   return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', tax: 'active', registration: true, made: 0 }
@@ -91,12 +89,16 @@ const sessionOf = (id: string, held: Held) => ({
   client_reference_id: held.reference,
 })
 
-/** `checkout.session.expired` for a session just expired, waiting to be delivered: the session as its event carries it, unpaid. */
-function expiredEvent(state: State, sending: Sending, id: string, held: Held) {
+/**
+ * `checkout.session.expired` for a session just expired, waiting to be delivered: the session as its event carries
+ * it, unpaid. `version` is the API version the event says it is at: the one the expire call itself came at (the
+ * SDK's `Stripe-Version` header, so the app's pinned STRIPE_API_VERSION in stripe.ts, with no copy kept here).
+ */
+function expiredEvent(state: State, sending: Sending, id: string, held: Held, version: string | null) {
   const event = {
     id: `${sending.prefix}${state.waiting.length + state.sent.length + 1}x${Math.random().toString(36).slice(2, 10)}`,
     object: 'event',
-    api_version: EVENT_API_VERSION,
+    api_version: version,
     created: Math.floor(Date.now() / 1000),
     livemode: false,
     pending_webhooks: 1,
@@ -237,7 +239,10 @@ async function stripe(state: State, request: IncomingMessage, path: string, body
     if (!held) return reply(response, 404, missing)
     if (held.status !== 'open') return reply(response, 400, { error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status of open can be expired.' } })
     held.status = 'expired'
-    if (state.sending) expiredEvent(state, state.sending, id, held)
+    if (state.sending) {
+      const version = request.headers['stripe-version']
+      expiredEvent(state, state.sending, id, held, typeof version === 'string' && version !== '' ? version : null)
+    }
     return reply(response, 200, sessionOf(id, held))
   }
   if (!expire && request.method === 'GET') return held ? reply(response, 200, sessionOf(id, held)) : reply(response, 404, missing)
