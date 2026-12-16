@@ -38,7 +38,6 @@ export const BLANK_BOX: BoxText = { length: '', width: '', height: '', weight: '
 
 export const BOX_FIELDS = ['lengthIn', 'widthIn', 'heightIn', 'weightLb'] as const
 export type BoxField = (typeof BOX_FIELDS)[number]
-const FIELD_TEXT: Record<BoxField, keyof BoxText> = { lengthIn: 'length', widthIn: 'width', heightIn: 'height', weightLb: 'weight' }
 const FIELD_WORD: Record<BoxField, string> = { lengthIn: 'length', widthIn: 'width', heightIn: 'height', weightLb: 'weight' }
 
 /** What a measure typed reads as: a number, or null for blank or anything that is not a plain number. */
