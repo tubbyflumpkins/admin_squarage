@@ -80,7 +80,7 @@ describe('a quote, against the fake Shippo', () => {
     await quoteShipment(shipment, undefined, { env })
     const [sent] = (await control('requests')) as { auth: string; body: Record<string, Record<string, unknown> & unknown[]> }[]
     expect(sent.auth).toBe(`ShippoToken ${TEST}`)
-    expect(sent.body.address_to).toEqual({ name: CUSTOMER_PLACEHOLDER_NAME, street1: '2 Test Ave', street2: 'Apt 4', city: 'Austin', state: 'TX', zip: '78701', country: 'US' })
+    expect(sent.body.address_to).toEqual({ name: CUSTOMER_PLACEHOLDER_NAME, street1: '2 Test Ave', street2: 'Apt 4', city: 'Austin', state: 'TX', zip: '78701', country: 'US', is_residential: true })
     expect(sent.body.address_from).toMatchObject({ name: 'Test Studio', street1: '1 Test St', zip: '90012', country: 'US' })
     expect(sent.body.parcels).toEqual([
       { length: '40', width: '20', height: '8.5', distance_unit: 'in', weight: '35', mass_unit: 'lb' },

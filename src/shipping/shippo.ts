@@ -109,7 +109,7 @@ function rateOf(raw: unknown): ShippoRate | null {
   return { carrier, service, serviceToken, amountCents, currency: 'USD', estimatedDays: days }
 }
 
-/** The shipment as Shippo takes it. The customer's address carries the placeholder name and no phone or email. */
+/** The shipment as Shippo takes it. The customer's address carries the placeholder name and no phone or email, and is marked residential (every quote is for a home: carriers add a surcharge for one). */
 function bodyOf(shipment: Shipment) {
   const parcel = (box: Parcel) => ({
     length: String(box.lengthIn),
@@ -122,7 +122,7 @@ function bodyOf(shipment: Shipment) {
   const { from, to } = shipment
   return {
     address_from: { name: from.name, street1: from.street1, ...(from.street2 ? { street2: from.street2 } : {}), city: from.city, state: from.state, zip: from.zip, country: 'US', ...(from.phone ? { phone: from.phone } : {}) },
-    address_to: { name: CUSTOMER_PLACEHOLDER_NAME, street1: to.street1, ...(to.street2 ? { street2: to.street2 } : {}), city: to.city, state: to.state, zip: to.zip, country: 'US' },
+    address_to: { name: CUSTOMER_PLACEHOLDER_NAME, street1: to.street1, ...(to.street2 ? { street2: to.street2 } : {}), city: to.city, state: to.state, zip: to.zip, country: 'US', is_residential: true },
     parcels: shipment.parcels.map(parcel),
     async: false,
   }
