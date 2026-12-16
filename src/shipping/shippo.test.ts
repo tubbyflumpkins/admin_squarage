@@ -2,7 +2,7 @@
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { startFakeShippo } from '../../scripts/fakeShippo'
-import { CUSTOMER_PLACEHOLDER_NAME, ShippoError, failureClass, guardedKey, parseCents, quoteShipment, type Shipment } from './shippo'
+import { CUSTOMER_PLACEHOLDER_NAME, SHIPPO_TIMEOUT_MS, ShippoError, failureClass, guardedKey, parseCents, quoteShipment, type Shipment } from './shippo'
 
 const TEST = 'shippo_test_fakekey123'
 const LIVE = 'shippo_live_fakekey123'
@@ -33,6 +33,10 @@ describe('the guard', () => {
     }
     expect(spy).not.toHaveBeenCalled()
   })
+})
+
+test('Shippo gets 5 seconds, well under the checkout\'s 8', () => {
+  expect(SHIPPO_TIMEOUT_MS).toBe(5_000)
 })
 
 describe('cents', () => {

@@ -18,8 +18,11 @@ const LOCAL_BASE = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/?$/
 const TEST_KEY = /^shippo_test_\S+$/
 const LIVE_KEY = /^shippo_live_\S+$/
 
-/** How long a quote may take. The checkout's own budget is 8 seconds (src/shipping/rates.ts); this is a little under. */
-export const SHIPPO_TIMEOUT_MS = 7_000
+/**
+ * How long a quote may take. The checkout's own budget is 8 seconds and starts before its database reads
+ * (src/shipping/rates.ts), so this is well under it: a slow Shippo must not cost a local customer their local offer.
+ */
+export const SHIPPO_TIMEOUT_MS = 5_000
 
 /** The name an address carries to Shippo for the customer. */
 export const CUSTOMER_PLACEHOLDER_NAME = 'Customer'
