@@ -12,6 +12,7 @@ import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { taxReadiness } from '@/payments/stripe'
 import { BUILD_OWNER_KEY, LEAD_TIME_KEY, STRIPE_TAX_KEY } from './queries'
+import { HANDLING_KEY, LOCAL_DELIVERY_KEY, SHIP_FROM_KEY, handlingSchema, localDeliverySchema, shipFromSchema } from './shippingValues'
 import { SWITCH_OFF, SWITCH_ON } from './values'
 import { passwordUpdate } from './passwordStatement'
 import { roleUpdate } from './roleStatement'
@@ -181,6 +182,47 @@ export async function saveBuildOwner(input: unknown): Promise<ActionResult> {
     }
     revalidateOffice()
     return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** One upsert of a JSON setting. Its caller is guarded and has checked the value. */
+async function storeJson(key: string, value: unknown): Promise<ActionResult> {
+  const text = JSON.stringify(value)
+  await database()
+    .insert(settings)
+    .values({ key, value: text, updatedAt: new Date() })
+    .onConflictDoUpdate({ target: settings.key, set: { value: text, updatedAt: new Date() } })
+  revalidateOffice()
+  return ok()
+}
+
+/** Where parcels are sent from (the studio): name, street, line 2, city, state, ZIP and phone. */
+export async function saveShipFrom(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('settings')
+    return await storeJson(SHIP_FROM_KEY, shipFromSchema.parse(input))
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** Local delivery: whether it is offered, the radius in miles from the ship-from ZIP, and its fee in cents (0 allowed). */
+export async function saveLocalDelivery(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('settings')
+    return await storeJson(LOCAL_DELIVERY_KEY, localDeliverySchema.parse(input))
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** The handling added to every carrier offer, in cents (0 allowed). */
+export async function saveShippingHandling(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('settings')
+    return await storeJson(HANDLING_KEY, handlingSchema.parse(input))
   } catch (error) {
     return failureOf(error)
   }

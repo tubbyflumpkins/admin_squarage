@@ -3,6 +3,7 @@ import { asc, eq, inArray } from 'drizzle-orm'
 import { roleOf, type Role } from '@/auth/roles'
 import { db } from '@/db'
 import { settings, users } from '@/db/schema'
+import { HANDLING_KEY, LOCAL_DELIVERY_KEY, SHIP_FROM_KEY, handlingOf, localDeliveryOf, shipFromOf, type ShippingSettings } from './shippingValues'
 import { BUILD_OWNER_KEY, LEAD_TIME_KEY, STRIPE_TAX_KEY, leadTimeDaysOf, stripeTaxOn } from './values'
 
 export { BUILD_OWNER_KEY, LEAD_TIME_KEY, STRIPE_TAX_KEY } from './values'
@@ -69,4 +70,19 @@ export async function getStripeSettings(): Promise<{ tax: boolean }> {
     .where(inArray(settings.key, [STRIPE_TAX_KEY]))
     .limit(1)
   return { tax: stripeTaxOn(rows.find((row) => row.key === STRIPE_TAX_KEY)?.value) }
+}
+
+/**
+ * The three shipping settings (ship-from, local delivery, handling) in one read. A row that is missing or not
+ * valid reads as not set (null), handling as 0 cents. Throws with no database or a failed read, as the lead time does.
+ */
+export async function getShippingSettings(): Promise<ShippingSettings> {
+  if (!db) throw new Error('No database: the settings cannot be read.')
+  const rows = await db
+    .select({ key: settings.key, value: settings.value })
+    .from(settings)
+    .where(inArray(settings.key, [SHIP_FROM_KEY, LOCAL_DELIVERY_KEY, HANDLING_KEY]))
+    .limit(3)
+  const stored = (key: string) => rows.find((row) => row.key === key)?.value
+  return { shipFrom: shipFromOf(stored(SHIP_FROM_KEY)), localDelivery: localDeliveryOf(stored(LOCAL_DELIVERY_KEY)), handling: handlingOf(stored(HANDLING_KEY)) }
 }

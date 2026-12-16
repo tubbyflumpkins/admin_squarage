@@ -4,7 +4,7 @@ import type { SQL } from 'drizzle-orm'
 import { requireSectionForAction, AccessError } from '@/auth/access'
 import { taxReadiness } from '@/payments/stripe'
 import * as actions from './actions'
-import { addUser, changeOwnPassword, resetUserPassword, saveBuildOwner, saveLeadTime, saveStripeTax, setUserRole } from './actions'
+import { addUser, changeOwnPassword, resetUserPassword, saveBuildOwner, saveLeadTime, saveLocalDelivery, saveShipFrom, saveShippingHandling, saveStripeTax, setUserRole } from './actions'
 
 vi.mock('@/auth/access', () => {
   class AccessError extends Error {
@@ -100,6 +100,9 @@ describe('who may', () => {
       saveLeadTime({ days: 31 }),
       saveBuildOwner({ userId: 'u2' }),
       saveStripeTax({ on: true }),
+      saveShipFrom(SHIP_FROM),
+      saveLocalDelivery({ enabled: true, radiusMiles: 20, feeCents: 0 }),
+      saveShippingHandling({ cents: 0 }),
     ])
     for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
     expect(fake.calls).toEqual([])
@@ -314,6 +317,44 @@ describe('changeOwnPassword', () => {
   test('a password changed meanwhile (the guarded update matched nothing) is not written over', async () => {
     fake.results = [[{ password: stored }], { rows: [{ changed: false }] }]
     expect(await changeOwnPassword({ current: PASSWORD, next: NEW_PASSWORD })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+  })
+})
+
+const SHIP_FROM = { name: 'Test Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555 010 0100' }
+
+describe('the shipping settings', () => {
+  test('ship-from is stored as JSON on ship_from, with the state in capitals', async () => {
+    expect(await saveShipFrom({ ...SHIP_FROM, state: ' ca ' })).toEqual({ ok: true, data: undefined })
+    const [call] = writes()
+    expect(call.chain).toEqual(['insert', 'values', 'onConflictDoUpdate'])
+    expect(written(call)).toMatchObject({ key: 'ship_from' })
+    expect(JSON.parse(written(call).value as string)).toEqual(SHIP_FROM)
+  })
+
+  test('ship-from with a missing street, a bad state or ZIP, or an extra key is refused and nothing is written', async () => {
+    for (const bad of [{ ...SHIP_FROM, street1: ' ' }, { ...SHIP_FROM, state: 'Calif' }, { ...SHIP_FROM, zip: '9001' }, { ...SHIP_FROM, extra: 1 }, null]) {
+      expect((await saveShipFrom(bad)).ok).toBe(false)
+    }
+    expect(fake.calls).toEqual([])
+  })
+
+  test('local delivery: the radius must be above 0, the fee whole cents from 0 (a free delivery is allowed)', async () => {
+    expect(await saveLocalDelivery({ enabled: true, radiusMiles: 12.5, feeCents: 0 })).toEqual({ ok: true, data: undefined })
+    expect(written()).toMatchObject({ key: 'local_delivery' })
+    expect(JSON.parse(written().value as string)).toEqual({ enabled: true, radiusMiles: 12.5, feeCents: 0 })
+    fake.calls = []
+    for (const bad of [{ enabled: true, radiusMiles: 0, feeCents: 0 }, { enabled: true, radiusMiles: 10, feeCents: -1 }, { enabled: true, radiusMiles: 10, feeCents: 1.5 }, { enabled: 'yes', radiusMiles: 10, feeCents: 0 }]) {
+      expect((await saveLocalDelivery(bad)).ok).toBe(false)
+    }
+    expect(fake.calls).toEqual([])
+  })
+
+  test('handling: whole cents from 0', async () => {
+    expect(await saveShippingHandling({ cents: 250 })).toEqual({ ok: true, data: undefined })
+    expect(written()).toMatchObject({ key: 'shipping_handling', value: '{"cents":250}' })
+    fake.calls = []
+    for (const bad of [{ cents: -1 }, { cents: 2.5 }, { cents: '5' }, {}]) expect((await saveShippingHandling(bad)).ok).toBe(false)
+    expect(fake.calls).toEqual([])
   })
 })
 
