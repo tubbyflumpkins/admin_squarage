@@ -504,6 +504,30 @@ export const labsToolpathGcode = pgTable('labs_toolpath_gcode', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 }, (table) => [primaryKey({ columns: [table.toolpathId, table.seq] })])
 
+// One file run reported by Squarage Sender, the desktop app at the AltMill, through labs'
+// POST /api/sender/runs. LABS' table: nothing here creates, alters, reads or writes it, and no
+// migration of ours names it. Declared because this file lists every table in the shared database.
+// Written once, never updated: a report whose id is already there is ignored, so the sender can
+// retry. toolpath_id is a labs_toolpaths id with no foreign key: the toolpath may be deleted since.
+// Created by the old admin's scripts/add-labs-sender-runs-table.ts (on `main` before the swap, not
+// in this tree), so a database may not have it yet.
+export const labsSenderRuns = pgTable('labs_sender_runs', {
+  id: varchar('id', { length: 255 }).primaryKey(),               // minted by the sender, one per run
+  toolpathId: varchar('toolpath_id', { length: 255 }).notNull(), // labs_toolpaths id (or a sender fixture's `fixture-…`)
+  jobName: text('job_name').notNull(),                           // the toolpath's name when it was loaded
+  fileName: text('file_name').notNull(),                         // the .nc inside the stored zip
+  machine: varchar('machine', { length: 32 }).notNull(),         // labs MachineId
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+  endedAt: timestamp('ended_at', { withTimezone: true }).notNull(),
+  runSeconds: real('run_seconds').notNull(),                     // streaming time, pauses and bit changes left out
+  outcome: varchar('outcome', { length: 16 }).notNull(),         // done, stopped, failed
+  stopReason: varchar('stop_reason', { length: 32 }),            // operator, alarm, watchdog, connection-lost, remote
+  lineReached: integer('line_reached').notNull(),                // sendable lines acknowledged
+  totalLines: integer('total_lines').notNull(),                  // sendable lines in the file
+  createdBy: varchar('created_by', { length: 255 }),             // always `sender`
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+})
+
 // The rebuild's tables (stage 2, the office tools). Created by migrations/0001_office_tools.sql, applied by
 // scripts/migrate.ts; this declares the same columns, constraints and indexes by the same names. Days are
 // 'YYYY-MM-DD' strings (`date`, read as strings), times 'HH:MM', instants timestamp with time zone.
