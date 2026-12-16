@@ -23,22 +23,21 @@ const MAX_BODY_BYTES = 32 * 1024
 
 /**
  * One set of limits and turns for both calls, kept on globalThis: under `next dev` each route is its own
- * bundle (and a hot reload makes a new module), and the two calls must still take turns per checkout.
+ * bundle (and a hot reload makes a new module), and the two calls must still take turns per checkout. ONLY the
+ * limits and the turns are kept there: the handlers are built from them by each module, so a hot reload never
+ * leaves a running server on handlers of an older shape (one that does not read the body the route now hands on).
  */
-const HELD = Symbol.for('squarage.store.checkout')
-type Held = { start: ReturnType<typeof createStartHandler>; shipping: ReturnType<typeof createShippingHandler> }
-function handlers(): Held {
+const HELD = Symbol.for('squarage.store.checkout.state')
+type Held = { limits: ReturnType<typeof storeLimits>; turns: ReturnType<typeof createTurns> }
+function handlers() {
   const holder = globalThis as { [HELD]?: Held }
-  if (!holder[HELD]) {
-    const limits = storeLimits()
-    const turns = createTurns()
-    holder[HELD] = { start: createStartHandler(limits, turns), shipping: createShippingHandler(limits, turns) }
-  }
-  return holder[HELD]
+  holder[HELD] ??= { limits: storeLimits(), turns: createTurns() }
+  const { limits, turns } = holder[HELD]
+  return { start: createStartHandler(limits, turns), shipping: createShippingHandler(limits, turns) }
 }
 
 /** Read at each request, so a changed variable needs no rebuild. The rate source is the seam: the carriers come in beside the test flat rate (src/shipping). */
-function liveDeps(): CheckoutDeps {
+export function liveDeps(): CheckoutDeps {
   return {
     secret: process.env.STORE_API_SECRET,
     siteUrl: storeOrigin(process.env.STORE_SITE_URL),
@@ -61,11 +60,11 @@ const respond = (answer: Answer) => Response.json(answer.body, { status: answer.
 
 const partsOf = (request: Request) => ({ authorization: request.headers.get('authorization'), callerIp: clientIp(request.headers), clientIp: request.headers.get('x-store-client-ip') })
 
-export async function startCheckout(request: Request): Promise<Response> {
+export async function startCheckout(request: Request, deps: CheckoutDeps = liveDeps()): Promise<Response> {
   // The body (at most 32 KB) is read by the handler, after it has checked the secret
-  return respond(await handlers().start({ ...partsOf(request), readBody: () => readJsonBody(request, MAX_BODY_BYTES) }, liveDeps()))
+  return respond(await handlers().start({ ...partsOf(request), readBody: () => readJsonBody(request, MAX_BODY_BYTES) }, deps))
 }
 
-export async function quoteShipping(request: Request, checkoutId: string): Promise<Response> {
-  return respond(await handlers().shipping({ ...partsOf(request), checkoutId, readBody: () => readJsonBody(request, MAX_BODY_BYTES) }, liveDeps()))
+export async function quoteShipping(request: Request, checkoutId: string, deps: CheckoutDeps = liveDeps()): Promise<Response> {
+  return respond(await handlers().shipping({ ...partsOf(request), checkoutId, readBody: () => readJsonBody(request, MAX_BODY_BYTES) }, deps))
 }
