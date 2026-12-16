@@ -1,6 +1,6 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
 import { boxesFor, type Box, type ShippedLine } from './productShipping'
-import { orderOffers, type OfferDraft, type Quote, type RateAddress, type RateLine } from './rates'
+import { orderOffers, type OfferDraft, type Quote, type RateAddress, type RateLine, type RateSource } from './rates'
 import { failureClass, type ShippoQuote, type ShippoRate } from './shippo'
 import { zipDistanceMiles } from './zipDistance'
 
@@ -116,11 +116,6 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
   return offers.length === 0 ? 'no_rates' : orderOffers(offers)
 }
 
-/** A rate source that takes the abort signal of the checkout's budget (the seam gains it: rates.ts in the storefront branch). */
-export interface SignalRateSource {
-  quote(lines: readonly RateLine[], address: RateAddress, signal?: AbortSignal): Promise<Quote>
-}
-
 export type CarrierRateDeps = {
   /** How each line ships: `shippedLines` (productShipping.ts) over the catalog rows. Throws when the rows cannot be read. */
   shippingOf(lines: readonly RateLine[]): Promise<ShippedLine[]>
@@ -131,7 +126,7 @@ export type CarrierRateDeps = {
 }
 
 /** The real rate source: a failure to read the rows or settings throws (the caller takes it as `no_rates` and logs it). */
-export function carrierRateSource(deps: CarrierRateDeps): SignalRateSource {
+export function carrierRateSource(deps: CarrierRateDeps): RateSource {
   return {
     async quote(lines, address, signal) {
       const [shipped, settings] = await Promise.all([deps.shippingOf(lines), deps.settings()])
