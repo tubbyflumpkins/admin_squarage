@@ -1,5 +1,6 @@
 import 'server-only'
 import Stripe from 'stripe'
+import type { ElementsSessionRequest, ElementsUpdate } from './elementsSession'
 import { FINGERPRINT_KEY } from './fingerprint'
 import type { SessionRequest } from './session'
 
@@ -63,6 +64,57 @@ export interface Payments {
    * Closes a session so it can no longer be paid. `expired`: closed now, or already; `complete`: it has been paid
    * (or a bank payment is on its way); `gone`: Stripe has no such session. Throws when Stripe cannot be asked.
    */
+  expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
+}
+
+/**
+ * A website checkout's session as Stripe has it now (CheckoutPayments.readSession): its status (`gone`: Stripe has
+ * no such session), its client secret (an own-page session's, while Stripe gives one; null otherwise), the request
+ * fingerprint in its metadata, when it expires (seconds since 1970), and the shipping rate chosen on it now (the
+ * first of the last update, or the customer's own pick since; null with none).
+ */
+export type ElementsSession = {
+  status: 'open' | 'complete' | 'expired' | 'gone'
+  clientSecret: string | null
+  fingerprint: string | null
+  expiresAt: number | null
+  selectedRateId: string | null
+}
+
+/**
+ * What Stripe answered an update: its own numbers (never our sums: tax is Stripe's alone), the ids it gave the
+ * shipping options, in the order they were sent, and the one it selected (the first).
+ */
+export type UpdatedSession = {
+  subtotalCents: number
+  shippingCents: number
+  taxCents: number
+  totalCents: number
+  rates: { id: string; amountCents: number }[]
+  selectedRateId: string | null
+}
+
+/** An update refused because the session is no longer open: paid (`complete`), `expired`, or `gone` from Stripe. */
+export class SessionNotOpen extends Error {
+  constructor(readonly status: 'complete' | 'expired' | 'gone') {
+    super('The Checkout Session is not open.')
+    this.name = 'SessionNotOpen'
+  }
+}
+
+/** The website checkout's Stripe (own-page sessions, `ui_mode: 'elements'`): the four calls it makes. */
+export interface CheckoutPayments {
+  /** Makes an own-page Checkout Session; its id and the client secret the site's page mounts the payment fields with. */
+  createSession(request: ElementsSessionRequest): Promise<{ id: string; clientSecret: string }>
+  /** Reads a session, to reuse it while it is open. Throws when Stripe cannot be asked. */
+  readSession(id: string): Promise<ElementsSession>
+  /**
+   * Updates an open session: its lines, its address and offers, or all at once (one call). Throws SessionNotOpen
+   * when the session is paid, expired or gone; anything else Stripe refuses, or Stripe not answering, throws as it is.
+   * An address with no offer is refused here, before any call: such a session could be paid with no shipping charged.
+   */
+  updateSession(id: string, update: ElementsUpdate): Promise<UpdatedSession>
+  /** As Payments.expireSession. */
   expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
 }
 
@@ -192,6 +244,94 @@ export function payments(env: Env = process.env): Payments | null {
       if (status === 'expired') return 'expired'
       throw new Error('Stripe would not expire an open session.')
     },
+  }
+}
+
+const rateIdOf = (rate: string | { id: string } | null | undefined): string | null => (typeof rate === 'string' ? rate : (rate?.id ?? null))
+
+/** What an update's answer says (UpdatedSession). Throws when it carries no totals or an option with no id: nothing to trust. */
+function updatedOf(session: Stripe.Checkout.Session): UpdatedSession {
+  if (typeof session.amount_subtotal !== 'number' || typeof session.amount_total !== 'number') throw new Error('Stripe answered an update with no totals.')
+  const rates = (session.shipping_options ?? []).map((option) => ({ id: rateIdOf(option.shipping_rate), amountCents: option.shipping_amount }))
+  if (!rates.every((rate): rate is { id: string; amountCents: number } => rate.id !== null)) throw new Error('Stripe answered a shipping option with no id.')
+  return {
+    subtotalCents: session.amount_subtotal,
+    shippingCents: session.total_details?.amount_shipping ?? 0,
+    taxCents: session.total_details?.amount_tax ?? 0,
+    totalCents: session.amount_total,
+    rates,
+    selectedRateId: rateIdOf(session.shipping_cost?.shipping_rate),
+  }
+}
+
+/**
+ * The website checkout's Stripe, or null when STRIPE_SECRET_KEY is unset or does not look like a secret key
+ * (as payments()). The key is checked at each call, before it is made: outside production a live one throws there.
+ */
+export function checkoutPayments(env: Env = process.env): CheckoutPayments | null {
+  const base = payments(env)
+  if (!base) return null
+  return {
+    async createSession(request) {
+      const params: Stripe.Checkout.SessionCreateParams = request
+      const stripe = client(env)
+      const session = await stripe.checkout.sessions.create(params)
+      if (!session.client_secret) {
+        // No page could mount it: let it go (best effort) rather than leave an open session no one holds
+        await stripe.checkout.sessions.expire(session.id).catch(() => {})
+        throw new Error('Stripe made a session with no client secret.')
+      }
+      return { id: session.id, clientSecret: session.client_secret }
+    },
+
+    async readSession(id) {
+      if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
+      let session: Stripe.Checkout.Session
+      try {
+        session = await client(env).checkout.sessions.retrieve(id)
+      } catch (error) {
+        if (isMissing(error)) return { status: 'gone', clientSecret: null, fingerprint: null, expiresAt: null, selectedRateId: null }
+        throw error
+      }
+      // A status this API version does not name counts as expired: never handed back, never taken as paid
+      const status: ElementsSession['status'] = session.status === 'open' ? 'open' : session.status === 'complete' ? 'complete' : 'expired'
+      return {
+        status,
+        clientSecret: session.ui_mode === 'elements' ? session.client_secret : null,
+        fingerprint: session.metadata?.[FINGERPRINT_KEY] ?? null,
+        expiresAt: typeof session.expires_at === 'number' ? session.expires_at : null,
+        selectedRateId: rateIdOf(session.shipping_cost?.shipping_rate),
+      }
+    },
+
+    async updateSession(id, update) {
+      if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
+      // The last line before Stripe: an address goes only with at least one offer, in the same call
+      if ('collected_information' in update && !(Array.isArray(update.shipping_options) && update.shipping_options.length >= 1)) {
+        throw new Error('An address is never sent without an offer.')
+      }
+      const params: Stripe.Checkout.SessionUpdateParams = update
+      const stripe = client(env)
+      try {
+        return updatedOf(await stripe.checkout.sessions.update(id, params))
+      } catch (error) {
+        if (isMissing(error)) throw new SessionNotOpen('gone')
+        if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
+        // Only an open session can be updated: ask what it is now, by its status and never by Stripe's words.
+        // Still open: the refusal was about the request itself.
+        let status: Stripe.Checkout.Session.Status | null
+        try {
+          status = (await stripe.checkout.sessions.retrieve(id)).status
+        } catch (inner) {
+          if (isMissing(inner)) throw new SessionNotOpen('gone')
+          throw error
+        }
+        if (status === 'open') throw error
+        throw new SessionNotOpen(status === 'complete' ? 'complete' : 'expired')
+      }
+    },
+
+    expireSession: (id) => base.expireSession(id),
   }
 }
 

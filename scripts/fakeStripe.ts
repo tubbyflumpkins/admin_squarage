@@ -3,9 +3,19 @@
  * starts it on 127.0.0.1, and the run's server is pointed at it by STRIPE_API_BASE with an invented test key
  * (scripts/e2eEnv.ts; src/payments/stripe.ts honours that only with a test key and outside production).
  *
- * It answers the five calls admin makes, as docs.stripe.com documents them:
- * - POST /v1/checkout/sessions: a new open session, id `cs_test_fake…`, as an embedded one answers (ui_mode
- *   `embedded_page`, no url, a client secret `<id>_secret_fake…`, the return_url, automatic_tax, expires_at and metadata sent)
+ * It answers the six calls admin makes, as docs.stripe.com documents them:
+ * - POST /v1/checkout/sessions: a new open session, id `cs_test_fake…`, as an embedded one answers (the ui_mode
+ *   sent, `embedded_page` with none; no url, a client secret `<id>_secret_fake…`, the return_url, automatic_tax,
+ *   expires_at and metadata sent), with its lines' amounts, any shipping options sent (each given a rate id
+ *   `shr_fake…`, the first selected) and its totals. `permissions[update_shipping_details]=server_only` without
+ *   `shipping_address_collection` is refused (400), as Stripe refuses it
+ * - POST /v1/checkout/sessions/:id: an update of an open session (the website checkout's): `line_items` replace
+ *   the lines; `collected_information[shipping_details]` sets the address (refused, 400, on a session not made
+ *   `server_only`, as Stripe refuses it); `shipping_options[n]` replace the options with new rate ids, the first
+ *   selected; `shipping_options=` (empty) clears them. An address with NO options is accepted, as real Stripe
+ *   accepts it (and such a session can be paid with no shipping charged): the app is what must never send one.
+ *   Any session not open is refused (400); one it never made is 404. It answers the session with its totals: tax
+ *   is 10.25% of goods and shipping for a California address on a session with automatic tax, else 0
  * - POST /v1/checkout/sessions/:id/expire: an open one is expired; any other is refused (400); one it never
  *   made is 404 resource_missing
  * - GET /v1/checkout/sessions/:id: the session as it is (its client secret too), or 404
@@ -15,8 +25,8 @@
  * A spec reads and steers it under /__fake/ (fakeStripe in tests/e2e/pay.ts):
  * - GET /__fake/requests: every Stripe call so far, `{ method, path, form }` (the form-encoded body as pairs)
  * - POST /__fake/reset: no calls, no sessions, every answer back to normal
- * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret', expire?: 'ok' | 'error', tax?: 'active' | 'pending' | 'error',
- *   registration?: boolean }`: what comes next, until reset (`nosecret`: a session with no client secret;
+ * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret', expire?: 'ok' | 'error', update?: 'ok' | 'error',
+ *   tax?: 'active' | 'pending' | 'error', registration?: boolean }`: what comes next, until reset (`nosecret`: a session with no client secret;
  *   `error`: a 500 Stripe says not to retry; `tax`: the tax settings' status, or both tax reads failing;
  *   `registration` false: no active tax registration)
  * - POST /__fake/sessions `{ id, status }`: a session it holds, made or invented (`open`, `complete`, `expired`); an
@@ -40,7 +50,18 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 type Status = 'open' | 'complete' | 'expired'
 export type FakeCall = { method: string; path: string; form: [string, string][] }
 /** A session the fake holds: what retrieve answers. */
-type Held = { status: Status; clientSecret: string | null; returnUrl: string | null; automaticTax: boolean; expiresAt: number; metadata: Record<string, string>; reference: string | null }
+type Held = {
+  status: Status; clientSecret: string | null; returnUrl: string | null; automaticTax: boolean; expiresAt: number; metadata: Record<string, string>; reference: string | null
+  /** As sent at creation (`embedded_page` with none sent, as this fake always answered). */
+  uiMode: string
+  /** Made with permissions[update_shipping_details]=server_only: only then may an update set the address. */
+  serverOnly: boolean
+  lines: { amount: number; quantity: number }[]
+  /** The shipping options of the last create or update, each with the rate id it was given; the first is the one selected. */
+  options: { id: string; amount: number }[]
+  /** The shipping details an update set: the name and the address fields, as sent. */
+  shipTo: { name: string; address: Record<string, string> } | null
+}
 /** An event the fake delivered: its id and type, the session it is about, and the status its endpoint answered (0: no answer). */
 export type FakeEvent = { id: string; type: string; session: string; status: number }
 /** Where the fake's own events go, the secret they are signed with, their ids' prefix, and when they are delivered. */
@@ -56,9 +77,12 @@ type State = {
   delivering: Promise<unknown>
   create: 'ok' | 'error' | 'nosecret'
   expire: 'ok' | 'error'
+  update: 'ok' | 'error'
   tax: 'active' | 'pending' | 'error'
   registration: boolean
   made: number
+  /** Shipping rates made so far: each update's options get new ids. */
+  rates: number
 }
 
 const STATUSES: readonly Status[] = ['open', 'complete', 'expired']
@@ -67,7 +91,7 @@ const SESSION_PATH = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire)?$/
 const LOCAL_ENDPOINT = /^http:\/\/127\.0\.0\.1:\d{1,5}\//
 
 function fresh(): State {
-  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', tax: 'active', registration: true, made: 0 }
+  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', update: 'ok', tax: 'active', registration: true, made: 0, rates: 0 }
 }
 
 function reply(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -75,19 +99,76 @@ function reply(response: ServerResponse, status: number, body: unknown, headers:
   response.end(JSON.stringify(body))
 }
 
-const sessionOf = (id: string, held: Held) => ({
-  id,
-  object: 'checkout.session',
-  status: held.status,
-  ui_mode: 'embedded_page',
-  url: null,
-  client_secret: held.clientSecret,
-  return_url: held.returnUrl,
-  automatic_tax: { enabled: held.automaticTax, status: null },
-  expires_at: held.expiresAt,
-  metadata: held.metadata,
-  client_reference_id: held.reference,
-})
+/** The fake's one tax rule: 10.25% of goods and shipping for a California address on a session with automatic tax; nothing otherwise. */
+const CALIFORNIA_RATE = 0.1025
+
+function sessionOf(id: string, held: Held) {
+  const subtotal = held.lines.reduce((sum, line) => sum + line.amount * line.quantity, 0)
+  const selected = held.options[0] ?? null
+  const shipping = selected?.amount ?? 0
+  const tax = held.automaticTax && held.shipTo?.address.state === 'CA' ? Math.round((subtotal + shipping) * CALIFORNIA_RATE) : 0
+  return {
+    id,
+    object: 'checkout.session',
+    status: held.status,
+    ui_mode: held.uiMode,
+    url: null,
+    client_secret: held.clientSecret,
+    return_url: held.returnUrl,
+    automatic_tax: { enabled: held.automaticTax, status: null },
+    expires_at: held.expiresAt,
+    metadata: held.metadata,
+    client_reference_id: held.reference,
+    permissions: held.serverOnly ? { update_shipping_details: 'server_only' } : null,
+    amount_subtotal: subtotal,
+    amount_total: subtotal + shipping + tax,
+    total_details: { amount_discount: 0, amount_shipping: shipping, amount_tax: tax },
+    shipping_options: held.options.map((option) => ({ shipping_amount: option.amount, shipping_rate: option.id })),
+    shipping_cost: selected ? { amount_subtotal: selected.amount, amount_tax: 0, amount_total: selected.amount, shipping_rate: selected.id } : null,
+    collected_information: held.shipTo ? { shipping_details: held.shipTo } : null,
+  }
+}
+
+/** The values of `<list>[n]<rest>` keys in a form, by n: `line_items[0][quantity]` under ('line_items', '[quantity]'). */
+function indexed(form: URLSearchParams, list: string, rest: string): Map<number, string> {
+  const found = new Map<number, string>()
+  for (const [key, value] of form) {
+    if (!key.startsWith(`${list}[`) || !key.endsWith(rest)) continue
+    const at = key.slice(list.length + 1, key.length - rest.length - 1)
+    if (/^\d+$/.test(at) && key === `${list}[${at}]${rest}`) found.set(Number(at), value)
+  }
+  return found
+}
+
+/** The lines a form sends (`line_items[n][price_data][unit_amount]` and `[quantity]`), in their order; null when it sends none. */
+function linesOf(form: URLSearchParams): Held['lines'] | null {
+  const amounts = indexed(form, 'line_items', '[price_data][unit_amount]')
+  if (amounts.size === 0) return null
+  const quantities = indexed(form, 'line_items', '[quantity]')
+  return [...amounts].sort(([a], [b]) => a - b).map(([at, amount]) => ({ amount: Number(amount), quantity: Number(quantities.get(at) ?? 1) }))
+}
+
+/** The shipping options a form sends, each given a new rate id; `[]` when it clears them (`shipping_options=`); null when it names none. */
+function optionsOf(state: State, form: URLSearchParams): Held['options'] | null {
+  const amounts = indexed(form, 'shipping_options', '[shipping_rate_data][fixed_amount][amount]')
+  if (amounts.size === 0) return form.get('shipping_options') === '' ? [] : null
+  return [...amounts].sort(([a], [b]) => a - b).map(([, amount]) => {
+    state.rates += 1
+    return { id: `shr_fake${state.rates}_${Math.random().toString(36).slice(2, 10)}`, amount: Number(amount) }
+  })
+}
+
+/** The shipping details a form sends (`collected_information[shipping_details][name]` and `[address][…]`), or null with none. */
+function shipToOf(form: URLSearchParams): Held['shipTo'] {
+  const prefix = 'collected_information[shipping_details]'
+  const name = form.get(`${prefix}[name]`)
+  const address: Record<string, string> = {}
+  for (const [key, value] of form) {
+    const field = /^\[address\]\[([a-z0-9_]+)\]$/.exec(key.startsWith(prefix) ? key.slice(prefix.length) : '')
+    if (field) address[field[1]] = value
+  }
+  return name === null && Object.keys(address).length === 0 ? null : { name: name ?? '', address }
+}
 
 /**
  * `checkout.session.expired` for a session just expired, waiting to be delivered: the session as its event carries
@@ -181,6 +262,7 @@ async function control(state: State, request: IncomingMessage, path: string, bod
   } else if (path === '/__fake/answer') {
     if (asked.create === 'ok' || asked.create === 'error' || asked.create === 'nosecret') state.create = asked.create
     if (asked.expire === 'ok' || asked.expire === 'error') state.expire = asked.expire
+    if (asked.update === 'ok' || asked.update === 'error') state.update = asked.update
     if (asked.tax === 'active' || asked.tax === 'pending' || asked.tax === 'error') state.tax = asked.tax
     if (typeof asked.registration === 'boolean') state.registration = asked.registration
   } else if (path === '/__fake/sessions') {
@@ -190,7 +272,7 @@ async function control(state: State, request: IncomingMessage, path: string, bod
     }
     const held = state.sessions.get(asked.id)
     const status = asked.status as Status
-    state.sessions.set(asked.id, held ? { ...held, status } : { status, clientSecret: `${asked.id}_secret_fakeInvented`, returnUrl: null, automaticTax: false, expiresAt: inADay(), metadata: {}, reference: null })
+    state.sessions.set(asked.id, held ? { ...held, status } : { status, clientSecret: `${asked.id}_secret_fakeInvented`, returnUrl: null, automaticTax: false, expiresAt: inADay(), metadata: {}, reference: null, uiMode: 'embedded_page', serverOnly: false, lines: [], options: [], shipTo: null })
   } else {
     return false
   }
@@ -205,9 +287,14 @@ async function stripe(state: State, request: IncomingMessage, path: string, body
     // As Stripe was seen to: the expiry event of the session just closed lands while its replacement is being made
     if (state.sending?.when === 'at_create') await deliverWaiting(state)
     if (state.create === 'error') return reply(response, 500, failing, noRetry)
+    const form = new URLSearchParams(body)
+    const serverOnly = form.get('permissions[update_shipping_details]') === 'server_only'
+    // As Stripe: "can only be set to `server_only` when `shipping_address_collection` is enabled"
+    if (serverOnly && ![...form.keys()].some((key) => key.startsWith('shipping_address_collection['))) {
+      return reply(response, 400, { error: { type: 'invalid_request_error', param: 'permissions[update_shipping_details]', message: 'The fake Stripe: server_only needs shipping_address_collection.' } })
+    }
     state.made += 1
     const id = `cs_test_fake${state.made}_${Math.random().toString(36).slice(2, 10)}`
-    const form = new URLSearchParams(body)
     const held: Held = {
       status: 'open',
       clientSecret: state.create === 'nosecret' ? null : `${id}_secret_fake${Math.random().toString(36).slice(2, 10)}`,
@@ -220,6 +307,11 @@ async function stripe(state: State, request: IncomingMessage, path: string, body
         return named ? [[named[1], value]] : []
       })),
       reference: form.get('client_reference_id'),
+      uiMode: form.get('ui_mode') ?? 'embedded_page',
+      serverOnly,
+      lines: linesOf(form) ?? [],
+      options: optionsOf(state, form) ?? [],
+      shipTo: null,
     }
     state.sessions.set(id, held)
     return reply(response, 200, sessionOf(id, held))
@@ -246,6 +338,24 @@ async function stripe(state: State, request: IncomingMessage, path: string, body
     return reply(response, 200, sessionOf(id, held))
   }
   if (!expire && request.method === 'GET') return held ? reply(response, 200, sessionOf(id, held)) : reply(response, 404, missing)
+  if (!expire && request.method === 'POST') {
+    if (state.update === 'error') return reply(response, 500, failing, noRetry)
+    if (!held) return reply(response, 404, missing)
+    if (held.status !== 'open') return reply(response, 400, { error: { type: 'invalid_request_error', message: 'The fake Stripe: only an open Checkout Session can be updated.' } })
+    const form = new URLSearchParams(body)
+    const shipTo = shipToOf(form)
+    // As Stripe: "To update `shipping_details`, permissions[update_shipping_details] of the Checkout Session must be set to `server_only`."
+    if (shipTo && !held.serverOnly) {
+      return reply(response, 400, { error: { type: 'invalid_request_error', param: 'collected_information[shipping_details]', message: 'The fake Stripe: shipping_details needs server_only.' } })
+    }
+    const lines = linesOf(form)
+    const options = optionsOf(state, form)
+    if (lines) held.lines = lines
+    // An address with no options is taken, as real Stripe takes it: the app must never send one
+    if (shipTo) held.shipTo = shipTo
+    if (options) held.options = options
+    return reply(response, 200, sessionOf(id, held))
+  }
   return reply(response, 404, { error: { type: 'invalid_request_error', message: 'The fake Stripe has no such route.' } })
 }
 

@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
 import { refusalOf } from './refusal'
-import { BadSignature, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation } from './stripe'
+import { elementsSessionRequest, shippingPart, type ElementsUpdate } from './elementsSession'
+import { BadSignature, SessionNotOpen, checkoutPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -420,5 +421,116 @@ describe('eventReader', () => {
 
   test('payments() no longer reads events: there is one way, eventReader', () => {
     expect(Object.keys(payments({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: SECRET })!).sort()).toEqual(['createSession', 'expireSession', 'readSession'])
+  })
+})
+
+describe("the website checkout's Stripe (own-page sessions)", () => {
+  const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345'
+  const request = elementsSessionRequest(
+    { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: TOKEN, delivery: 'ship', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }], expiresAt: new Date('2026-12-16T14:00:00Z') },
+    { tax: true, pickupLocation: null },
+    { siteUrl: 'https://www.example.com' },
+  )
+  const to = { name: 'Unit Person', address: { line1: '1 Unit St', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' as const } }
+  const offers = [{ kind: 'local_delivery' as const, label: 'Local delivery', amountCents: 4_500 }, { kind: 'carrier' as const, label: 'Ground', amountCents: 6_200 }]
+  const SECRET = 'cs_test_abc123_secret_unitElements'
+  const elements = (status: string, over: Record<string, unknown> = {}) => ({
+    id: 'cs_test_abc123', object: 'checkout.session', status, ui_mode: 'elements', url: null, client_secret: SECRET, expires_at: 1_765_800_000,
+    metadata: { order_id: 'order-1', checkout_id: 'checkout-1', request_fingerprint: 'e'.repeat(64) }, shipping_cost: null, ...over,
+  })
+  const updated = {
+    amount_subtotal: 1_000, amount_total: 6_064, total_details: { amount_discount: 0, amount_shipping: 4_500, amount_tax: 564 },
+    shipping_options: [{ shipping_amount: 4_500, shipping_rate: 'shr_one' }, { shipping_amount: 6_200, shipping_rate: 'shr_two' }],
+    shipping_cost: { amount_subtotal: 4_500, amount_tax: 0, amount_total: 4_500, shipping_rate: 'shr_one' },
+  }
+
+  test('no key, or one that is not a key: there is none', () => {
+    expect(checkoutPayments({})).toBeNull()
+    expect(checkoutPayments({ STRIPE_SECRET_KEY: 'pk_test_x' })).toBeNull()
+  })
+
+  test('createSession posts the own-page request at the pinned version: no payment method list, no receipt email, no shipping option', async () => {
+    answer = () => ({ status: 200, body: elements('open') })
+    expect(await checkoutPayments(env())!.createSession(request)).toEqual({ id: 'cs_test_abc123', clientSecret: SECRET })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ method: 'POST', path: '/v1/checkout/sessions', version: STRIPE_API_VERSION })
+    const form = Object.fromEntries(new URLSearchParams(seen[0].body))
+    expect(form).toMatchObject({
+      mode: 'payment', ui_mode: 'elements', 'permissions[update_shipping_details]': 'server_only', 'shipping_address_collection[allowed_countries][0]': 'US',
+      'excluded_payment_method_types[0]': 'us_bank_account', 'wallet_options[link][display]': 'never', 'automatic_tax[enabled]': 'true',
+      return_url: `https://www.example.com/checkout/done?t=${TOKEN}`, client_reference_id: 'order-1',
+      'metadata[order_id]': 'order-1', 'metadata[checkout_id]': 'checkout-1', 'payment_intent_data[metadata][order_id]': 'order-1', 'payment_intent_data[metadata][checkout_id]': 'checkout-1',
+      'line_items[0][price_data][unit_amount]': '500', 'line_items[0][quantity]': '2', 'line_items[0][price_data][product_data][tax_code]': 'txcd_99999999',
+    })
+    const keys = Object.keys(form)
+    expect(keys.filter((key) => key.startsWith('payment_method_types') || key.startsWith('shipping_options') || key.includes('receipt_email') || key.startsWith('customer_email'))).toEqual([])
+  })
+
+  test('a session made with no client secret is let go and is an error', async () => {
+    answer = (one) => ({ status: 200, body: one.path.endsWith('/expire') ? elements('expired') : elements('open', { client_secret: null }) })
+    await expect(checkoutPayments(env())!.createSession(request)).rejects.toThrow('no client secret')
+    expect(seen.map((one) => one.path)).toEqual(['/v1/checkout/sessions', '/v1/checkout/sessions/cs_test_abc123/expire'])
+  })
+
+  test('readSession hands back what the reuse rule needs; an embedded session has no client secret here; one unknown is gone', async () => {
+    answer = () => ({ status: 200, body: elements('open', { shipping_cost: { shipping_rate: 'shr_one' } }) })
+    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toEqual({ status: 'open', clientSecret: SECRET, fingerprint: 'e'.repeat(64), expiresAt: 1_765_800_000, selectedRateId: 'shr_one' })
+    answer = () => ({ status: 200, body: elements('complete', { ui_mode: 'embedded_page' }) })
+    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toMatchObject({ status: 'complete', clientSecret: null, selectedRateId: null })
+    answer = () => missing
+    expect((await checkoutPayments(env())!.readSession('cs_test_abc123')).status).toBe('gone')
+    await expect(checkoutPayments(env())!.readSession('not-a-session')).rejects.toThrow('Not a Checkout Session id')
+  })
+
+  test('updateSession sends the address and the offers in ONE call and answers Stripe\'s numbers and the rate ids in order', async () => {
+    answer = () => ({ status: 200, body: elements('open', updated) })
+    const result = await checkoutPayments(env())!.updateSession('cs_test_abc123', shippingPart(to, offers, { tax: true }))
+    expect(result).toEqual({ subtotalCents: 1_000, shippingCents: 4_500, taxCents: 564, totalCents: 6_064, rates: [{ id: 'shr_one', amountCents: 4_500 }, { id: 'shr_two', amountCents: 6_200 }], selectedRateId: 'shr_one' })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ method: 'POST', path: '/v1/checkout/sessions/cs_test_abc123', version: STRIPE_API_VERSION })
+    expect(Object.fromEntries(new URLSearchParams(seen[0].body))).toMatchObject({
+      'collected_information[shipping_details][name]': 'Unit Person',
+      'collected_information[shipping_details][address][line1]': '1 Unit St',
+      'collected_information[shipping_details][address][state]': 'TX',
+      'collected_information[shipping_details][address][postal_code]': '78701',
+      'collected_information[shipping_details][address][country]': 'US',
+      'shipping_options[0][shipping_rate_data][display_name]': 'Local delivery',
+      'shipping_options[0][shipping_rate_data][fixed_amount][amount]': '4500',
+      'shipping_options[0][shipping_rate_data][tax_code]': 'txcd_92010000',
+      'shipping_options[1][shipping_rate_data][display_name]': 'Ground',
+    })
+  })
+
+  test('an address with no offer is refused before any call, however the update was built', async () => {
+    const part = shippingPart(to, offers, { tax: true })
+    const stripe = checkoutPayments(env())!
+    for (const bad of [{ collected_information: part.collected_information }, { collected_information: part.collected_information, shipping_options: [] }]) {
+      await expect(stripe.updateSession('cs_test_abc123', bad as unknown as ElementsUpdate)).rejects.toThrow('never sent without an offer')
+    }
+    expect(seen).toEqual([])
+  })
+
+  test('an update Stripe refuses is looked up: paid, expired and gone are SessionNotOpen; still open, the refusal itself', async () => {
+    const refused = { status: 400, body: { error: { type: 'invalid_request_error', message: 'whatever Stripe says' } } }
+    const lines = { line_items: request.line_items }
+    for (const [status, expected] of [['complete', 'complete'], ['expired', 'expired']] as const) {
+      answer = (one) => (one.method === 'POST' ? refused : { status: 200, body: elements(status) })
+      const failure = await checkoutPayments(env())!.updateSession('cs_test_abc123', lines).catch((error: unknown) => error)
+      expect(failure).toBeInstanceOf(SessionNotOpen)
+      expect((failure as SessionNotOpen).status).toBe(expected)
+    }
+    answer = () => missing
+    expect(((await checkoutPayments(env())!.updateSession('cs_test_abc123', lines).catch((error: unknown) => error)) as SessionNotOpen).status).toBe('gone')
+    answer = (one) => (one.method === 'POST' ? refused : { status: 200, body: elements('open') })
+    const open = await checkoutPayments(env())!.updateSession('cs_test_abc123', lines).catch((error: unknown) => error)
+    expect(open).not.toBeInstanceOf(SessionNotOpen)
+    expect(refusalOf(open)).toBe('StripeInvalidRequestError (type invalid_request_error, HTTP 400)')
+  })
+
+  test('an answer with no totals, or an option with no id, is an error: nothing to store', async () => {
+    answer = () => ({ status: 200, body: elements('open', { ...updated, amount_total: null }) })
+    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', { line_items: request.line_items })).rejects.toThrow('no totals')
+    answer = () => ({ status: 200, body: elements('open', { ...updated, shipping_options: [{ shipping_amount: 1, shipping_rate: null }] }) })
+    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', { line_items: request.line_items })).rejects.toThrow('no id')
   })
 })

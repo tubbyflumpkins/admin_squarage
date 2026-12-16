@@ -3,7 +3,8 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fingerprinted } from '@/payments/fingerprint'
 import { sessionRequest } from '@/payments/session'
-import { eventReader, payments, STRIPE_API_VERSION, taxReadiness, type Payments, type StripeEvent } from '@/payments/stripe'
+import { elementsSessionRequest, shippingPart, type ElementsUpdate } from '@/payments/elementsSession'
+import { checkoutPayments, eventReader, payments, SessionNotOpen, STRIPE_API_VERSION, taxReadiness, type CheckoutPayments, type Payments, type StripeEvent } from '@/payments/stripe'
 import { E2E_STRIPE_KEY, E2E_WEBHOOK_SECRET } from './e2eEnv'
 import { startFakeStripe, type FakeCall, type FakeEvent } from './fakeStripe'
 
@@ -13,6 +14,7 @@ vi.mock('@/db', () => ({ db: null }))
 let server: Server
 let base: string
 let stripe: Payments
+let store: CheckoutPayments
 
 const control = (path: string, body?: unknown) =>
   fetch(`${base}/__fake/${path}`, body === undefined ? undefined : { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json())
@@ -21,6 +23,7 @@ beforeAll(async () => {
   server = await startFakeStripe(0)
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   stripe = payments({ STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base })!
+  store = checkoutPayments({ STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base })!
 })
 afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())))
 beforeEach(async () => {
@@ -82,6 +85,82 @@ test("Stripe Tax's two reads: ready by default; told pending, not set up; told n
   expect(await taxReadiness(env)).toBe('unknown')
   await control('reset', {})
   expect(await taxReadiness(env)).toBe('ready')
+})
+
+// The website checkout's calls (own-page sessions), through the real SDK
+describe("the website checkout's sessions", () => {
+  const checkout = { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000) }
+  const settings = { tax: true, pickupLocation: 'taxloc_fake' }
+  const at = { siteUrl: 'http://127.0.0.1:3199' }
+  const delivery = elementsSessionRequest({ ...checkout, delivery: 'ship' }, settings, at)
+  const pickup = elementsSessionRequest({ ...checkout, delivery: 'pickup' }, settings, at)
+  const offers = [{ kind: 'carrier' as const, label: 'Ground', amountCents: 6_200 }, { kind: 'carrier' as const, label: 'Air', amountCents: 14_800 }]
+  const to = (state: string) => ({ name: 'Fake Person', address: { line1: '1 Fake St', city: 'Town', state, postal_code: '90012', country: 'US' as const } })
+
+  test('a delivery is made in its mode with no option, read back, then given its address and offers in one update with new rate ids each time', async () => {
+    const made = await store.createSession(delivery)
+    expect(made.clientSecret).toMatch(new RegExp(`^${made.id}_secret_fake`))
+    expect(await store.readSession(made.id)).toEqual({ status: 'open', clientSecret: made.clientSecret, fingerprint: null, expiresAt: delivery.expires_at, selectedRateId: null })
+    // California with automatic tax: 10.25% of the goods and the selected (first) offer
+    const first = await store.updateSession(made.id, shippingPart(to('CA'), offers, settings))
+    expect(first).toMatchObject({ subtotalCents: 1_000, shippingCents: 6_200, taxCents: 738, totalCents: 7_938 })
+    expect(first.rates.map((rate) => rate.amountCents)).toEqual([6_200, 14_800])
+    expect(first.selectedRateId).toBe(first.rates[0].id)
+    expect((await store.readSession(made.id)).selectedRateId).toBe(first.rates[0].id)
+    // Texas: no tax; and every update makes new ids
+    const second = await store.updateSession(made.id, shippingPart(to('TX'), offers, settings))
+    expect(second).toMatchObject({ taxCents: 0, totalCents: 7_200 })
+    expect(second.rates.map((rate) => rate.id)).not.toEqual(first.rates.map((rate) => rate.id))
+    // lines alone: the offers stay, the totals follow
+    const third = await store.updateSession(made.id, { line_items: elementsSessionRequest({ ...checkout, delivery: 'ship', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 3, unitCents: 500 }] }, settings, at).line_items })
+    expect(third).toMatchObject({ subtotalCents: 1_500, shippingCents: 6_200, totalCents: 7_700 })
+    expect(third.rates).toEqual(second.rates)
+    const calls = (await control('requests')) as FakeCall[]
+    expect(calls.filter((call) => call.method === 'POST' && call.path === `/v1/checkout/sessions/${made.id}`)).toHaveLength(3)
+  })
+
+  test('a pickup is made with its one $0 option already chosen, and cannot be given an address', async () => {
+    const made = await store.createSession(pickup)
+    const read = await store.readSession(made.id)
+    expect(read.selectedRateId).toMatch(/^shr_fake/)
+    const refused = await store.updateSession(made.id, shippingPart(to('CA'), offers, settings)).catch((error: unknown) => error)
+    expect(refused).toBeInstanceOf(Error)
+    expect(refused).not.toBeInstanceOf(SessionNotOpen)
+  })
+
+  test('the fake itself takes an address with no option, as real Stripe does: only the app prevents it', async () => {
+    const made = await store.createSession(delivery)
+    const response = await fetch(`${base}/v1/checkout/sessions/${made.id}`, {
+      method: 'POST',
+      body: new URLSearchParams({ 'collected_information[shipping_details][name]': 'Fake Person', 'collected_information[shipping_details][address][line1]': '1 Fake St', 'collected_information[shipping_details][address][state]': 'CA', 'collected_information[shipping_details][address][country]': 'US' }),
+    })
+    expect(response.status).toBe(200)
+    const session = (await response.json()) as { shipping_options: unknown[]; shipping_cost: unknown; collected_information: { shipping_details: { name: string } }; amount_total: number }
+    // paid as it stands: the goods and their tax, and no shipping at all
+    expect(session).toMatchObject({ shipping_options: [], shipping_cost: null, collected_information: { shipping_details: { name: 'Fake Person' } }, amount_total: 1_103 })
+    // and the app's own client refuses to send that, before any call
+    const before = ((await control('requests')) as FakeCall[]).length
+    await expect(store.updateSession(made.id, { collected_information: shippingPart(to('CA'), offers, settings).collected_information } as unknown as ElementsUpdate)).rejects.toThrow('never sent without an offer')
+    expect(((await control('requests')) as FakeCall[]).length).toBe(before)
+  })
+
+  test('an update of a session that is not open is refused, and the app reads which it is; told to fail, it fails', async () => {
+    const made = await store.createSession(delivery)
+    await store.expireSession(made.id)
+    expect(((await store.updateSession(made.id, shippingPart(to('CA'), offers, settings)).catch((error: unknown) => error)) as SessionNotOpen).status).toBe('expired')
+    await control('sessions', { id: made.id, status: 'complete' })
+    expect(((await store.updateSession(made.id, shippingPart(to('CA'), offers, settings)).catch((error: unknown) => error)) as SessionNotOpen).status).toBe('complete')
+    expect(((await store.updateSession('cs_test_e2eInventedNever', shippingPart(to('CA'), offers, settings)).catch((error: unknown) => error)) as SessionNotOpen).status).toBe('gone')
+    const open = await store.createSession(delivery)
+    await control('answer', { update: 'error' })
+    const failed = await store.updateSession(open.id, shippingPart(to('CA'), offers, settings)).catch((error: unknown) => error)
+    expect(failed).toBeInstanceOf(Error)
+    expect(failed).not.toBeInstanceOf(SessionNotOpen)
+  })
+
+  test('server_only without an address collection is refused at creation, as Stripe refuses it', async () => {
+    await expect(store.createSession({ ...delivery, shipping_address_collection: undefined })).rejects.toThrow()
+  })
 })
 
 // The fake's own events: what real Stripe was seen to do after an expire (2026-12-15), so a spec can have it happen
