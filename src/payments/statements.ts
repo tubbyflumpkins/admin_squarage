@@ -2,7 +2,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
 import { linesOf, orderWrite, payOrder } from '@/orders/statements'
 import type { PaidSession } from './events'
-import { MIN_CHARGE_CENTS, PERSON_TASKS, type Outcome } from './payment'
+import { MIN_CHARGE_CENTS, PERSON_TASKS, orphanDisputeTitle, type Outcome } from './payment'
 import { LINK_MAX_CENTS } from './rules'
 import { STRIPE_LINES_MAX } from './session'
 
@@ -248,7 +248,7 @@ export type PayAt = { created: number; paidDay: Day; dueDay: Day; ownerId: strin
 /**
  * A batch and where in it recordEvent's answer is (its `outcome` and the order's `number`).
  */
-export type EventBatch = { statements: SQL[]; recordAt: number }
+export type EventBatch = { statements: SQL[]; recordAt: number; /** Where the order's number is, when it is not in recordEvent's answer (a paid checkout's order does not exist until the batch makes it). */ numberAt?: number }
 
 /** An event recorded with a fixed outcome, and nothing else (ignored, no order named, the wrong mode). */
 export function recordOnly(event: EventRow, outcome: Outcome): EventBatch {
@@ -365,12 +365,29 @@ export function refundBatch(event: EventRow, found: { paymentIntentId: string; r
  * (`named`: its payment is not recorded yet; null for no name, no such order, or one holding a payment, so a
  * refund of a duplicate or a replaced payment never waits), and whether any order is being paid (`paying`: it
  * holds an open stored session and no payment id; a dispute names no order, and an instant one can race only
- * a payment whose order still holds its session). Writes nothing.
+ * a payment whose order still holds its session). A website checkout has no order until its payment is
+ * recorded: `checkout_waiting` is whether the checkout `orderId` names has none yet, and `checkout_paying` whether any open
+ * checkout with a session has none (the same two questions, for a refund and a dispute). Writes nothing.
  */
 export function chargeOrderRead(paymentIntentId: string, orderId: string | null): SQL {
   return sql`select exists (select 1 from orders o where o.stripe_payment_intent_id = ${paymentIntentId}) as held,
     (select o.number from orders o where o.id = ${orderId}::text and o.stripe_payment_intent_id is null) as named,
-    exists (select 1 from orders o where o.stripe_session_id is not null and o.stripe_payment_intent_id is null) as paying`
+    exists (select 1 from orders o where o.stripe_session_id is not null and o.stripe_payment_intent_id is null) as paying,
+    exists (select 1 from checkouts c where c.order_id = ${orderId}::text and c.status <> 'completed' and not exists (select 1 from orders o where o.id = c.order_id)) as checkout_waiting,
+    exists (select 1 from checkouts c where c.status = 'open' and c.stripe_session_id is not null and c.expires_at > now() - interval '1 hour' and not exists (select 1 from orders o where o.id = c.order_id)) as checkout_paying`
+}
+
+/**
+ * A dispute that found no order holding its payment (recorded `no_order`): a task for the owner, in no project,
+ * once while one is open, naming the payment by its last six characters. No Stripe read is made for it.
+ */
+export function orphanDisputeTask(eventId: string, paymentIntentId: string, at: { ownerId: string | null; today: Day }): SQL {
+  const title = orphanDisputeTitle(paymentIntentId)
+  return sql`
+    insert into tasks (id, title, owner_id, due_day, project_id)
+    select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
+    where ${recordedAs(eventId, ['no_order'])}
+      and not exists (select 1 from tasks t where t.title = ${title} and t.completed_at is null)`
 }
 
 /** A dispute: a task on the order paid with its payment, once. */
@@ -378,7 +395,7 @@ export function disputeBatch(event: EventRow, found: { paymentIntentId: string }
   const order = { paymentIntentId: found.paymentIntentId }
   const outcome = sql`case when o.id is null then 'no_order' else 'disputed' end`
   return {
-    statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), personTask(event.id, order, 'dispute', ['disputed'], at)],
+    statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), personTask(event.id, order, 'dispute', ['disputed'], at), orphanDisputeTask(event.id, found.paymentIntentId, at)],
     recordAt: 1,
   }
 }

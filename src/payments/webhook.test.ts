@@ -326,7 +326,8 @@ describe('a refund or dispute that arrives before its payment', () => {
 
   test("the read: an order counts as named only while it holds no payment id (its payment not recorded yet), so a refund of a duplicate or replaced payment never waits", () => {
     const { sql: text, params } = textOf(chargeOrderRead('pi_unitInvented', 'order-unit-1'))
-    expect(params).toEqual(['pi_unitInvented', 'order-unit-1'])
+    // the order id is a parameter twice: for `named` and for the checkout the charge names (`checkout_waiting`)
+    expect(params).toEqual(['pi_unitInvented', 'order-unit-1', 'order-unit-1'])
     expect(text.replace(/\s+/g, ' ')).toContain('(select o.number from orders o where o.id = $2::text and o.stripe_payment_intent_id is null) as named')
   })
 

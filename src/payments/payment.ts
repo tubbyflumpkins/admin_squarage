@@ -16,12 +16,13 @@
  *   line, which cannot be paid);
  * - `no_order`: no order to match (never one, or deleted); `stale`: older than what the order already holds;
  *   `ignored`: nothing to do;
+ * - `no_checkout`: a website checkout's event naming a checkout that does not exist (src/store/paidCheckout.ts); a paid one raises a task;
  * - `live_outside_production` / `test_in_production`: a live event outside production, or a test one in it:
  *   recorded, and no order is touched.
  */
 export const OUTCOMES = [
   'paid', 'paid_differs', 'pending', 'failed', 'expired', 'refunded', 'disputed', 'already_paid', 'paid_by_hand', 'paid_twice',
-  'cancelled', 'no_items', 'no_order', 'stale', 'ignored', 'live_outside_production', 'test_in_production',
+  'cancelled', 'no_items', 'no_order', 'stale', 'ignored', 'live_outside_production', 'test_in_production', 'no_checkout',
 ] as const
 export type Outcome = (typeof OUTCOMES)[number]
 
@@ -70,4 +71,9 @@ export const PERSON_TASKS = {
 /** A person's task for an order: "Refund a Stripe payment: order #12". */
 export function personTaskTitle(kind: keyof typeof PERSON_TASKS, orderNumber: number): string {
   return `${PERSON_TASKS[kind]}${orderNumber}`
+}
+
+/** The task for a dispute that found no order holding its payment: names the payment by its last six characters, never a customer. */
+export function orphanDisputeTitle(paymentIntentId: string): string {
+  return `Stripe dispute with no order. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
 }

@@ -6,6 +6,8 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { dueDayFor } from '@/orders/rules'
 import { database, type Row } from '@/orders/write'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
+import { checkoutIdOf } from '@/store/paidCheckout'
+import { fulfilCheckoutEvent, liveReadCheckout, type CheckoutReader } from '@/store/paidWebhook'
 import { effectOf, objectIdOf, type PaidSession } from './events'
 import { OUTCOMES, type Outcome } from './payment'
 import {
@@ -47,6 +49,8 @@ export type WebhookDeps = {
   chargeOrder: (paymentIntentId: string, orderId: string | null) => Promise<ChargeOrder>
   /** VERCEL_ENV is production: only live events act there, and only test events elsewhere. */
   production: boolean
+  /** A website checkout's row, as the webhook reads it before a paid session is checked against it (liveReadCheckout when left out). */
+  readCheckout?: CheckoutReader
 }
 
 /** The webhook's dependencies on this server: the database, the settings, the clock, VERCEL_ENV. */
@@ -69,9 +73,16 @@ export function liveWebhookDeps(env: { [name: string]: string | undefined } = pr
     async chargeOrder(paymentIntentId, orderId) {
       const answer = (await database().execute(chargeOrderRead(paymentIntentId, orderId))) as { rows: Row[] }
       const [row] = answer.rows
-      return { held: row?.held === true, named: row?.named === null || row?.named === undefined ? null : Number(row.named), paying: row?.paying === true }
+      return {
+        held: row?.held === true,
+        named: row?.named === null || row?.named === undefined ? null : Number(row.named),
+        paying: row?.paying === true,
+        checkoutWaiting: row?.checkout_waiting === true,
+        checkoutPaying: row?.checkout_paying === true,
+      }
     },
     production: env.VERCEL_ENV === 'production',
+    readCheckout: liveReadCheckout,
   }
 }
 
@@ -81,7 +92,15 @@ const named = (id: string) => `…${id.slice(-6)}`
  * What chargeOrderRead finds: an order holds the charge's payment; the number of the order the charge names,
  * while that order holds no payment id; whether any order is being paid (an open stored session, no payment id).
  */
-export type ChargeOrder = { held: boolean; named: number | null; paying: boolean }
+export type ChargeOrder = {
+  held: boolean
+  named: number | null
+  paying: boolean
+  /** The checkout the charge's order id names has no order yet: its payment's event has not been recorded (a website checkout). */
+  checkoutWaiting?: boolean
+  /** Some open checkout with a session has no order yet (the dispute's version of `paying`). */
+  checkoutPaying?: boolean
+}
 
 /**
  * How long a refund or dispute that finds no order holding its payment is sent back to Stripe to try again: an
@@ -108,7 +127,8 @@ export function waitsForItsPayment(
   found: ChargeOrder,
 ): boolean {
   if (found.held || !isYoung(createdSeconds, now)) return false
-  return effect.kind === 'dispute' ? found.paying : effect.orderId !== null && found.named !== null
+  if (effect.kind === 'dispute') return found.paying || found.checkoutPaying === true
+  return effect.orderId !== null && (found.named !== null || found.checkoutWaiting === true)
 }
 
 const isYoung = (createdSeconds: number, now: Date) => now.getTime() / 1000 - createdSeconds < EARLY_CHARGE_RETRY_SECONDS
@@ -137,7 +157,9 @@ async function run(batch: EventBatch, deps: WebhookDeps): Promise<{ handled: Han
   const [row] = answers[batch.recordAt] ?? []
   const outcome = String(row?.outcome ?? '')
   if (!OUTCOME_SET.has(outcome)) throw new Error('The event was recorded with no outcome.')
-  return { handled: outcome as Outcome, number: row?.number === null || row?.number === undefined ? null : Number(row.number) }
+  // A paid checkout's order is made by its own batch, so its number is in a later statement's answer
+  const [numbered] = batch.numberAt === undefined ? [row] : (answers[batch.numberAt] ?? [])
+  return { handled: outcome as Outcome, number: numbered?.number === null || numbered?.number === undefined ? null : Number(numbered.number) }
 }
 
 /** The event as its row records it. */
@@ -191,6 +213,9 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
   if (event.livemode !== deps.production) {
     return run(recordOnly({ ...row, id: `${WRONG_MODE_PREFIX}${row.id}` }, event.livemode ? 'live_outside_production' : 'test_in_production'), deps)
   }
+  // A session naming a website checkout (metadata.checkout_id) is that checkout's event, whatever else it names
+  const checkoutId = checkoutIdOf(event)
+  if (checkoutId !== null) return fulfilCheckoutEvent(event, checkoutId, deps, (batch) => run(batch, deps), rowOf(event))
   const effect = effectOf(event)
   switch (effect.kind) {
     case 'pay':
