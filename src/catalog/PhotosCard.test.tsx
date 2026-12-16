@@ -141,7 +141,7 @@ test('the alt text says the website reads it, and the photo shows the option val
   await userEvent.click(screen.getByRole('button', { name: 'Photo 2' }))
   const dialog = screen.getByRole('dialog', { name: 'Photo' })
   expect(within(dialog).getByText(/The website reads this text/)).toBeInTheDocument()
-  expect(within(dialog).getByTestId('photo-shows')).toHaveTextContent('Shows: Black.')
+  expect(within(dialog).getByText('Shows: Black.')).toBeInTheDocument()
 })
 
 test('an alt that names a value the photo is not marked as showing warns, and still saves', async () => {

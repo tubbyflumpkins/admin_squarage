@@ -7,6 +7,7 @@ import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import Notice from '@/kit/Notice'
 import Photo from '@/kit/Photo'
 import Select from '@/kit/Select'
+import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
 import Toggle from '@/kit/Toggle'
 import { useAction } from '@/lib/useAction'
@@ -85,12 +86,12 @@ function PhotoFields({ photo, place, optionNames, variants, onClose, guard }: { 
         </div>
         <div className="flex flex-col gap-1.5">
           <TextField label="Alt text" name="alt" value={form.alt} onChange={(alt) => set({ alt })} placeholder="What the photo shows" error={save.fields.alt} autoFocus />
-          <p className="text-[13px] text-squarage-black/50">The website reads this text. Name an option here only when the photo shows it.</p>
+          <Text size="sm" tone="muted">The website reads this text. Name an option here only when the photo shows it.</Text>
         </div>
         {optionNames.length > 0 && (
-          <p className="text-[13px] text-squarage-black/60" data-testid="photo-shows">
+          <Text size="sm" tone="muted">
             {photo.optionValues.length > 0 ? `Shows: ${photo.optionValues.join(', ')}.` : 'Shows no option in particular.'}
-          </p>
+          </Text>
         )}
         {named.length > 0 && (
           <Notice tone="neutral">
