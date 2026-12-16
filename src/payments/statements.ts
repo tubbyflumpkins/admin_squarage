@@ -108,9 +108,10 @@ export function storeSession(orderId: string, at: { token: string; marker: strin
 
 /**
  * Whether the order still holds the open session `read` as the checkout read it: its link is this token, its
- * `updated_at` is `marker` and its stored session is `read`. The compare storeSession makes, as a read: the
- * checkout hands an open session back only when the order has not changed since. Answers the order's id when it
- * holds.
+ * `updated_at` is `marker` and its stored session is `read`, exactly. The checkout hands an open session back
+ * only when the order has not changed since. Stricter than storeSession's compare on purpose: that one also takes
+ * an order holding no session at all (a replacement whose old session's expiry event came first), and here no
+ * session means there is nothing to hand back. Answers the order's id when it holds.
  */
 export function sessionStill(orderId: string, at: { token: string; marker: string; read: string }): SQL {
   return sql`
