@@ -5,7 +5,7 @@ description: Use when touching the public subscribe endpoint the website's welco
 
 # Email capture
 
-The website (`~/code/squarage`, `lib/emailCapture.ts`) shows a popup offering 10% off for an email address. Its browser code posts `{ email, consentMarketing }` with `X-API-Key` to `POST /api/email-capture/public/subscribe` on this site. The endpoint was the old admin's; it is rebuilt here with **exactly the same contract**, so the website works unchanged when this admin replaces the old one at the same address. Never change its address, request fields, statuses, JSON keys, messages, CORS headers, origins or environment variable names: the website reads them.
+The website (`~/code/squarage`, `lib/emailCapture.ts`) shows a popup offering 10% off for an email address. Its browser code posts `{ email, consentMarketing }` with `X-API-Key` to `POST /api/email-capture/public/subscribe` on this site. The endpoint was the old admin's; it is rebuilt here with **exactly the same contract**, so the website works unchanged now that this admin has replaced the old one at the same address (the swap, 2026-12-15). Never change its address, request fields, statuses, JSON keys, messages, CORS headers, origins or environment variable names: the website reads them.
 
 It is the only public, unauthenticated route in the app, and it writes to the database, can make a Shopify discount and can send an email. Treat every change as security work.
 

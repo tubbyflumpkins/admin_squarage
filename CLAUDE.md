@@ -4,7 +4,7 @@ Squarage's admin (`admin.squarage.com`): the office of a three-person furniture 
 
 ## Where this is
 
-- This folder, `~/code/admin_rebuild`, is the branch `rebuild`. The live admin is `main`, in `~/code/admin_squarage`. That folder, `~/code/labs` and `~/code/squarage` are read-only.
+- This folder, `~/code/admin_rebuild`, is the branch `rebuild`. **Since the swap (2026-12-15) this code is the live admin**: `main` is the merge of `rebuild`, and a push to `main` deploys Production, so nothing goes to `main` without Dylan's word. The old admin is the branch `deprecated` (tags `admin-v1`, `admin-v1-2026-12-15`). `~/code/admin_squarage` still holds the old code, and its `.env.local` names production: run nothing there. That folder, `~/code/labs` and `~/code/squarage` are read-only. What the swap still owes is in `docs/swap-checklist.md`.
 - Stages: 1 foundation and kit, 2 office tools, 3 orders and schedule, 4 products, 5 Stripe, each in the spec.
 
 ## Stack and commands
@@ -68,4 +68,4 @@ The routes, roles, guards and the shape of an action are in the `architecture` s
 - `.claude/skills/payments`: Stripe: the flow, an order's payment states, the traps, local and preview testing, the going-live runbook (test keys only until Dylan says)
 - `.claude/skills/settings`: users, roles, passwords, the lead time, who build tasks go to
 - `.claude/skills/email-capture`: the website's public endpoint
-- `.claude/skills/carry-over`: old to-dos, events and sales, copied at the swap
+- `.claude/skills/carry-over`: old to-dos, events and sales, copied at the swap (done 2026-12-15)

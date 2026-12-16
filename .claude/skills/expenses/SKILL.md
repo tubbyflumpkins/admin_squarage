@@ -38,7 +38,7 @@ tests/e2e/add-expenses.spec.ts no browser: the script's own --apply on the copy,
 - The dialog has a `Segmented` "Money out" / "Money in" above the amount. A new expense starts on Money out; an existing one opens on its stored direction with the amount shown without its sign, so a save that leaves the switch alone keeps the sign.
 - The list shows the amount without a sign, to the cent, right aligned. Money in is green with a leading "+" and is read as "Money in:" by a screen reader (`Amount.tsx`), never colour alone.
 - **The old admin's automatic rule is gone on purpose.** It guessed the sign (`applyCostSign` in its `lib/expenseUtils.ts`: income if paid by anyone but Squarage, the Revenue category, or a name like "refund" or "interest deposit"), and the stored rows do not all follow it. Here the person chooses. Never bring the guess back, and never recompute a stored sign.
-- Trap while both apps write the database: an edit made in the old admin (name, cost, category or paid by) re-applies its own rule to that row, and can flip a sign set here.
+- Trap whenever both apps write the database (before the swap of 2026-12-15, or after a rollback): an edit made in the old admin (name, cost, category or paid by) re-applies its own rule to that row, and can flip a sign set here.
 
 ## The figures
 
@@ -73,5 +73,5 @@ When Dylan or Thomas hands over a bank or card statement:
 
 - The 89 expenses on the copy are real and Dylan reads them. The e2e spec names its rows `E2E expenses: …`, deletes them by that prefix (`deleteExpensesNamed`) after each test, pass or fail, adds no category or paid-by, and works out its expectations from what the page showed first.
 - Never `--apply` the script in a test or while trying it out.
-- **The old admin saves its whole lookup list** and deletes the lookup rows its open page does not know (its expenses save syncs categories and paid-by the way its quick links save does). So while both apps write the same database, a category or paid-by added here can vanish on the old admin's next save. Expenses that store that name keep it (the edit rule above lets them be saved); add the name again here if it is needed.
+- **The old admin saves its whole lookup list** and deletes the lookup rows its open page does not know (its expenses save syncs categories and paid-by the way its quick links save does). So whenever both apps write the same database (before the swap of 2026-12-15, or after a rollback), a category or paid-by added here can vanish on the old admin's next save. Expenses that store that name keep it (the edit rule above lets them be saved); add the name again here if it is needed.
 - `ExpenseRow`, `directionOf` and `summarize` are in `expense.ts`, client-safe; client code imports from a `queries.ts` with `import type` only (erased at build, so no database code reaches the browser), and never imports the schema.

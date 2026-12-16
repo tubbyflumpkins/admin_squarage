@@ -38,6 +38,8 @@ A dry run's last line says how to write: `Add --apply --host <label> to write`, 
 
 ### Against production, at the swap
 
+**Done on 2026-12-15**: the four migrations applied to production, then 68 to-dos, 9 events and 22 sales (as 20 orders numbered 1 to 20) added, and a second dry run of each found nothing left to add. What follows is the record of how, and the way to do it again after an undo. What the swap still owes is in `docs/swap-checklist.md`.
+
 Written for an operator in a shell with no terminal to type into. Run each command exactly as shown, filling in only the named placeholders. **The nine steps below are the one order of the day**: `docs/swap-checklist.md` refers to them by number and repeats no command.
 
 **Placeholders.** `<project id>` is the Neon project holding production. `<production branch>` is its production branch's name. Take them from the operator's own notes, or find them with `npx neonctl@9.15.5 projects list` and `npx neonctl@9.15.5 branches list --project-id <project id>`. With more than one organization on the account, `projects list` stops and names their ids: run it again with `--org-id <one of them>`. The project id and the branch name are not in this repo, and the commands always pass `--project-id`, so no `.neon` context file is ever relied on. The Neon CLI must be signed in to the owner's account: `npx neonctl@9.15.5 me` shows which. `<first name>`, in the sales commands, is the first name of whoever builds: the owner says who. `<label>` is the database label a step tells you to use, and `<YYYY-MM-DD>` is the day.
@@ -100,6 +102,8 @@ On production the other choice is the snapshot restore of step 2, which rolls ba
 **The rehearsal** (the checklist's "Before the day") is steps 1 and 3 to 9 on a throwaway branch of production, its name in place of `<production branch>`. Create it as in step 2, under another name and without `--no-compute` (the runs need a compute); keep `--no-secrets`. Its expected label is its own: found as in step 1, and different from both the copy's and production's. Afterwards: `npx neonctl@9.15.5 branches delete <its name> --project-id <project id>`.
 
 ### The old admin until the swap
+
+The swap happened on 2026-12-15: the old admin no longer runs (its code is the branch `deprecated`), so this matters again only after a rollback.
 
 From the production dry run until the swap, nobody uses the old admin's to-do list, calendar or sales tracker. The owner tells Thomas and Mateo before step 4, and the operator does not start step 4 until the owner says they know. The reason: after the apply, an edit, a completion or a deletion made there is never mirrored into the new tables. A later run picks up only brand-new rows, and the old admin's browsers save their whole state, so an open old tab can also write old values back over the old rows.
 
