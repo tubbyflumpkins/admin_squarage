@@ -28,7 +28,7 @@
  * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret', expire?: 'ok' | 'error', update?: 'ok' | 'error' | 'after', address?: 'ok' | 'refuse',
  *   tax?: 'active' | 'pending' | 'error', registration?: boolean }`: what comes next, until reset (`nosecret`: a session with no client secret;
  *   `error`: a 500 Stripe says not to retry; `tax`: the tax settings' status, or both tax reads failing;
- *   `registration` false: no active tax registration; `update` `after`: Stripe applies the update and then answers 500, as a lost answer;
+ *   `registration` false: no active tax registration; `read` `error`: a session GET answers 500; `update` `after`: Stripe applies the update and then answers 500, as a lost answer;
  *   `address` `refuse`: an update that sets an address is refused as an address Stripe cannot tax)
  * - POST /__fake/sessions `{ id, status }`: a session it holds, made or invented (`open`, `complete`, `expired`); an
  *   invented one is embedded with a client secret, no return address, no tax and no metadata, expiring in a day
@@ -45,13 +45,17 @@
  * - GET /__fake/events: every event delivered so far, the same shape (`status`: what the endpoint answered; 0: nothing)
  * Events the website checkout's webhook needs (src/store/paidCheckout.ts), made on request, delivered by /__fake/deliver
  * to the same endpoint and signed the same way (so /__fake/events must have been set first):
- * - POST /__fake/complete `{ id, type?, rate?, taxCents?, email?, name?, intent?, subtotalCents?, shippingCents?, currency? }`: the open
+ * - POST /__fake/complete `{ id, type?, rate?, taxCents?, email?, name?, intent?, subtotalCents?, shippingCents?, currency?, paymentStatus?, broken? }`: the open
  *   session `id` is paid. It becomes `complete` and a `checkout.session.completed` (or `type`: `checkout.session.async_payment_succeeded`)
  *   event is made for it, as a completed elements session carries it: `payment_status` `paid`, a payment intent (`intent`, else a new
  *   one), `amount_total`, `amount_subtotal`, `total_details`, `shipping_cost` (the selected rate: `rate` `second` picks the second
  *   option, `none` takes the shipping off the session, as a customer who confirmed with none would), `customer_details` (`email`, `name`)
  *   and `collected_information`. `taxCents` replaces the tax the fake works out; `subtotalCents`, `shippingCents`, `currency` replace
- *   what the session holds (a wrong amount, for the checks). Answers `{ event, intent }`
+ *   what the session holds (a wrong amount, for the checks); `broken` is a list of keys of the session (`total_details`, `shipping_cost`,
+ *   `collected_information`, `customer_details`, `amount_subtotal`, `amount_total`, `payment_intent`) made unreadable; `email: null`
+ *   leaves the customer with none. By default the session is as Stripe's real one (the spike's): the customer's name null and an address of
+ *   country and ZIP only, the shipping address with a null line 2, the shipping taxed (`shipping_cost.amount_tax` and `amount_total`),
+ *   `automatic_tax.status` `complete`, and the events at the API version the app's calls came at. Answers `{ event, intent }`
  * - POST /__fake/charge `{ type: 'refund' | 'dispute', intent, orderId?, amount?, refunded? }`: a `charge.refunded` or
  *   `charge.dispute.created` event for a payment intent, its charge carrying `metadata.order_id` when `orderId` is given
  * Nothing it holds is real: no key reaches it but the invented one.
@@ -102,6 +106,10 @@ type State = {
   made: number
   /** Shipping rates made so far: each update's options get new ids. */
   rates: number
+  /** The API version the app's last call came at (its Stripe-Version header): what the fake's own events say they are at. */
+  version: string | null
+  /** `error`: a session read (GET) answers 500, which the app's Stripe client does not retry. */
+  read: 'ok' | 'error'
 }
 
 const STATUSES: readonly Status[] = ['open', 'complete', 'expired']
@@ -110,7 +118,7 @@ const SESSION_PATH = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire)?$/
 const LOCAL_ENDPOINT = /^http:\/\/127\.0\.0\.1:\d{1,5}\//
 
 function fresh(): State {
-  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', update: 'ok', address: 'ok', tax: 'active', registration: true, made: 0, rates: 0 }
+  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', update: 'ok', address: 'ok', tax: 'active', registration: true, made: 0, rates: 0, version: null, read: 'ok' }
 }
 
 function reply(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -126,6 +134,7 @@ function sessionOf(id: string, held: Held) {
   const selected = held.selectedId === null ? null : (held.options.find((option) => option.id === held.selectedId) ?? held.options[0] ?? null)
   const shipping = selected?.amount ?? 0
   const tax = held.taxOverride ?? (held.automaticTax && held.shipTo?.address.state === 'CA' ? Math.round((subtotal + shipping) * CALIFORNIA_RATE) : 0)
+  const shippingTax = tax > 0 && subtotal + shipping > 0 ? Math.round((tax * shipping) / (subtotal + shipping)) : 0
   return {
     id,
     object: 'checkout.session',
@@ -134,7 +143,8 @@ function sessionOf(id: string, held: Held) {
     url: null,
     client_secret: held.clientSecret,
     return_url: held.returnUrl,
-    automatic_tax: { enabled: held.automaticTax, status: null },
+    // As Stripe sends it once the tax is worked out for an address
+    automatic_tax: { enabled: held.automaticTax, status: held.automaticTax && held.shipTo ? 'complete' : null },
     expires_at: held.expiresAt,
     metadata: held.metadata,
     client_reference_id: held.reference,
@@ -143,8 +153,10 @@ function sessionOf(id: string, held: Held) {
     amount_total: subtotal + shipping + tax,
     total_details: { amount_discount: 0, amount_shipping: shipping, amount_tax: tax },
     shipping_options: held.options.map((option) => ({ shipping_amount: option.amount, shipping_rate: option.id })),
-    shipping_cost: selected ? { amount_subtotal: selected.amount, amount_tax: 0, amount_total: selected.amount, shipping_rate: selected.id } : null,
-    collected_information: held.shipTo ? { shipping_details: held.shipTo } : null,
+    // The shipping is taxed too: its share of the tax is in `amount_tax` and in `amount_total`, as Stripe's is (the spike's 6200 gave 636 and 6836)
+    shipping_cost: selected ? { amount_subtotal: selected.amount, amount_tax: shippingTax, amount_total: selected.amount + shippingTax, shipping_rate: selected.id } : null,
+    // The address as Stripe holds it: every part present, a line 2 that was not given null
+    collected_information: held.shipTo ? { shipping_details: { name: held.shipTo.name, address: { line1: null, line2: null, city: null, state: null, postal_code: null, country: null, ...held.shipTo.address } } } : null,
   }
 }
 
@@ -246,7 +258,7 @@ function complete(state: State, sending: Sending, id: string, held: Held, asked:
   const taken = {
     amount_subtotal: subtotal ?? base.amount_subtotal,
     total_details: { ...base.total_details, amount_shipping: shipping ?? base.total_details.amount_shipping },
-    shipping_cost: base.shipping_cost && shipping !== undefined ? { ...base.shipping_cost, amount_subtotal: shipping, amount_total: shipping } : base.shipping_cost,
+    shipping_cost: base.shipping_cost && shipping !== undefined ? { ...base.shipping_cost, amount_subtotal: shipping, amount_total: shipping + base.shipping_cost.amount_tax } : base.shipping_cost,
   }
   const total = taken.amount_subtotal + taken.total_details.amount_shipping + taken.total_details.amount_tax
   const object = {
@@ -254,14 +266,19 @@ function complete(state: State, sending: Sending, id: string, held: Held, asked:
     ...taken,
     status: 'complete',
     mode: 'payment',
-    payment_status: 'paid',
+    payment_status: text(asked.paymentStatus) ?? 'paid',
     currency: text(asked.currency) ?? 'usd',
     payment_intent: intent,
     amount_total: total,
-    customer_details: { email: text(asked.email) ?? 'fake.customer@example.com', name: text(asked.name) ?? 'Fake Customer', address: null },
+    // As a card payment's: no name field on the form (null), and the address Stripe keeps is the country and ZIP
+    customer_details: { email: asked.email === null ? null : (text(asked.email) ?? 'fake.customer@example.com'), name: text(asked.name) ?? null, address: { country: 'US', postal_code: '94110', city: null, line1: null, line2: null, state: null } },
+  }
+  // A part made unreadable on request: a string where an object (or a number) belongs, as a broken payload would hold
+  for (const key of Array.isArray(asked.broken) ? asked.broken : []) {
+    if (typeof key === 'string' && key in object) (object as Record<string, unknown>)[key] = key === 'amount_total' || key === 'payment_intent' ? null : 'broken by the spec'
   }
   const type = asked.type === 'checkout.session.async_payment_succeeded' ? asked.type : 'checkout.session.completed'
-  return { event: queueEvent(state, sending, type, id, object), intent }
+  return { event: queueEvent(state, sending, type, id, object, state.version), intent }
 }
 
 /** A refund or a dispute for a payment intent: the charge it is about carries the order id the session set (payment_intent_data.metadata). */
@@ -271,12 +288,12 @@ function chargeEvent(state: State, sending: Sending, asked: Record<string, unkno
   const amount = typeof asked.amount === 'number' ? asked.amount : 50_000
   const tail = Math.random().toString(36).slice(2, 10)
   if (asked.type === 'dispute') {
-    return queueEvent(state, sending, 'charge.dispute.created', intent, { id: `du_fake${tail}`, object: 'dispute', currency: 'usd', amount, charge: `ch_fake${tail}`, payment_intent: intent, status: 'needs_response' })
+    return queueEvent(state, sending, 'charge.dispute.created', intent, { id: `du_fake${tail}`, object: 'dispute', currency: 'usd', amount, charge: `ch_fake${tail}`, payment_intent: intent, status: 'needs_response' }, state.version)
   }
   const refunded = typeof asked.refunded === 'number' ? asked.refunded : amount
   return queueEvent(state, sending, 'charge.refunded', intent, {
     id: `ch_fake${tail}`, object: 'charge', currency: 'usd', amount, amount_refunded: refunded, refunded: refunded >= amount, payment_intent: intent, metadata: orderId === null ? {} : { order_id: orderId },
-  })
+  }, state.version)
 }
 
 /** Stripe's signature header for a body (docs.stripe.com/webhooks, "verify manually"): t=<seconds>,v1=<HMAC-SHA256 of "t.body">. */
@@ -374,6 +391,7 @@ async function control(state: State, request: IncomingMessage, path: string, bod
     if (asked.expire === 'ok' || asked.expire === 'error') state.expire = asked.expire
     if (asked.update === 'ok' || asked.update === 'error' || asked.update === 'after') state.update = asked.update
     if (asked.address === 'ok' || asked.address === 'refuse') state.address = asked.address
+    if (asked.read === 'ok' || asked.read === 'error') state.read = asked.read
     if (asked.tax === 'active' || asked.tax === 'pending' || asked.tax === 'error') state.tax = asked.tax
     if (typeof asked.registration === 'boolean') state.registration = asked.registration
   } else if (path === '/__fake/sessions') {
@@ -448,6 +466,7 @@ async function stripe(state: State, request: IncomingMessage, path: string, body
     }
     return reply(response, 200, sessionOf(id, held))
   }
+  if (!expire && request.method === 'GET' && state.read === 'error') return reply(response, 500, failing, noRetry)
   if (!expire && request.method === 'GET') return held ? reply(response, 200, sessionOf(id, held)) : reply(response, 404, missing)
   if (!expire && request.method === 'POST') {
     if (state.update === 'error') return reply(response, 500, failing, noRetry)
@@ -486,6 +505,8 @@ export function startFakeStripe(port: number): Promise<Server> {
           return
         }
         state.calls.push({ method: request.method ?? '', path, form: [...new URLSearchParams(body)] })
+        const version = request.headers['stripe-version']
+        if (typeof version === 'string' && version !== '') state.version = version
         await stripe(state, request, path, body, response)
       })
       .catch(() => reply(response, 400, { error: 'unreadable request' }))

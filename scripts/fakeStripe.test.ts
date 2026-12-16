@@ -291,4 +291,47 @@ describe('its own checkout.session.expired events', () => {
     await stripe.expireSession(id)
     expect(((await control('deliver', {})) as { sent: FakeEvent[] }).sent).toMatchObject([{ session: id, status: 0 }])
   })
+
+  describe('a paid session\'s event is as unkind as Stripe\'s (the spike\'s real shape)', () => {
+    async function paid(over: Record<string, unknown> = {}) {
+      await control('events', { to, secret: E2E_WEBHOOK_SECRET, prefix: 'evt_unitFake', when: 'held' })
+      const { id } = await store.createSession(
+        elementsSessionRequest({ checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 10, unitCents: 1_000 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000), delivery: 'ship' }, { tax: true, pickupLocation: null }, { siteUrl: 'http://127.0.0.1:3199' }),
+      )
+      await store.updateSession(id, shippingPart({ name: 'Pat Invented', address: { line1: '1 Invented Way', city: 'Los Angeles', state: 'CA', postal_code: '90012', country: 'US' } }, [{ kind: 'carrier', label: 'Standard', amountCents: 1500 }], { tax: true }))
+      await control('complete', { id, ...over })
+      await control('deliver', {})
+      return received[received.length - 1].data.object as Record<string, any>
+    }
+
+    test('the customer has no name and an address of country and ZIP; the shipping address has a null line 2; the shipping is taxed; the tax is complete; the event has its API version', async () => {
+      const object = await paid()
+      expect(object.customer_details).toMatchObject({ name: null, address: { country: 'US', postal_code: '94110' } })
+      expect(object.collected_information.shipping_details.address).toMatchObject({ line1: '1 Invented Way', line2: null, city: 'Los Angeles', state: 'CA' })
+      expect(object.automatic_tax).toMatchObject({ enabled: true, status: 'complete' })
+      expect(object.total_details.amount_tax).toBe(Math.round(11_500 * 0.1025))
+      expect(object.shipping_cost.amount_subtotal).toBe(1500)
+      expect(object.shipping_cost.amount_tax).toBe(Math.round((object.total_details.amount_tax * 1500) / 11_500))
+      expect(object.shipping_cost.amount_total).toBe(1500 + object.shipping_cost.amount_tax)
+      expect(object.amount_total - object.total_details.amount_tax).toBe(11_500)
+      expect(JSON.parse(bodies[bodies.length - 1]).api_version).toBe(STRIPE_API_VERSION)
+    })
+
+    test('parts made unreadable on request, an email taken away, a payment status changed', async () => {
+      const object = await paid({ broken: ['total_details', 'shipping_cost', 'collected_information', 'customer_details', 'amount_subtotal'], paymentStatus: 'no_payment_required' })
+      for (const key of ['total_details', 'shipping_cost', 'collected_information', 'customer_details', 'amount_subtotal']) expect(object[key]).toBe('broken by the spec')
+      expect(object.payment_status).toBe('no_payment_required')
+      await control('reset', {})
+      expect((await paid({ email: null })).customer_details.email).toBeNull()
+      await control('reset', {})
+      const core = await paid({ broken: ['amount_total', 'payment_intent'] })
+      expect([core.amount_total, core.payment_intent]).toEqual([null, null])
+    })
+
+    test('told read error, a session read answers 500', async () => {
+      const { id } = await stripe.createSession(request)
+      await control('answer', { read: 'error' })
+      await expect(stripe.readSession(id)).rejects.toBeDefined()
+    })
+  })
 })

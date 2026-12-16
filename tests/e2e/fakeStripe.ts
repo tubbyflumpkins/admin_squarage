@@ -17,7 +17,7 @@ export const fakeStripe = {
   /** Every Stripe call since the last reset. */
   calls: async () => (await control('requests')) as FakeCall[],
   /** What the next calls answer, until reset. */
-  answer: (next: { create?: 'ok' | 'error' | 'nosecret'; expire?: 'ok' | 'error'; update?: 'ok' | 'error' | 'after'; address?: 'ok' | 'refuse'; tax?: 'active' | 'pending' | 'error'; registration?: boolean }) => control('answer', next),
+  answer: (next: { create?: 'ok' | 'error' | 'nosecret'; expire?: 'ok' | 'error'; update?: 'ok' | 'error' | 'after'; address?: 'ok' | 'refuse'; read?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean }) => control('answer', next),
   /** A session the fake holds, made by it or invented. */
   session: (id: string, status: 'open' | 'complete' | 'expired') => control('sessions', { id, status }),
   /**
@@ -45,7 +45,7 @@ export const fakeStripe = {
    * The open session `id` paid (scripts/fakeStripe.ts, /__fake/complete): its completed event is held until deliverHeld.
    * `rate` `second` picks the second option, `none` takes the shipping off; the numbers can be replaced to make a wrong amount.
    */
-  complete: async (id: string, over: { type?: string; rate?: 'second' | 'none'; taxCents?: number; email?: string; name?: string; intent?: string; subtotalCents?: number; shippingCents?: number; currency?: string } = {}) =>
+  complete: async (id: string, over: { broken?: string[]; paymentStatus?: string; type?: string; rate?: 'second' | 'none'; taxCents?: number; email?: string | null; name?: string; intent?: string; subtotalCents?: number; shippingCents?: number; currency?: string } = {}) =>
     (await control('complete', { id, ...over })) as { event: string; intent: string },
   /** A refund or dispute for a payment intent, held until deliverHeld; the charge names `orderId` in its metadata when given. */
   charge: async (over: { type: 'refund' | 'dispute'; intent: string; orderId?: string; amount?: number; refunded?: number }) => (await control('charge', over)) as { event: string },
