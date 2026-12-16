@@ -1,17 +1,40 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
 import PayForm, { fetchClientSecret } from './PayForm'
 import { PAY_CHANGED, PAY_LOADING, PAY_RETRY } from './payWords'
 
 // Stripe.js is never loaded here: the loader is stood in (no file but PayForm.tsx imports @stripe/*: scripts/stripeImports.ts).
-// The stand-in Stripe makes an embedded checkout that records where it was mounted and whether it was destroyed.
+// The stand-in Stripe behaves as Stripe.js was seen to against the real sandbox (2026-12-15): ONE Embedded Checkout
+// object on a page at a time. An object lives from the call that makes it until its destroy(); a create while one
+// lives is refused with Stripe.js's own words. `page.living` counts them, `page.wait` holds a create in flight
+// until a test lets it go, and `embedded` records every mount and destroy.
+const page = vi.hoisted(() => ({ living: 0, wait: null as Promise<void> | null }))
 const embedded = vi.hoisted(() => ({ mount: vi.fn(), destroy: vi.fn() }))
-const stripe = vi.hoisted(() => ({ createEmbeddedCheckoutPage: vi.fn(async () => embedded) }))
+const stripe = vi.hoisted(() => ({
+  createEmbeddedCheckoutPage: vi.fn(async () => {
+    if (page.living > 0) throw new Error('You cannot have multiple Embedded Checkout objects.')
+    page.living += 1
+    await page.wait
+    let destroyed = false
+    return {
+      mount: (into: HTMLElement) => embedded.mount(into),
+      destroy: () => {
+        embedded.destroy()
+        if (!destroyed) page.living -= 1
+        destroyed = true
+      },
+    }
+  }),
+}))
 const loadStripe = vi.hoisted(() => vi.fn(async (key: string): Promise<unknown> => (key ? stripe : null)))
 vi.mock('@stripe/stripe-js/pure', () => ({ loadStripe }))
+/** Stripe.js's own words for a second object, as the sandbox run read them. */
+const MULTIPLE = 'You cannot have multiple Embedded Checkout objects.'
 
 const ENDPOINT = '/pay/e2eInventedPayTokenAAA/checkout'
+const OTHER_ENDPOINT = '/pay/e2eInventedPayTokenBBB/checkout'
 const SECRET = 'cs_test_e2eInvented_secret_e2eInvented'
+const OTHER_SECRET = 'cs_test_e2eInventedOther_secret_e2eInventedOther'
 const KEY = 'pk_test_' + 'e2eInventedPublishable'
 let keys = 0
 /** A publishable key of its own per test: Stripe.js is loaded once per key on a page. */
@@ -20,12 +43,54 @@ const freshKey = () => `${KEY}${++keys}`
 function answer(status: number, body: unknown) {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })))
 }
-afterEach(() => {
-  vi.unstubAllGlobals()
-  loadStripe.mockClear()
-  stripe.createEmbeddedCheckoutPage.mockClear()
-  embedded.mount.mockClear()
-  embedded.destroy.mockClear()
+/** Each endpoint answers its own client secret. */
+function answerEach(secrets: Record<string, string>) {
+  vi.stubGlobal('fetch', vi.fn(async (endpoint: string) => new Response(JSON.stringify({ clientSecret: secrets[endpoint] }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+}
+/** Holds every create in flight until the function it answers is called (or the test ends). */
+let letCreatesGo = () => {}
+function holdCreates(): () => void {
+  page.wait = new Promise<void>((resolve) => (letCreatesGo = resolve))
+  return letCreatesGo
+}
+/** Everything already asked for has answered: the fetch, Stripe.js, a create not held, React's own work. */
+const settled = () => act(async () => {
+  for (let turn = 0; turn < 3; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
+})
+/** The secrets Stripe's form was asked to be made with, in order. */
+const madeWith = () => (stripe.createEmbeddedCheckoutPage.mock.calls as unknown as [{ clientSecret: string }][]).map(([options]) => options.clientSecret)
+
+afterEach(async () => {
+  // Whatever a test left on the page goes with it: no Embedded Checkout object is left living, mounted or half-made
+  letCreatesGo()
+  page.wait = null
+  cleanup()
+  try {
+    await waitFor(() => expect(page.living).toBe(0))
+  } finally {
+    // One test's leftover is its own failure, not the next test's
+    page.living = 0
+    vi.unstubAllGlobals()
+    loadStripe.mockClear()
+    stripe.createEmbeddedCheckoutPage.mockClear()
+    embedded.mount.mockReset()
+    embedded.destroy.mockClear()
+  }
+})
+
+test("the stand-in is as strict as Stripe.js: a second Embedded Checkout object while one lives is refused, with Stripe's words; after its destroy, another may be made", async () => {
+  const first = await stripe.createEmbeddedCheckoutPage()
+  await expect(stripe.createEmbeddedCheckoutPage()).rejects.toThrow(MULTIPLE)
+  first.destroy()
+  const second = await stripe.createEmbeddedCheckoutPage()
+  second.destroy()
+  expect(page.living).toBe(0)
+  // One being made counts too: Stripe.js refused a create 1 ms after another, before the first had answered
+  const letGo = holdCreates()
+  const making = stripe.createEmbeddedCheckoutPage()
+  await expect(stripe.createEmbeddedCheckoutPage()).rejects.toThrow(MULTIPLE)
+  letGo()
+  ;(await making).destroy()
 })
 
 test('fetchClientSecret: POSTs to the route; the secret, or the route\'s words; anything else is try again', async () => {
@@ -79,8 +144,111 @@ test("a secret: Stripe's form made with it and the publishable key, mounted in t
   expect(into.closest('[data-pay-form="stripe"]')).not.toBeNull()
   expect(container.innerHTML).not.toContain(SECRET)
   expect(screen.queryByText(PAY_RETRY)).toBeNull()
+  expect(page.living).toBe(1)
   unmount()
   expect(embedded.destroy).toHaveBeenCalledTimes(1)
+  expect(page.living).toBe(0)
+})
+
+test('under React strict mode on the real path (as next dev runs it): one form made, mounted once, and never the try-again words', async () => {
+  answer(200, { clientSecret: SECRET })
+  const { container, unmount } = render(
+    <StrictMode>
+      <PayForm endpoint={ENDPOINT} publishableKey={freshKey()} standIn={false} />
+    </StrictMode>,
+  )
+  await waitFor(() => expect(stripe.createEmbeddedCheckoutPage).toHaveBeenCalled())
+  await settled()
+  expect(screen.queryByText(PAY_RETRY)).toBeNull()
+  expect(embedded.mount).toHaveBeenCalledTimes(1)
+  expect(page.living).toBe(1)
+  const [into] = embedded.mount.mock.calls[0] as unknown as [HTMLElement]
+  expect(into).toBe(container.querySelector('[data-pay-form="stripe"]'))
+  unmount()
+  expect(page.living).toBe(0)
+})
+
+test('the client secret changes while the first form is still being made: the next is not asked for until the first has answered and been destroyed', async () => {
+  answerEach({ [ENDPOINT]: SECRET, [OTHER_ENDPOINT]: OTHER_SECRET })
+  const key = freshKey()
+  const letGo = holdCreates()
+  const { rerender } = render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+  await waitFor(() => expect(madeWith()).toEqual([SECRET]))
+  rerender(<PayForm endpoint={OTHER_ENDPOINT} publishableKey={key} standIn={false} />)
+  await settled()
+  // The first is still being made: nothing else is asked of Stripe.js, nothing is mounted, nothing has failed
+  expect(madeWith()).toEqual([SECRET])
+  expect(embedded.mount).not.toHaveBeenCalled()
+  expect(screen.queryByText(PAY_RETRY)).toBeNull()
+  letGo()
+  await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(1))
+  // The stale one was destroyed unmounted, then the new one made and mounted
+  expect(madeWith()).toEqual([SECRET, OTHER_SECRET])
+  expect(embedded.destroy).toHaveBeenCalledTimes(1)
+  expect(page.living).toBe(1)
+  expect(screen.queryByText(PAY_RETRY)).toBeNull()
+})
+
+test('the client secret changes under a mounted form: it is destroyed, then the new one made and mounted', async () => {
+  answerEach({ [ENDPOINT]: SECRET, [OTHER_ENDPOINT]: OTHER_SECRET })
+  const key = freshKey()
+  const { rerender } = render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+  await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(1))
+  rerender(<PayForm endpoint={OTHER_ENDPOINT} publishableKey={key} standIn={false} />)
+  await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(2))
+  expect(madeWith()).toEqual([SECRET, OTHER_SECRET])
+  expect(embedded.destroy).toHaveBeenCalledTimes(1)
+  expect(page.living).toBe(1)
+  expect(screen.queryByText(PAY_RETRY)).toBeNull()
+})
+
+test('the page goes while the form is still being made, then comes back (a back-navigation): the half-made one is destroyed when it answers, and only then is the next made', async () => {
+  answer(200, { clientSecret: SECRET })
+  const key = freshKey()
+  const letGo = holdCreates()
+  const first = render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+  await waitFor(() => expect(madeWith()).toEqual([SECRET]))
+  first.unmount()
+  render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+  await settled()
+  expect(madeWith()).toEqual([SECRET])
+  expect(screen.queryByText(PAY_RETRY)).toBeNull()
+  letGo()
+  await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(1))
+  expect(madeWith()).toEqual([SECRET, SECRET])
+  expect(embedded.destroy).toHaveBeenCalledTimes(1)
+  expect(page.living).toBe(1)
+  expect(screen.queryByText(PAY_RETRY)).toBeNull()
+})
+
+test('the page goes while Stripe.js is still loading: no form is asked for at all', async () => {
+  answer(200, { clientSecret: SECRET })
+  let arrive: (loaded: unknown) => void = () => {}
+  loadStripe.mockImplementationOnce(() => new Promise((resolve) => (arrive = resolve)))
+  const { unmount } = render(<PayForm endpoint={ENDPOINT} publishableKey={freshKey()} standIn={false} />)
+  await waitFor(() => expect(loadStripe).toHaveBeenCalledTimes(1))
+  await settled()
+  unmount()
+  arrive(stripe)
+  await settled()
+  expect(stripe.createEmbeddedCheckoutPage).not.toHaveBeenCalled()
+  expect(page.living).toBe(0)
+})
+
+test('a form Stripe.js cannot mount is destroyed, not left half-made: the try-again words, and a reload mounts a new one', async () => {
+  answer(200, { clientSecret: SECRET })
+  const key = freshKey()
+  embedded.mount.mockImplementationOnce(() => {
+    throw new Error('IntegrationError')
+  })
+  const first = render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+  expect(await screen.findByText(PAY_RETRY)).toBeInTheDocument()
+  expect(page.living).toBe(0)
+  first.unmount()
+  render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+  await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(2))
+  expect(page.living).toBe(1)
+  expect(screen.queryByText(PAY_RETRY)).toBeNull()
 })
 
 test.each([

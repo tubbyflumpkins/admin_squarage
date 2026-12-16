@@ -58,11 +58,20 @@ function stripeFor(publishableKey: string): Promise<Stripe | null> {
   return stripe
 }
 
+// One Embedded Checkout object on a page at a time: Stripe.js refuses a second while one lives ("You cannot have
+// multiple Embedded Checkout objects.", seen against the sandbox, where React's strict mode ran the effect below
+// twice 1 ms apart and the page said try again on every load). So the forms take turns: `turn` settles once the
+// form asked for last is no longer there (destroyed, never made, or failed), and the next waits for it.
+let turn: Promise<void> = Promise.resolve()
+
 /**
  * Stripe's embedded form, made with the client secret and mounted into this element (Stripe.js's
- * createEmbeddedCheckoutPage, mount; destroyed when the page goes). Any failure on the way (js.stripe.com
- * blocked, Stripe.js loading as nothing, Stripe refusing the form) is caught: the page's own try-again words in
- * place of a blank area, and the failed load forgotten so a reload tries again.
+ * createEmbeddedCheckoutPage, mount; destroyed when the page goes). It is made only after the form before it on
+ * this page is gone (`turn`). One whose page went, or whose client secret changed, before its turn is never made;
+ * one that went while it was being made is destroyed as soon as Stripe.js hands it over, and only then is the
+ * next made. Any failure on the way (js.stripe.com blocked, Stripe.js loading as nothing, Stripe refusing the
+ * form or its mount) is caught: the page's own try-again words in place of a blank area, nothing left half-made,
+ * and the failed load forgotten so a reload tries again.
  */
 function StripeForm({ publishableKey, clientSecret }: { publishableKey: string; clientSecret: string }) {
   const into = useRef<HTMLDivElement>(null)
@@ -71,26 +80,45 @@ function StripeForm({ publishableKey, clientSecret }: { publishableKey: string; 
   useEffect(() => {
     let live = true
     let made: { destroy(): void } | null = null
-    void stripeFor(publishableKey)
-      .then((stripe) => {
+    let mounted = false
+    let pass = () => {}
+    const before = turn
+    turn = new Promise<void>((resolve) => (pass = resolve))
+    /** The form destroyed, if it was made, and the turn passed on. Safe twice. */
+    const end = () => {
+      const form = made
+      made = null
+      try {
+        form?.destroy()
+      } catch {
+        // Stripe.js could not take it down: there is nothing more to do with it
+      }
+      pass()
+    }
+    void before
+      .then(async () => {
+        if (!live) return
+        const stripe = await stripeFor(publishableKey)
         if (!stripe) throw new Error('Stripe.js did not load.')
-        return stripe.createEmbeddedCheckoutPage({ clientSecret })
-      })
-      .then((checkout) => {
-        if (!live || !into.current) {
-          checkout.destroy()
-          return
-        }
-        made = checkout
-        checkout.mount(into.current)
+        if (!live) return
+        const form = await stripe.createEmbeddedCheckoutPage({ clientSecret })
+        made = form
+        if (!live || !into.current) return
+        form.mount(into.current)
+        mounted = true
       })
       .catch(() => {
         loaded.delete(publishableKey)
         if (live) setFailed(true)
       })
+      .finally(() => {
+        // Only a form mounted on a page still there stays: the cleanup ends it. Anything else ends here
+        if (!live || !mounted) end()
+      })
     return () => {
       live = false
-      made?.destroy()
+      // A mounted form goes now. One still being made is ended when Stripe.js hands it over (above)
+      if (made) end()
     }
   }, [publishableKey, clientSecret])
 
