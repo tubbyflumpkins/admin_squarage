@@ -65,6 +65,13 @@ function stripeFor(publishableKey: string): Promise<Stripe | null> {
 let turn: Promise<void> = Promise.resolve()
 
 /**
+ * How long a form may take to be on the page from when it was asked for: its turn coming, Stripe.js loading, and
+ * Stripe.js making it. Past that the area says try again in place of staying blank, and the form is given up.
+ * Long, because a form given up is destroyed even if it comes a moment later: a slow connection must fit inside.
+ */
+export const FORM_WAIT_MS = 30_000
+
+/**
  * Stripe's embedded form, made with the client secret and mounted into this element (Stripe.js's
  * createEmbeddedCheckoutPage, mount; destroyed when the page goes). It is made only after the form before it on
  * this page is gone (`turn`). One whose page went, or whose client secret changed, before its turn is never made;
@@ -72,6 +79,13 @@ let turn: Promise<void> = Promise.resolve()
  * next made. Any failure on the way (js.stripe.com blocked, Stripe.js loading as nothing, Stripe refusing the
  * form or its mount) is caught: the page's own try-again words in place of a blank area, nothing left half-made,
  * and the failed load forgotten so a reload tries again.
+ *
+ * A form not mounted within FORM_WAIT_MS is given up, with the same words: it is treated from then on as one
+ * whose page went (never made if Stripe.js was not yet asked for it, destroyed as it is handed over otherwise).
+ * Its turn is passed on at once only where nothing of its can ever be made (its turn had come and Stripe.js was
+ * still loading). While Stripe.js may still hand its form over, the turn is kept: making another beside it is
+ * what Stripe.js refuses, so a later form on the same document then says try again after its own wait, and a
+ * reload (which the words ask for) starts clean.
  */
 function StripeForm({ publishableKey, clientSecret }: { publishableKey: string; clientSecret: string }) {
   const into = useRef<HTMLDivElement>(null)
@@ -81,6 +95,9 @@ function StripeForm({ publishableKey, clientSecret }: { publishableKey: string; 
     let live = true
     let made: { destroy(): void } | null = null
     let mounted = false
+    // Where it has got to: its turn come, and Stripe.js asked for the form
+    let reached = false
+    let asked = false
     let pass = () => {}
     const before = turn
     turn = new Promise<void>((resolve) => (pass = resolve))
@@ -95,19 +112,34 @@ function StripeForm({ publishableKey, clientSecret }: { publishableKey: string; 
       }
       pass()
     }
+    const late = setTimeout(() => {
+      // Not on the page in time: given up, as if its page had gone, and the words in place of the blank area
+      live = false
+      setFailed(true)
+      if (reached && !asked) {
+        // Stripe.js itself is what has not come: forgotten, so the next form asks for it anew, and the turn
+        // passed on, since nothing of this form's can ever be made now
+        loaded.delete(publishableKey)
+        end()
+      }
+    }, FORM_WAIT_MS)
     void before
       .then(async () => {
+        reached = true
         if (!live) return
         const stripe = await stripeFor(publishableKey)
         if (!stripe) throw new Error('Stripe.js did not load.')
         if (!live) return
+        asked = true
         const form = await stripe.createEmbeddedCheckoutPage({ clientSecret })
         made = form
         if (!live || !into.current) return
         form.mount(into.current)
         mounted = true
+        clearTimeout(late)
       })
       .catch(() => {
+        clearTimeout(late)
         loaded.delete(publishableKey)
         if (live) setFailed(true)
       })
@@ -117,6 +149,7 @@ function StripeForm({ publishableKey, clientSecret }: { publishableKey: string; 
       })
     return () => {
       live = false
+      clearTimeout(late)
       // A mounted form goes now. One still being made is ended when Stripe.js hands it over (above)
       if (made) end()
     }

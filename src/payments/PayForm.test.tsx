@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
-import PayForm, { fetchClientSecret } from './PayForm'
+import PayForm, { FORM_WAIT_MS, fetchClientSecret } from './PayForm'
 import { PAY_CHANGED, PAY_LOADING, PAY_RETRY } from './payWords'
 
 // Stripe.js is never loaded here: the loader is stood in (no file but PayForm.tsx imports @stripe/*: scripts/stripeImports.ts).
@@ -66,6 +66,7 @@ const madeWith = () => (stripe.createEmbeddedCheckoutPage.mock.calls as unknown 
 
 afterEach(async () => {
   // Whatever a test left on the page goes with it: no Embedded Checkout object is left living, mounted or half-made
+  vi.useRealTimers()
   letCreatesGo()
   page.wait = null
   cleanup()
@@ -299,6 +300,103 @@ test('a destroy that throws is swallowed and never holds the turn: the next form
     process.off('unhandledRejection', unhandled)
     said.mockRestore()
   }
+})
+
+describe('a form that is not on the page in time', () => {
+  // The test's clock runs on with the real one (waitFor and the fetch need their own short waits), and `pass`
+  // jumps it ahead: so the form's wait is asserted with seconds to spare on either side, never to the millisecond
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
+  const SPARE = 5_000
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+  /** The blank area of a form asked for and not yet mounted or given up. */
+  const waiting = (container: HTMLElement) => container.querySelector('[data-pay-form="stripe"]')
+  const retries = () => screen.queryAllByText(PAY_RETRY).length
+
+  test('Stripe.js never hands the form over: the try-again words after the wait, not a blank area for ever; no second form is ever asked for while it may still come; once it comes it is destroyed, and a later form mounts', async () => {
+    expect(FORM_WAIT_MS).toBe(30_000)
+    answerEach({ [ENDPOINT]: SECRET, [OTHER_ENDPOINT]: OTHER_SECRET })
+    const key = freshKey()
+    const letGo = holdCreates()
+    const first = render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+    await waitFor(() => expect(madeWith()).toEqual([SECRET]))
+    await pass(FORM_WAIT_MS - SPARE)
+    expect(retries()).toBe(0)
+    expect(waiting(first.container)).not.toBeNull()
+    await pass(SPARE)
+    expect(retries()).toBe(1)
+    expect(waiting(first.container)).toBeNull()
+
+    // A later form on the same document, while the first may still be handed over: it waits its turn, then says
+    // the same, and Stripe.js is never asked for a second object beside the first
+    const second = render(<PayForm endpoint={OTHER_ENDPOINT} publishableKey={key} standIn={false} />)
+    await waitFor(() => expect(waiting(second.container)).not.toBeNull())
+    await pass(FORM_WAIT_MS)
+    expect(retries()).toBe(2)
+    expect(madeWith()).toEqual([SECRET])
+    expect(page.living).toBe(1)
+
+    // The first is handed over at last: destroyed unmounted. The second's turn comes, and it was given up: not made
+    letGo()
+    page.wait = null
+    await waitFor(() => expect(page.living).toBe(0))
+    await pass(0)
+    expect(embedded.mount).not.toHaveBeenCalled()
+    expect(madeWith()).toEqual([SECRET])
+
+    // A form asked for after that is made and mounted
+    first.unmount()
+    second.unmount()
+    render(<PayForm endpoint={OTHER_ENDPOINT} publishableKey={key} standIn={false} />)
+    await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(1))
+    expect(madeWith()).toEqual([SECRET, OTHER_SECRET])
+    expect(page.living).toBe(1)
+    expect(retries()).toBe(0)
+  })
+
+  test('Stripe.js itself never loads: the try-again words after the wait, the load forgotten, and a later form on the same page loads it anew and mounts', async () => {
+    answerEach({ [ENDPOINT]: SECRET, [OTHER_ENDPOINT]: OTHER_SECRET })
+    const key = freshKey()
+    loadStripe.mockImplementationOnce(() => new Promise<unknown>(() => {}))
+    const first = render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+    await waitFor(() => expect(loadStripe).toHaveBeenCalledTimes(1))
+    await pass(FORM_WAIT_MS - SPARE)
+    expect(retries()).toBe(0)
+    await pass(SPARE)
+    expect(retries()).toBe(1)
+    expect(waiting(first.container)).toBeNull()
+    expect(stripe.createEmbeddedCheckoutPage).not.toHaveBeenCalled()
+
+    // No object of the first's can ever be made now, so the next form does not wait for it
+    render(<PayForm endpoint={OTHER_ENDPOINT} publishableKey={key} standIn={false} />)
+    await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(1))
+    expect(loadStripe).toHaveBeenCalledTimes(2)
+    expect(madeWith()).toEqual([OTHER_SECRET])
+    expect(page.living).toBe(1)
+    expect(retries()).toBe(1)
+  })
+
+  test('a form on the page in time is never given up: the wait passing changes nothing', async () => {
+    answer(200, { clientSecret: SECRET })
+    render(<PayForm endpoint={ENDPOINT} publishableKey={freshKey()} standIn={false} />)
+    await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(1))
+    await pass(10 * FORM_WAIT_MS)
+    expect(retries()).toBe(0)
+    expect(embedded.destroy).not.toHaveBeenCalled()
+    expect(page.living).toBe(1)
+  })
+
+  test('a page that goes before the wait is over never says try again, and a form made late for it is destroyed', async () => {
+    answer(200, { clientSecret: SECRET })
+    const letGo = holdCreates()
+    const { unmount } = render(<PayForm endpoint={ENDPOINT} publishableKey={freshKey()} standIn={false} />)
+    await waitFor(() => expect(madeWith()).toEqual([SECRET]))
+    unmount()
+    await pass(10 * FORM_WAIT_MS)
+    letGo()
+    await waitFor(() => expect(page.living).toBe(0))
+    expect(embedded.mount).not.toHaveBeenCalled()
+    expect(retries()).toBe(0)
+  })
 })
 
 test.each([
