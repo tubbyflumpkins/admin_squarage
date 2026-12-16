@@ -26,3 +26,16 @@ export function refusalOf(error: unknown): string {
   ].filter((detail): detail is string => typeof detail === 'string')
   return details.length > 0 ? `${kind} (${details.join(', ')})` : kind
 }
+
+/**
+ * A shorter kind, for the website checkout's log lines: the SDK's error class (or the error's name), then
+ * Stripe's error type and code when present, and nothing else, as `StripeInvalidRequestError (type
+ * invalid_request_error, code resource_missing)`. No param (it can name an address field), no status, never the message.
+ */
+export function typeAndCodeOf(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown error'
+  const fields = error as Error & { type?: unknown; rawType?: unknown; code?: unknown }
+  const kind = word(fields.type) ?? word(error.name) ?? 'Error'
+  const details = [word(fields.rawType) && `type ${word(fields.rawType)}`, word(fields.code) && `code ${word(fields.code)}`].filter((detail): detail is string => typeof detail === 'string')
+  return details.length > 0 ? `${kind} (${details.join(', ')})` : kind
+}
