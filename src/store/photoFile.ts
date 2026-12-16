@@ -1,7 +1,7 @@
 import { isBackupPath, type PhotoBackupManifest } from '@/catalog/photoDisplay'
 
-/** An id as the photo route accepts it: ids are uuids, and nothing else (no dot, slash or percent) may reach a lookup. */
-export const PHOTO_ID = /^[A-Za-z0-9_-]{1,255}$/
+/** An id as the photo route accepts it: a uuid (every photo is given one), and nothing else may reach a lookup. */
+export const PHOTO_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * Which backup file serves a photo, by its import pathname: the manifest's own entry, a valid backup site path,

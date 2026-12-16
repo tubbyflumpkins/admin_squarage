@@ -127,5 +127,5 @@ test('a backup file is found only with the backup on and the manifest holding th
 
 test('a photo id is plain characters only', () => {
   expect(PHOTO_ID.test('cb02c751-94da-4af9-a724-2cae695749bf')).toBe(true)
-  for (const bad of ['', '../x', 'a/b', 'a.b', '%2e', 'a b', 'x'.repeat(256)]) expect(PHOTO_ID.test(bad), bad).toBe(false)
+  for (const bad of ['', '../x', 'a/b', 'a.b', '%2e', 'a b', 'x'.repeat(256), 'cb02c751-94da-4af9-a724-2cae695749bf\n', 'not-a-photo']) expect(PHOTO_ID.test(bad), bad).toBe(false)
 })
