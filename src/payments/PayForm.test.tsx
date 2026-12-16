@@ -1,23 +1,21 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
 import PayForm, { fetchClientSecret } from './PayForm'
 import { PAY_CHANGED, PAY_LOADING, PAY_RETRY } from './payWords'
 
-// Stripe.js is never loaded here: the loader is stood in (no file but PayForm.tsx imports @stripe/*: scripts/stripeImports.ts)
-const loadStripe = vi.hoisted(() => vi.fn(() => new Promise(() => {})))
+// Stripe.js is never loaded here: the loader is stood in (no file but PayForm.tsx imports @stripe/*: scripts/stripeImports.ts).
+// The stand-in Stripe makes an embedded checkout that records where it was mounted and whether it was destroyed.
+const embedded = vi.hoisted(() => ({ mount: vi.fn(), destroy: vi.fn() }))
+const stripe = vi.hoisted(() => ({ createEmbeddedCheckoutPage: vi.fn(async () => embedded) }))
+const loadStripe = vi.hoisted(() => vi.fn(async (key: string): Promise<unknown> => (key ? stripe : null)))
 vi.mock('@stripe/stripe-js/pure', () => ({ loadStripe }))
-vi.mock('@stripe/react-stripe-js', () => ({
-  EmbeddedCheckoutProvider: ({ options, children }: { options: { clientSecret: string }; children: unknown }) => (
-    <div data-testid="provider" data-secret-given={String(options.clientSecret !== '')}>
-      {children as never}
-    </div>
-  ),
-  EmbeddedCheckout: () => <div data-testid="stripe-frame" />,
-}))
 
 const ENDPOINT = '/pay/e2eInventedPayTokenAAA/checkout'
 const SECRET = 'cs_test_e2eInvented_secret_e2eInvented'
 const KEY = 'pk_test_' + 'e2eInventedPublishable'
+let keys = 0
+/** A publishable key of its own per test: Stripe.js is loaded once per key on a page. */
+const freshKey = () => `${KEY}${++keys}`
 
 function answer(status: number, body: unknown) {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })))
@@ -25,6 +23,9 @@ function answer(status: number, body: unknown) {
 afterEach(() => {
   vi.unstubAllGlobals()
   loadStripe.mockClear()
+  stripe.createEmbeddedCheckoutPage.mockClear()
+  embedded.mount.mockClear()
+  embedded.destroy.mockClear()
 })
 
 test('fetchClientSecret: POSTs to the route; the secret, or the route\'s words; anything else is try again', async () => {
@@ -60,21 +61,45 @@ test('the stand-in (browser tests): says a secret was fetched, never shows it, a
   expect(loadStripe).not.toHaveBeenCalled()
 })
 
-test('the route has no form for it: its words, no frame, Stripe.js not loaded', async () => {
+test('the route has no form for it: its words, nothing mounted, Stripe.js not loaded', async () => {
   answer(200, { problem: PAY_CHANGED })
   render(<PayForm endpoint={ENDPOINT} publishableKey={KEY} standIn={false} />)
   expect(await screen.findByText(PAY_CHANGED)).toBeInTheDocument()
-  expect(screen.queryByTestId('stripe-frame')).toBeNull()
   expect(loadStripe).not.toHaveBeenCalled()
 })
 
-test("a secret: Stripe's form, mounted with it and the publishable key; the secret is not drawn", async () => {
+test("a secret: Stripe's form made with it and the publishable key, mounted in the page, destroyed when the page goes; the secret is not drawn", async () => {
   answer(200, { clientSecret: SECRET })
-  const { container } = render(<PayForm endpoint={ENDPOINT} publishableKey={KEY} standIn={false} />)
-  expect(await screen.findByTestId('stripe-frame')).toBeInTheDocument()
-  expect(screen.getByTestId('provider')).toHaveAttribute('data-secret-given', 'true')
-  expect(loadStripe).toHaveBeenCalledWith(KEY)
+  const key = freshKey()
+  const { container, unmount } = render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+  await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(1))
+  expect(loadStripe).toHaveBeenCalledWith(key)
+  expect(stripe.createEmbeddedCheckoutPage).toHaveBeenCalledWith({ clientSecret: SECRET })
+  const [into] = embedded.mount.mock.calls[0] as unknown as [HTMLElement]
+  expect(into.closest('[data-pay-form="stripe"]')).not.toBeNull()
   expect(container.innerHTML).not.toContain(SECRET)
+  expect(screen.queryByText(PAY_RETRY)).toBeNull()
+  unmount()
+  expect(embedded.destroy).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  ['Stripe.js cannot be loaded (js.stripe.com blocked)', () => loadStripe.mockRejectedValueOnce(new Error('Failed to load Stripe.js'))],
+  ['Stripe.js loads as nothing', () => loadStripe.mockResolvedValueOnce(null)],
+  ['Stripe refuses the embedded form', () => stripe.createEmbeddedCheckoutPage.mockRejectedValueOnce(new Error('IntegrationError'))],
+])('%s: the page\'s try-again words, no blank area, no unhandled rejection; a reload tries again', async (_, fail) => {
+  answer(200, { clientSecret: SECRET })
+  const key = freshKey()
+  fail()
+  const first = render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+  expect(await screen.findByText(PAY_RETRY)).toBeInTheDocument()
+  expect(embedded.mount).not.toHaveBeenCalled()
+  first.unmount()
+  // A reload (a fresh mount on the same page): the failed load is not kept, so Stripe.js is asked for again
+  render(<PayForm endpoint={ENDPOINT} publishableKey={key} standIn={false} />)
+  await waitFor(() => expect(embedded.mount).toHaveBeenCalledTimes(1))
+  expect(loadStripe.mock.calls.filter(([asked]) => asked === key)).toHaveLength(2)
+  expect(screen.queryByText(PAY_RETRY)).toBeNull()
 })
 
 test('mounted twice at once (React does in development): one ask, shared by both', async () => {

@@ -55,6 +55,7 @@ test.each([
   ['the form importing Stripe.js by value (it loads at once)', BROWSER_FILE, "import { loadStripe } from '@stripe/stripe-js'"],
   ['the form importing it for its side effect', BROWSER_FILE, "import '@stripe/stripe-js'"],
   ['the form importing another Stripe package', BROWSER_FILE, "import { x } from '@stripe/connect-js'"],
+  ["the form importing Stripe's React package (no longer used)", BROWSER_FILE, "import { EmbeddedCheckout } from '@stripe/react-stripe-js'"],
   ['the form importing the server SDK', BROWSER_FILE, "import Stripe from 'stripe'"],
   ['the form used by another page', 'src/app/(office)/orders/page.tsx', "import PayForm from '@/payments/PayForm'"],
   ['the form used by PayPage', 'src/payments/PayPage.tsx', "import PayForm from './PayForm'"],
@@ -66,7 +67,7 @@ test.each([
 })
 
 test('the payment form may use the browser packages it needs, and only the pay page (and its test) may use it', () => {
-  const form = "import { EmbeddedCheckout, EmbeddedCheckoutProvider } from '@stripe/react-stripe-js'\nimport type { Stripe } from '@stripe/stripe-js'\nimport { loadStripe } from '@stripe/stripe-js/pure'"
+  const form = "import type { Stripe } from '@stripe/stripe-js'\nimport { loadStripe } from '@stripe/stripe-js/pure'"
   expect(stripeImportProblems(BROWSER_FILE, form)).toEqual([])
   expect(stripeImportProblems('src/app/pay/[token]/page.tsx', "import PayForm from '@/payments/PayForm'")).toEqual([])
   expect(stripeImportProblems('src/payments/PayForm.test.tsx', "import PayForm, { fetchClientSecret } from './PayForm'")).toEqual([])

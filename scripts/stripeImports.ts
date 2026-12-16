@@ -2,7 +2,7 @@
  * Who may use Stripe's packages. The server SDK: `src/payments/stripe.ts` alone, by its default import (`import
  * Stripe from 'stripe'`); every other module takes the Payments interface it exports, so every test stands Stripe
  * in. Stripe's browser packages: `src/payments/PayForm.tsx` alone (the customer's payment form, embedded
- * Checkout), and only `@stripe/react-stripe-js`, `@stripe/stripe-js/pure` (which loads Stripe.js only when asked)
+ * Checkout), and only `@stripe/stripe-js/pure` (which loads Stripe.js only when asked)
  * and types from `@stripe/stripe-js` (a value import of it loads Stripe.js as soon as the module is). And PayForm
  * itself is imported only by the customer's pay page (and its own test), so Stripe.js never reaches another page.
  * Anything else that imports (a type included), re-exports or requires one of them is a problem. Pure: files in,
@@ -24,7 +24,7 @@ export const BROWSER_FILE = 'src/payments/PayForm.tsx'
 /** The files that may import BROWSER_FILE: the customer's pay page, and the form's own test. */
 export const BROWSER_FILE_USERS = ['src/app/pay/[token]/page.tsx', 'src/payments/PayForm.test.tsx']
 /** What BROWSER_FILE may import from Stripe, by value. */
-const BROWSER_ENTRIES = ['@stripe/react-stripe-js', '@stripe/stripe-js/pure']
+const BROWSER_ENTRIES = ['@stripe/stripe-js/pure']
 /** An import of the browser file, by any path. */
 const PAY_FORM = /(?:^|\/)PayForm(?:\.tsx?)?$/
 

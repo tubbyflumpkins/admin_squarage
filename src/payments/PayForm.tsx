@@ -1,17 +1,18 @@
 'use client'
 
-import { EmbeddedCheckout, EmbeddedCheckoutProvider } from '@stripe/react-stripe-js'
 import type { Stripe } from '@stripe/stripe-js'
 import { loadStripe } from '@stripe/stripe-js/pure'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import { PAY_LOADING, PAY_RETRY } from './payWords'
 
 // Stripe's embedded Checkout on the customer's page (/pay/[token]): the order's payment form, in Stripe's frame,
-// on the studio's own page. Card details go only to Stripe. The one file that imports Stripe's browser packages
-// (scripts/stripeImports.ts holds that, and that only the pay page imports this file). Stripe.js itself is loaded
-// from js.stripe.com by `@stripe/stripe-js/pure`, only when the form mounts (never bundled, never on another page).
+// on the studio's own page. Card details go only to Stripe. The one file that imports Stripe's browser package
+// (scripts/stripeImports.ts holds that, and that only the pay page imports this file). The form is mounted with
+// Stripe.js itself (not Stripe's React package, whose provider leaves a refused form as an unhandled rejection).
+// Stripe.js is loaded from js.stripe.com by `@stripe/stripe-js/pure`, only when the form mounts (never bundled,
+// never on another page).
 // Nothing here logs or shows the client secret.
 
 /** What the checkout route answered: the secret to mount the form with, or the words to show instead. */
@@ -45,7 +46,8 @@ function askOnce(endpoint: string): Promise<Fetched> {
   return answer
 }
 
-// Stripe.js once per page for its key: loadStripe adds the one script tag and hands back the same Stripe
+// Stripe.js once per page for its key: loadStripe adds the one script tag and hands back the same Stripe. A load
+// that failed is not kept, so the next mount (a reload) asks again.
 const loaded = new Map<string, Promise<Stripe | null>>()
 function stripeFor(publishableKey: string): Promise<Stripe | null> {
   let stripe = loaded.get(publishableKey)
@@ -57,12 +59,51 @@ function stripeFor(publishableKey: string): Promise<Stripe | null> {
 }
 
 /**
+ * Stripe's embedded form, made with the client secret and mounted into this element (Stripe.js's
+ * createEmbeddedCheckoutPage, mount; destroyed when the page goes). Any failure on the way (js.stripe.com
+ * blocked, Stripe.js loading as nothing, Stripe refusing the form) is caught: the page's own try-again words in
+ * place of a blank area, and the failed load forgotten so a reload tries again.
+ */
+function StripeForm({ publishableKey, clientSecret }: { publishableKey: string; clientSecret: string }) {
+  const into = useRef<HTMLDivElement>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    let made: { destroy(): void } | null = null
+    void stripeFor(publishableKey)
+      .then((stripe) => {
+        if (!stripe) throw new Error('Stripe.js did not load.')
+        return stripe.createEmbeddedCheckoutPage({ clientSecret })
+      })
+      .then((checkout) => {
+        if (!live || !into.current) {
+          checkout.destroy()
+          return
+        }
+        made = checkout
+        checkout.mount(into.current)
+      })
+      .catch(() => {
+        loaded.delete(publishableKey)
+        if (live) setFailed(true)
+      })
+    return () => {
+      live = false
+      made?.destroy()
+    }
+  }, [publishableKey, clientSecret])
+
+  if (failed) return <Notice tone="neutral">{PAY_RETRY}</Notice>
+  return <div data-pay-form="stripe" ref={into} className="w-full" />
+}
+
+/**
  * The payment form, mounted by itself as the page loads: a quiet line while the client secret is fetched, then
  * Stripe's form, or the route's words when there is no form (paid meanwhile, a payment being confirmed, too many
- * tries, try again). `standIn` (the browser tests only, embeddedStandIn in stripe.ts): a plain stand-in in place
- * of Stripe's frame, saying a client secret was fetched (never the secret), and Stripe.js is never loaded.
- * Fetched with the route's answer, then the provider is given it as `clientSecret`: a refusal is then shown in
- * the page's own words rather than thrown inside Stripe's provider.
+ * tries, try again), or the try-again words when Stripe's form cannot be shown. `standIn` (the browser tests only,
+ * embeddedStandIn in stripe.ts): a plain stand-in in place of Stripe's frame, saying a client secret was fetched
+ * (never the secret), and Stripe.js is never loaded.
  */
 export default function PayForm({ endpoint, publishableKey, standIn }: { endpoint: string; publishableKey: string | null; standIn: boolean }) {
   const [fetched, setFetched] = useState<Fetched | null>(null)
@@ -97,11 +138,5 @@ export default function PayForm({ endpoint, publishableKey, standIn }: { endpoin
     )
   }
   if (!publishableKey) return <Notice tone="neutral">{PAY_RETRY}</Notice>
-  return (
-    <div data-pay-form="stripe" className="w-full">
-      <EmbeddedCheckoutProvider stripe={stripeFor(publishableKey)} options={{ clientSecret: fetched.clientSecret }}>
-        <EmbeddedCheckout className="w-full" />
-      </EmbeddedCheckoutProvider>
-    </div>
-  )
+  return <StripeForm publishableKey={publishableKey} clientSecret={fetched.clientSecret} />
 }
