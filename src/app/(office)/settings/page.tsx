@@ -3,6 +3,7 @@ import { requireSection } from '@/auth/access'
 import { todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
 import { countUnmatchedPayments, webhookHealth } from '@/payments/queries'
+import { payLinkBaseInvalid } from '@/payments/site'
 import StripeCard from '@/payments/StripeCard'
 import { paymentsMode, publishableKeyProblem, taxPickupLocation, taxReadiness } from '@/payments/stripe'
 import LeadTimeCard from '@/settings/LeadTimeCard'
@@ -43,6 +44,7 @@ export default async function SettingsPage() {
             today={todayInStudio()}
             taxReadiness={tax}
             publishableKey={publishableKeyProblem()}
+            payLinkBaseInvalid={payLinkBaseInvalid()}
           />
         </div>
       </div>

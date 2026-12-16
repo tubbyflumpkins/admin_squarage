@@ -101,7 +101,7 @@ export async function checkout(token: string, deps: CheckoutDeps): Promise<Check
 
   let request: SessionRequest
   try {
-    if (!deps.baseUrl) throw new Error('No base address: NEXTAUTH_URL is unset, or PAY_LINK_BASE is not an https origin.')
+    if (!deps.baseUrl) throw new Error('No base address: NEXTAUTH_URL is unset.')
     request = fingerprinted(sessionRequest(order, settings, { baseUrl: deps.baseUrl, token, now: deps.now }))
   } catch (error) {
     console.error(`Pay: order #${order.number}: no session request could be built: ${why(error)}`)

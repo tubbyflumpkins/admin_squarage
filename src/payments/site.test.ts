@@ -1,4 +1,4 @@
-import { linkOrigin, payBaseUrl, requirePayBaseUrl, siteBaseUrl } from './site'
+import { linkOrigin, payBaseUrl, payLinkBaseInvalid, requirePayBaseUrl, siteBaseUrl } from './site'
 
 test('the site\'s own base is NEXTAUTH_URL, trimmed; unset or blank is none', () => {
   expect(siteBaseUrl({ NEXTAUTH_URL: ' https://admin.example.test ' })).toBe('https://admin.example.test')
@@ -25,13 +25,24 @@ test('a link origin: https, or http on 127.0.0.1 only; an origin alone, nothing 
   }
 })
 
-test('the payment link base: PAY_LINK_BASE when set, else NEXTAUTH_URL; one set but not an origin gives none', () => {
+test('the payment link base: PAY_LINK_BASE when set and an origin; unset, or set but not one, the site\'s own base', () => {
   expect(payBaseUrl({ NEXTAUTH_URL: 'https://admin.example.test' })).toBe('https://admin.example.test')
   expect(payBaseUrl({ NEXTAUTH_URL: 'https://admin.example.test', PAY_LINK_BASE: ' ' })).toBe('https://admin.example.test')
   expect(payBaseUrl({ NEXTAUTH_URL: 'https://admin.example.test', PAY_LINK_BASE: ' https://www.example.test ' })).toBe('https://www.example.test')
-  expect(payBaseUrl({ NEXTAUTH_URL: 'https://admin.example.test', PAY_LINK_BASE: 'http://www.example.test' })).toBeUndefined()
+  // Not an origin (no scheme, a path, plain http elsewhere): treated as unset, never a throw
+  for (const bad of ['www.example.test', 'https://www.example.test/pay', 'http://www.example.test']) {
+    expect(payBaseUrl({ NEXTAUTH_URL: 'https://admin.example.test', PAY_LINK_BASE: bad }), bad).toBe('https://admin.example.test')
+  }
   expect(payBaseUrl({ PAY_LINK_BASE: 'https://www.example.test/pay' })).toBeUndefined()
   expect(payBaseUrl({})).toBeUndefined()
+})
+
+test('payLinkBaseInvalid: true only when PAY_LINK_BASE is set and not an origin (Settings says so)', () => {
+  expect(payLinkBaseInvalid({})).toBe(false)
+  expect(payLinkBaseInvalid({ PAY_LINK_BASE: '  ' })).toBe(false)
+  expect(payLinkBaseInvalid({ PAY_LINK_BASE: 'https://www.example.test' })).toBe(false)
+  expect(payLinkBaseInvalid({ PAY_LINK_BASE: 'www.example.test' })).toBe(true)
+  expect(payLinkBaseInvalid({ PAY_LINK_BASE: 'https://www.example.test/pay' })).toBe(true)
 })
 
 test('requirePayBaseUrl throws with none: there is no address to give a customer', () => {
@@ -42,7 +53,8 @@ test('requirePayBaseUrl throws with none: there is no address to give a customer
   expect(requirePayBaseUrl()).toBe('https://admin.example.test')
   vi.stubEnv('PAY_LINK_BASE', 'https://www.example.test')
   expect(requirePayBaseUrl()).toBe('https://www.example.test')
-  vi.stubEnv('PAY_LINK_BASE', 'ftp://www.example.test')
-  expect(() => requirePayBaseUrl()).toThrow('No base for a payment link')
+  // An invalid one never throws: the site's own base
+  vi.stubEnv('PAY_LINK_BASE', 'www.example.test/pay')
+  expect(requirePayBaseUrl()).toBe('https://admin.example.test')
   vi.unstubAllEnvs()
 })

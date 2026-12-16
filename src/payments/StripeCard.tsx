@@ -91,6 +91,7 @@ export default function StripeCard({
   today,
   taxReadiness = null,
   publishableKey = null,
+  payLinkBaseInvalid = false,
 }: {
   mode: PaymentsMode
   tax: boolean
@@ -102,6 +103,8 @@ export default function StripeCard({
   taxReadiness?: TaxReadiness | null
   /** What is wrong with NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY beside the secret key (publishableKeyProblem), or null. */
   publishableKey?: PublishableKeyProblem | null
+  /** PAY_LINK_BASE is set but not an origin (payLinkBaseInvalid): links use this site's own address. */
+  payLinkBaseInvalid?: boolean
 }) {
   const state = STATES[mode]
   const keySet = mode !== 'off'
@@ -121,6 +124,11 @@ export default function StripeCard({
         {(mode === 'test' || mode === 'live') && publishableKey !== null && (
           <Text size="sm" tone="danger">
             {publishableKey === 'missing' ? 'The publishable key is missing.' : 'The publishable key does not match the secret key.'}
+          </Text>
+        )}
+        {payLinkBaseInvalid && (
+          <Text size="sm" tone="danger">
+            The pay link address is not valid. Links use this site&apos;s address.
           </Text>
         )}
         {keySet && !webhook.secretSet && (

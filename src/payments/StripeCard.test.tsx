@@ -135,3 +135,13 @@ test('the publishable key: said in red when missing or of the other mode, only w
   rerender(card({ mode: 'off', publishableKey: 'missing' }))
   expect(screen.queryByText(MISSING)).toBeNull()
 })
+
+test('an invalid PAY_LINK_BASE: said in red, with what links use instead; nothing when it is fine', () => {
+  const WORDS = "The pay link address is not valid. Links use this site's address."
+  const { rerender } = render(card({ payLinkBaseInvalid: true }))
+  expect(screen.getByText(WORDS)).toBeInTheDocument()
+  rerender(card({ payLinkBaseInvalid: false }))
+  expect(screen.queryByText(WORDS)).toBeNull()
+  rerender(card({}))
+  expect(screen.queryByText(WORDS)).toBeNull()
+})
