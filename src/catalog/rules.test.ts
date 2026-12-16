@@ -218,6 +218,10 @@ describe('containedValuesProblem', () => {
     expect(containedValuesProblem(['Oak', 'Large'], ['oak ', 'Large'])).toBeNull()
     expect(containedValuesProblem(['Birch', 'Oak', 'Walnut'], ['Small', 'Medium', 'Large'])).toBeNull()
   })
+  test('a value the saved variant already held is not new', () => {
+    expect(containedValuesProblem(['Dark Oak'], ['Oak'], ['Oak'])).toBeNull()
+    expect(containedValuesProblem(['Dark Oak'], ['Oak'])).not.toBeNull()
+  })
   test('a clash already among the existing values is not reported unless a new value is in it', () => {
     expect(containedValuesProblem(['Oak', 'Dark Oak'], ['Birch'])).toBeNull()
     expect(containedValuesProblem(['Oak', 'Dark Oak'], ['Oak'])).toBeNull()

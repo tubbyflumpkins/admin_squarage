@@ -456,6 +456,13 @@ describe('values that are part of another value of the product (storefront rule 
     expect(await saveVariant({ id: 'v1', values: ['Oak'], priceCents: 1, weightLb: null, forSale: true })).toEqual({ ok: true, data: undefined })
   })
 
+  test('a product that already clashes: keeping a variant\'s own value saves, changing it to a new clash is refused', async () => {
+    fake.results = [[{ productId: 'p1' }], [{ id: 'v1', optionValues: ['Oak'] }, { id: 'v2', optionValues: ['Dark Oak'] }], [rows({ id: 'p1' }), rows({ id: 'v1' })]]
+    expect(await saveVariant({ id: 'v1', values: ['Oak'], priceCents: 2, weightLb: null, forSale: true })).toEqual({ ok: true, data: undefined })
+    fake.results = [[{ productId: 'p1' }], [{ id: 'v1', optionValues: ['Oak'] }, { id: 'v2', optionValues: ['Dark Oak'] }]]
+    expect((await saveVariant({ id: 'v1', values: ['Walnut Oak'], priceCents: 2, weightLb: null, forSale: true })).ok).toBe(false)
+  })
+
   test('saving a variant to a value another one contains is refused', async () => {
     fake.results = [[{ productId: 'p1' }], [{ id: 'v1', optionValues: ['Oak'] }, { id: 'v2', optionValues: ['Walnut'] }]]
     expect(await saveVariant({ id: 'v1', values: ['Wal'], priceCents: 1, weightLb: null, forSale: true })).toMatchObject({ ok: false, fields: { values: expect.stringContaining('"Wal" is part of "Walnut"') } })

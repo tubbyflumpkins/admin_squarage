@@ -409,9 +409,10 @@ async function notPartOfAnother(productId: string, incoming: readonly string[], 
     .from(catalogVariants)
     .where(eq(catalogVariants.productId, productId))
   const existing = rows.filter((row) => row.id !== except).flatMap((row) => row.optionValues)
+  const had = rows.filter((row) => row.id === except).flatMap((row) => row.optionValues)
   z.object({
     [field]: z.unknown().superRefine((_, ctx) => {
-      const problem = containedValuesProblem(existing, incoming)
+      const problem = containedValuesProblem(existing, incoming, had)
       if (problem) ctx.addIssue({ code: 'custom', message: problem })
     }),
   }).parse({ [field]: null })

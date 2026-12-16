@@ -128,14 +128,15 @@ export function sameValues(a: readonly string[], b: readonly string[]): boolean 
  * part of another value of the same product (`Oak` in `Dark Oak`, `Large` in `Extra Large`), whichever option it
  * is in. Compared trimmed and without case, as text; a value equal to another is the same value, not a clash.
  * `existing` is every value the product already has. Only a clash that involves one of `incoming` is reported:
- * a product already in this state is never made to fix it by saving something else.
+ * a product already in this state is never made to fix it by saving something else. `had` is the values the
+ * variant being saved held before: keeping one of them is not new either, so a price edit on a clashing product saves.
  */
-export function containedValuesProblem(existing: readonly string[], incoming: readonly string[]): string | null {
+export function containedValuesProblem(existing: readonly string[], incoming: readonly string[], had: readonly string[] = []): string | null {
   const known = new Map<string, string>()
   for (const value of [...existing, ...incoming]) if (!known.has(keyOf(value))) known.set(keyOf(value), value.trim())
   // a value the product already has is not new, whatever it clashes with
-  const had = new Set(existing.map(keyOf))
-  const fresh = new Set(incoming.map(keyOf).filter((key) => !had.has(key)))
+  const alreadyThere = new Set([...existing, ...had].map(keyOf))
+  const fresh = new Set(incoming.map(keyOf).filter((key) => !alreadyThere.has(key)))
   for (const [a, shownA] of known) {
     for (const [b, shownB] of known) {
       if (a === b || a === '' || b === '' || !a.includes(b)) continue
