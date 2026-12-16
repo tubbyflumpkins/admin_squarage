@@ -558,6 +558,60 @@ describe('the session is checked against its row on every reuse', () => {
   })
 })
 
+describe('an emptied cart', () => {
+  test('on a known open checkout: its session is expired, the row is ended, and the answer is 422 empty', async () => {
+    const { ask, deps, id, row } = await begun()
+    const session = row().sessionId!
+    expect(await ask(deps, cart([], { checkoutId: id }))).toEqual({ status: 422, body: { problem: 'empty' } })
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'expire'])
+    expect(deps.stripe.sessions.get(session)!.status).toBe('expired')
+    expect(deps.stripe.open()).toEqual([])
+    expect(row().status).toBe('expired')
+    // every line gone from the catalog is the same
+    const other = await begun()
+    expect(await other.ask(other.deps, cart([{ variantId: 'v-walnut', quantity: 1 }], { checkoutId: other.id }))).toEqual({ status: 422, body: { problem: 'empty' } })
+    expect(other.deps.stripe.open()).toEqual([])
+    // the next call for that id starts a new checkout
+    const next = body(await other.ask(other.deps, cart(ONE, { checkoutId: other.id })))
+    expect(next.checkoutId).not.toBe(other.id)
+  })
+
+  test('Stripe cannot expire it: 503 retry and the row stays open, so the next call tries again', async () => {
+    const { ask, deps, id, row } = await begun()
+    deps.stripe.failNext = 'expire'
+    expect(await ask(deps, cart([], { checkoutId: id }))).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(row().status).toBe('open')
+    expect(deps.stripe.open()).toHaveLength(1)
+    expectCleanLogs(deps)
+    expect(await ask(deps, cart([], { checkoutId: id }))).toEqual({ status: 422, body: { problem: 'empty' } })
+    expect(deps.stripe.open()).toEqual([])
+    expect(row().status).toBe('expired')
+  })
+
+  test('paid meanwhile: closed, with the token, and the row is left as it was', async () => {
+    const { ask, deps, first, id, row } = await begun()
+    deps.stripe.sessions.get(row().sessionId!)!.status = 'complete'
+    // read says complete first
+    expect(await ask(deps, cart([], { checkoutId: id }))).toEqual({ status: 409, body: { problem: 'closed', statusToken: first.statusToken } })
+    expect(row().status).toBe('open')
+  })
+
+  test('paid between the read and the expire: closed too, and the row is not ended', async () => {
+    const { ask, deps, first, id, row } = await begun()
+    const stripe = deps.payments!
+    deps.payments = { ...stripe, expireSession: async () => 'complete' }
+    expect(await ask(deps, cart([], { checkoutId: id }))).toEqual({ status: 409, body: { problem: 'closed', statusToken: first.statusToken } })
+    expect(row().status).toBe('open')
+  })
+
+  test('with no checkout named there is nothing to expire: 422 empty, and Stripe is not asked', async () => {
+    const { ask, deps } = await begun()
+    deps.stripe.calls.length = 0
+    expect(await ask(deps, cart([]))).toEqual({ status: 422, body: { problem: 'empty' } })
+    expect(deps.stripe.calls).toEqual([])
+  })
+})
+
 describe('a compare-and-set loss', () => {
   test('changed lines: the row is lost before Stripe is asked, so nothing is updated', async () => {
     const { ask, deps, id, row } = await begun()
