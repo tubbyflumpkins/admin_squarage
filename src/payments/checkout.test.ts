@@ -1,6 +1,7 @@
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { checkout, REUSE_MIN_SECONDS, type CheckoutDeps } from './checkout'
+import { fingerprinted, requestFingerprint } from './fingerprint'
 import type { PayRead } from './queries'
 import { sessionRequest } from './session'
 import type { Payments, StoredSession } from './stripe'
@@ -40,9 +41,13 @@ const order: PayOrder = {
   items: [{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }],
 }
 
-/** The stored session as Stripe has it: open, embedded, made for this order as it is, 20 hours left. */
+/** What the checkout builds for `order` now (tax off, no pickup location), and its fingerprint. */
+const requestNow = () => sessionRequest(order, { tax: false }, { baseUrl: BASE, token: TOKEN, now: NOW })
+const FINGERPRINT_NOW = requestFingerprint(requestNow())
+
+/** The stored session as Stripe has it: open, embedded, made from the request the order makes now, 20 hours left. */
 const openStored = (over: Partial<StoredSession> = {}): StoredSession => ({
-  status: 'open', clientSecret: SECRET_OF_STORED, returnUrl: RETURN, automaticTax: false, expiresAt: NOW_SECONDS + 20 * 3600, ...over,
+  status: 'open', clientSecret: SECRET_OF_STORED, returnUrl: RETURN, automaticTax: false, expiresAt: NOW_SECONDS + 20 * 3600, fingerprint: FINGERPRINT_NOW, ...over,
 })
 
 type StandIn = Payments & { createSession: ReturnType<typeof vi.fn>; expireSession: ReturnType<typeof vi.fn>; readSession: ReturnType<typeof vi.fn> }
@@ -99,7 +104,8 @@ test('an open order with no session: one made from the order, counted against th
   expect(deps.mayMakeSession).toHaveBeenCalledTimes(1)
   expect(stripe.readSession).not.toHaveBeenCalled()
   expect(stripe.expireSession).not.toHaveBeenCalled()
-  expect(stripe.createSession.mock.calls).toEqual([[sessionRequest(order, { tax: false }, { baseUrl: BASE, token: TOKEN, now: NOW })]])
+  // The request as sessionRequest builds it, with its fingerprint in the session's metadata
+  expect(stripe.createSession.mock.calls).toEqual([[fingerprinted(requestNow())]])
   expect(stored).toHaveLength(1)
   const kept = query(stored[0])
   expect(kept.sql).toContain('update orders o set stripe_session_id = $1')
@@ -152,6 +158,33 @@ test('a stored session not fit to hand back is closed and a new one made in its 
     expect(stripe.expireSession.mock.calls, why).toEqual([[STORED]])
     expect(query(stored[0]).params, why).toEqual([MADE, 'order-1', TOKEN, MARKER, STORED])
   }
+})
+
+test('a stored session is handed back only when it was built from the request the order makes now (its fingerprint)', async () => {
+  const otherCode = requestNow()
+  otherCode.shipping_options[0].shipping_rate_data.tax_code = 'txcd_92010001'
+  const unfit: [string, string | null][] = [
+    ['made before fingerprints (none in its metadata)', null],
+    ['made under another shipping tax code (a deploy changed sessionRequest)', requestFingerprint(otherCode)],
+    ['made with another pickup location', requestFingerprint(sessionRequest({ ...order, delivery: 'pickup' }, { tax: true, pickupLocation: 'taxloc_' + 'unitInventedOld' }, { baseUrl: BASE, token: TOKEN, now: NOW }))],
+    ['made before a line changed', requestFingerprint(sessionRequest({ ...order, items: [{ ...order.items[0], quantity: 3 }] }, { tax: false }, { baseUrl: BASE, token: TOKEN, now: NOW }))],
+  ]
+  for (const [why, fingerprint] of unfit) {
+    stripe = standIn()
+    stripe.readSession.mockResolvedValue(openStored({ fingerprint }))
+    deps.payments = stripe
+    stored = []
+    readAs({ sessionId: STORED })
+    expect(await checkout(TOKEN, deps), why).toEqual({ clientSecret: SECRET_OF_MADE, reused: false })
+    // Closed and replaced, as an order change would be
+    expect(stripe.expireSession.mock.calls, why).toEqual([[STORED]])
+    expect(stripe.createSession.mock.calls[0][0].metadata.request_fingerprint, why).toBe(FINGERPRINT_NOW)
+  }
+  // The same request: handed back
+  stripe = standIn()
+  deps.payments = stripe
+  readAs({ sessionId: STORED })
+  expect(await checkout(TOKEN, deps)).toEqual({ clientSecret: SECRET_OF_STORED, reused: true })
 })
 
 test('the stored session is complete (someone is paying): confirming; nothing made, closed, kept or counted', async () => {

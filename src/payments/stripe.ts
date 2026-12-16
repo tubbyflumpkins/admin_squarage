@@ -1,5 +1,6 @@
 import 'server-only'
 import Stripe from 'stripe'
+import { FINGERPRINT_KEY } from './fingerprint'
 import type { SessionRequest } from './session'
 
 // The one file that talks to Stripe, and the only importer of the `stripe` package (scripts/stripeImports.ts
@@ -49,6 +50,8 @@ export type StoredSession = {
   returnUrl: string | null
   automaticTax: boolean
   expiresAt: number | null
+  /** The request fingerprint in its metadata (fingerprint.ts), or null (none: made before fingerprints, or not by this app). */
+  fingerprint: string | null
 }
 
 export interface Payments {
@@ -152,7 +155,7 @@ export function payments(env: Env = process.env): Payments | null {
       try {
         session = await client(env).checkout.sessions.retrieve(id)
       } catch (error) {
-        if (isMissing(error)) return { status: 'gone', clientSecret: null, returnUrl: null, automaticTax: false, expiresAt: null }
+        if (isMissing(error)) return { status: 'gone', clientSecret: null, returnUrl: null, automaticTax: false, expiresAt: null, fingerprint: null }
         throw error
       }
       // A status this API version does not name counts as expired: never handed back, never taken as paid
@@ -163,6 +166,7 @@ export function payments(env: Env = process.env): Payments | null {
         returnUrl: session.return_url ?? null,
         automaticTax: session.automatic_tax?.enabled === true,
         expiresAt: typeof session.expires_at === 'number' ? session.expires_at : null,
+        fingerprint: session.metadata?.[FINGERPRINT_KEY] ?? null,
       }
     },
 

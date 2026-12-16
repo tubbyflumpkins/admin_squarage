@@ -95,7 +95,8 @@ export type SessionRequest = {
   customer_email?: string
   automatic_tax?: { enabled: true }
   client_reference_id: string
-  metadata: { order_id: string }
+  /** The order; and the request's fingerprint, added by the checkout (fingerprint.ts), never by sessionRequest. */
+  metadata: { order_id: string; request_fingerprint?: string }
   payment_intent_data: { metadata: { order_id: string } }
   ui_mode: typeof UI_MODE
   branding_settings: typeof BRANDING

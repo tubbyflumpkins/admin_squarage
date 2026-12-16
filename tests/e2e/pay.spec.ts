@@ -128,6 +128,9 @@ test('an open link: the order, then the payment form under it by itself (no butt
     'shipping_options[0][shipping_rate_data][fixed_amount][amount]': '12500',
   })
   for (const gone of ['success_url', 'cancel_url', 'redirect_on_completion']) expect(sent).not.toHaveProperty(gone)
+  // The request's fingerprint in the session's metadata (what a reuse is checked by), not the payment intent's
+  expect(sent['metadata[request_fingerprint]']).toMatch(/^[0-9a-f]{64}$/)
+  expect(sent).not.toHaveProperty('payment_intent_data[metadata][request_fingerprint]')
   // 23 hours from now, by this machine's clock
   const hours = (Number(sent.expires_at) - Date.now() / 1000) / 3600
   expect(hours).toBeGreaterThan(22.9)

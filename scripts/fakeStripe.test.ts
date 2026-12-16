@@ -1,6 +1,7 @@
 // @vitest-environment node
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { fingerprinted } from '@/payments/fingerprint'
 import { sessionRequest } from '@/payments/session'
 import { payments, taxReadiness, type Payments } from '@/payments/stripe'
 import { E2E_STRIPE_KEY } from './e2eEnv'
@@ -40,7 +41,11 @@ test('an embedded session is made with a client secret, read back as it was made
   expect(calls).toHaveLength(1)
   expect(calls[0].path).toBe('/v1/checkout/sessions')
   expect(Object.fromEntries(calls[0].form)).toMatchObject({ mode: 'payment', ui_mode: 'embedded_page', integration_identifier: 'hosted_web_0001', client_reference_id: 'order-1', 'line_items[0][price_data][unit_amount]': '500' })
-  expect(await stripe.readSession(made.id)).toEqual({ status: 'open', clientSecret: made.clientSecret, returnUrl: request.return_url, automaticTax: false, expiresAt: request.expires_at })
+  expect(await stripe.readSession(made.id)).toEqual({ status: 'open', clientSecret: made.clientSecret, returnUrl: request.return_url, automaticTax: false, expiresAt: request.expires_at, fingerprint: null })
+  // A fingerprinted request: read back with its fingerprint
+  const sent = fingerprinted(request)
+  const second = await stripe.createSession(sent)
+  expect((await stripe.readSession(second.id)).fingerprint).toBe(sent.metadata.request_fingerprint)
   await stripe.expireSession(made.id)
   expect((await stripe.readSession(made.id)).status).toBe('expired')
   expect((await stripe.readSession('cs_test_e2eInventedNever')).status).toBe('gone')

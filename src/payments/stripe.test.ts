@@ -44,7 +44,8 @@ const SECRET_OF = 'cs_test_abc123_secret_unitInvented'
 /** A session as Stripe answers it: embedded, so no url, and a client secret. */
 const session = (status: string, over: Record<string, unknown> = {}) => ({
   id: 'cs_test_abc123', object: 'checkout.session', status, ui_mode: 'embedded_page', url: null, client_secret: SECRET_OF,
-  return_url: 'https://admin.example.com/pay/AbCdEfGhIjKlMnOpQrStUv?note=back', automatic_tax: { enabled: false, status: null }, expires_at: 1_765_800_000, ...over,
+  return_url: 'https://admin.example.com/pay/AbCdEfGhIjKlMnOpQrStUv?note=back', automatic_tax: { enabled: false, status: null }, expires_at: 1_765_800_000,
+  metadata: { order_id: 'order-1', request_fingerprint: 'f'.repeat(64) }, ...over,
 })
 const missing = { status: 404, body: { error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such checkout.session' } } }
 const notExpirable = { status: 400, body: { error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status of open can be expired.' } } }
@@ -163,7 +164,7 @@ describe('readSession', () => {
   test('reads the session (GET) and hands back what the reuse rule needs', async () => {
     answer = () => ({ status: 200, body: session('open', { automatic_tax: { enabled: true, status: 'requires_location_inputs' } }) })
     expect(await payments(env())!.readSession('cs_test_abc123')).toEqual({
-      status: 'open', clientSecret: SECRET_OF, returnUrl: 'https://admin.example.com/pay/AbCdEfGhIjKlMnOpQrStUv?note=back', automaticTax: true, expiresAt: 1_765_800_000,
+      status: 'open', clientSecret: SECRET_OF, returnUrl: 'https://admin.example.com/pay/AbCdEfGhIjKlMnOpQrStUv?note=back', automaticTax: true, expiresAt: 1_765_800_000, fingerprint: 'f'.repeat(64),
     })
     expect(seen.map((r) => [r.method, r.path, r.version])).toEqual([['GET', '/v1/checkout/sessions/cs_test_abc123', STRIPE_API_VERSION]])
   })
@@ -173,11 +174,14 @@ describe('readSession', () => {
     expect((await payments(env())!.readSession('cs_test_abc123')).status).toBe('complete')
     answer = () => ({ status: 200, body: session('open', { ui_mode: 'hosted_page', client_secret: null, url: 'https://checkout.stripe.com/c/pay/cs_test_abc123' }) })
     expect(await payments(env())!.readSession('cs_test_abc123')).toMatchObject({ status: 'open', clientSecret: null })
+    // A session made before fingerprints: none
+    answer = () => ({ status: 200, body: session('open', { metadata: { order_id: 'order-1' } }) })
+    expect((await payments(env())!.readSession('cs_test_abc123')).fingerprint).toBeNull()
   })
 
   test('one Stripe has never heard of is gone; Stripe failing throws; anything but a session id is refused before a request', async () => {
     answer = () => missing
-    expect(await payments(env())!.readSession('cs_test_nope')).toEqual({ status: 'gone', clientSecret: null, returnUrl: null, automaticTax: false, expiresAt: null })
+    expect(await payments(env())!.readSession('cs_test_nope')).toEqual({ status: 'gone', clientSecret: null, returnUrl: null, automaticTax: false, expiresAt: null, fingerprint: null })
     answer = () => ({ status: 401, body: { error: { type: 'invalid_request_error', message: 'Invalid API Key provided' } } })
     await expect(payments(env())!.readSession('cs_test_abc123')).rejects.toThrow()
     seen = []

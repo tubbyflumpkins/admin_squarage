@@ -4,6 +4,7 @@ import { db } from '@/db'
 import { getStripeSettings } from '@/settings/queries'
 import type { Refusal } from './limits'
 import { readPayOrder, type PayRead } from './queries'
+import { fingerprinted } from './fingerprint'
 import { refusalOf } from './refusal'
 import { linkProblem } from './rules'
 import { sessionRequest, type SessionRequest } from './session'
@@ -63,14 +64,18 @@ async function letGo(stripe: Payments, sessionId: string, number: number) {
 }
 
 /**
- * Whether a stored session may be handed back for `request`: open, embedded (it has a client secret), returning
- * the customer to the same address, with Stripe Tax as the switch is now (the switch does not close sessions),
- * and not about to expire. Lines, shipping, tax and the link itself close the stored session when they change.
+ * Whether a stored session may be handed back for `request` (fingerprinted): open, embedded (it has a client
+ * secret), built from this very request (its fingerprint equals the one computed now: a deploy that changed
+ * sessionRequest, a changed pickup location, or any change to what is sent makes it unfit; a session with no
+ * fingerprint, made before them, is unfit too), returning the customer to the same address, with Stripe Tax as
+ * the switch is now, and not about to expire. An unfit one is closed and replaced, as an order change would be.
  */
 function reusable(found: StoredSession, request: SessionRequest, now: Date): found is StoredSession & { clientSecret: string } {
   return (
     found.status === 'open' &&
     found.clientSecret !== null &&
+    found.fingerprint !== null &&
+    found.fingerprint === request.metadata.request_fingerprint &&
     found.returnUrl === request.return_url &&
     found.automaticTax === (request.automatic_tax?.enabled === true) &&
     found.expiresAt !== null &&
@@ -97,7 +102,7 @@ export async function checkout(token: string, deps: CheckoutDeps): Promise<Check
   let request: SessionRequest
   try {
     if (!deps.baseUrl) throw new Error('No base address: NEXTAUTH_URL is unset, or PAY_LINK_BASE is not an https origin.')
-    request = sessionRequest(order, settings, { baseUrl: deps.baseUrl, token, now: deps.now })
+    request = fingerprinted(sessionRequest(order, settings, { baseUrl: deps.baseUrl, token, now: deps.now }))
   } catch (error) {
     console.error(`Pay: order #${order.number}: no session request could be built: ${why(error)}`)
     return RETRY

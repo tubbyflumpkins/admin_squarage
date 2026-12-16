@@ -5,7 +5,7 @@
  *
  * It answers the five calls admin makes, as docs.stripe.com documents them:
  * - POST /v1/checkout/sessions: a new open session, id `cs_test_fake…`, as an embedded one answers (ui_mode
- *   `embedded_page`, no url, a client secret `<id>_secret_fake…`, the return_url, automatic_tax and expires_at sent)
+ *   `embedded_page`, no url, a client secret `<id>_secret_fake…`, the return_url, automatic_tax, expires_at and metadata sent)
  * - POST /v1/checkout/sessions/:id/expire: an open one is expired; any other is refused (400); one it never
  *   made is 404 resource_missing
  * - GET /v1/checkout/sessions/:id: the session as it is (its client secret too), or 404
@@ -20,7 +20,7 @@
  *   `error`: a 500 Stripe says not to retry; `tax`: the tax settings' status, or both tax reads failing;
  *   `registration` false: no active tax registration)
  * - POST /__fake/sessions `{ id, status }`: a session it holds, made or invented (`open`, `complete`, `expired`); an
- *   invented one is embedded with a client secret, no return address and no tax, expiring in a day
+ *   invented one is embedded with a client secret, no return address, no tax and no metadata, expiring in a day
  * Nothing it holds is real: no key reaches it but the invented one.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -28,7 +28,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 type Status = 'open' | 'complete' | 'expired'
 export type FakeCall = { method: string; path: string; form: [string, string][] }
 /** A session the fake holds: what retrieve answers. */
-type Held = { status: Status; clientSecret: string | null; returnUrl: string | null; automaticTax: boolean; expiresAt: number }
+type Held = { status: Status; clientSecret: string | null; returnUrl: string | null; automaticTax: boolean; expiresAt: number; metadata: Record<string, string> }
 type State = {
   calls: FakeCall[]
   sessions: Map<string, Held>
@@ -61,6 +61,7 @@ const sessionOf = (id: string, held: Held) => ({
   return_url: held.returnUrl,
   automatic_tax: { enabled: held.automaticTax, status: null },
   expires_at: held.expiresAt,
+  metadata: held.metadata,
 })
 const inADay = () => Math.floor(Date.now() / 1000) + 24 * 60 * 60
 /** Stripe Tax's settings as GET /v1/tax/settings answers them (docs.stripe.com/api/tax/settings/retrieve). */
@@ -109,7 +110,7 @@ function control(state: State, request: IncomingMessage, path: string, body: str
     }
     const held = state.sessions.get(asked.id)
     const status = asked.status as Status
-    state.sessions.set(asked.id, held ? { ...held, status } : { status, clientSecret: `${asked.id}_secret_fakeInvented`, returnUrl: null, automaticTax: false, expiresAt: inADay() })
+    state.sessions.set(asked.id, held ? { ...held, status } : { status, clientSecret: `${asked.id}_secret_fakeInvented`, returnUrl: null, automaticTax: false, expiresAt: inADay(), metadata: {} })
   } else {
     return false
   }
@@ -131,6 +132,11 @@ function stripe(state: State, request: IncomingMessage, path: string, body: stri
       returnUrl: form.get('return_url'),
       automaticTax: form.get('automatic_tax[enabled]') === 'true',
       expiresAt: Number(form.get('expires_at') ?? inADay()),
+      // metadata[key]=value pairs, as sent
+      metadata: Object.fromEntries([...form].flatMap(([key, value]) => {
+        const named = /^metadata\[([^\]]+)\]$/.exec(key)
+        return named ? [[named[1], value]] : []
+      })),
     }
     state.sessions.set(id, held)
     return reply(response, 200, sessionOf(id, held))
