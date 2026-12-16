@@ -65,6 +65,7 @@ create table if not exists shipments (
 create index if not exists shipments_order_id_idx on shipments (order_id);
 
 -- One row per email the storefront sends: the order's confirmation, and a shipped notice per shipment.
+-- kind and status have no check, so a new one needs no migration (a check can only be widened by dropping it).
 create table if not exists order_emails (
   id varchar(255) primary key,
   order_id varchar(255) not null
@@ -77,9 +78,7 @@ create table if not exists order_emails (
   resend_id text,
   error text,
   created_at timestamp with time zone not null default now(),
-  sent_at timestamp with time zone,
-  constraint order_emails_kind_check check (kind in ('confirmation', 'shipped')),
-  constraint order_emails_status_check check (status in ('queued', 'sent', 'failed'))
+  sent_at timestamp with time zone
 );
 
 create index if not exists order_emails_order_id_idx on order_emails (order_id);

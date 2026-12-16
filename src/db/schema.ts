@@ -854,6 +854,7 @@ export const shipments = pgTable('shipments', {
 ])
 
 // One row per email the storefront sends: the order's confirmation, and a shipped notice per shipment.
+// kind and status have no check, so a new one needs no migration; these lists are today's known values.
 export const ORDER_EMAIL_KINDS = ['confirmation', 'shipped'] as const
 export const ORDER_EMAIL_STATUSES = ['queued', 'sent', 'failed'] as const
 export const orderEmails = pgTable('order_emails', {
@@ -871,8 +872,6 @@ export const orderEmails = pgTable('order_emails', {
   index('order_emails_order_id_idx').on(table.orderId),
   uniqueIndex('order_emails_order_kind_unique').on(table.orderId, table.kind).where(sql`${table.shipmentId} is null`),
   uniqueIndex('order_emails_shipment_kind_unique').on(table.shipmentId, table.kind).where(sql`${table.shipmentId} is not null`),
-  check('order_emails_kind_check', sql`${table.kind} in ('confirmation', 'shipped')`),
-  check('order_emails_status_check', sql`${table.status} in ('queued', 'sent', 'failed')`),
 ])
 
 // Type exports for new email tables
