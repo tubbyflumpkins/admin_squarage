@@ -163,7 +163,7 @@ test('an admin: collections, a product added, its details edited, switched on an
   await page.goto('/products?collection=e2e-catalog-lamps')
   await expect(page.getByRole('link', { name: renamed })).toHaveCount(2)
   await expect(card).toHaveCount(2)
-  await expect(page.getByRole('link', { name: renamed }).first()).toHaveAccessibleDescription('$0')
+  await expect(page.getByRole('link', { name: renamed }).first()).toHaveAccessibleDescription('$0 Shipping not set')
   await page.goto('/products?collection=e2e-catalog-mirrors')
   await expect(page.getByText('Nothing in this collection yet.')).toBeVisible()
   await page.goto('/products?collection=e2e-catalog-nowhere')

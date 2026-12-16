@@ -190,7 +190,7 @@ test('an admin saves lead time 31, then 30', async ({ page, context, baseURL }) 
 
   for (const days of ['31', '30']) {
     await field.fill(days)
-    await page.getByRole('button', { name: 'Save' }).click()
+    await page.locator('section').filter({ has: page.getByRole('heading', { name: 'Orders' }) }).getByRole('button', { name: 'Save' }).click()
     await expect.poll(stored).toBe(days)
     await page.reload()
     await expect(field).toHaveValue(days)
