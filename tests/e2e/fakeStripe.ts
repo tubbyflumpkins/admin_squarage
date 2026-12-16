@@ -41,6 +41,14 @@ export const fakeStripe = {
   deliverHeld: async () => ((await control('deliver', {})) as { sent: FakeEvent[] }).sent,
   /** Every event the fake has delivered since the last reset. */
   sent: async () => (await control('events')) as FakeEvent[],
+  /**
+   * The open session `id` paid (scripts/fakeStripe.ts, /__fake/complete): its completed event is held until deliverHeld.
+   * `rate` `second` picks the second option, `none` takes the shipping off; the numbers can be replaced to make a wrong amount.
+   */
+  complete: async (id: string, over: { type?: string; rate?: 'second' | 'none'; taxCents?: number; email?: string; name?: string; intent?: string; subtotalCents?: number; shippingCents?: number; currency?: string } = {}) =>
+    (await control('complete', { id, ...over })) as { event: string; intent: string },
+  /** A refund or dispute for a payment intent, held until deliverHeld; the charge names `orderId` in its metadata when given. */
+  charge: async (over: { type: 'refund' | 'dispute'; intent: string; orderId?: string; amount?: number; refunded?: number }) => (await control('charge', over)) as { event: string },
   /** A session's client secret as the fake holds it (read straight from it, as Stripe's GET answers; recorded as a call). */
   clientSecretOf: async (id: string): Promise<string | null> => {
     const response = await fetch(`${E2E_FAKE_STRIPE}/v1/checkout/sessions/${id}`)

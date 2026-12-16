@@ -43,6 +43,17 @@
  *   session is made (so between the app's expire call and its keeping the new session); `held`: only when told
  * - POST /__fake/deliver: delivers the events waiting, now; answers `{ sent }`, each `{ id, type, session, status }`
  * - GET /__fake/events: every event delivered so far, the same shape (`status`: what the endpoint answered; 0: nothing)
+ * Events the website checkout's webhook needs (src/store/paidCheckout.ts), made on request, delivered by /__fake/deliver
+ * to the same endpoint and signed the same way (so /__fake/events must have been set first):
+ * - POST /__fake/complete `{ id, type?, rate?, taxCents?, email?, name?, intent?, subtotalCents?, shippingCents?, currency? }`: the open
+ *   session `id` is paid. It becomes `complete` and a `checkout.session.completed` (or `type`: `checkout.session.async_payment_succeeded`)
+ *   event is made for it, as a completed elements session carries it: `payment_status` `paid`, a payment intent (`intent`, else a new
+ *   one), `amount_total`, `amount_subtotal`, `total_details`, `shipping_cost` (the selected rate: `rate` `second` picks the second
+ *   option, `none` takes the shipping off the session, as a customer who confirmed with none would), `customer_details` (`email`, `name`)
+ *   and `collected_information`. `taxCents` replaces the tax the fake works out; `subtotalCents`, `shippingCents`, `currency` replace
+ *   what the session holds (a wrong amount, for the checks). Answers `{ event, intent }`
+ * - POST /__fake/charge `{ type: 'refund' | 'dispute', intent, orderId?, amount?, refunded? }`: a `charge.refunded` or
+ *   `charge.dispute.created` event for a payment intent, its charge carrying `metadata.order_id` when `orderId` is given
  * Nothing it holds is real: no key reaches it but the invented one.
  */
 import { createHmac } from 'node:crypto'
@@ -62,6 +73,10 @@ type Held = {
   options: { id: string; amount: number }[]
   /** The shipping details an update set: the name and the address fields, as sent. */
   shipTo: { name: string; address: Record<string, string> } | null
+  /** The rate id the customer picked (a completion's `rate`), or null: the first option, as Stripe selects it. */
+  selectedId?: string | null
+  /** A tax amount that replaces the one the fake works out (a completion's `taxCents`). */
+  taxOverride?: number
 }
 /** An event the fake delivered: its id and type, the session it is about, and the status its endpoint answered (0: no answer). */
 export type FakeEvent = { id: string; type: string; session: string; status: number }
@@ -108,9 +123,9 @@ const CALIFORNIA_RATE = 0.1025
 
 function sessionOf(id: string, held: Held) {
   const subtotal = held.lines.reduce((sum, line) => sum + line.amount * line.quantity, 0)
-  const selected = held.options[0] ?? null
+  const selected = held.selectedId === null ? null : (held.options.find((option) => option.id === held.selectedId) ?? held.options[0] ?? null)
   const shipping = selected?.amount ?? 0
-  const tax = held.automaticTax && held.shipTo?.address.state === 'CA' ? Math.round((subtotal + shipping) * CALIFORNIA_RATE) : 0
+  const tax = held.taxOverride ?? (held.automaticTax && held.shipTo?.address.state === 'CA' ? Math.round((subtotal + shipping) * CALIFORNIA_RATE) : 0)
   return {
     id,
     object: 'checkout.session',
@@ -194,6 +209,76 @@ function expiredEvent(state: State, sending: Sending, id: string, held: Held, ve
   state.waiting.push({ id: event.id, type: event.type, session: id, body: JSON.stringify(event) })
 }
 
+
+/** Queues an event of any type for delivery (the same endpoint, signature and id prefix as the expiry events). */
+function queueEvent(state: State, sending: Sending, type: string, about: string, object: unknown, version: string | null = null): string {
+  const event = {
+    id: `${sending.prefix}${state.waiting.length + state.sent.length + 1}x${Math.random().toString(36).slice(2, 10)}`,
+    object: 'event',
+    api_version: version,
+    created: Math.floor(Date.now() / 1000),
+    livemode: false,
+    pending_webhooks: 1,
+    request: null,
+    type,
+    data: { object },
+  }
+  state.waiting.push({ id: event.id, type, session: about, body: JSON.stringify(event) })
+  return event.id
+}
+
+/**
+ * A session paid: `complete`, and its `checkout.session.completed` event as a paid elements session carries it. The
+ * numbers are the session's own (sessionOf) unless the completion replaces them, to make a wrong amount.
+ */
+function complete(state: State, sending: Sending, id: string, held: Held, asked: Record<string, unknown>): { event: string; intent: string } {
+  const text = (value: unknown) => (typeof value === 'string' ? value : undefined)
+  const whole = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined)
+  if (asked.rate === 'second') held.selectedId = held.options[1]?.id ?? held.options[0]?.id ?? null
+  else if (asked.rate === 'none') held.selectedId = null
+  const tax = whole(asked.taxCents)
+  if (tax !== undefined) held.taxOverride = tax
+  const shipping = whole(asked.shippingCents)
+  const subtotal = whole(asked.subtotalCents)
+  const base = sessionOf(id, held)
+  const intent = text(asked.intent) ?? `pi_fake${state.made}_${Math.random().toString(36).slice(2, 10)}`
+  held.status = 'complete'
+  const taken = {
+    amount_subtotal: subtotal ?? base.amount_subtotal,
+    total_details: { ...base.total_details, amount_shipping: shipping ?? base.total_details.amount_shipping },
+    shipping_cost: base.shipping_cost && shipping !== undefined ? { ...base.shipping_cost, amount_subtotal: shipping, amount_total: shipping } : base.shipping_cost,
+  }
+  const total = taken.amount_subtotal + taken.total_details.amount_shipping + taken.total_details.amount_tax
+  const object = {
+    ...base,
+    ...taken,
+    status: 'complete',
+    mode: 'payment',
+    payment_status: 'paid',
+    currency: text(asked.currency) ?? 'usd',
+    payment_intent: intent,
+    amount_total: total,
+    customer_details: { email: text(asked.email) ?? 'fake.customer@example.com', name: text(asked.name) ?? 'Fake Customer', address: null },
+  }
+  const type = asked.type === 'checkout.session.async_payment_succeeded' ? asked.type : 'checkout.session.completed'
+  return { event: queueEvent(state, sending, type, id, object), intent }
+}
+
+/** A refund or a dispute for a payment intent: the charge it is about carries the order id the session set (payment_intent_data.metadata). */
+function chargeEvent(state: State, sending: Sending, asked: Record<string, unknown>): string {
+  const intent = String(asked.intent)
+  const orderId = typeof asked.orderId === 'string' ? asked.orderId : null
+  const amount = typeof asked.amount === 'number' ? asked.amount : 50_000
+  const tail = Math.random().toString(36).slice(2, 10)
+  if (asked.type === 'dispute') {
+    return queueEvent(state, sending, 'charge.dispute.created', intent, { id: `du_fake${tail}`, object: 'dispute', currency: 'usd', amount, charge: `ch_fake${tail}`, payment_intent: intent, status: 'needs_response' })
+  }
+  const refunded = typeof asked.refunded === 'number' ? asked.refunded : amount
+  return queueEvent(state, sending, 'charge.refunded', intent, {
+    id: `ch_fake${tail}`, object: 'charge', currency: 'usd', amount, amount_refunded: refunded, refunded: refunded >= amount, payment_intent: intent, metadata: orderId === null ? {} : { order_id: orderId },
+  })
+}
+
 /** Stripe's signature header for a body (docs.stripe.com/webhooks, "verify manually"): t=<seconds>,v1=<HMAC-SHA256 of "t.body">. */
 function signatureOf(body: string, secret: string): string {
   const at = Math.floor(Date.now() / 1000)
@@ -260,6 +345,27 @@ async function control(state: State, request: IncomingMessage, path: string, bod
       return true
     }
     state.sending = { to, secret, prefix, when }
+  } else if (path === '/__fake/complete' || path === '/__fake/charge') {
+    const sending = state.sending
+    if (!sending) {
+      reply(response, 400, { error: 'set /__fake/events first: an event needs somewhere to go' })
+      return true
+    }
+    if (path === '/__fake/charge') {
+      if (typeof asked.intent !== 'string' || (asked.type !== 'refund' && asked.type !== 'dispute')) {
+        reply(response, 400, { error: 'type (refund, dispute) and intent' })
+        return true
+      }
+      reply(response, 200, { event: chargeEvent(state, sending, asked) })
+      return true
+    }
+    const held = typeof asked.id === 'string' ? state.sessions.get(asked.id) : undefined
+    if (typeof asked.id !== 'string' || !held || held.status !== 'open') {
+      reply(response, 400, { error: 'id of an open session' })
+      return true
+    }
+    reply(response, 200, complete(state, sending, asked.id, held, asked))
+    return true
   } else if (path === '/__fake/deliver') {
     reply(response, 200, { sent: await deliverWaiting(state) })
     return true
