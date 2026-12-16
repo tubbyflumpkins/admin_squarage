@@ -136,3 +136,8 @@ describe('loginPathFor', () => {
     }
   })
 })
+
+test("the website's /api/store is public by whole segments, and reaches nothing else through '..'", () => {
+  ;['/api/store/catalog', '/api/store/photo/abc', '/api/store'].forEach((p) => expect(isPublicPath(p), p).toBe(true))
+  ;['/api/stores', '/api/storex/catalog', '/api/store/../orders', '/api/store/%2e%2e/tasks', '/api/catalog/upload'].forEach((p) => expect(isPublicPath(p), p).toBe(false))
+})
