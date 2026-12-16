@@ -12,7 +12,7 @@ import { saveShippingHandling } from './actions'
 import type { Handling } from './shippingValues'
 
 /**
- * Handling: dollars added once to each carrier price (UPS, FedEx). Not added to local delivery or to freight, which
+ * Handling: dollars added once to each carrier price. Not added to local delivery or to freight, which
  * have prices of their own.
  */
 export default function HandlingCard({ handling }: { handling: Handling }) {
@@ -41,7 +41,7 @@ function HandlingForm({ handling }: { handling: Handling }) {
           </Button>
         </div>
         <Text size="sm" tone="muted">
-          Added once to each UPS or FedEx price a customer sees. Not added to local delivery or freight.
+          Added once to each carrier price a customer sees. Not added to local delivery or freight.
         </Text>
         {save.message && <Notice tone="danger">{save.message}</Notice>}
       </form>

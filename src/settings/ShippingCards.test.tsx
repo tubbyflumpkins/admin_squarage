@@ -110,7 +110,7 @@ describe('Local delivery', () => {
 describe('Handling', () => {
   test('says where it is added and where it is not, and saves cents', async () => {
     wrap(<HandlingCard handling={{ cents: 0 }} />)
-    expect(screen.getByText('Added once to each UPS or FedEx price a customer sees. Not added to local delivery or freight.')).toBeInTheDocument()
+    expect(screen.getByText('Added once to each carrier price a customer sees. Not added to local delivery or freight.')).toBeInTheDocument()
     await userEvent.clear(screen.getByLabelText('Added to each carrier price'))
     await userEvent.type(screen.getByLabelText('Added to each carrier price'), '7.25')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
