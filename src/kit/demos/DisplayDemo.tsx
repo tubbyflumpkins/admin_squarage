@@ -157,7 +157,7 @@ export default function DisplayDemo() {
             meta="$380"
             pill={<Pill>Off the website</Pill>}
           />
-          <MediaCard href="/kit" photo={{ src: null, alt: 'The Holly table' }} title="Holly table" meta="$1,850" />
+          <MediaCard href="/kit" photo={{ src: null, alt: 'The Holly table' }} title="Holly table" meta="$1,850" note="Boxes" />
           <MediaCard
             href="/kit"
             photo={{ src: '/images/kit/missing.png', alt: 'The Warped shelf' }}

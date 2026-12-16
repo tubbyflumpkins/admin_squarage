@@ -12,6 +12,7 @@ import Toggle from './Toggle'
 import CheckCircle from './CheckCircle'
 import InputsDemo from './demos/InputsDemo'
 import TimeField from './TimeField'
+import MeasureField from './MeasureField'
 import NumberField from './NumberField'
 
 afterEach(() => vi.restoreAllMocks())
@@ -157,3 +158,27 @@ test('Select hideLabel keeps its name for a screen reader and draws no label abo
 test('Select hideEmpty offers no empty choice while it holds a value, and keeps it while it holds none', () => { const options = [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }]; const { rerender } = render(<Select label="State" hideEmpty value="a" options={options} onChange={() => {}} />); expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['A', 'B']); rerender(<Select label="State" hideEmpty value={null} options={options} onChange={() => {}} />); expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['', 'A', 'B']); expect(screen.getByLabelText('State')).toHaveValue('') })
 test('Select compact is a sm Button tall, for a list row; otherwise it is the fields 38px', () => { render(<><Select label="Row" compact value="a" options={[{ value: 'a', label: 'A' }]} onChange={() => {}} /><Select label="Form" value="a" options={[{ value: 'a', label: 'A' }]} onChange={() => {}} /></>); expect(screen.getByLabelText('Row').className).toContain('h-8'); expect(screen.getByLabelText('Row').className).not.toContain('h-[38px]'); expect(screen.getByLabelText('Form').className).toContain('h-[38px]') })
 test('InputsDemo shows a Select for a list row: compact, its label hidden, no empty choice', () => { render(<InputsDemo />); const select = screen.getByLabelText('State of the Chuck'); expect(select.className).toContain('h-8'); expect(screen.getByText('State of the Chuck').className).toBe('sr-only'); expect(Array.from(select.querySelectorAll('option')).map((o) => o.textContent)).toEqual(['To build', 'Building', 'Ready', 'Delivered']) })
+
+test('MeasureField hands on exactly what is typed, a half-typed number too, and shows its unit inside the box', async () => {
+  const onChange = vi.fn()
+  function F() {
+    const [text, setText] = useState('')
+    return <MeasureField label="Length" value={text} onChange={(t) => { onChange(t); setText(t) }} unit="in" />
+  }
+  render(<F />)
+  const input = screen.getByLabelText('Length')
+  expect(input).toHaveAttribute('inputmode', 'decimal')
+  expect(input.className).toContain('h-[38px]')
+  await userEvent.type(input, '12.')
+  expect(onChange.mock.calls.map(([t]) => t)).toEqual(['1', '12', '12.'])
+  expect(input).toHaveValue('12.')
+  expect(screen.getByText('in')).toHaveAttribute('aria-hidden', 'true')
+})
+test('MeasureField marks itself invalid and names the words that say why, only while it is invalid', () => {
+  const { rerender } = render(<><MeasureField label="Height" value="200" onChange={() => {}} unit="in" invalid describedBy="why" /><p id="why">Too big.</p></>)
+  expect(screen.getByLabelText('Height')).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByLabelText('Height')).toHaveAccessibleDescription('Too big.')
+  rerender(<><MeasureField label="Height" value="20" onChange={() => {}} unit="in" describedBy="why" /><p id="why">Too big.</p></>)
+  expect(screen.getByLabelText('Height')).not.toHaveAttribute('aria-invalid')
+  expect(screen.getByLabelText('Height')).not.toHaveAttribute('aria-describedby')
+})
