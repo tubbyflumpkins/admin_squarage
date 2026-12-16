@@ -207,6 +207,8 @@ test("with Stripe Tax on, a pickup's session names the studio's tax location on 
       expect(byAddress).toMatchObject({ [`line_items[${line}][price_data][product_data][tax_code]`]: 'txcd_99999999' })
     }
     expect(atStudio).toMatchObject({ 'automatic_tax[enabled]': 'true', ui_mode: 'embedded_page' })
+    // The delivery charge is taxed: Shipping and Handling Combined Charge, not the exempt Shipping code
+    for (const sent of [atStudio, byAddress]) expect(sent).toMatchObject({ 'shipping_options[0][shipping_rate_data][tax_code]': 'txcd_92010000' })
     expect(atStudio).not.toHaveProperty('shipping_address_collection[allowed_countries][0]')
     expect(JSON.stringify(byAddress)).not.toContain(E2E_TAX_PICKUP_LOCATION)
   } finally {

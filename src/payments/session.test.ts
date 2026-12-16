@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { totalsOf } from '@/orders/money'
-import { BRANDING, INTEGRATION_IDENTIFIER, PRODUCT_NAME_MAX, STRIPE_LINES_MAX, UI_MODE, sessionRequest, stripeLineCount, type SessionOrder } from './session'
+import { BRANDING, INTEGRATION_IDENTIFIER, PRODUCT_NAME_MAX, SHIPPING_TAX_CODE, STRIPE_LINES_MAX, UI_MODE, sessionRequest, stripeLineCount, type SessionOrder } from './session'
 
 const NOW = new Date('2026-12-14T18:00:00Z')
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUv'
@@ -55,17 +55,31 @@ test('tax on: Stripe works it out, so no tax line, and the typed prices are befo
   expect(request.automatic_tax).toEqual({ enabled: true })
   expect(request.line_items.map((line) => line.price_data.product_data.name)).toEqual(['Tiled side table', 'Warped shelf'])
   for (const line of request.line_items) expect(line.price_data.tax_behavior).toBe('exclusive')
-  expect(request.shipping_options[0].shipping_rate_data).toMatchObject({ tax_behavior: 'exclusive', tax_code: 'txcd_92010001' })
+  expect(request.shipping_options[0].shipping_rate_data).toMatchObject({ tax_behavior: 'exclusive', tax_code: 'txcd_92010000' })
   expect(charged(request)).toBe(totalsOf({ ...order, taxCents: 0 }).totalCents)
 })
 
-test('tax on: every product line carries Stripe\'s code for general tangible goods; the shipping rate keeps its own', () => {
+test('tax on: every product line carries Stripe\'s code for general tangible goods; the shipping rate its own taxable one', () => {
   const request = sessionRequest(order, { tax: true }, at)
   expect(request.line_items.map((line) => line.price_data.product_data)).toEqual([
     { name: 'Tiled side table', tax_code: 'txcd_99999999' },
     { name: 'Warped shelf', tax_code: 'txcd_99999999' },
   ])
-  expect(request.shipping_options[0].shipping_rate_data.tax_code).toBe('txcd_92010001')
+  expect(request.shipping_options[0].shipping_rate_data.tax_code).toBe(SHIPPING_TAX_CODE)
+})
+
+test('the delivery charge is taxed (Thomas, 2026-12-15): tax on, shipping and local delivery carry txcd_92010000, Shipping and Handling Combined Charge; tax off, no code at all', () => {
+  // txcd_92010001 (Shipping) is exempt in California (proof 3: product_exempt); 92010000 is taxed (the Tax Calculation of 2026-12-15)
+  expect(SHIPPING_TAX_CODE).toBe('txcd_92010000')
+  for (const delivery of ['shipping', 'local_delivery'] as const) {
+    const on = sessionRequest({ ...order, delivery }, { tax: true }, at).shipping_options[0].shipping_rate_data
+    expect(on, delivery).toMatchObject({ tax_code: 'txcd_92010000', tax_behavior: 'exclusive', fixed_amount: { amount: 12_500, currency: 'usd' } })
+    const untaxed = sessionRequest({ ...order, delivery }, off, at).shipping_options[0].shipping_rate_data
+    expect(untaxed, delivery).not.toHaveProperty('tax_code')
+    expect(untaxed, delivery).not.toHaveProperty('tax_behavior')
+  }
+  // Tax off: the typed tax is still its own line, as before
+  expect(sessionRequest(order, off, at).line_items.at(-1)?.price_data.product_data.name).toBe('Sales tax')
 })
 
 describe('a pickup is taxed at the studio, through its tax location', () => {
@@ -81,8 +95,8 @@ describe('a pickup is taxed at the studio, through its tax location', () => {
       { name: 'Warped shelf', ...atStudio },
     ])
     for (const line of request.line_items) expect(line.price_data.product_data).not.toHaveProperty('tax_code')
-    // The shipping rate keeps its own code; no address is collected for a pickup
-    expect(request.shipping_options[0].shipping_rate_data.tax_code).toBe('txcd_92010001')
+    // The rate carries the same shipping code (on a $0 charge); no address is collected for a pickup
+    expect(request.shipping_options[0].shipping_rate_data.tax_code).toBe(SHIPPING_TAX_CODE)
     expect(request).not.toHaveProperty('shipping_address_collection')
   })
 

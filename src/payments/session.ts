@@ -17,8 +17,14 @@ const REFERENCE_MAX = 200
  * clock: an hour under it, so a server clock running ahead of Stripe's never gets a session refused.
  */
 export const SESSION_SECONDS = 23 * 60 * 60
-/** Stripe's tax code for shipping (create page, shipping_rate_data.tax_code). */
-const SHIPPING_TAX_CODE = 'txcd_92010001'
+/**
+ * Stripe's tax code for the shipping rate with Stripe Tax on (shipping_rate_data.tax_code): `txcd_92010000`,
+ * "Shipping and Handling Combined Charge", so the delivery charge is taxed (Thomas, 2026-12-15: "We should ask for
+ * tax for everything."). Tax Calculation in the sandbox (2026-12-15, Los Angeles): taxed 10.25% (`standard_rated`);
+ * the old `txcd_92010001` (Shipping) was exempt (`product_exempt`), and Stripe refuses the goods code on a shipping
+ * charge. One code for shipping, local delivery and a pickup's $0 charge alike.
+ */
+export const SHIPPING_TAX_CODE = 'txcd_92010000'
 /**
  * Stripe's tax code for every product line with Stripe Tax on: `txcd_99999999`, "General - Tangible Goods" ("A
  * physical good that can be moved or touched", docs.stripe.com/tax/tax-codes; performance location optional).
