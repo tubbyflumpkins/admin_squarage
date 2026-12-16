@@ -144,8 +144,91 @@ test('the pay page: a server action posted to it (the confirming page asking aga
   expect(refused.headers.get('content-type')).toBe('text/plain; charset=utf-8')
   expect(await refused.text()).toBe('Too many tries. Wait a minute and try again.')
   expect((await middleware(from(page, '192.0.2.20'))).status).toBe(429)
-  // A post that is no action is not a view (Pay has its own count), and an action elsewhere is not the pay page's
+  // Pay's own post is not a view (its route counts it), and an action elsewhere is not the pay page's
   passes(await middleware(from('/pay/e2eInventedPayTokenAAA/checkout', '192.0.2.20', 'POST')))
   signedIn()
   passes(await middleware(from('/orders', '192.0.2.20', 'POST', action)))
+})
+
+/** A request to the pay page with a body of its own kind, as a caller who means harm would send it. */
+const posted = (path: string, address: string, method: string, contentType: string | null, body: string | null) =>
+  new NextRequest(new URL(path, SITE), { method, headers: { 'x-forwarded-for': address, ...(contentType ? { 'content-type': contentType } : {}) }, ...(body === null ? {} : { body }) })
+const MULTIPART = 'multipart/form-data; boundary=inventedBoundary'
+/** A form post naming an action in a field, with no `next-action` header: Next runs the action for it all the same. */
+const FORM_ACTION = '--inventedBoundary\r\nContent-Disposition: form-data; name="$ACTION_ID_inventedActionId"\r\n\r\n\r\n--inventedBoundary--\r\n'
+/** The 60 the limit allows from `address`, each sent by `one`; then what the 61st is answered. */
+async function sixtyThen(address: string, one: () => NextRequest) {
+  for (let i = 0; i < 60; i++) passes(await middleware(one()))
+  return middleware(from('/pay/e2eInventedPayTokenAAA', address))
+}
+
+test.each<[string, string, string | null, string | null]>([
+  ['a form post naming an action in a field, with no next-action header', 'POST', MULTIPART, FORM_ACTION],
+  ['a post with no body', 'POST', null, null],
+  ['a post of JSON', 'POST', 'application/json', '{"token":"e2eInventedPayTokenAAA"}'],
+  ['a urlencoded post', 'POST', 'application/x-www-form-urlencoded', 'token=e2eInventedPayTokenAAA'],
+  ['a PUT', 'PUT', 'application/json', '{}'],
+  ['a DELETE', 'DELETE', null, null],
+  ['an OPTIONS', 'OPTIONS', null, null],
+])('the pay page: %s is counted as a view (Next draws the page, or runs the action, for it)', async (_, method, contentType, body) => {
+  signedOut()
+  const address = `192.0.2.${30 + ['POST', 'PUT', 'DELETE', 'OPTIONS'].indexOf(method)}-${contentType ?? 'none'}`
+  const refused = await sixtyThen(address, () => posted('/pay/e2eInventedPayTokenAAA?note=back', address, method, contentType, body))
+  expect(refused.status).toBe(429)
+  // And the 61st of its own kind is refused too, in the plain words
+  const again = await middleware(posted('/pay/e2eInventedPayTokenAAA', address, method, contentType, body))
+  expect(again.status).toBe(429)
+  expect(await again.text()).toBe('Too many tries. Wait a minute and try again.')
+})
+
+test('the pay page: a post to the checkout route is never counted here (its route counts it), however many, and never refused here', async () => {
+  signedOut()
+  const address = '192.0.2.40'
+  const pay = () => from('/pay/e2eInventedPayTokenAAA/checkout', address, 'POST')
+  // A hundred asks for the form use none of the page's sixty: the sixty views after them all pass
+  for (let i = 0; i < 100; i++) passes(await middleware(pay()))
+  for (let i = 0; i < 60; i++) passes(await middleware(from('/pay/e2eInventedPayTokenAAA', address)))
+  expect((await middleware(from('/pay/e2eInventedPayTokenAAA', address))).status).toBe(429)
+  // With the page's count full, the checkout's post still goes on to its route, whatever it carries
+  passes(await middleware(pay()))
+  passes(await middleware(from('/pay/e2eInventedPayTokenAAA/checkout?x=1', address, 'POST', { 'next-action': 'inventedActionId' })))
+})
+
+test('the pay page: only the checkout route itself is let off, a post to anything else that ends the same way is a view', async () => {
+  signedOut()
+  // A link whose token is the word, a deeper path, the bare prefix, a trailing slash: each is the page (or its 404), drawn by Next
+  const others = ['/pay/checkout', '/pay/e2eInventedPayTokenAAA/more/checkout', '/pay', '/pay/', '/pay/e2eInventedPayTokenAAA/checkout/', '/pay//checkout']
+  for (const [index, path] of others.entries()) {
+    const address = `192.0.2.50-${index}`
+    const refused = await sixtyThen(address, () => from(path, address, 'POST'))
+    expect([path, refused.status]).toEqual([path, 429])
+  }
+  // The checkout route by any other method answers 405 from Next, and is a view as it always was
+  const address = '192.0.2.60'
+  expect((await sixtyThen(address, () => from('/pay/e2eInventedPayTokenAAA/checkout', address))).status).toBe(429)
+})
+
+test('nothing outside /pay is counted or changed: a signed-out post is sent to sign in or refused, a public path passes, however many', async () => {
+  const address = '192.0.2.70'
+  const action = { 'next-action': 'inventedActionId' }
+  signedOut()
+  for (let i = 0; i < 70; i++) {
+    // An office page, with and without an action: to the sign-in page, as a view is
+    for (const more of [{}, action]) {
+      const res = await middleware(from('/orders', address, 'POST', more))
+      expect(res.status).toBe(307)
+      expect(new URL(res.headers.get('location')!).pathname).toBe('/login')
+    }
+    expect((await middleware(from('/api/tasks', address, 'POST', action))).status).toBe(401)
+    // Public paths: sign-in, next-auth, the website's subscribe endpoint, Stripe's webhook
+    for (const path of ['/login', '/api/auth/callback/credentials', '/api/email-capture/public/subscribe', '/api/stripe/webhook']) passes(await middleware(from(path, address, 'POST')))
+    // A path that only starts like the pay page is an office path
+    expect((await middleware(from('/payments', address, 'POST'))).status).toBe(307)
+    expect((await middleware(from('/paying/e2eInventedPayTokenAAA', address))).status).toBe(307)
+  }
+  signedIn()
+  for (let i = 0; i < 70; i++) passes(await middleware(from('/orders', address, 'POST', action)))
+  // None of it was a view of the pay page: that address still has its sixty
+  signedOut()
+  expect((await sixtyThen(address, () => from('/pay/e2eInventedPayTokenAAA', address))).status).toBe(429)
 })

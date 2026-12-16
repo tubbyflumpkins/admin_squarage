@@ -613,6 +613,14 @@ test('the limits: the 61st view in a minute from one address and the 6th ask are
   const refused = await request.get(`/pay/${tokenFor(18)}`, { headers: { 'x-forwarded-for': viewer } })
   expect(refused.status()).toBe(429)
   expect(await refused.text()).toBe('Too many tries. Wait a minute and try again.')
+  // Any other request to the page is a view too (Next would draw the page for it): a bare post, a form post
+  for (const more of [{}, { data: '{}' }, { multipart: { field: 'e2eInvented' } }]) {
+    const posted = await request.post(`/pay/${tokenFor(18)}`, { headers: { 'x-forwarded-for': viewer }, ...more })
+    expect(posted.status()).toBe(429)
+    expect(await posted.text()).toBe('Too many tries. Wait a minute and try again.')
+  }
+  // The form's own ask is not: its route counts it, so the page's limit being met does not stop a payment
+  expect((await request.post(`/pay/${tokenFor(18)}/checkout`, { headers: { 'x-forwarded-for': viewer } })).status()).toBe(200)
 
   const payer = freshAddress()
   for (let i = 0; i < 5; i++) expect((await request.post(`/pay/${tokenFor(19)}/checkout`, { headers: { 'x-forwarded-for': payer } })).status()).toBe(200)

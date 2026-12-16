@@ -1,4 +1,4 @@
-// public: the customer's payment page asks here whether its payment is confirmed yet; it finds the order by the link's token itself, and the middleware counts each ask as a view of the page
+// public: the customer's payment page asks here whether its payment is confirmed yet; it finds the order by the link's token itself, and the middleware counts every request to the pay page, so every way of calling this, against the page's limit
 'use server'
 
 import { revalidatePath } from 'next/cache'

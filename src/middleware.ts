@@ -5,12 +5,17 @@ import { clientIp } from '@/email-capture/request'
 import { TOO_MANY_TRIES, payLimits } from '@/payments/limits'
 
 // The customer's payment link page is counted here, the one place its 429 can be answered (a page cannot set
-// its status): 60 views a minute per address, per running instance. Its payment form's ask is counted by its own
-// route. A server action posted to the page (Next's `next-action` header: the confirming page asking whether the
-// payment has landed, payments/confirming.ts) reads the order as a view does, so it is counted as one.
+// its status): 60 a minute per address, per running instance. EVERY request under /pay is counted, whatever its
+// method or headers, because Next draws the page (one read of the order) for any of them, and runs the page's
+// server action (payments/confirming.ts, the confirming page asking whether the payment has landed) for a post
+// that names it in a header or in a form field alike. The one request not counted here is the payment form's own
+// ask, a POST to the checkout route, which counts itself (5 a minute): a route handler never draws the page or
+// runs an action, so letting it by lets nothing else by. It is matched as that route's exact shape, one segment
+// then `checkout`: a post to /pay/checkout is the page of a link whose token is that word, and is counted.
 const limits = payLimits()
-const isPayPage = (pathname: string, method: string, action: boolean) =>
-  (method === 'GET' || method === 'HEAD' || (method === 'POST' && action)) && (pathname === '/pay' || pathname.startsWith('/pay/'))
+const CHECKOUT_ROUTE = /^\/pay\/[^/]+\/checkout$/
+const isPayPage = (pathname: string, method: string) =>
+  (pathname === '/pay' || pathname.startsWith('/pay/')) && !(method === 'POST' && CHECKOUT_ROUTE.test(pathname))
 
 async function isSignedIn(request: NextRequest): Promise<boolean> {
   try {
@@ -35,7 +40,7 @@ function onward(request: NextRequest): NextResponse {
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
 
-  if (isPayPage(pathname, request.method, request.headers.has('next-action')) && !limits.page(clientIp(request.headers), Date.now())) {
+  if (isPayPage(pathname, request.method) && !limits.page(clientIp(request.headers), Date.now())) {
     return new NextResponse(TOO_MANY_TRIES, { status: 429, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '60' } })
   }
 

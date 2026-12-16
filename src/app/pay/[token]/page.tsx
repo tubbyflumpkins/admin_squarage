@@ -11,7 +11,7 @@ import { embeddedStandIn, publishableKey } from '@/payments/stripe'
 // replaced, malformed), a cancelled order, payments off and a publishable key missing or of the other mode all
 // answer 404 with the same calm words (the not-found beside this file), so a link checker learns nothing. An open
 // order shows Stripe's payment form under it (PayForm, which asks POST <this path>/checkout for its client
-// secret as it mounts; the only page that uses it). The middleware counts each view (60 a minute per address);
+// secret as it mounts; the only page that uses it). The middleware counts every request to it, whatever its method (60 a minute per address);
 // next.config.ts sends no referrer and no index for /pay; the page is dynamic, so it is never stored.
 
 export const dynamic = 'force-dynamic'
