@@ -59,8 +59,8 @@ export default async function SettingsPage() {
       </div>
       <div className="mt-12 flex flex-col gap-6">
         <SectionLabel>Shipping</SectionLabel>
-        <div className="grid grid-cols-3 items-start gap-6">
-          <div className="col-span-2">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-3">
+          <div className="lg:col-span-2">
             <ShipFromCard shipFrom={shipFrom} />
           </div>
           <div className="flex flex-col gap-6">

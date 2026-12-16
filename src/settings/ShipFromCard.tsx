@@ -41,11 +41,11 @@ function ShipFromForm({ shipFrom }: { shipFrom: ShipFrom | null }) {
       <form onSubmit={submit} className="flex flex-col gap-4">
         {shipFrom === null && <Text tone="muted">Not set. Carrier prices and local delivery need this.</Text>}
         <TextField label="Business name" name="name" value={form.name} onChange={set('name')} required autoComplete="organization" error={fields.name} />
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <TextField label="Street" name="street1" value={form.street1} onChange={set('street1')} required autoComplete="address-line1" error={fields.street1} />
           <TextField label="Line 2" name="street2" value={form.street2} onChange={set('street2')} autoComplete="address-line2" error={fields.street2} />
         </div>
-        <div className="grid grid-cols-[3fr_2fr_1.5fr] gap-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-[3fr_2fr_1.5fr]">
           <div>
             <TextField label="City" name="city" value={form.city} onChange={set('city')} required autoComplete="address-level2" error={fields.city} />
           </div>
