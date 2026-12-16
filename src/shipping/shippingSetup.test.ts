@@ -124,6 +124,9 @@ describe('parseSizeText', () => {
     ['two sides', '20 x 36 in'],
     ['mixed units', '20 in x 3 ft x 18 in'],
     ['a zero side', '0 x 5 x 5 in'],
+    ['a line break inside it', '20 x 36 x\n18 in'],
+    ['a line break before the unit', '20 x 36 x 18\nin'],
+    ['a long run of spaces', `20${' '.repeat(5000)}x 36 x 18 in`],
   ])('%s is not', (_what, size) => {
     expect(parseSizeText(size)).toBeNull()
   })

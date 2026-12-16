@@ -252,8 +252,10 @@ export function storedModeOf(product: StoredProduct): StoredMode {
 /** A plain size, "28 x 18 x 29 inches", as three sides in inches; null for anything else (a unit left out, lines, a sentence). */
 export function parseSizeText(text: string): [number, number, number] | null {
   const number = String.raw`(\d+(?:\.\d+)?|\.\d+)`
+  // Spaces and tabs only, a few at a time: never a line break, and nothing long to scan
+  const gap = String.raw`[ \t]{0,3}`
   const unit = String.raw`(in\.?|inch|inches|"|”|″|ft\.?|feet|foot|'|′)`
-  const pattern = new RegExp(String.raw`^${number}\s*${unit}?\s*[x×]\s*${number}\s*${unit}?\s*[x×]\s*${number}\s*${unit}$`, 'i')
+  const pattern = new RegExp(String.raw`^${number}${gap}${unit}?${gap}[x×]${gap}${number}${gap}${unit}?${gap}[x×]${gap}${number}${gap}${unit}$`, 'i')
   const match = pattern.exec(text.trim())
   if (!match) return null
   const kinds = [match[2], match[4], match[6]].filter((u): u is string => u !== undefined).map((u) => (/^(ft|feet|foot|'|′)/i.test(u) ? 'ft' : 'in'))
