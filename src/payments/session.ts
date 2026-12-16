@@ -114,7 +114,7 @@ export function stripeLineCount(order: { items: readonly unknown[]; taxCents: nu
 }
 
 /** A name Stripe takes: cut to PRODUCT_NAME_MAX characters, never through one (code points, so an emoji stays whole). */
-function productName(title: string): string {
+export function productName(title: string): string {
   const characters = Array.from(title)
   return characters.length > PRODUCT_NAME_MAX ? characters.slice(0, PRODUCT_NAME_MAX).join('') : title
 }

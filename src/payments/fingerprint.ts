@@ -1,5 +1,6 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
+import { elementsFixedPart, type ElementsSessionRequest } from './elementsSession'
 import type { SessionRequest } from './session'
 
 // A session's fingerprint: what the checkout reuses a stored session by (checkout.ts). A stored open session is
@@ -33,4 +34,19 @@ export function requestFingerprint(request: SessionRequest, apiVersion: string):
 /** The request with its fingerprint in the session's metadata, as the checkout sends it. The version is not sent with it. */
 export function fingerprinted(request: SessionRequest, apiVersion: string): SessionRequest {
   return { ...request, metadata: { ...request.metadata, [FINGERPRINT_KEY]: requestFingerprint(request, apiVersion) } }
+}
+
+/**
+ * A website checkout's session fingerprint (the start call reuses a checkout's session by it): SHA-256, hex, of
+ * the API version and what of the request cannot be updated in place (elementsFixedPart: the kind of session, the
+ * delivery shape, the return address, the excluded methods, the Link flag, the tax switch's fields). Lines, the
+ * address and the offers are updated in place and are not in it.
+ */
+export function elementsFingerprint(request: ElementsSessionRequest, apiVersion: string): string {
+  return createHash('sha256').update(JSON.stringify(canonical({ api_version: apiVersion, request: elementsFixedPart(request) }))).digest('hex')
+}
+
+/** A website checkout's request with its fingerprint in the session's metadata (never the payment intent's). */
+export function elementsFingerprinted(request: ElementsSessionRequest, apiVersion: string): ElementsSessionRequest {
+  return { ...request, metadata: { ...request.metadata, [FINGERPRINT_KEY]: elementsFingerprint(request, apiVersion) } }
 }
