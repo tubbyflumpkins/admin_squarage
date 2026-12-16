@@ -10,6 +10,8 @@ import ProductActions from '@/catalog/ProductActions'
 import VariantsCard from '@/catalog/VariantsCard'
 import { getProduct, listCollections, listDesigns } from '@/catalog/queries'
 import PageHeader from '@/kit/PageHeader'
+import { getStoredShipping } from '@/shipping/queries'
+import ShippingCard from '@/shipping/ShippingCard'
 
 export const metadata: Metadata = { title: 'Product · Squarage Admin' }
 
@@ -20,8 +22,8 @@ export const metadata: Metadata = { title: 'Product · Squarage Admin' }
 export default async function ProductPage({ params }: { params: Promise<{ id: string }> }) {
   await requireSection('products')
   const { id } = await params
-  const [product, collections, designs] = await Promise.all([getProduct(id), listCollections(), listDesigns()])
-  if (!product) notFound()
+  const [product, collections, designs, stored] = await Promise.all([getProduct(id), listCollections(), listDesigns(), getStoredShipping(id)])
+  if (!product || !stored) notFound()
   // The design as labs has it now: every one labs has is in the list (a stored id it no longer has is null)
   const design = product.designId === null ? null : (designs.find((d) => d.id === product.designId) ?? null)
   return (
@@ -32,6 +34,20 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
       <div className="flex max-w-4xl flex-col gap-6">
         <DesignCard productId={product.id} designId={product.designId} design={design} designs={designs} />
         <VariantsCard productId={product.id} optionNames={product.optionNames} variants={product.variants} />
+        <ShippingCard
+          productId={product.id}
+          product={{
+            optionNames: product.optionNames,
+            sizeText: product.sizeText,
+            shipping: stored.shipping,
+            variants: product.variants.map((variant) => ({
+              id: variant.id,
+              optionValues: variant.optionValues,
+              weightLb: variant.weightLb,
+              shipping: stored.variants.find((one) => one.id === variant.id)?.shipping ?? null,
+            })),
+          }}
+        />
         <PhotosCard productId={product.id} optionNames={product.optionNames} variants={product.variants} photos={product.photos} storeConnected={photoStoreConfigured()} uploadsPaused={photoBackupOn({ PHOTO_BACKUP: process.env.PHOTO_BACKUP })} />
         <DetailsCard product={product} collections={collections} />
       </div>
