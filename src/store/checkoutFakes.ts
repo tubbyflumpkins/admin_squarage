@@ -91,6 +91,11 @@ export type StripeCall =
 
 type HeldSession = { status: 'open' | 'complete' | 'expired'; clientSecret: string; request: ElementsSessionRequest; lines: { amount: number; quantity: number }[]; rates: { id: string; amountCents: number }[]; hasAddress: boolean }
 
+/** Stripe refusing the address itself, as the SDK throws it: an invalid request naming the shipping details. Its message quotes the address. */
+export function addressRefusal(): Error {
+  return Object.assign(new Error('Invalid address: Test Customer, 1 Test St'), { name: 'StripeInvalidRequestError', type: 'StripeInvalidRequestError', rawType: 'invalid_request_error', code: 'customer_tax_location_invalid', param: 'collected_information[shipping_details][address]', statusCode: 400 })
+}
+
 /** A Stripe failure as the SDK throws one: its message quotes what was sent, which a log line must never carry. */
 export function stripeFailure(): Error {
   return Object.assign(new Error('Invalid address: Test Customer, 1 Test St, cs_test_x_secret_y'), { name: 'StripeAPIError', type: 'StripeAPIError', rawType: 'api_error', code: 'fake_code', param: 'collected_information[shipping_details][address]', statusCode: 500 })
@@ -104,8 +109,12 @@ export function fakeStripe() {
   const state = {
     sessions,
     calls,
-    /** Fails the next call of this kind once. */
-    failNext: null as 'create' | 'read' | 'update' | 'expire' | null,
+    /** Fails the next call of this kind once. `update-after`: Stripe APPLIES the update and then the call fails (a timeout: the answer is lost). */
+    failNext: null as 'create' | 'read' | 'update' | 'update-after' | 'expire' | null,
+    /** Refuses an update that carries an address, as Stripe refusing the address itself. */
+    refuseAddress: false,
+    /** Which rate an update selects: the first (as Stripe), the second, or none. */
+    select: 'first' as 'first' | 'second' | 'none',
     /** Tax as a share of goods and shipping, so a total is never just our own sum. */
     taxRate: 0.1,
     /** Makes an update answer one rate fewer than it was sent. */
@@ -132,24 +141,32 @@ export function fakeStripe() {
       calls.push({ op: 'read', id })
       failing('read')
       const session = sessions.get(id)
-      if (!session) return { status: 'gone', clientSecret: null, fingerprint: null, expiresAt: null, selectedRateId: null }
-      return { status: session.status, clientSecret: session.clientSecret, fingerprint: session.request.metadata.request_fingerprint ?? null, expiresAt: session.request.expires_at, selectedRateId: session.rates[0]?.id ?? null }
+      if (!session) return { status: 'gone', clientSecret: null, fingerprint: null, selectedRateId: null, subtotalCents: null, hasShipTo: false, rateIds: [] }
+      return {
+        status: session.status, clientSecret: session.clientSecret, fingerprint: session.request.metadata.request_fingerprint ?? null, selectedRateId: session.rates[0]?.id ?? null,
+        subtotalCents: session.lines.reduce((sum, line) => sum + line.amount * line.quantity, 0), hasShipTo: session.hasAddress, rateIds: session.rates.map((rate) => rate.id),
+      }
     },
     async updateSession(id, update) {
       calls.push({ op: 'update', id, update })
       failing('update')
+      const lostAnswer = state.failNext === 'update-after'
+      if (lostAnswer) state.failNext = null
       const session = sessions.get(id)
       if (!session) throw new SessionNotOpen('gone')
       if (session.status !== 'open') throw new SessionNotOpen(session.status)
+      if (state.refuseAddress && 'collected_information' in update) throw addressRefusal()
       if ('line_items' in update) session.lines = linesOf(update.line_items)
       if ('collected_information' in update) {
         session.hasAddress = true
         session.rates = ratesOf(update.shipping_options)
       }
+      if (lostAnswer) throw stripeFailure()
       const subtotalCents = session.lines.reduce((sum, line) => sum + line.amount * line.quantity, 0)
-      const shippingCents = session.rates[0]?.amountCents ?? 0
+      const picked = state.select === 'none' ? null : (session.rates[state.select === 'second' ? 1 : 0] ?? null)
+      const shippingCents = picked?.amountCents ?? 0
       const taxCents = session.hasAddress ? Math.round((subtotalCents + shippingCents) * state.taxRate) : 0
-      return { subtotalCents, shippingCents, taxCents, totalCents: subtotalCents + shippingCents + taxCents, rates: state.dropRate ? session.rates.slice(1) : session.rates, selectedRateId: session.rates[0]?.id ?? null }
+      return { subtotalCents, shippingCents, taxCents, totalCents: subtotalCents + shippingCents + taxCents, rates: state.dropRate ? session.rates.slice(1) : session.rates, selectedRateId: picked?.id ?? null }
     },
     async expireSession(id) {
       calls.push({ op: 'expire', id })

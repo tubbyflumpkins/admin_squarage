@@ -70,15 +70,19 @@ export interface Payments {
 /**
  * A website checkout's session as Stripe has it now (CheckoutPayments.readSession): its status (`gone`: Stripe has
  * no such session), its client secret (an own-page session's, while Stripe gives one; null otherwise), the request
- * fingerprint in its metadata, when it expires (seconds since 1970), and the shipping rate chosen on it now (the
- * first of the last update, or the customer's own pick since; null with none).
+ * fingerprint in its metadata, and the shipping rate chosen on it now (the first of the last update, or the
+ * customer's own pick since; null with none). And what a checkout's row is checked against (the row is the
+ * truth, a session that disagrees is repaired): the lines' subtotal (`amount_subtotal`, null when Stripe gave
+ * none), whether an address is on it, and the ids of its shipping options, in order.
  */
 export type ElementsSession = {
   status: 'open' | 'complete' | 'expired' | 'gone'
   clientSecret: string | null
   fingerprint: string | null
-  expiresAt: number | null
   selectedRateId: string | null
+  subtotalCents: number | null
+  hasShipTo: boolean
+  rateIds: string[]
 }
 
 /**
@@ -290,7 +294,7 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
       try {
         session = await client(env).checkout.sessions.retrieve(id)
       } catch (error) {
-        if (isMissing(error)) return { status: 'gone', clientSecret: null, fingerprint: null, expiresAt: null, selectedRateId: null }
+        if (isMissing(error)) return { status: 'gone', clientSecret: null, fingerprint: null, selectedRateId: null, subtotalCents: null, hasShipTo: false, rateIds: [] }
         throw error
       }
       // A status this API version does not name counts as expired: never handed back, never taken as paid
@@ -299,8 +303,10 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
         status,
         clientSecret: session.ui_mode === 'elements' ? session.client_secret : null,
         fingerprint: session.metadata?.[FINGERPRINT_KEY] ?? null,
-        expiresAt: typeof session.expires_at === 'number' ? session.expires_at : null,
         selectedRateId: rateIdOf(session.shipping_cost?.shipping_rate),
+        subtotalCents: typeof session.amount_subtotal === 'number' ? session.amount_subtotal : null,
+        hasShipTo: session.collected_information?.shipping_details != null,
+        rateIds: (session.shipping_options ?? []).flatMap((option) => rateIdOf(option.shipping_rate) ?? []),
       }
     },
 

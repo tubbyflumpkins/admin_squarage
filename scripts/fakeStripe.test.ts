@@ -100,7 +100,7 @@ describe("the website checkout's sessions", () => {
   test('a delivery is made in its mode with no option, read back, then given its address and offers in one update with new rate ids each time', async () => {
     const made = await store.createSession(delivery)
     expect(made.clientSecret).toMatch(new RegExp(`^${made.id}_secret_fake`))
-    expect(await store.readSession(made.id)).toEqual({ status: 'open', clientSecret: made.clientSecret, fingerprint: null, expiresAt: delivery.expires_at, selectedRateId: null })
+    expect(await store.readSession(made.id)).toEqual({ status: 'open', clientSecret: made.clientSecret, fingerprint: null, selectedRateId: null, subtotalCents: 1_000, hasShipTo: false, rateIds: [] })
     // California with automatic tax: 10.25% of the goods and the selected (first) offer
     const first = await store.updateSession(made.id, shippingPart(to('CA'), offers, settings))
     expect(first).toMatchObject({ subtotalCents: 1_000, shippingCents: 6_200, taxCents: 738, totalCents: 7_938 })
@@ -156,6 +156,35 @@ describe("the website checkout's sessions", () => {
     const failed = await store.updateSession(open.id, shippingPart(to('CA'), offers, settings)).catch((error: unknown) => error)
     expect(failed).toBeInstanceOf(Error)
     expect(failed).not.toBeInstanceOf(SessionNotOpen)
+  })
+
+  test('a session is read back with its subtotal, whether it holds an address, and its rate ids', async () => {
+    const made = await store.createSession(delivery)
+    const bare = await store.readSession(made.id)
+    expect([bare.subtotalCents, bare.hasShipTo, bare.rateIds]).toEqual([1_000, false, []])
+    const updated = await store.updateSession(made.id, shippingPart(to('TX'), offers, settings))
+    const held = await store.readSession(made.id)
+    expect(held.hasShipTo).toBe(true)
+    expect(held.rateIds).toEqual(updated.rates.map((rate) => rate.id))
+    expect(held.selectedRateId).toBe(updated.rates[0].id)
+  })
+
+  test('told update after, Stripe applies the update and then the call fails: the session holds the change', async () => {
+    const made = await store.createSession(delivery)
+    await control('answer', { update: 'after' })
+    await expect(store.updateSession(made.id, { line_items: elementsSessionRequest({ ...checkout, delivery: 'ship', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 5, unitCents: 500 }] }, settings, at).line_items })).rejects.toThrow()
+    await control('answer', { update: 'ok' })
+    expect((await store.readSession(made.id)).subtotalCents).toBe(2_500)
+  })
+
+  test('told address refuse, an update that sets an address is refused as an invalid request naming the shipping details; the session is untouched', async () => {
+    const made = await store.createSession(delivery)
+    await control('answer', { address: 'refuse' })
+    const refused = (await store.updateSession(made.id, shippingPart(to('TX'), offers, settings)).catch((error: unknown) => error)) as { type?: string; param?: string }
+    expect(refused.type).toBe('StripeInvalidRequestError')
+    expect(refused.param).toContain('collected_information[shipping_details]')
+    await control('answer', { address: 'ok' })
+    expect((await store.readSession(made.id)).hasShipTo).toBe(false)
   })
 
   test('server_only without an address collection is refused at creation, as Stripe refuses it', async () => {

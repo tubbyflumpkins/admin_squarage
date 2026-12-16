@@ -474,7 +474,10 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
 
   test('readSession hands back what the reuse rule needs; an embedded session has no client secret here; one unknown is gone', async () => {
     answer = () => ({ status: 200, body: elements('open', { shipping_cost: { shipping_rate: 'shr_one' } }) })
-    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toEqual({ status: 'open', clientSecret: SECRET, fingerprint: 'e'.repeat(64), expiresAt: 1_765_800_000, selectedRateId: 'shr_one' })
+    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toEqual({ status: 'open', clientSecret: SECRET, fingerprint: 'e'.repeat(64), selectedRateId: 'shr_one', subtotalCents: null, hasShipTo: false, rateIds: [] })
+    // The session's subtotal, whether an address is on it, and its rate ids in order: what a row is checked against
+    answer = () => ({ status: 200, body: elements('open', { ...updated, collected_information: { shipping_details: { name: 'N', address: {} } } }) })
+    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toMatchObject({ subtotalCents: 1_000, hasShipTo: true, rateIds: ['shr_one', 'shr_two'] })
     answer = () => ({ status: 200, body: elements('complete', { ui_mode: 'embedded_page' }) })
     expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toMatchObject({ status: 'complete', clientSecret: null, selectedRateId: null })
     answer = () => missing

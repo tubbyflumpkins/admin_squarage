@@ -25,10 +25,11 @@
  * A spec reads and steers it under /__fake/ (fakeStripe in tests/e2e/pay.ts):
  * - GET /__fake/requests: every Stripe call so far, `{ method, path, form }` (the form-encoded body as pairs)
  * - POST /__fake/reset: no calls, no sessions, every answer back to normal
- * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret', expire?: 'ok' | 'error', update?: 'ok' | 'error',
+ * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret', expire?: 'ok' | 'error', update?: 'ok' | 'error' | 'after', address?: 'ok' | 'refuse',
  *   tax?: 'active' | 'pending' | 'error', registration?: boolean }`: what comes next, until reset (`nosecret`: a session with no client secret;
  *   `error`: a 500 Stripe says not to retry; `tax`: the tax settings' status, or both tax reads failing;
- *   `registration` false: no active tax registration)
+ *   `registration` false: no active tax registration; `update` `after`: Stripe applies the update and then answers 500, as a lost answer;
+ *   `address` `refuse`: an update that sets an address is refused as an address Stripe cannot tax)
  * - POST /__fake/sessions `{ id, status }`: a session it holds, made or invented (`open`, `complete`, `expired`); an
  *   invented one is embedded with a client secret, no return address, no tax and no metadata, expiring in a day
  * - GET /__fake/sessions: every session it holds, `{ id, status }`
@@ -77,7 +78,10 @@ type State = {
   delivering: Promise<unknown>
   create: 'ok' | 'error' | 'nosecret'
   expire: 'ok' | 'error'
-  update: 'ok' | 'error'
+  /** `error`: refuse before applying; `after`: apply, then answer 500 (Stripe took it, the answer is lost). */
+  update: 'ok' | 'error' | 'after'
+  /** `refuse`: an update that sets an address is refused as Stripe refusing the address itself. */
+  address: 'ok' | 'refuse'
   tax: 'active' | 'pending' | 'error'
   registration: boolean
   made: number
@@ -91,7 +95,7 @@ const SESSION_PATH = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire)?$/
 const LOCAL_ENDPOINT = /^http:\/\/127\.0\.0\.1:\d{1,5}\//
 
 function fresh(): State {
-  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', update: 'ok', tax: 'active', registration: true, made: 0, rates: 0 }
+  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', update: 'ok', address: 'ok', tax: 'active', registration: true, made: 0, rates: 0 }
 }
 
 function reply(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -262,7 +266,8 @@ async function control(state: State, request: IncomingMessage, path: string, bod
   } else if (path === '/__fake/answer') {
     if (asked.create === 'ok' || asked.create === 'error' || asked.create === 'nosecret') state.create = asked.create
     if (asked.expire === 'ok' || asked.expire === 'error') state.expire = asked.expire
-    if (asked.update === 'ok' || asked.update === 'error') state.update = asked.update
+    if (asked.update === 'ok' || asked.update === 'error' || asked.update === 'after') state.update = asked.update
+    if (asked.address === 'ok' || asked.address === 'refuse') state.address = asked.address
     if (asked.tax === 'active' || asked.tax === 'pending' || asked.tax === 'error') state.tax = asked.tax
     if (typeof asked.registration === 'boolean') state.registration = asked.registration
   } else if (path === '/__fake/sessions') {
@@ -348,12 +353,16 @@ async function stripe(state: State, request: IncomingMessage, path: string, body
     if (shipTo && !held.serverOnly) {
       return reply(response, 400, { error: { type: 'invalid_request_error', param: 'collected_information[shipping_details]', message: 'The fake Stripe: shipping_details needs server_only.' } })
     }
+    if (shipTo && state.address === 'refuse') {
+      return reply(response, 400, { error: { type: 'invalid_request_error', code: 'customer_tax_location_invalid', param: 'collected_information[shipping_details][address]', message: 'The fake Stripe: that address cannot be taxed.' } })
+    }
     const lines = linesOf(form)
     const options = optionsOf(state, form)
     if (lines) held.lines = lines
     // An address with no options is taken, as real Stripe takes it: the app must never send one
     if (shipTo) held.shipTo = shipTo
     if (options) held.options = options
+    if (state.update === 'after') return reply(response, 500, failing, noRetry)
     return reply(response, 200, sessionOf(id, held))
   }
   return reply(response, 404, { error: { type: 'invalid_request_error', message: 'The fake Stripe has no such route.' } })
