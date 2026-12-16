@@ -251,6 +251,31 @@ test('back from Stripe and not yet paid: thanks, confirming, no form, a way back
   await expect(standIn(page)).toHaveCount(0)
 })
 
+test("back from Stripe a moment before the payment's event lands: confirming, then the page says paid by itself, with no reload", async ({ page, request, baseURL }) => {
+  const errors = errorsOf(page)
+  const token = tokenFor(27)
+  const order = await linkedOrder(token)
+  expect((await ask(request, token)).body.clientSecret).toMatch(/_secret_/)
+  const session = (await storedOf(order.id)).session!
+  await open(page, `/pay/${token}?note=back`)
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  // A mark a reload or a navigation would lose
+  await page.evaluate(() => Object.assign(window, { e2eStayed: true }))
+
+  // The event lands after the page was drawn (about a second later against real Stripe): 1 × $450, 4 × $200, $125 shipping
+  const paid = eventBody('checkout.session.completed', sessionObject({ orderId: order.id, session, intent: `pi_e2ePay${unique()}`, amount: 137_500 }, 'paid', { email: EMAIL, street: '12 Invented Street' }), { id: `${EVENT_PREFIX}${unique()}` })
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect((await database()`select outcome from stripe_events where id = ${paid.id}`)[0]?.outcome).toBe('paid')
+
+  // The page reads itself again every 3 seconds: paid, no form, the same document at the same address
+  await expect(page.getByText(PAY_PAID)).toBeVisible()
+  await expect(page.getByText(PAY_CONFIRMING)).toHaveCount(0)
+  await expect(standIn(page)).toHaveCount(0)
+  expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
+  expect(page.url()).toBe(`${baseURL}/pay/${token}?note=back`)
+  expect(errors).toEqual([])
+})
+
 test('Stripe failing, or a session with no client secret: try again, the session let go, and the order as it was', async ({ page, request }) => {
   const token = tokenFor(5)
   const order = await linkedOrder(token)

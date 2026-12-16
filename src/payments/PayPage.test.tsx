@@ -1,10 +1,19 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { CONFIRM_REFRESH_LIMIT_MS, CONFIRM_REFRESH_MS } from './ConfirmingRefresh'
 import PayPage from './PayPage'
 import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, PAY_SHOW_FORM, TAX_AT_CHECKOUT } from './payWords'
 import { payViewOf, type PayOrder, type PayView } from './view'
 
+// The page reads itself again through Next's router (ConfirmingRefresh): stood in, so a test counts the reads
+const router = vi.hoisted(() => ({ refresh: vi.fn() }))
+vi.mock('next/navigation', () => ({ useRouter: () => router }))
+
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  router.refresh.mockClear()
+})
 
 const PATH = '/pay/e2eInventedPayTokenAAA'
 /** What the route's page hands in as the form (PayForm there). */
@@ -129,4 +138,83 @@ test('two orders never show each other\'s: each view is its own order\'s lines a
   expect(container.textContent).toContain('Only on B')
   expect(container.textContent).not.toContain('Only on A')
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order #2')
+})
+
+describe('the page reads itself again while it says it is confirming', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+  const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+
+  test('every 3 seconds, and it stops once the page says paid', () => {
+    expect([CONFIRM_REFRESH_MS, CONFIRM_REFRESH_LIMIT_MS]).toEqual([3_000, 120_000])
+    const { rerender } = render(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
+    expect(router.refresh).not.toHaveBeenCalled()
+    pass(2_999)
+    expect(router.refresh).not.toHaveBeenCalled()
+    pass(1)
+    expect(router.refresh).toHaveBeenCalledTimes(1)
+    // What a read brings back while nothing has changed: the same page, still counting
+    rerender(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
+    pass(6_000)
+    expect(router.refresh).toHaveBeenCalledTimes(3)
+    expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
+
+    // The payment's event landed: the next read draws the paid page, and nothing is read after it
+    rerender(<PayPage view={{ state: 'paid', number: 1042 }} note="back" form={FORM} pagePath={PATH} />)
+    expect(screen.getByText(PAY_PAID)).toBeInTheDocument()
+    pass(CONFIRM_REFRESH_LIMIT_MS)
+    expect(router.refresh).toHaveBeenCalledTimes(3)
+  })
+
+  test('it stops after 2 minutes and leaves the words as they are', () => {
+    const { rerender } = render(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
+    pass(CONFIRM_REFRESH_LIMIT_MS)
+    expect(router.refresh).toHaveBeenCalledTimes(40)
+    // Each read came back the same; no more are made, however long the page stays open
+    rerender(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
+    pass(10 * 60 * 1000)
+    expect(router.refresh).toHaveBeenCalledTimes(40)
+    expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: PAY_SHOW_FORM })).toBeInTheDocument()
+  })
+
+  test('it stops when the session is gone and the form is back (it expired unpaid, or the bank payment failed)', () => {
+    const { rerender } = render(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
+    pass(3_000)
+    rerender(<PayPage view={{ ...open, sessionStored: false }} note="back" form={FORM} pagePath={PATH} />)
+    expect(form()).toBeInTheDocument()
+    pass(CONFIRM_REFRESH_LIMIT_MS)
+    expect(router.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  test('mounted twice at once (React does in development): still one read every 3 seconds, 40 in all', () => {
+    render(
+      <StrictMode>
+        <PayPage view={open} note="back" form={FORM} pagePath={PATH} />
+      </StrictMode>,
+    )
+    pass(3_000)
+    expect(router.refresh).toHaveBeenCalledTimes(1)
+    pass(CONFIRM_REFRESH_LIMIT_MS)
+    expect(router.refresh).toHaveBeenCalledTimes(40)
+  })
+
+  test('no other state reads itself again: the open page, an old retry address, back with no session, paid, clearing, refunded, closed', () => {
+    const others: [PayView, 'back' | 'retry' | null][] = [
+      [open, null],
+      [open, 'retry'],
+      [{ ...open, sessionStored: false }, 'back'],
+      [{ ...open, sessionStored: false }, null],
+      [{ state: 'paid', number: 1042 }, 'back'],
+      [{ state: 'clearing', number: 1042 }, 'back'],
+      [{ state: 'refunded', number: 1042 }, 'back'],
+      [{ state: 'closed' }, 'back'],
+    ]
+    for (const [view, note] of others) {
+      const { unmount } = render(<PayPage view={view} note={note} form={FORM} pagePath={PATH} />)
+      pass(CONFIRM_REFRESH_LIMIT_MS)
+      unmount()
+    }
+    expect(router.refresh).not.toHaveBeenCalled()
+  })
 })

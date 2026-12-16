@@ -7,6 +7,7 @@ import PageHeader from '@/kit/PageHeader'
 import Receipt from '@/kit/Receipt'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
+import ConfirmingRefresh from './ConfirmingRefresh'
 import type { PayNote } from './payment'
 import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, PAY_SHOW_FORM, TAX_AT_CHECKOUT } from './payWords'
 import type { PayView } from './view'
@@ -14,7 +15,8 @@ import type { PayView } from './view'
 // The customer's page (/pay/[token]): the studio's tiles, the order, and under it Stripe's payment form (the page
 // hands it in as `form`: PayForm, which only the route's page imports). Outside the office: no bar, no session.
 // Server-safe (no hooks): the page, its not-found and its error boundary all draw it. It shows nothing of the
-// customer: a link can be forwarded. Phone first: one column, narrow enough for 390 px.
+// customer: a link can be forwarded. Phone first: one column, narrow enough for 390 px. While it says a payment is
+// being confirmed, and in no other state, it draws ConfirmingRefresh, which reads the page again by itself.
 
 const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 
@@ -68,6 +70,8 @@ function OpenOrder({ view, note, pagePath }: { view: Extract<PayView, { state: '
       )}
       {confirming(view, note) ? (
         <>
+          {/* The event usually lands a moment later: the page reads itself again until it says paid (or 2 minutes pass) */}
+          <ConfirmingRefresh />
           <Notice tone="ok">{PAY_CONFIRMING}</Notice>
           {/* Stripe sends the customer back here after leaving a payment method's own site too, paid or not */}
           <Text size="sm">
