@@ -1,0 +1,252 @@
+import { z } from 'zod'
+import type { CheckoutPayments } from '@/payments/stripe'
+import { bearerMatches } from './auth'
+import { STATUS_TOKEN } from './checkout'
+import { RETRY, TOO_MANY, UNAUTHORIZED, named, why, type Answer } from './checkoutCore'
+import { frozenLineName } from './freeze'
+
+// GET /api/store/order/<statusToken>: what became of a checkout, for the website's done page. The token is the
+// bearer: whoever holds it may see the order's lines and where it is, never who bought it. Read only: it makes
+// nothing and changes nothing, and only the webhook makes the order.
+//
+// - A token that is none of a checkout's or an order's (and one that is not a token at all, refused before any
+//   query): 404 with one body, `{ problem: 'not_found' }`, JSON. The website reads a JSON 404 as "no such order"
+//   and anything else as "no answer", so this answer is always JSON.
+// - An order: `{ state, number, lines, subtotalCents, discountCents, shippingCents, taxCents, totalCents,
+//   delivery, shipTo: { city, state } | null, shipments }`. Never the email, the phone, the name, the street, the
+//   ZIP, the payment, or an id but the order's number: the answer is built from the fields below and nothing else.
+// - A checkout with no order: `expired` (the row is ended, or its time is up, and its session was not paid in its
+//   last moments), `confirming` (the row is completed, or Stripe says the session is complete), else `open`.
+//   Stripe is asked for the session's status at most about once in five seconds per checkout (a cache).
+
+/** The states of an order, as the website shows them. */
+export const ORDER_STATES = ['paid', 'shipped', 'delivered', 'refunded', 'cancelled'] as const
+export type OrderState = (typeof ORDER_STATES)[number]
+
+/** What the state is worked out from: the order's own fields and its shipments. */
+export type StateFacts = {
+  cancelled: boolean
+  /** What Stripe took, in cents, or null when none was taken. */
+  paidCents: number | null
+  /** What was refunded, in cents, or null when nothing was. */
+  refundedCents: number | null
+  shipments: { status: string; shippedAt: Date | null; deliveredAt: Date | null }[]
+}
+
+/** The words a carrier's status may say that mean the parcel is on its way or arrived. */
+const SENT = ['shipped', 'in_transit', 'out_for_delivery', 'delivered']
+
+/**
+ * The order's state, the conservative reading wherever the design is silent:
+ * - `refunded`: Stripe took money and all of it was refunded. Before `cancelled`: it is the fact the customer
+ *   most wants to know, and an order both cancelled and refunded in full is shown as refunded;
+ * - `cancelled`: the order was cancelled (and not refunded in full);
+ * - `delivered`: there is at least one shipment and every one is delivered (a delivered time, or the status);
+ * - `shipped`: at least one shipment has left (a shipped time, or a status that says so);
+ * - `paid`: any other. A label bought and a parcel not yet handed over is still `paid`; a part refund is `paid`.
+ * An order delivered in person, or picked up, has no shipment and so stays `paid` until shipments (task A6) or a
+ * later task says otherwise.
+ */
+export function orderStateOf(facts: StateFacts): OrderState {
+  if (facts.paidCents !== null && facts.paidCents > 0 && (facts.refundedCents ?? 0) >= facts.paidCents) return 'refunded'
+  if (facts.cancelled) return 'cancelled'
+  const { shipments } = facts
+  const arrived = (one: StateFacts['shipments'][number]) => one.deliveredAt !== null || one.status === 'delivered'
+  if (shipments.length > 0 && shipments.every(arrived)) return 'delivered'
+  if (shipments.some((one) => arrived(one) || one.shippedAt !== null || SENT.includes(one.status))) return 'shipped'
+  return 'paid'
+}
+
+/** An order as the status call reads it. Never put into the answer whole. */
+export type OrderView = {
+  number: number
+  /** Whether it was paid at all: an order that was not has nothing to show. */
+  paid: boolean
+  cancelled: boolean
+  paidCents: number | null
+  refundedCents: number | null
+  delivery: 'shipping' | 'local_delivery' | 'pickup'
+  shippingCents: number
+  taxCents: number
+  discountCents: number
+  /** `orders.ship_to` as stored (JSON text), or null. Only its city and state are read. */
+  shipTo: string | null
+  lines: { title: string; quantity: number; unitCents: number }[]
+  /** The checkout's frozen lines (JSON text), or null: they carry the variant's title and the photo the order's lines do not. */
+  frozen: string | null
+  shipments: { carrier: string | null; trackingNumber: string | null; trackingUrl: string | null; status: string; shippedAt: Date | null; deliveredAt: Date | null }[]
+}
+
+export type CheckoutView = { id: string; status: 'open' | 'completed' | 'expired'; expiresAt: Date; sessionId: string | null }
+
+/** What a token names. */
+export type Found = { kind: 'order'; order: OrderView } | { kind: 'checkout'; checkout: CheckoutView }
+
+export interface StatusReads {
+  /** The order or the checkout the token names, or null. Throws when the database cannot be asked. */
+  find(token: string): Promise<Found | null>
+}
+
+const frozen = z.array(z.object({ title: z.string(), variantTitle: z.string(), imageSrc: z.string().nullable() }))
+const place = z.object({ address: z.object({ city: z.string(), state: z.string() }) })
+
+/** The lines as the answer gives them: the order's own quantities and prices, with the variant's title and photo from the frozen line it was made from, when it still is that line. */
+export function answerLines(order: Pick<OrderView, 'lines' | 'frozen'>) {
+  let from: z.infer<typeof frozen> = []
+  try {
+    const parsed = order.frozen === null ? null : frozen.safeParse(JSON.parse(order.frozen))
+    if (parsed?.success) from = parsed.data
+  } catch {
+    // Frozen lines that cannot be read: the order's own are all there is
+  }
+  return order.lines.map((line, at) => {
+    const was = from[at]
+    const same = was !== undefined && frozenLineName(was) === line.title
+    const image = same ? was.imageSrc : null
+    return {
+      title: same ? was.title : line.title,
+      variantTitle: same && was.variantTitle !== 'Default Title' ? was.variantTitle : '',
+      quantity: line.quantity,
+      unitCents: line.unitCents,
+      lineCents: line.quantity * line.unitCents,
+      imageSrc: image !== null && /^https?:\/\//.test(image) ? image : null,
+    }
+  })
+}
+
+/** The city and state an order ships to, or null (a pickup, or an address that is not stored as data). */
+function placeOf(order: OrderView): { city: string; state: string } | null {
+  if (order.delivery === 'pickup' || order.shipTo === null) return null
+  try {
+    const found = place.safeParse(JSON.parse(order.shipTo))
+    return found.success ? { city: found.data.address.city, state: found.data.address.state } : null
+  } catch {
+    return null
+  }
+}
+
+/** The order's answer: every key named here, and none other (a test holds the key set). */
+export function orderAnswer(order: OrderView) {
+  const lines = answerLines(order)
+  const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
+  return {
+    state: orderStateOf({ cancelled: order.cancelled, paidCents: order.paidCents, refundedCents: order.refundedCents, shipments: order.shipments }),
+    number: order.number,
+    lines,
+    subtotalCents,
+    discountCents: order.discountCents,
+    shippingCents: order.shippingCents,
+    taxCents: order.taxCents,
+    totalCents: Math.max(0, subtotalCents + order.shippingCents + order.taxCents - order.discountCents),
+    delivery: order.delivery,
+    shipTo: placeOf(order),
+    shipments: order.shipments.map((one) => ({ carrier: one.carrier, trackingNumber: one.trackingNumber, trackingUrl: one.trackingUrl, status: one.status })),
+  }
+}
+
+/** The one answer for a token that names nothing, and for one that is no token: the same status and body, so neither tells the other apart. */
+export const NOT_FOUND: Answer = { status: 404, body: { problem: 'not_found' } }
+
+/** What Stripe says of an unpaid checkout's session, as far as this call cares. */
+export type SessionState = 'open' | 'confirming'
+
+const TTL_MS = 5_000
+const MAX_ENTRIES = 500
+
+/**
+ * Stripe's answer for a checkout, kept about five seconds so a page polling every second asks Stripe about once in
+ * five (and a burst of calls at once asks it once: the pending read is what is kept). Bounded: the oldest entry
+ * goes past 500. Plain data only (a time and a promise of a word): nothing here is a handler or a closure over a
+ * module that a reload could leave stale. A failed read is not kept.
+ */
+export function createSessionCache(ttlMs = TTL_MS, maxEntries = MAX_ENTRIES) {
+  const kept = new Map<string, { at: number; pending: Promise<SessionState> }>()
+  return {
+    read(key: string, nowMs: number, load: () => Promise<SessionState>): Promise<SessionState> {
+      const found = kept.get(key)
+      if (found && nowMs - found.at < ttlMs) return found.pending
+      kept.delete(key)
+      for (const [other, entry] of kept) if (nowMs - entry.at >= ttlMs) kept.delete(other)
+      while (kept.size >= maxEntries) kept.delete(kept.keys().next().value as string)
+      const pending = load()
+      kept.set(key, { at: nowMs, pending })
+      pending.catch(() => {
+        if (kept.get(key)?.pending === pending) kept.delete(key)
+      })
+      return pending
+    },
+    size: () => kept.size,
+  }
+}
+export type SessionCache = ReturnType<typeof createSessionCache>
+
+export type StatusDeps = {
+  /** STORE_API_SECRET: unset or empty refuses everyone. */
+  secret: string | undefined
+  reads: StatusReads
+  /** The website checkout's Stripe, or null while payments are off. */
+  payments: CheckoutPayments | null
+  cache: SessionCache
+  now: () => Date
+  log: (line: string) => void
+}
+
+export type StatusInput = {
+  authorization: string | null
+  /** The address the request itself came from (the website's server). */
+  callerIp: string
+  /** `X-Store-Client-IP`, as sent: trusted only once the secret matched, and only for the rate limit. */
+  clientIp: string | null
+  token: string
+}
+
+/** The limits this call uses: wrong secrets per calling address, and calls per customer address. */
+export type StatusLimits = { wrongSecret: (caller: string, nowMs: number) => boolean; status: (address: string, nowMs: number) => boolean }
+
+/**
+ * The call, in the order that costs least: the secret (401, counted, 429 past the limit), the customer's limit
+ * (429), the token's shape (404, before any query), the database, then Stripe for an unpaid checkout only.
+ */
+export function createStatusHandler(limits: StatusLimits, customerAddress: (header: string | null, caller: string) => string) {
+  return async function handle(input: StatusInput, deps: StatusDeps): Promise<Answer> {
+    const now = deps.now()
+    if (!bearerMatches(input.authorization, deps.secret)) return limits.wrongSecret(input.callerIp, now.getTime()) ? UNAUTHORIZED : TOO_MANY
+    if (!limits.status(customerAddress(input.clientIp, input.callerIp), now.getTime())) return TOO_MANY
+    if (!STATUS_TOKEN.test(input.token)) return NOT_FOUND
+
+    let found: Found | null
+    try {
+      found = await deps.reads.find(input.token)
+    } catch (error) {
+      deps.log(`Store order status: the database could not be read: ${why(error)}`)
+      return RETRY
+    }
+    if (found === null) return NOT_FOUND
+    if (found.kind === 'order') return found.order.paid || found.order.cancelled || (found.order.paidCents ?? 0) > 0 ? { status: 200, body: orderAnswer(found.order) } : NOT_FOUND
+
+    const { checkout } = found
+    // Completed, and the order is not there yet: the payment was recorded as made, so it is being confirmed
+    if (checkout.status === 'completed') return { status: 200, body: { state: 'confirming' } }
+    const over = checkout.status === 'expired' || checkout.expiresAt.getTime() <= now.getTime()
+    const { sessionId, payments } = { sessionId: checkout.sessionId, payments: deps.payments }
+    // No session stored yet: nothing can have been paid
+    if (sessionId === null) return { status: 200, body: { state: over ? 'expired' : 'open' } }
+    const ask = () => deps.cache.read(checkout.id, now.getTime(), async () => ((await payments!.readSession(sessionId)).status === 'complete' ? 'confirming' : 'open'))
+    if (over) {
+      // A row ended by the clock can still have a session that was paid in its last moments: it is being confirmed,
+      // not expired. When Stripe cannot be asked it is expired, as the row says.
+      const state = payments === null ? 'open' : await ask().catch(() => 'open' as const)
+      return { status: 200, body: { state: state === 'confirming' ? 'confirming' : 'expired' } }
+    }
+    if (payments === null) {
+      deps.log('Store order status: Stripe is not connected (the secret key)')
+      return RETRY
+    }
+    try {
+      return { status: 200, body: { state: await ask() } }
+    } catch (error) {
+      deps.log(`Store order status: session ${named(sessionId)} could not be read: ${why(error)}`)
+      return RETRY
+    }
+  }
+}
