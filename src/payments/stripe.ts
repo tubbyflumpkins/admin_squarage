@@ -12,9 +12,9 @@ export const STRIPE_API_VERSION = '2026-11-18.endive' satisfies Stripe.LatestApi
 
 /**
  * How long one request to Stripe may take, and how many times a failed one is tried again (the SDK's own
- * defaults are 80 seconds and 2). A Pay press or an admin's save waits at most about 20 seconds for a Stripe that
+ * defaults are 80 seconds and 2). The pay page's checkout or an admin's save waits at most about 20 seconds for a Stripe that
  * does not answer; then the request throws (StripeConnectionError, as for a dropped connection), which the
- * callers already take as "unreachable" (closeOpenSession) or "That did not work" (the checkout).
+ * callers already take as "unreachable" (closeOpenSession) or "try again" (the checkout).
  */
 export const STRIPE_TIMEOUT_MS = 10_000
 export const STRIPE_RETRIES = 1
@@ -204,7 +204,7 @@ export type PublishableKeyProblem = 'missing' | 'mismatch'
 /**
  * The publishable key's problem, or null when it is right: set, shaped as one, and of the secret key's own mode
  * (pk_test_ beside a test key, pk_live_ beside a live one). Null too with payments off or invalid (no key to match:
- * the card says that first). While it has a problem the customer's page shows its calm closed state and Pay makes
+ * the card says that first). While it has a problem the customer's page shows its calm closed state and the checkout makes
  * no session. Read from `env` at run time, never inlined into a bundle.
  */
 export function publishableKeyProblem(env: Env = process.env): PublishableKeyProblem | null {

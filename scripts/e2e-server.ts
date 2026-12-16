@@ -15,6 +15,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createNetServer } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
@@ -91,23 +92,47 @@ try {
   process.exit(1)
 }
 
+/**
+ * The run cannot go on: says why, stops whatever was started, and exits 1, so Playwright reports a failed web
+ * server rather than a run that quietly lacks a server one spec needs.
+ */
+function failRun(message: string): never {
+  console.error(message)
+  stopping = true
+  keyless?.kill('SIGKILL')
+  server?.kill('SIGKILL')
+  fakeStripe?.close()
+  removeOutput()
+  process.exit(1)
+}
+
+/** Whether a port on 127.0.0.1 is free: listened on and let go at once. */
+function portFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createNetServer()
+    probe.once('error', () => resolve(false))
+    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)))
+  })
+}
+
+// Taken already (an earlier run's server, or anything else): the keyless spec would talk to whatever holds it
+if (!(await portFree(E2E_NO_PUBLISHABLE_PORT))) failRun(`Port ${E2E_NO_PUBLISHABLE_PORT} is taken: the second e2e server (no publishable key) cannot start. Stop what holds it.`)
+
 keyless = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_NO_PUBLISHABLE_PORT)], {
   cwd: root,
   stdio: 'inherit',
   env: { ...env, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}` },
 })
-keyless.on('exit', () => {
-  if (!stopping) console.error('The second e2e server (no publishable key) stopped.')
+// Ending at any time before the run stops fails the run, before the main server starts or after
+keyless.on('exit', (code, signal) => {
+  if (!stopping) failRun(`The second e2e server (no publishable key) stopped (${signal ?? `code ${code}`}).`)
 })
 // Up before the main server, so Playwright (which waits only for the main one) finds both
 for (let tries = 0; ; tries++) {
   const up = await fetch(`http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}/login`).then((r) => r.ok, () => false)
   if (up) break
-  if (tries >= 120 || stopping) {
-    console.error(`The second e2e server did not start on ${E2E_NO_PUBLISHABLE_PORT}.`)
-    stop()
-    break
-  }
+  if (stopping) process.exit(0)
+  if (tries >= 120) failRun(`The second e2e server did not answer on ${E2E_NO_PUBLISHABLE_PORT} within a minute.`)
   await new Promise((resolve) => setTimeout(resolve, 500))
 }
 

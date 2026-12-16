@@ -4,7 +4,8 @@
  * in. Stripe's browser packages: `src/payments/PayForm.tsx` alone (the customer's payment form, embedded
  * Checkout), and only `@stripe/stripe-js/pure` (which loads Stripe.js only when asked)
  * and types from `@stripe/stripe-js` (a value import of it loads Stripe.js as soon as the module is). And PayForm
- * itself is imported only by the customer's pay page (and its own test), so Stripe.js never reaches another page.
+ * itself is imported only by the customer's pay page (and its own test), and re-exported by no file, so Stripe.js
+ * never reaches another page.
  * Anything else that imports (a type included), re-exports or requires one of them is a problem. Pure: files in,
  * problems out; `stripeImports.test.ts` walks `src/` and `scripts/`. Parsed with TypeScript's parser, so a
  * comment or a string never counts.
@@ -50,6 +51,9 @@ export function stripeImportProblems(path: string, source: string): StripeImport
       if (ts.isStringLiteral(target) && isStripe(target.text)) report(node, `imports ${target.text} with import =`)
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) && isStripe(node.moduleSpecifier.text)) {
       report(node, `re-exports ${node.moduleSpecifier.text}`)
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) && PAY_FORM.test(node.moduleSpecifier.text)) {
+      // Never passed on, by any file: another module would let any page import it
+      report(node, `re-exports the payment form (${node.moduleSpecifier.text})`)
     } else if (ts.isCallExpression(node)) {
       const [first] = node.arguments
       const dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword

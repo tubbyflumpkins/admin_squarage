@@ -60,6 +60,9 @@ test.each([
   ['the form used by another page', 'src/app/(office)/orders/page.tsx', "import PayForm from '@/payments/PayForm'"],
   ['the form used by PayPage', 'src/payments/PayPage.tsx', "import PayForm from './PayForm'"],
   ['the form imported at run time elsewhere', 'src/payments/view.ts', "const form = await import('./PayForm')"],
+  ['the form re-exported by another module', 'src/payments/forms.ts', "export { default as PayForm } from './PayForm'"],
+  ['the form re-exported whole', 'src/payments/forms.ts', "export * from '@/payments/PayForm'"],
+  ['the form re-exported even by the pay page', 'src/app/pay/[token]/page.tsx', "export { default } from '@/payments/PayForm'"],
   ['Stripe.js even in stripe.ts', STRIPE_FILE, "import { loadStripe } from '@stripe/stripe-js'"],
   ['a test importing it', 'src/payments/stripe.test.ts', "import Stripe from 'stripe'"],
 ])('refused: %s', (_, path, source) => {

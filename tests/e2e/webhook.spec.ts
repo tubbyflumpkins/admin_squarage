@@ -309,7 +309,7 @@ const refundedNaming = (intent: string, cents: number, orderId: string) =>
 
 test('a dispute and a refund that come before their payment: 503 and no row, so Stripe sends them again; after the payment they land', async ({ request }) => {
   const order = await orderToPay()
-  // The order is being paid: it holds its open session and no payment yet, as after a Pay press
+  // The order is being paid: it holds its open session and no payment yet, as once its pay page has opened
   await database()`update orders set stripe_session_id = ${order.pay.session} where id = ${order.id}`
   const dispute = disputed(order.pay.intent)
   const refund = refundedNaming(order.pay.intent, 25_000, order.id)
@@ -419,7 +419,7 @@ test('a body over 64 KB is refused before it is read further, and nothing is wri
   expect(await buildTasks(order.id)).toBe(0)
 })
 
-test('after the paid batch commits, a Pay press that read the order before it keeps no session', async ({ request }) => {
+test('after the paid batch commits, a checkout that read the order before it keeps no session', async ({ request }) => {
   const token = 'e2eWebhookInventedTok2'
   const order = await orderToPay({ token })
   const read = await orderRow(order.id)
