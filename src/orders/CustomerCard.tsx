@@ -15,7 +15,7 @@ import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseG
 import { saveOrderDetails } from './actions'
 import { CHANNELS, DELIVERIES, DELIVERY_LABELS, type Delivery, type Order } from './order'
 
-type Customer = Pick<Order, 'id' | 'customerName' | 'customerEmail' | 'delivery' | 'address' | 'channel'>
+type Customer = Pick<Order, 'id' | 'customerName' | 'customerEmail' | 'delivery' | 'address' | 'channel'> & Pick<Order, 'customerPhone' | 'shippingService'>
 type Form = { customerName: string; customerEmail: string; delivery: Delivery; address: string; channel: string }
 
 const DELIVERY_OPTIONS = DELIVERIES.map((value) => ({ value, label: DELIVERY_LABELS[value] }))
@@ -93,7 +93,8 @@ export default function CustomerCard({ customer }: { customer: Customer }) {
         rows={[
           { label: 'Name', value: customer.customerName },
           { label: 'Email', value: orNone(customer.customerEmail) },
-          { label: 'Delivery', value: DELIVERY_LABELS[customer.delivery] },
+          ...(customer.customerPhone ? [{ label: 'Phone', value: customer.customerPhone }] : []),
+          { label: 'Delivery', value: customer.shippingService ? `${DELIVERY_LABELS[customer.delivery]}, ${customer.shippingService}` : DELIVERY_LABELS[customer.delivery] },
           { label: 'Address', value: orNone(customer.address) },
           { label: 'Came from', value: orNone(customer.channel) },
         ]}

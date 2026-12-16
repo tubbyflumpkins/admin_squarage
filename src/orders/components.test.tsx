@@ -94,6 +94,18 @@ test('the customer card says None for what is empty, and keeps a stored channel 
   expect(within(within(dialog).getByLabelText('Came from')).getAllByRole('option').map((o) => o.textContent)).toEqual(['', 'Flea', 'Personal', 'Outreach', 'Ads', 'Website', 'Market'])
 })
 
+test('a website order\'s customer card shows the phone and the delivery choice the customer picked; any other order shows neither', () => {
+  const website = { ...customer, delivery: 'shipping' as const, address: '12 Invented Street\nAustin, TX 78701', channel: 'Website', customerPhone: '512-555-0100', shippingService: 'Standard shipping' }
+  const { unmount } = render(<CustomerCard customer={website} />)
+  expect(screen.getByText('512-555-0100')).toBeInTheDocument()
+  expect(screen.getByText('Shipping, Standard shipping')).toBeInTheDocument()
+  expect(screen.getByText('Website')).toBeInTheDocument()
+  unmount()
+  render(<CustomerCard customer={{ ...customer, delivery: 'shipping', customerPhone: null, shippingService: null }} />)
+  expect(screen.queryByText('Phone')).not.toBeInTheDocument()
+  expect(screen.getByText('Shipping')).toBeInTheDocument()
+})
+
 test('editing the customer saves every field, and a failure shows in the dialog', async () => {
   vi.mocked(saveOrderDetails).mockResolvedValue({ ok: false, message: 'Check the marked fields.', fields: { customerEmail: 'Use an email address like name@example.com.' } })
   render(<CustomerCard customer={customer} />)

@@ -69,6 +69,9 @@ export type Order = {
   stripePaidAt: Date | null
   /** What Stripe has refunded of what it took. */
   refundedCents: number | null
+  /** A website order's phone and the delivery choice the customer picked ("Standard shipping"); null on any other. Left out where a page never reads them. */
+  customerPhone?: string | null
+  shippingService?: string | null
 }
 
 /** One order as the list shows it. */

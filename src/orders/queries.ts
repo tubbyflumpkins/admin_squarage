@@ -47,6 +47,8 @@ async function readOrders(orderId?: string): Promise<Order[]> {
         stripePaidCents: orders.stripePaidCents,
         stripePaidAt: orders.stripePaidAt,
         refundedCents: orders.refundedCents,
+        customerPhone: orders.customerPhone,
+        shippingService: orders.shippingService,
       })
       .from(orders)
       .where(orderId === undefined ? undefined : eq(orders.id, orderId)),
