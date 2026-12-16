@@ -16,7 +16,7 @@ import type { PayView } from './view'
 // hands it in as `form`: PayForm, which only the route's page imports). Outside the office: no bar, no session.
 // Server-safe (no hooks): the page, its not-found and its error boundary all draw it. It shows nothing of the
 // customer: a link can be forwarded. Phone first: one column, narrow enough for 390 px. While it says a payment is
-// being confirmed, and in no other state, it draws ConfirmingRefresh, which reads the page again by itself.
+// being confirmed, and in no other state, it draws ConfirmingRefresh, which asks the server again by itself.
 
 const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 
@@ -70,7 +70,7 @@ function OpenOrder({ view, note, pagePath }: { view: Extract<PayView, { state: '
       )}
       {confirming(view, note) ? (
         <>
-          {/* The event usually lands a moment later: the page reads itself again until it says paid (or 2 minutes pass) */}
+          {/* The event usually lands a moment later: the page asks again until it says paid (or 2 minutes pass) */}
           <ConfirmingRefresh />
           <Notice tone="ok">{PAY_CONFIRMING}</Notice>
           {/* Stripe sends the customer back here after leaving a payment method's own site too, paid or not */}

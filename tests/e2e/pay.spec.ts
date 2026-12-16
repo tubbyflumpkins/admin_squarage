@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page, type Route } from '@playwright/test'
 import { addLine, orderWrite } from '@/orders/statements'
 import { PAY_CHANGED, PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_LOADING, PAY_PAID, PAY_RETRY, PAY_SHOW_FORM } from '@/payments/payWords'
 import { PAY_TOKEN, personTaskTitle } from '@/payments/payment'
@@ -274,6 +274,72 @@ test("back from Stripe a moment before the payment's event lands: confirming, th
   expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
   expect(page.url()).toBe(`${baseURL}/pay/${token}?note=back`)
   expect(errors).toEqual([])
+})
+
+test("a re-read that fails (the limit's 429, a server failure, no connection) leaves the confirming page as it is, and the next one that works says paid", async ({ page, request, baseURL }) => {
+  const token = tokenFor(28)
+  const order = await linkedOrder(token)
+  expect((await ask(request, token)).body.clientSecret).toMatch(/_secret_/)
+  const session = (await storedOf(order.id)).session!
+  await open(page, `/pay/${token}?note=back`)
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  // A mark a reload or a navigation would lose; and nothing the page's own code throws goes unheard
+  await page.evaluate(() => Object.assign(window, { e2eStayed: true }))
+  const thrown: string[] = []
+  page.on('pageerror', (error) => thrown.push(error.message))
+
+  // From here every request for the page fails, each way in turn: the limit's own answer, a gateway's, and no
+  // connection at all. A navigation the page fell back to would meet the same and show it in place of the page
+  const failures: ((route: Route) => Promise<void>)[] = [
+    (route) => route.fulfill({ status: 429, contentType: 'text/plain; charset=utf-8', body: 'Too many tries. Wait a minute and try again.' }),
+    (route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' }),
+    (route) => route.abort('internetdisconnected'),
+  ]
+  let failed = 0
+  const thePage = (url: URL) => url.pathname === `/pay/${token}`
+  await page.route(thePage, (route) => failures[failed++ % failures.length](route))
+
+  // The payment lands while nothing gets through
+  const paid = eventBody('checkout.session.completed', sessionObject({ orderId: order.id, session, intent: `pi_e2ePay${unique()}`, amount: 137_500 }, 'paid', { email: EMAIL, street: '12 Invented Street' }), { id: `${EVENT_PREFIX}${unique()}` })
+  expect(await deliver(request, paid.body)).toBe(200)
+  // Each kind of failure met at least once (a read every 3 seconds), and the page is as it was: the same words,
+  // the same document, the same address
+  await expect.poll(() => failed, { timeout: 20_000 }).toBeGreaterThanOrEqual(failures.length)
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  await expect(page.getByRole('link', { name: PAY_SHOW_FORM })).toBeVisible()
+  expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
+  expect(page.url()).toBe(`${baseURL}/pay/${token}?note=back`)
+
+  // The connection is back: the next read says paid, still the same document
+  await page.unroute(thePage)
+  await expect(page.getByText(PAY_PAID)).toBeVisible()
+  await expect(page.getByText(PAY_CONFIRMING)).toHaveCount(0)
+  expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
+  expect(page.url()).toBe(`${baseURL}/pay/${token}?note=back`)
+  expect(thrown).toEqual([])
+})
+
+test("the page's own limit met while it is confirming: the ask is counted as a view and refused, and the page stays as it is", async ({ page, request, baseURL }) => {
+  const token = tokenFor(29)
+  const order = await linkedOrder(token)
+  await database()`update orders set stripe_session_id = ${STALE_SESSION} where id = ${order.id}`
+  // One address for the page and for every view below: the limiter's key
+  const viewer = freshAddress()
+  await page.setExtraHTTPHeaders({ 'x-forwarded-for': viewer })
+  await page.goto(`/pay/${token}?note=back`)
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  await page.evaluate(() => Object.assign(window, { e2eStayed: true }))
+  const asks: number[] = []
+  page.on('response', (response) => {
+    if (response.request().method() === 'POST' && new URL(response.url()).pathname === `/pay/${token}`) asks.push(response.status())
+  })
+
+  // The rest of the minute's 60 views, from the same address (other tabs, say): the page's next asks are over it
+  for (let i = 0; i < 59; i++) await request.get(`/pay/${tokenFor(31)}`, { headers: { 'x-forwarded-for': viewer } })
+  await expect.poll(() => asks.filter((status) => status === 429).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(2)
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
+  expect(page.url()).toBe(`${baseURL}/pay/${token}?note=back`)
 })
 
 test('Stripe failing, or a session with no client secret: try again, the session let go, and the order as it was', async ({ page, request }) => {

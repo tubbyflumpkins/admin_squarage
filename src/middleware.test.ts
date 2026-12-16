@@ -108,7 +108,8 @@ describe('the path asked for, handed to the page', () => {
   })
 })
 
-const from = (path: string, address: string, method = 'GET') => new NextRequest(new URL(path, SITE), { method, headers: { 'x-forwarded-for': address } })
+const from = (path: string, address: string, method = 'GET', more: Record<string, string> = {}) =>
+  new NextRequest(new URL(path, SITE), { method, headers: { 'x-forwarded-for': address, ...more } })
 
 test("a customer's payment link is public: signed out, it passes without reading the token", async () => {
   signedOut()
@@ -128,4 +129,23 @@ test('the pay page: sixty views a minute from one address, then 429 with the wor
   passes(await middleware(from('/pay/e2eInventedPayTokenAAA', '192.0.2.11')))
   passes(await middleware(from('/pay/e2eInventedPayTokenAAA/checkout', '192.0.2.10', 'POST')))
   passes(await middleware(from('/login', '192.0.2.10')))
+})
+
+test('the pay page: a server action posted to it (the confirming page asking again) is counted as a view, and refused with the same plain words', async () => {
+  signedOut()
+  const action = { 'next-action': 'inventedActionId' }
+  const page = '/pay/e2eInventedPayTokenAAA?note=back'
+  // Views and asks share the one count: 20 views, then 40 asks
+  for (let i = 0; i < 20; i++) passes(await middleware(from(page, '192.0.2.20')))
+  for (let i = 0; i < 40; i++) passes(await middleware(from(page, '192.0.2.20', 'POST', action)))
+  const refused = await middleware(from(page, '192.0.2.20', 'POST', action))
+  expect(refused.status).toBe(429)
+  // Plain text: Next's action call then fails with these words and the page stays as it is
+  expect(refused.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+  expect(await refused.text()).toBe('Too many tries. Wait a minute and try again.')
+  expect((await middleware(from(page, '192.0.2.20'))).status).toBe(429)
+  // A post that is no action is not a view (Pay has its own count), and an action elsewhere is not the pay page's
+  passes(await middleware(from('/pay/e2eInventedPayTokenAAA/checkout', '192.0.2.20', 'POST')))
+  signedIn()
+  passes(await middleware(from('/orders', '192.0.2.20', 'POST', action)))
 })

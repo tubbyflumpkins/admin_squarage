@@ -5,14 +5,20 @@ import PayPage from './PayPage'
 import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, PAY_SHOW_FORM, TAX_AT_CHECKOUT } from './payWords'
 import { payViewOf, type PayOrder, type PayView } from './view'
 
-// The page reads itself again through Next's router (ConfirmingRefresh): stood in, so a test counts the reads
-const router = vi.hoisted(() => ({ refresh: vi.fn() }))
-vi.mock('next/navigation', () => ({ useRouter: () => router }))
+// The confirming page asks the server again through its action (ConfirmingRefresh, confirming.ts): stood in, so a
+// test counts the asks and says what each one answers. The token is the route's, as Next's useParams gives it
+const TOKEN = 'e2eInventedPayTokenAAA'
+const stillConfirming = vi.hoisted(() => vi.fn<(token: string) => Promise<boolean>>())
+vi.mock('./confirming', () => ({ stillConfirming }))
+vi.mock('next/navigation', () => ({ useParams: () => ({ token: 'e2eInventedPayTokenAAA' }) }))
 
-beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  stillConfirming.mockResolvedValue(true)
+})
 afterEach(() => {
   vi.unstubAllGlobals()
-  router.refresh.mockClear()
+  stillConfirming.mockReset()
 })
 
 const PATH = '/pay/e2eInventedPayTokenAAA'
@@ -140,66 +146,173 @@ test('two orders never show each other\'s: each view is its own order\'s lines a
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order #2')
 })
 
-describe('the page reads itself again while it says it is confirming', () => {
-  beforeEach(() => vi.useFakeTimers())
-  afterEach(() => vi.useRealTimers())
-  const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+describe('the page asks again while it says it is confirming', () => {
+  /** Whether the tab is shown, as the page reads it (document.visibilityState). */
+  let shown = true
+  beforeEach(() => {
+    vi.useFakeTimers()
+    shown = true
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (shown ? 'visible' : 'hidden') })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    Reflect.deleteProperty(document, 'visibilityState')
+  })
+  /** The clock moved on, every timer in it run and every answer taken. */
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+  /** The tab hidden or shown again, as the browser tells the page. */
+  const show = (now: boolean) =>
+    act(async () => {
+      shown = now
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+    })
+  const confirming = <PayPage view={open} note="back" form={FORM} pagePath={PATH} />
+  const asks = () => stillConfirming.mock.calls.length
 
-  test('every 3 seconds, and it stops once the page says paid', () => {
+  test('every 3 seconds, with the link\'s token, and it stops once the page says paid', async () => {
     expect([CONFIRM_REFRESH_MS, CONFIRM_REFRESH_LIMIT_MS]).toEqual([3_000, 120_000])
-    const { rerender } = render(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
-    expect(router.refresh).not.toHaveBeenCalled()
-    pass(2_999)
-    expect(router.refresh).not.toHaveBeenCalled()
-    pass(1)
-    expect(router.refresh).toHaveBeenCalledTimes(1)
-    // What a read brings back while nothing has changed: the same page, still counting
-    rerender(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
-    pass(6_000)
-    expect(router.refresh).toHaveBeenCalledTimes(3)
+    const { rerender } = render(confirming)
+    expect(asks()).toBe(0)
+    await pass(2_999)
+    expect(asks()).toBe(0)
+    await pass(1)
+    expect(stillConfirming.mock.calls).toEqual([[TOKEN]])
+    await pass(6_000)
+    expect(asks()).toBe(3)
     expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
 
-    // The payment's event landed: the next read draws the paid page, and nothing is read after it
+    // The payment's event landed: the answer carries the paid page, and nothing is asked after it
     rerender(<PayPage view={{ state: 'paid', number: 1042 }} note="back" form={FORM} pagePath={PATH} />)
     expect(screen.getByText(PAY_PAID)).toBeInTheDocument()
-    pass(CONFIRM_REFRESH_LIMIT_MS)
-    expect(router.refresh).toHaveBeenCalledTimes(3)
+    await pass(CONFIRM_REFRESH_LIMIT_MS)
+    expect(asks()).toBe(3)
   })
 
-  test('it stops after 2 minutes and leaves the words as they are', () => {
-    const { rerender } = render(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
-    pass(CONFIRM_REFRESH_LIMIT_MS)
-    expect(router.refresh).toHaveBeenCalledTimes(40)
-    // Each read came back the same; no more are made, however long the page stays open
-    rerender(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
-    pass(10 * 60 * 1000)
-    expect(router.refresh).toHaveBeenCalledTimes(40)
+  test('an ask that fails (no connection, a 429, a 5xx) leaves the words in place, throws nothing, and the next one still runs', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      stillConfirming.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValueOnce(new Error('Too many tries. Wait a minute and try again.'))
+      render(confirming)
+      await pass(3_000)
+      expect(asks()).toBe(1)
+      expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: PAY_SHOW_FORM })).toBeInTheDocument()
+      await pass(3_000)
+      expect(asks()).toBe(2)
+      expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
+      // The third gets through, and the fourth follows it as ever
+      await pass(6_000)
+      expect(asks()).toBe(4)
+      expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
+      expect(form()).toBeNull()
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+  test('one at a time: while an answer is still on its way, nothing more is asked; once it comes, the next tick asks', async () => {
+    let answer: (still: boolean) => void = () => {}
+    stillConfirming.mockImplementationOnce(() => new Promise<boolean>((resolve) => (answer = resolve)))
+    render(confirming)
+    await pass(12_000)
+    expect(asks()).toBe(1)
+    answer(true)
+    await pass(3_000)
+    expect(asks()).toBe(2)
+  })
+
+  test('a hidden tab asks nothing; shown again it asks once at once, then every 3 seconds as before', async () => {
+    render(confirming)
+    await pass(3_000)
+    expect(asks()).toBe(1)
+    await show(false)
+    await pass(30_000)
+    expect(asks()).toBe(1)
+    await show(true)
+    expect(asks()).toBe(2)
+    await pass(2_999)
+    expect(asks()).toBe(2)
+    await pass(1)
+    expect(asks()).toBe(3)
+  })
+
+  test('it stops two minutes after it began and leaves the words as they are', async () => {
+    const { rerender } = render(confirming)
+    await pass(CONFIRM_REFRESH_LIMIT_MS - 1)
+    // One every 3 seconds, the last at 1:57; at the two minutes themselves nothing is asked
+    expect(asks()).toBe(39)
+    rerender(confirming)
+    await pass(10 * 60 * 1000)
+    expect(asks()).toBe(39)
+    // Shown again after the two minutes: nothing either
+    await show(false)
+    await show(true)
+    expect(asks()).toBe(39)
     expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: PAY_SHOW_FORM })).toBeInTheDocument()
   })
 
-  test('it stops when the session is gone and the form is back (it expired unpaid, or the bank payment failed)', () => {
-    const { rerender } = render(<PayPage view={open} note="back" form={FORM} pagePath={PATH} />)
-    pass(3_000)
+  test('the two minutes are the clock\'s, not a count of ticks: a tab that slept through them asks nothing when it wakes', async () => {
+    render(confirming)
+    await pass(6_000)
+    expect(asks()).toBe(2)
+    // The browser held the timers (a phone's background tab, a sleeping laptop): the clock moved, no tick ran
+    await show(false)
+    vi.setSystemTime(Date.now() + CONFIRM_REFRESH_LIMIT_MS)
+    await show(true)
+    expect(asks()).toBe(2)
+    await pass(CONFIRM_REFRESH_LIMIT_MS)
+    expect(asks()).toBe(2)
+    expect(screen.getByText(PAY_CONFIRMING)).toBeInTheDocument()
+  })
+
+  test('a tab hidden for part of the two minutes still stops at the two minutes', async () => {
+    render(confirming)
+    await show(false)
+    await pass(CONFIRM_REFRESH_LIMIT_MS - 9_000)
+    expect(asks()).toBe(0)
+    await show(true)
+    expect(asks()).toBe(1)
+    await pass(CONFIRM_REFRESH_LIMIT_MS)
+    // The one as it was shown, then the ticks at 1:54 and 1:57
+    expect(asks()).toBe(3)
+  })
+
+  test('it stops when the page goes: no tick asks, and the tab being shown again asks nothing', async () => {
+    const { unmount } = render(confirming)
+    await pass(3_000)
+    expect(asks()).toBe(1)
+    unmount()
+    await pass(30_000)
+    await show(false)
+    await show(true)
+    expect(asks()).toBe(1)
+  })
+
+  test('it stops when the session is gone and the form is back (it expired unpaid, or the bank payment failed)', async () => {
+    const { rerender } = render(confirming)
+    await pass(3_000)
     rerender(<PayPage view={{ ...open, sessionStored: false }} note="back" form={FORM} pagePath={PATH} />)
     expect(form()).toBeInTheDocument()
-    pass(CONFIRM_REFRESH_LIMIT_MS)
-    expect(router.refresh).toHaveBeenCalledTimes(1)
+    await pass(CONFIRM_REFRESH_LIMIT_MS)
+    expect(asks()).toBe(1)
   })
 
-  test('mounted twice at once (React does in development): still one read every 3 seconds, 40 in all', () => {
-    render(
-      <StrictMode>
-        <PayPage view={open} note="back" form={FORM} pagePath={PATH} />
-      </StrictMode>,
-    )
-    pass(3_000)
-    expect(router.refresh).toHaveBeenCalledTimes(1)
-    pass(CONFIRM_REFRESH_LIMIT_MS)
-    expect(router.refresh).toHaveBeenCalledTimes(40)
+  test('mounted twice at once (React does in development): still one ask every 3 seconds, and the same two minutes', async () => {
+    render(<StrictMode>{confirming}</StrictMode>)
+    await pass(3_000)
+    expect(asks()).toBe(1)
+    await show(false)
+    await show(true)
+    expect(asks()).toBe(2)
+    await pass(CONFIRM_REFRESH_LIMIT_MS)
+    expect(asks()).toBe(40)
   })
 
-  test('no other state reads itself again: the open page, an old retry address, back with no session, paid, clearing, refunded, closed', () => {
+  test('no other state asks again: the open page, an old retry address, back with no session, paid, clearing, refunded, closed', async () => {
     const others: [PayView, 'back' | 'retry' | null][] = [
       [open, null],
       [open, 'retry'],
@@ -212,9 +325,11 @@ describe('the page reads itself again while it says it is confirming', () => {
     ]
     for (const [view, note] of others) {
       const { unmount } = render(<PayPage view={view} note={note} form={FORM} pagePath={PATH} />)
-      pass(CONFIRM_REFRESH_LIMIT_MS)
+      await pass(CONFIRM_REFRESH_LIMIT_MS)
+      await show(false)
+      await show(true)
       unmount()
     }
-    expect(router.refresh).not.toHaveBeenCalled()
+    expect(asks()).toBe(0)
   })
 })
