@@ -65,6 +65,7 @@ The routes, roles, guards and the shape of an action are in the `architecture` s
 - `.claude/skills/expenses`: expenses, their sign, the import script
 - `.claude/skills/orders`: orders, their lines and money, the Schedule, Numbers, the project an order owns
 - `.claude/skills/products`: the catalog, collections, a product's page, handles, its labs design, the website's product feed and photo addresses
+- `.claude/skills/storefront`: the website's checkout: the start and shipping calls, the checkouts row, shipping offers, the flat test rate
 - `.claude/skills/payments`: Stripe: the flow, an order's payment states, the traps, local and preview testing, the going-live runbook (test keys only until Dylan says)
 - `.claude/skills/settings`: users, roles, passwords, the lead time, who build tasks go to
 - `.claude/skills/email-capture`: the website's public endpoint
