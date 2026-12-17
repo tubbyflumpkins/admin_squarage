@@ -17,42 +17,41 @@ import { actionOf, errorWords, KIND_WORDS, STATE_TONES, STATE_WORDS, stateOf } f
 export default function SentCard({ rows, total, page, today, hrefFor }: { rows: SentRow[]; total: number; page: number; today: Day; hrefFor: (page: number) => string }) {
   return (
     <Card title="Sent">
-      <List
-        columns={[
-          {
-            key: 'what',
-            width: '1fr',
-            render: (row) => (
-              <div className="flex flex-col gap-0.5">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <Text as="span">
-                    {KIND_WORDS[row.kind] ?? row.kind} for{' '}
-                    <TextLink href={`/orders/${row.orderId}`} tone="default">
-                      order {row.orderNumber}
-                    </TextLink>
-                  </Text>
-                  <Pill tone={STATE_TONES[stateOf(row)]}>{STATE_WORDS[stateOf(row)]}</Pill>
-                </div>
-                <Text as="span" size="sm" tone="muted">
-                  {formatDay(dayOfInstant(row.sentAt ?? row.createdAt), today)} · {row.toEmail}
-                </Text>
-                {errorWords(row) !== null && (
-                  <Text as="span" size="sm" tone="danger">
-                    {errorWords(row)}
-                  </Text>
-                )}
-              </div>
-            ),
-          },
-        ]}
-        rows={rows}
-        rowKey={(row) => row.id}
-        trailing={(row) => {
-          const action = actionOf(stateOf(row))
-          return action === null ? null : <SendButton id={row.id} label={action} />
-        }}
-        empty={{ title: 'Nothing sent yet.', hint: 'A paid order from the website queues its confirmation here.' }}
-      />
+      {/* One line a row (the list's rows are one line tall); on a narrow screen the list scrolls inside the card */}
+      <div className="overflow-x-auto">
+        <div className="min-w-[760px]">
+          <List
+            columns={[
+              { key: 'order', width: 'max-content', render: (row) => <TextLink href={`/orders/${row.orderId}`} tone="default">Order {row.orderNumber}</TextLink> },
+              { key: 'kind', width: '1fr', render: (row) => KIND_WORDS[row.kind] ?? row.kind },
+              { key: 'state', width: 'max-content', render: (row) => <Pill tone={STATE_TONES[stateOf(row)]}>{STATE_WORDS[stateOf(row)]}</Pill> },
+              {
+                key: 'to',
+                width: '3fr',
+                render: (row) => (
+                  <>
+                    <Text as="span" size="sm">{row.toEmail}</Text>
+                    {errorWords(row) !== null && (
+                      <Text as="span" size="sm" tone="danger">
+                        {' '}
+                        · {errorWords(row)}
+                      </Text>
+                    )}
+                  </>
+                ),
+              },
+              { key: 'when', width: 'max-content', align: 'right', render: (row) => <Text as="span" size="sm" tone="muted">{formatDay(dayOfInstant(row.sentAt ?? row.createdAt), today)}</Text> },
+            ]}
+            rows={rows}
+            rowKey={(row) => row.id}
+            trailing={(row) => {
+              const action = actionOf(stateOf(row))
+              return action === null ? null : <SendButton id={row.id} label={action} />
+            }}
+            empty={{ title: 'Nothing sent yet.', hint: 'A paid order from the website queues its confirmation here.' }}
+          />
+        </div>
+      </div>
       <Pager label="Sent pages" page={page} pages={Math.max(1, Math.ceil(total / PAGE_SIZE))} hrefFor={hrefFor} />
     </Card>
   )
