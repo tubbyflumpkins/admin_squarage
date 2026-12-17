@@ -1,5 +1,5 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
-import { CARRIER_OFFERS, FREIGHT_LABEL, LOCAL_DELIVERY_LABEL, MAX_PARCELS, carrierOffers, carrierRateSource, priceShipping, type PriceInput } from './priceShipping'
+import { CARRIER_OFFERS, FREIGHT_LABEL, LOCAL_DELIVERY_LABEL, MAX_PARCELS, carrierOffers, priceShipping, type PriceInput } from './priceShipping'
 import type { ShippedLine } from './productShipping'
 import { validDraft, type RateAddress, type RateSource } from './rates'
 import { ShippoError, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'
@@ -246,39 +246,5 @@ describe('what leaves', () => {
     for (const private_ of ['Pat', 'Customer', 'pat@example.com', '555 0199', 'email', 'shipTo']) expect(sent).not.toContain(private_)
     expect(asked[0].shipment.to).toEqual({ street1: '1 Test St', city: 'Austin', state: 'TX', zip: '78701' })
     for (const text of logged) expect(text).not.toMatch(/Pat|pat@|555|Test St|Austin/)
-  })
-})
-
-describe('the rate source', () => {
-  const lines = [{ variantId: 'v1', productId: 'p1', quantity: 2, unitCents: 1000 }]
-
-  test('reads each line\'s shipping and the settings, then prices', async () => {
-    const quote = vi.fn<ShippoQuote>(async () => [rate('UPS', 'Ground', 1500, 4)])
-    const source = carrierRateSource({ shippingOf: async () => [line(parcel, 2)], settings: async () => settings(), quote })
-    const result = await source.quote(lines, austin)
-    expect(result).toEqual([expect.objectContaining({ label: 'UPS Ground', amountCents: 1500 })])
-    expect(quote.mock.calls[0][0].parcels).toHaveLength(4)
-  })
-
-  test('it fits the seam, and every offer it makes is one the checkout can take', async () => {
-    const source: RateSource = carrierRateSource({ shippingOf: async () => [line(parcel)], settings: async () => settings({ localDelivery: { enabled: true, radiusMiles: 50, feeCents: 0 } }), quote: async () => [rate('UPS', 'Ground', 1500, 4), rate('USPS', 'Priority Mail', 900, null)] })
-    const offers = await source.quote(lines, pasadena)
-    expect(offers).not.toBe('no_rates')
-    expect(offers).toHaveLength(3)
-    for (const offer of offers as Exclude<typeof offers, 'no_rates'>) expect(validDraft(offer)).toBe(true)
-  })
-
-  test('a read that fails throws, for the caller to take as no_rates', async () => {
-    const quote = vi.fn<ShippoQuote>()
-    const source = carrierRateSource({ shippingOf: async () => { throw new Error('db down') }, settings: async () => settings(), quote })
-    await expect(source.quote(lines, austin)).rejects.toThrow('db down')
-    expect(quote).not.toHaveBeenCalled()
-  })
-
-  test('the signal reaches the carrier', async () => {
-    const controller = new AbortController()
-    const quote = vi.fn<ShippoQuote>(async () => [])
-    await carrierRateSource({ shippingOf: async () => [line(parcel)], settings: async () => settings(), quote }).quote(lines, austin, controller.signal)
-    expect(quote.mock.calls[0][1]).toBe(controller.signal)
   })
 })

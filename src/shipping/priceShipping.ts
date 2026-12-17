@@ -1,11 +1,11 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
 import { boxesFor, type Box, type ShippedLine } from './productShipping'
-import { orderOffers, type OfferDraft, type Quote, type RateAddress, type RateLine, type RateSource } from './rates'
+import { orderOffers, type OfferDraft, type Quote, type RateAddress } from './rates'
 import { failureClass, type ShippoQuote, type ShippoRate } from './shippo'
 import { zipDistanceMiles } from './zipDistance'
 
 // The rule: a cart and an address in, delivery offers out. Pure of the database, Stripe and Shippo (the quote
-// function is handed in). The rate source the checkout calls is built from it (carrierRateSource, at the end).
+// function is handed in). The rate source the checkout calls (composedRateSource, composedSource.ts) reads the rows and settings and calls it: it is the only way in.
 
 /** Carrier offers name what a later label purchase needs; the customer sees only the label, the price and the days. */
 export type CarrierOfferDraft = OfferDraft & { carrier?: string; serviceToken?: string }
@@ -114,23 +114,4 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
   }
 
   return offers.length === 0 ? 'no_rates' : orderOffers(offers)
-}
-
-export type CarrierRateDeps = {
-  /** How each line ships: `shippedLines` (productShipping.ts) over the catalog rows. Throws when the rows cannot be read. */
-  shippingOf(lines: readonly RateLine[]): Promise<ShippedLine[]>
-  /** The three shipping settings: `getShippingSettings` (settings/queries.ts). Throws when they cannot be read. */
-  settings(): Promise<ShippingSettings>
-  quote: ShippoQuote
-  log?: (line: string) => void
-}
-
-/** The real rate source: a failure to read the rows or settings throws (the caller takes it as `no_rates` and logs it). */
-export function carrierRateSource(deps: CarrierRateDeps): RateSource {
-  return {
-    async quote(lines, address, signal) {
-      const [shipped, settings] = await Promise.all([deps.shippingOf(lines), deps.settings()])
-      return priceShipping({ lines: shipped, address, settings, quote: deps.quote, signal, log: deps.log })
-    },
-  }
 }

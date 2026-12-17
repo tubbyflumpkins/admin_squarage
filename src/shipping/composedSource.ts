@@ -1,7 +1,8 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
-import { priceShipping, type CarrierRateDeps } from './priceShipping'
+import { priceShipping } from './priceShipping'
 import type { ShippedLine } from './productShipping'
 import type { RateLine, RateSource } from './rates'
+import type { ShippoQuote } from './shippo'
 import { testFlatRateCents, testFlatRateSource } from './testFlatRate'
 
 // The rate source the checkout uses: the real one (priceShipping) with the dev-only flat test rate behind it as a
@@ -21,7 +22,14 @@ export function setupGap(shipped: readonly ShippedLine[], settings: Pick<Shippin
   return lines.length === 0 && !shipFrom ? null : { lines, shipFrom }
 }
 
-export type ComposedDeps = CarrierRateDeps & {
+export type ComposedDeps = {
+  /** How each line ships: `shippingOf` (queries.ts) over the catalog rows. Throws when the rows cannot be read. */
+  shippingOf(lines: readonly RateLine[]): Promise<ShippedLine[]>
+  /** The three shipping settings: `getShippingSettings` (settings/queries.ts). Throws when they cannot be read. */
+  settings(): Promise<ShippingSettings>
+  quote: ShippoQuote
+  /** One line per failure of the carrier (its class and status only) and per set-up gap. */
+  log?: (line: string) => void
   /** The environment the flat test rate reads (STORE_TEST_FLAT_RATE_CENTS, VERCEL_ENV). */
   env?: { [name: string]: string | undefined }
 }

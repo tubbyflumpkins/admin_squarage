@@ -2,7 +2,7 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
 import { composedRateSource, setupGap } from './composedSource'
 import type { ProductShipping, ShippedLine } from './productShipping'
-import type { RateAddress, RateLine } from './rates'
+import { validDraft, type RateAddress, type RateLine, type RateSource } from './rates'
 import type { Shipment, ShippoRate } from './shippo'
 
 const SHIP_FROM = { name: 'Test Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555-010-0100' }
@@ -118,5 +118,23 @@ describe('the composed source', () => {
   test('rows or settings that cannot be read throw: the caller takes it as no_rates', async () => {
     const source = composedRateSource({ shippingOf: async () => { throw new Error('db down') }, settings: async () => SETTINGS, quote: async () => [], env: { STORE_TEST_FLAT_RATE_CENTS: '1500' } })
     await expect(source.quote([line('p1')], FAR)).rejects.toThrow('db down')
+  })
+
+  test('quantity 2 of a set-up parcel product prices twice the boxes', async () => {
+    const two = { kind: 'parcel' as const, boxes: [PARCEL.boxes[0], PARCEL.boxes[0]] }
+    const { source, asked } = build([two], SETTINGS, {})
+    await source.quote([{ ...line('p1'), quantity: 2 }], FAR)
+    expect(asked[0].parcels).toHaveLength(4)
+    const one = build([PARCEL], SETTINGS, {})
+    await one.source.quote([{ ...line('p1'), quantity: 2 }], FAR)
+    expect(one.asked[0].parcels).toHaveLength(2)
+  })
+
+  test('it fits the seam, and every offer it makes is one the checkout can take', async () => {
+    const { source } = build([PARCEL], SETTINGS, {})
+    const seam: RateSource = source
+    const offers = await seam.quote([line('p1')], NEAR)
+    expect(offers).not.toBe('no_rates')
+    for (const offer of offers as Exclude<typeof offers, 'no_rates'>) expect(validDraft(offer)).toBe(true)
   })
 })

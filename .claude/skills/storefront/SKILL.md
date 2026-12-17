@@ -27,7 +27,7 @@ src/shipping/rates.ts        the seam: RateSource, RATE_BUDGET_MS, OfferDraft, o
 src/shipping/testFlatRate.ts a flat test rate, for development
 src/shipping/productShipping.ts   a product's shipping as data (zod), the resolver, boxes
 src/shipping/shippo.ts       the one file that talks to Shippo: guard, quote (rates only), errors by class
-src/shipping/priceShipping.ts     the rule (pure) and carrierRateSource, the real rate source
+src/shipping/priceShipping.ts     the rule (pure): priceShipping
 src/shipping/zipDistance.ts, californiaZips.ts   miles between ZIP centres; the table (generated)
 src/settings/shippingValues.ts    the three shipping settings: keys, zod, readers of a stored value
 scripts/fakeShippo.ts        tests only: a fake Shippo (modes: ok, error, slow, norates, nonusd, mixed, malformed...)
@@ -110,7 +110,7 @@ A checkout with no order: the row `completed` is `confirming`; the row ended or 
 - **Multi-box products get only carriers that quote multi-parcel shipments.** In Shippo's test account two parcels are quoted by UPS only (one parcel: UPS and USPS). If UPS fails, such a cart is `no_rates`.
 - **Every quote is for a residence**: the customer's address is sent with `is_residential: true`. (In the test account the flag changed no price; a live account may add a residential surcharge.)
 - **Shippo's own timeout is 5 seconds** (`SHIPPO_TIMEOUT_MS`), under the checkout's 8 second budget (`RATE_BUDGET_MS`; a test keeps it so), so a slow carrier does not cost a local customer the local offer.
-- **`carrierRateSource`** (built from the same rule) is no longer what the checkout uses: `composedRateSource` calls `priceShipping` itself, to see the rows and settings it needs for the fallback.
+- **One path in.** `carrierRateSource` was removed: `composedRateSource` (`composedSource.ts`) is the only reader of the rows and settings and the only caller of `priceShipping`.
 
 ## The composed source (task A4b: the connection)
 

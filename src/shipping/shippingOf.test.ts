@@ -60,6 +60,14 @@ describe('shippingOf', () => {
     ])
   })
 
+  test('a line whose variant is gone has no set-up even though its product holds one; a line that never had a variant keeps the product\'s', async () => {
+    fake.results = [[], [{ id: 'p1', shipping: PARCEL }]]
+    expect(await shippingOf([
+      { variantId: 'gone', productId: 'p1', quantity: 1, unitCents: 1 },
+      { variantId: null, productId: 'p1', quantity: 2, unitCents: 1 },
+    ])).toEqual([{ quantity: 1, shipping: null }, { quantity: 2, shipping: PARCEL }])
+  })
+
   test('a line with no ids at all reads nothing', async () => {
     expect(await shippingOf([{ variantId: null, productId: null, quantity: 1, unitCents: 1 }])).toEqual([{ quantity: 1, shipping: null }])
     expect(fake.queries).toHaveLength(0)

@@ -39,8 +39,8 @@ export async function listShippingStates(): Promise<{ id: string; onWebsite: boo
 
 /**
  * How each frozen line of a checkout ships: the variants' and the products' stored shipping, read together by the ids
- * the lines carry (two selects at once, never one per line), then resolved by `shippedLines`. A line whose variant or
- * product is gone has no set-up. A product that has since left the website still counts: the line was frozen.
+ * the lines carry (two selects at once, never one per line), then resolved by `shippedLines`. A line whose variant is gone, or
+ * whose product is gone, has no set-up. A product that has since left the website still counts: the line was frozen.
  */
 export async function shippingOf(lines: readonly RateLine[]): Promise<ShippedLine[]> {
   const variantIds = [...new Set(lines.flatMap((line) => (line.variantId === null ? [] : [line.variantId])))]
@@ -50,8 +50,14 @@ export async function shippingOf(lines: readonly RateLine[]): Promise<ShippedLin
     variantIds.length === 0 ? [] : store.select({ id: catalogVariants.id, shipping: catalogVariants.shipping }).from(catalogVariants).where(inArray(catalogVariants.id, variantIds)),
     productIds.length === 0 ? [] : store.select({ id: catalogProducts.id, shipping: catalogProducts.shipping }).from(catalogProducts).where(inArray(catalogProducts.id, productIds)),
   ])
-  return shippedLines(lines, {
+  const found = new Set(variants.map((row) => row.id))
+  const shipped = shippedLines(lines, {
     variants: new Map(variants.map((row) => [row.id, row.shipping])),
     products: new Map(products.map((row) => [row.id, row.shipping])),
+  })
+  // A line that names a variant which no longer exists has no set-up, whatever its product holds (a line that never had a variant keeps the product's)
+  return shipped.map((one, at) => {
+    const variantId = lines[at].variantId
+    return variantId !== null && !found.has(variantId) ? { quantity: one.quantity, shipping: null } : one
   })
 }
