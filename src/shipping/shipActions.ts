@@ -14,7 +14,7 @@ import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
-import { addByHandBatch, changeAddress, deliverShipment, handOff, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, voidShipment } from './shipStatements'
+import { addByHandBatch, changeAddress, deliverShipment, handOffBatch, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, voidShipment, withOrderStep } from './shipStatements'
 import { ShippoError, failureClass, getTransaction, quoteLabel, refundLabel } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
@@ -375,7 +375,7 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
     }
     const status = trackedStatus(word)
     if (status === null) return ok({ message: 'No news from the carrier yet.' })
-    await database().execute(trackShipment(shipment.id, status, at))
+    await batch(withOrderStep(shipment.id, trackShipment(shipment.id, status, at)))
     revalidateOffice()
     return ok({ message: status === 'delivered' ? 'Delivered.' : status === 'in_transit' ? 'On its way.' : 'Tracking updated.' })
   } catch (error) {
@@ -388,7 +388,7 @@ export async function markShipmentDelivered(input: unknown): Promise<ActionResul
   try {
     await requireSectionForAction('orders')
     const data = byShipment.parse(input)
-    const rows = (await database().execute(deliverShipment(data.shipmentId))).rows
+    const rows = (await batch(withOrderStep(data.shipmentId, deliverShipment(data.shipmentId))))[1].rows
     revalidateOffice()
     if (rows.length > 0) return ok()
     return (await readShipment(data.shipmentId)) ? fail('A voided shipment cannot be marked delivered.') : fail(SHIPMENT_GONE)
@@ -431,7 +431,7 @@ export async function markHandedOff(input: unknown): Promise<ActionResult> {
     const order = await readOrder(data.orderId)
     if (!order) return fail(GONE)
     if (order.delivery !== 'local_delivery' && order.delivery !== 'pickup') return fail('Only a local delivery or a pickup is marked this way.')
-    const rows = (await database().execute(handOff({ id: crypto.randomUUID(), orderId: data.orderId, delivery: order.delivery, service: HANDOFF[order.delivery].service }))).rows
+    const rows = (await batch(handOffBatch({ id: crypto.randomUUID(), orderId: data.orderId, delivery: order.delivery, service: HANDOFF[order.delivery].service })))[1].rows
     revalidateOffice()
     if (rows.length > 0) return ok()
     return fail(order.paid && !order.cancelled ? 'That is marked already.' : 'This order is not paid, or is cancelled.')

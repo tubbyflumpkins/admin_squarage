@@ -4,7 +4,7 @@ import { after } from 'next/server'
 import { db } from '@/db'
 import { sendRow } from '@/mail/orderMailLive'
 import type { BuyDeps, BuyShippo, BuyStore, Row } from './buy'
-import { addressIs, beginBuying, buyable, completeBought, keepPending, keepReleased, queueShippedEmail, recordFound, releaseBuying } from './shipStatements'
+import { addressIs, beginBuying, buyable, completeBought, keepPending, keepReleased, queueShippedEmail, recordFound, releaseBuying, withOrderStep } from './shipStatements'
 import { findPurchase, getRate, getShipment, getTransactionWithSiblings, guardedKey, listRateTransactions, purchaseLabel } from './shippo'
 
 // The buy rule as this server runs it: the real database and Shippo behind buy.ts. The database writes are the
@@ -59,7 +59,8 @@ export const liveBuyStore: BuyStore = {
     await database().execute(keepPending(id, transactionId))
   },
   async complete(done) {
-    const [answer] = (await database().execute(completeBought(done))).rows
+    // The label is bought, so the order is shipped: its step follows in the same transaction (the write's answer stays at index 1)
+    const [answer] = (await batch(withOrderStep(done.id, completeBought(done))))[1].rows
     return { done: Number(answer?.done) === 1, emailId: Number(answer?.queued) === 1 ? done.emailId : null }
   },
   async queueEmail(shipmentId, emailId) {

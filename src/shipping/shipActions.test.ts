@@ -95,10 +95,14 @@ describe('by hand, and the deliveries with no label', () => {
   })
 
   test('a local delivery is marked with its own words; marked again, it says so', async () => {
-    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }], [{ id: 's9' }]]
+    // one batch: the order locked, the row (its answer decides, at index 1), then the order's step
+    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }]]
+    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's9' }] }, { rows: [{ step: 'delivered' }] }]]
     expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: true, data: undefined })
-    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }], []]
+    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }]]
+    live.batchAnswers = [[{ rows: [] }, { rows: [] }, { rows: [] }]]
     expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: false, message: 'That is marked already.' })
+    expect(live.batches.map((one) => (one as unknown[]).length)).toEqual([3, 3])
   })
 })
 
@@ -447,9 +451,10 @@ describe('tracking by hand behind the order lock (S-N3)', () => {
     live.batchAnswers = [[{ rows: [] }, { rows: [{ added: 1, queued: 0 }] }]]
     expect(await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })).toEqual({ ok: true, data: undefined })
     expect(live.batches).toHaveLength(1)
-    expect((live.batches[0] as unknown[]).length).toBe(2)
+    // the lock, the insert, then the order's step (always last: the insert's answer stays at index 1)
+    expect((live.batches[0] as unknown[]).length).toBe(3)
     live.rows = [[{ delivery: 'shipping', paid: true, cancelled: false, refunded: false, customer_name: 'P', ship_to: null, shipping_service: null, checkout_id: null }]]
-    live.batchAnswers = [[{ rows: [] }, { rows: [{ added: 0, queued: 0 }] }]]
+    live.batchAnswers = [[{ rows: [] }, { rows: [{ added: 0, queued: 0 }] }, { rows: [] }]]
     expect((await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })).ok).toBe(false)
   })
 })
@@ -538,22 +543,29 @@ describe('tracking', () => {
   const row = (over: Record<string, unknown> = {}) => [{ id: 's1', order_id: 'o1', status: 'shipped', shippo_transaction_id: 'tx-1', label_url: null, ...over }]
 
   test('the carrier\'s word moves the shipment; no news changes nothing; by hand there is nothing to ask', async () => {
-    live.rows = [row(), []]
+    live.rows = [row()]
     vi.mocked(getTransaction).mockResolvedValue(tx({ trackingStatus: 'TRANSIT' }))
     expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'On its way.' } })
-    expect(live.executed).toHaveLength(2)
+    // the read, then one batch: the order locked, the shipment moved, the order's step
+    expect(live.executed).toHaveLength(1)
+    expect(live.batches.map((one) => (one as unknown[]).length)).toEqual([3])
     live.rows = [row()]
     live.executed = []
+    live.batches = []
     vi.mocked(getTransaction).mockResolvedValue(tx({ trackingStatus: 'UNKNOWN' }))
     expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'No news from the carrier yet.' } })
     expect(live.executed).toHaveLength(1)
+    expect(live.batches).toEqual([])
     live.rows = [row({ shippo_transaction_id: null })]
     expect((await refreshTracking({ shipmentId: 's1' })).ok).toBe(false)
   })
 
   test('delivered by hand: a voided shipment cannot be', async () => {
-    live.rows = [[], row({ status: 'voided' })]
+    live.batchAnswers = [[{ rows: [] }, { rows: [] }, { rows: [] }]]
+    live.rows = [row({ status: 'voided' })]
     expect(await markShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'A voided shipment cannot be marked delivered.' })
+    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }, { rows: [{ step: 'delivered' }] }]]
+    expect(await markShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
   })
 })
 

@@ -1,12 +1,18 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { HELD_PREFIX } from '@/mail/marks'
-import { lockOrder } from '@/orders/statements'
+import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, stepAfterUnshipment } from '@/orders/statements'
 import type { StoredShipTo } from './labels'
 
 // The SQL of shipping an order, one function for each write. Pure (no database, no Shippo): the Neon HTTP driver has
 // no interactive transaction, so a write that must not race is a batch (one transaction) whose first statement
 // locks the order's row, and a write that must be one decision is one statement. The order's row lock is the same
 // one every order write takes (lockOrder), so a label bought and an order saved wait for each other.
+//
+// THE ORDER'S STEP FOLLOWS ITS SHIPMENTS (the orders skill, "The step"): every batch that makes a shipment live, moves
+// one, or takes one back ends with the orders' own statement, stepAfterShipment (forward only) or stepAfterUnshipment
+// (back to Built only when no live shipment is left), behind the order's lock and ALWAYS LAST, so the answers the
+// actions read by position never shift. A new write of `shipments` adds it the same way. A row that is `buying`,
+// `voided` or released is not live, so an attempt that made no label, a partial void and a refused refund move nothing.
 
 /** Refunded in full: Stripe took money and gave all of it back. THE one rule: the buy, the eligibility read, the card's read, the by-hand add and the Shipping page all use this (the alias of orders is `o`). */
 
@@ -123,13 +129,14 @@ export function shippedEmailOf(shipmentId: string): SQL {
  * The label given back (Shippo accepted the refund): the shipment is `voided` (and the day the refund was asked is written in the same statement, `labelUrl`), and its shipped email, if it still waits (not sent, not being sent), is
  * ended with its reason. Only a live shipment. One transaction: the order's row locked first.
  */
-export function voidShipment(orderId: string, id: string, labelUrl: string | null = null): [SQL, SQL, SQL] {
+export function voidShipment(orderId: string, id: string, labelUrl: string | null = null): [SQL, SQL, SQL, SQL] {
   return [
     lockOrder(orderId),
     sql`update shipments set status = 'voided', label_url = coalesce(${labelUrl}::text, label_url), updated_at = now() where id = ${id} and order_id = ${orderId} and status not in ('voided', 'buying') returning id`,
     sql`
       update order_emails set status = 'failed', error = 'Not sent: the label was voided.'
       where shipment_id = ${id} and kind = 'shipped' and status = 'queued' and (error is null or left(error, ${HELD_PREFIX.length}) = ${HELD_PREFIX})`,
+    stepAfterUnshipment(orderId),
   ]
 }
 
@@ -204,7 +211,7 @@ export function rememberRefunded(id: string, labelUrl: string): SQL {
  * "Remove tracking" / "Undo delivered": a shipment with no Shippo label is set to `voided` (a kept record, never deleted: its email record would go with it), and a
  * shipped email that still waits is ended as a void ends it. Never a row with a transaction or label, never one being bought.
  */
-export function removeHandShipment(orderId: string, id: string): [SQL, SQL, SQL] {
+export function removeHandShipment(orderId: string, id: string): [SQL, SQL, SQL, SQL] {
   return [
     lockOrder(orderId),
     sql`update shipments set status = 'voided', updated_at = now() where id = ${id} and order_id = ${orderId} and shippo_transaction_id is null and label_url is null and status not in ('voided', 'buying') returning id`,
@@ -212,6 +219,7 @@ export function removeHandShipment(orderId: string, id: string): [SQL, SQL, SQL]
       update order_emails set status = 'failed', error = 'Not sent: the tracking was removed.'
       where shipment_id = ${id} and kind = 'shipped' and status = 'queued' and (error is null or left(error, ${HELD_PREFIX.length}) = ${HELD_PREFIX})
         and exists (select 1 from shipments s where s.id = ${id} and s.status = 'voided')`,
+    stepAfterUnshipment(orderId),
   ]
 }
 
@@ -236,6 +244,20 @@ export function rememberSettled(id: string, labelUrl: string): SQL {
 }
 
 /** Tracking by hand behind the order's row lock, as a buy is: two presses at once make one row and one email (the second finds the first's row and is refused). */
-export function addByHandBatch(input: Parameters<typeof addByHand>[0]): [SQL, SQL] {
-  return [lockOrder(input.orderId), addByHand(input)]
+export function addByHandBatch(input: Parameters<typeof addByHand>[0]): [SQL, SQL, SQL] {
+  return [lockOrder(input.orderId), addByHand(input), stepAfterShipment(input.orderId)]
+}
+
+/**
+ * A write of one shipment that knows only the shipment (completeBought, trackShipment, deliverShipment), as a batch:
+ * its order's row locked, the write, then the order's step following its shipments. The write's own answer is at
+ * index 1, always.
+ */
+export function withOrderStep(shipmentId: string, write: SQL): [SQL, SQL, SQL] {
+  return [lockOrderOfShipment(shipmentId), write, stepAfterShipment(orderOfShipment(shipmentId))]
+}
+
+/** A local delivery or a pickup marked done, as a batch: the order locked, the row (its answer at index 1), then the order's step (delivered, or picked up). */
+export function handOffBatch(input: Parameters<typeof handOff>[0]): [SQL, SQL, SQL] {
+  return [lockOrder(input.orderId), handOff(input), stepAfterShipment(input.orderId)]
 }
