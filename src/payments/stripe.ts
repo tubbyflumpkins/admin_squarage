@@ -2,6 +2,7 @@ import 'server-only'
 import Stripe from 'stripe'
 import type { ElementsSessionRequest, ElementsUpdate } from './elementsSession'
 import { FINGERPRINT_KEY } from './fingerprint'
+import { linesHashOf } from '@/store/linesHash'
 import type { SessionRequest } from './session'
 
 // The one file that talks to Stripe, and the only importer of the `stripe` package (scripts/stripeImports.ts
@@ -75,12 +76,14 @@ export interface Payments {
  * fingerprint in its metadata, and the shipping rate chosen on it now (the first of the last update, or the
  * customer's own pick since; null with none). And what a checkout's row is checked against (the row is the
  * truth, a session that disagrees is repaired): the lines' subtotal (`amount_subtotal`, null when Stripe gave
- * none), whether an address is on it, and the ids of its shipping options, in order.
+ * none), the hash of the lines it was last written with (`metadata.lines_hash`, src/store/linesHash.ts; null on a
+ * session made before the hash was written), whether an address is on it, and the ids of its shipping options, in order.
  */
 export type ElementsSession = {
   status: 'open' | 'complete' | 'expired' | 'gone'
   clientSecret: string | null
   fingerprint: string | null
+  linesHash: string | null
   selectedRateId: string | null
   subtotalCents: number | null
   hasShipTo: boolean
@@ -296,7 +299,7 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
       try {
         session = await client(env).checkout.sessions.retrieve(id)
       } catch (error) {
-        if (isMissing(error)) return { status: 'gone', clientSecret: null, fingerprint: null, selectedRateId: null, subtotalCents: null, hasShipTo: false, rateIds: [] }
+        if (isMissing(error)) return { status: 'gone', clientSecret: null, fingerprint: null, linesHash: null, selectedRateId: null, subtotalCents: null, hasShipTo: false, rateIds: [] }
         throw error
       }
       // A status this API version does not name counts as expired: never handed back, never taken as paid
@@ -305,6 +308,7 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
         status,
         clientSecret: session.ui_mode === 'elements' ? session.client_secret : null,
         fingerprint: session.metadata?.[FINGERPRINT_KEY] ?? null,
+        linesHash: linesHashOf(session.metadata),
         selectedRateId: rateIdOf(session.shipping_cost?.shipping_rate),
         subtotalCents: typeof session.amount_subtotal === 'number' ? session.amount_subtotal : null,
         hasShipTo: session.collected_information?.shipping_details != null,

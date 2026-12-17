@@ -5,6 +5,7 @@ import { newStatusToken } from '@/store/checkout'
 import { CHANGED, rowUnchanged } from '@/store/paidStatements'
 import { checkoutRowOf, readStatement } from '@/store/checkoutRowParse'
 import { fulfilCheckoutEvent } from '@/store/paidFulfil'
+import { linesHash } from '@/store/linesHash'
 import type { EventBatch } from '@/payments/statements'
 import { unreadablePaymentTitle, unusableCheckoutTitle } from '@/store/paidCheckout'
 import { orphanDisputeTitle } from '@/payments/payment'
@@ -507,6 +508,40 @@ test('a paid session whose core cannot be read is recorded unreadable with a tas
   // The same payment's other event, readable, still makes its order
   expect(await deliver(request, succeeded(made).body)).toBe(200)
   expect(await count('orders', 'checkout_id', made.id)).toBe(1)
+})
+
+test('a session paid for other lines of the SAME price than the row holds (only the hash in its metadata says so): the order is made and paid, with one task; the row\'s own hash, or none, raises nothing', async ({ request }) => {
+  const rowLines = [line(), line({ title: `${PREFIX}Stool`, variantTitle: 'Default Title', quantity: 1, unitCents: 10_000 })]
+  // The same shelf in another finish: every amount Stripe took is the row's
+  const otherLines = [line({ variantTitle: 'Walnut' }), rowLines[1]]
+  const naming = (made: Made, hash: string | undefined) => ({ metadata: { order_id: made.orderId, checkout_id: made.id, ...(hash === undefined ? {} : { lines_hash: hash }) } })
+
+  const other = await checkout({ lines: rowLines })
+  const paid = completed(other, naming(other, linesHash(otherLines)))
+  expect(await deliver(request, paid.body)).toBe(200)
+  // Never a dropped payment, and the money is the order's: paid, not paid_differs
+  expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid', order: other.orderId })
+  expect(await orderOf(other)).toMatchObject({ paid: true, via: 'stripe', took: other.subtotal + 1500 })
+  expect(await buildTasks(other)).toBe(2)
+  const title = taskTitle('other_lines', await numberOf(other))
+  expect(title).toBe(`Order #${await numberOf(other)}: the lines paid for in Stripe are not the order's lines. The amounts match. Check them in Stripe before building.`)
+  expect((await tasksOf(other)).filter((one) => !one.startsWith('Build'))).toEqual([title])
+  // Stripe's second event for the same payment adds no second task
+  expect(await deliver(request, succeeded(other).body)).toBe(200)
+  expect((await tasksOf(other)).filter((one) => one === title)).toHaveLength(1)
+
+  // The row's own hash: nothing to say
+  const same = await checkout({ lines: rowLines })
+  expect(await deliver(request, completed(same, naming(same, linesHash(rowLines))).body)).toBe(200)
+  expect((await tasksOf(same)).filter((one) => !one.startsWith('Build'))).toEqual([])
+  // No hash (a session made before it was written), or something that is not one: judged by the subtotal, as before
+  for (const hash of [undefined, 'not a hash']) {
+    const before = await checkout({ lines: rowLines })
+    const event = completed(before, naming(before, hash))
+    expect(await deliver(request, event.body)).toBe(200)
+    expect(await eventRow(event.id)).toMatchObject({ outcome: 'paid' })
+    expect((await tasksOf(before)).filter((one) => !one.startsWith('Build'))).toEqual([])
+  }
 })
 
 test('a checkout completed with no payment required ($0) is never ignored: recorded unreadable with a task naming its session, no order, the row left open', async ({ request }) => {

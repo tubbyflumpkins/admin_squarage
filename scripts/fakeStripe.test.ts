@@ -3,8 +3,9 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fingerprinted } from '@/payments/fingerprint'
 import { sessionRequest } from '@/payments/session'
-import { elementsSessionRequest, shippingPart, type ElementsUpdate } from '@/payments/elementsSession'
+import { elementsSessionRequest, linesPart, shippingPart, type ElementsUpdate } from '@/payments/elementsSession'
 import { checkoutPayments, eventReader, payments, SessionNotOpen, STRIPE_API_VERSION, taxReadiness, type CheckoutPayments, type Payments, type StripeEvent } from '@/payments/stripe'
+import { linesHash } from '@/store/linesHash'
 import { E2E_STRIPE_KEY, E2E_WEBHOOK_SECRET } from './e2eEnv'
 import { startFakeStripe, type FakeCall, type FakeEvent } from './fakeStripe'
 
@@ -89,7 +90,7 @@ test("Stripe Tax's two reads: ready by default; told pending, not set up; told n
 
 // The website checkout's calls (own-page sessions), through the real SDK
 describe("the website checkout's sessions", () => {
-  const checkout = { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000) }
+  const checkout = { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000) }
   const settings = { tax: true, pickupLocation: 'taxloc_fake' }
   const at = { siteUrl: 'http://127.0.0.1:3199' }
   const delivery = elementsSessionRequest({ ...checkout, delivery: 'ship' }, settings, at)
@@ -100,7 +101,8 @@ describe("the website checkout's sessions", () => {
   test('a delivery is made in its mode with no option, read back, then given its address and offers in one update with new rate ids each time', async () => {
     const made = await store.createSession(delivery)
     expect(made.clientSecret).toMatch(new RegExp(`^${made.id}_secret_fake`))
-    expect(await store.readSession(made.id)).toEqual({ status: 'open', clientSecret: made.clientSecret, fingerprint: null, selectedRateId: null, subtotalCents: 1_000, hasShipTo: false, rateIds: [] })
+    // The hash of its lines is in its metadata from the create (elementsSessionRequest), and is read back
+    expect(await store.readSession(made.id)).toEqual({ status: 'open', clientSecret: made.clientSecret, fingerprint: null, linesHash: linesHash(checkout.lines), selectedRateId: null, subtotalCents: 1_000, hasShipTo: false, rateIds: [] })
     // California with automatic tax: 10.25% of the goods and the selected (first) offer
     const first = await store.updateSession(made.id, shippingPart(to('CA'), offers, settings))
     expect(first).toMatchObject({ subtotalCents: 1_000, shippingCents: 6_200, taxCents: 738, totalCents: 7_938 })
@@ -112,11 +114,17 @@ describe("the website checkout's sessions", () => {
     expect(second).toMatchObject({ taxCents: 0, totalCents: 7_200 })
     expect(second.rates.map((rate) => rate.id)).not.toEqual(first.rates.map((rate) => rate.id))
     // lines alone: the offers stay, the totals follow
-    const third = await store.updateSession(made.id, { line_items: elementsSessionRequest({ ...checkout, delivery: 'ship', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 3, unitCents: 500 }] }, settings, at).line_items })
+    const third = await store.updateSession(made.id, linesPart([{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 3, unitCents: 500 }], 'ship', settings))
     expect(third).toMatchObject({ subtotalCents: 1_500, shippingCents: 6_200, totalCents: 7_700 })
+    // ... and the hash moves with the lines, in the same update; the rest of the metadata stays (merged, as Stripe merges it)
+    const after = await store.readSession(made.id)
+    expect(after.linesHash).toBe(linesHash([{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 3, unitCents: 500 }]))
+    expect(after.linesHash).not.toBe(linesHash(checkout.lines))
     expect(third.rates).toEqual(second.rates)
     const calls = (await control('requests')) as FakeCall[]
-    expect(calls.filter((call) => call.method === 'POST' && call.path === `/v1/checkout/sessions/${made.id}`)).toHaveLength(3)
+    const updates = calls.filter((call) => call.method === 'POST' && call.path === `/v1/checkout/sessions/${made.id}`)
+    expect(updates).toHaveLength(3)
+    expect(Object.fromEntries(updates[2].form)).toMatchObject({ 'metadata[lines_hash]': after.linesHash, 'line_items[0][quantity]': '3' })
   })
 
   test('a pickup is made with its one $0 option already chosen, and cannot be given an address', async () => {
@@ -172,7 +180,7 @@ describe("the website checkout's sessions", () => {
   test('told update after, Stripe applies the update and then the call fails: the session holds the change', async () => {
     const made = await store.createSession(delivery)
     await control('answer', { update: 'after' })
-    await expect(store.updateSession(made.id, { line_items: elementsSessionRequest({ ...checkout, delivery: 'ship', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 5, unitCents: 500 }] }, settings, at).line_items })).rejects.toThrow()
+    await expect(store.updateSession(made.id, linesPart([{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 5, unitCents: 500 }], 'ship', settings))).rejects.toThrow()
     await control('answer', { update: 'ok' })
     expect((await store.readSession(made.id)).subtotalCents).toBe(2_500)
   })
@@ -296,7 +304,7 @@ describe('its own checkout.session.expired events', () => {
     async function paid(over: Record<string, unknown> = {}) {
       await control('events', { to, secret: E2E_WEBHOOK_SECRET, prefix: 'evt_unitFake', when: 'held' })
       const { id } = await store.createSession(
-        elementsSessionRequest({ checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 10, unitCents: 1_000 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000), delivery: 'ship' }, { tax: true, pickupLocation: null }, { siteUrl: 'http://127.0.0.1:3199' }),
+        elementsSessionRequest({ checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 10, unitCents: 1_000 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000), delivery: 'ship' }, { tax: true, pickupLocation: null }, { siteUrl: 'http://127.0.0.1:3199' }),
       )
       await store.updateSession(id, shippingPart({ name: 'Pat Invented', address: { line1: '1 Invented Way', city: 'Los Angeles', state: 'CA', postal_code: '90012', country: 'US' } }, [{ kind: 'carrier', label: 'Standard', amountCents: 1500 }], { tax: true }))
       await control('complete', { id, ...over })

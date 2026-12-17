@@ -315,7 +315,7 @@ describe('the glue', () => {
 
 describe('the checks, for a link', () => {
   const facts = (over: Partial<PaidFacts> = {}): PaidFacts => ({
-    sessionId: 'cs_test_linkPaid', checkoutId: 'checkout-link', orderId: 'order-link', paymentIntentId: 'pi_linkPaid', currency: 'usd', totalCents: 138_500, subtotalCents: 120_000, taxCents: 0,
+    sessionId: 'cs_test_linkPaid', checkoutId: 'checkout-link', orderId: 'order-link', paymentIntentId: 'pi_linkPaid', currency: 'usd', totalCents: 138_500, subtotalCents: 120_000, linesHash: null, taxCents: 0,
     amountsReadable: true, shippingCents: 18_500, hasShippingCost: true, rateId: FIXED.id, email: EMAIL,
     shipTo: { name: 'Pat Invented', address: { line1: STREET, city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }, ...over,
   })

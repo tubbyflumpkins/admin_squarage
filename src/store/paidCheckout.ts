@@ -4,6 +4,7 @@ import type { StripeEvent } from '@/payments/stripe'
 import type { Offer } from '@/shipping/rates'
 import type { ShipAddress, ShipTo } from './checkout'
 import type { CheckoutRow } from './checkoutRows'
+import { holdsLines, linesHashOf } from './linesHash'
 
 // What a Stripe event means for a website checkout, and whether the money that came is what the checkout asked
 // for. Pure: no database, no Stripe, no clock. The webhook (src/payments/webhook.ts) hands an event here first:
@@ -59,6 +60,8 @@ export type PaidFacts = {
   totalCents: number
   /** amount_subtotal: the lines, before shipping and tax. Null when the event carries none. */
   subtotalCents: number | null
+  /** `metadata.lines_hash`: the hash of the lines the session was last written with (linesHash.ts), or null on a session made before it was written. */
+  linesHash: string | null
   /** total_details.amount_tax: what Stripe took as tax (0 when none). */
   taxCents: number
   /** Whether `total_details` could be read: when not, the tax is taken as 0 and the amount check fails (the order says so). */
@@ -178,6 +181,7 @@ export function checkoutEffectOf(event: StripeEvent): CheckoutEffect {
       currency,
       totalCents: base.data.amount_total,
       subtotalCents: subtotal.success ? subtotal.data : null,
+      linesHash: linesHashOf(raw.metadata),
       taxCents: totals?.amount_tax ?? 0,
       amountsReadable: totals !== null,
       shippingCents: shipping,
@@ -192,13 +196,13 @@ export function checkoutEffectOf(event: StripeEvent): CheckoutEffect {
 // The row a paid session is checked against
 
 /** What the checks read of the checkout's row. */
-export type PaidRow = Pick<CheckoutRow, 'id' | 'status' | 'orderId' | 'sessionId' | 'subtotalCents' | 'delivery' | 'shipTo' | 'offers' | 'contact'>
+export type PaidRow = Pick<CheckoutRow, 'id' | 'status' | 'orderId' | 'sessionId' | 'lines' | 'subtotalCents' | 'delivery' | 'shipTo' | 'offers' | 'contact'>
 
 /**
  * The tasks a paid checkout can raise, each at most once per order. Each is the order's title text after
  * "Order #N": `taskTitle` puts them together, and the SQL builds the same text (paidStatements.ts).
  */
-export const CHECKOUT_FLAGS = ['amount', 'delivery_choice', 'delivery', 'lines', 'late', 'old_session', 'no_email', 'link_changed'] as const
+export const CHECKOUT_FLAGS = ['amount', 'delivery_choice', 'delivery', 'lines', 'other_lines', 'late', 'old_session', 'no_email', 'link_changed'] as const
 export type Flag = (typeof CHECKOUT_FLAGS)[number]
 
 const TASK_ENDS: Record<Flag, string> = {
@@ -206,6 +210,7 @@ const TASK_ENDS: Record<Flag, string> = {
   delivery_choice: ' was paid without a known delivery choice. Check what was charged for shipping.',
   delivery: ': the paid delivery does not match the checkout. Check the address and shipping before building.',
   lines: ": the paid amount does not match the checkout's lines.",
+  other_lines: ": the lines paid for in Stripe are not the order's lines. The amounts match. Check them in Stripe before building.",
   late: ' was paid after its checkout expired. Check it before building.',
   old_session: ' was paid through an old checkout session. Check the amount.',
   no_email: ' has no email address. The confirmation was not queued.',
@@ -227,7 +232,10 @@ export const unusableCheckoutTitle = (paymentIntentId: string): string => `A pay
 /** The task for a paid session whose core could not be read: "Payment …xxxxxx" only for a payment intent's id, "Checkout session …xxxxxx" when only the session's could be read, else "Event …xxxxxx". */
 export const unreadablePaymentTitle = (reference: { kind: 'Payment' | 'Checkout session' | 'Event'; id: string }): string => `A payment arrived that could not be read. Look at it in Stripe. ${reference.kind} …${reference.id.slice(-6)}.`
 
-/** The flags that make an order's outcome `paid_differs` (the Money card says Stripe took other than the order): the rest only raise a task. */
+/**
+ * The flags that make an order's outcome `paid_differs` (the Money card says Stripe took other than the order): the rest only raise a task.
+ * `other_lines` is not one: the money is the order's, only the lines Stripe names are not.
+ */
 const DIFFERS: readonly Flag[] = ['amount', 'delivery_choice', 'delivery', 'lines']
 export const differs = (flags: readonly Flag[]): boolean => flags.some((flag) => DIFFERS.includes(flag))
 
@@ -281,9 +289,19 @@ export function shippingAmountMatches(row: PaidRow, facts: PaidFacts): boolean {
   return offer === null || offer.amountCents === facts.shippingCents
 }
 
-/** The lines: Stripe's subtotal against the row's frozen one. */
+/** The lines' money: Stripe's subtotal against the row's frozen one. */
 export function linesMatch(row: PaidRow, facts: PaidFacts): boolean {
   return facts.subtotalCents !== null && facts.subtotalCents === row.subtotalCents
+}
+
+/**
+ * The lines themselves: the hash the session was last written with against the row's lines (linesHash.ts). Two carts
+ * of one price (the same piece in another finish, two pieces at one price) agree on every amount and differ only
+ * here: the session then took the money for lines the order does not hold (a line update the row has and Stripe
+ * never got, or the other way). A session with no hash (made before it was written) cannot say: it matches.
+ */
+export function sameLinesPaid(row: PaidRow, facts: PaidFacts): boolean {
+  return holdsLines(facts.linesHash, row.lines)
 }
 
 /** Whether the row had been ended (`expired`, by the clock or an emptied cart) when its session was paid. */
@@ -305,6 +323,8 @@ export function checkPaid(row: PaidRow, facts: PaidFacts, linkChanged = false): 
   if (row.delivery === 'ship' && matchedOffer(row, facts) !== null && !shippingAmountMatches(row, facts)) flags.push('delivery_choice')
   if (!deliveryMatches(row, facts)) flags.push('delivery')
   if (!linesMatch(row, facts)) flags.push('lines')
+  // Only when the subtotal agrees: a subtotal that differs has said so already (`lines`), in the stronger words
+  else if (!sameLinesPaid(row, facts)) flags.push('other_lines')
   if (paidLate(row)) flags.push('late')
   if (paidThroughOldSession(row, facts)) flags.push('old_session')
   if (facts.email === '' && emailOf(row.contact.email) === '') flags.push('no_email')

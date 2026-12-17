@@ -12,7 +12,8 @@
  * - POST /v1/checkout/sessions/:id: an update of an open session (the website checkout's): `line_items` replace
  *   the lines; `collected_information[shipping_details]` sets the address (refused, 400, on a session not made
  *   `server_only`, as Stripe refuses it); `shipping_options[n]` replace the options with new rate ids, the first
- *   selected; `shipping_options=` (empty) clears them. An address with NO options is accepted, as real Stripe
+ *   selected; `shipping_options=` (empty) clears them; `metadata[key]` pairs are merged into the session's (a key
+ *   posted empty is unset), as Stripe merges them. An address with NO options is accepted, as real Stripe
  *   accepts it (and such a session can be paid with no shipping charged): the app is what must never send one.
  *   Any session not open is refused (400); one it never made is 404. It answers the session with its totals: tax
  *   is 10.25% of goods and shipping for a California address on a session with automatic tax, else 0
@@ -169,6 +170,14 @@ function indexed(form: URLSearchParams, list: string, rest: string): Map<number,
     if (/^\d+$/.test(at) && key === `${list}[${at}]${rest}`) found.set(Number(at), value)
   }
   return found
+}
+
+/** The `metadata[key]=value` pairs a form sends. */
+function metadataOf(form: URLSearchParams): Record<string, string> {
+  return Object.fromEntries([...form].flatMap(([key, value]) => {
+    const named = /^metadata\[([^\]]+)\]$/.exec(key)
+    return named ? [[named[1], value]] : []
+  }))
 }
 
 /** The lines a form sends (`line_items[n][price_data][unit_amount]` and `[quantity]`), in their order; null when it sends none. */
@@ -431,10 +440,7 @@ async function stripe(state: State, request: IncomingMessage, path: string, body
       automaticTax: form.get('automatic_tax[enabled]') === 'true',
       expiresAt: Number(form.get('expires_at') ?? inADay()),
       // metadata[key]=value pairs, as sent
-      metadata: Object.fromEntries([...form].flatMap(([key, value]) => {
-        const named = /^metadata\[([^\]]+)\]$/.exec(key)
-        return named ? [[named[1], value]] : []
-      })),
+      metadata: metadataOf(form),
       reference: form.get('client_reference_id'),
       uiMode: form.get('ui_mode') ?? 'embedded_page',
       serverOnly,
@@ -484,6 +490,11 @@ async function stripe(state: State, request: IncomingMessage, path: string, body
     const lines = linesOf(form)
     const options = optionsOf(state, form)
     if (lines) held.lines = lines
+    // As Stripe: an update's metadata is merged into the session's, and a key posted empty is unset
+    for (const [key, value] of Object.entries(metadataOf(form))) {
+      if (value === '') delete held.metadata[key]
+      else held.metadata[key] = value
+    }
     // An address with no options is taken, as real Stripe takes it: the app must never send one
     if (shipTo) held.shipTo = shipTo
     if (options) held.options = options

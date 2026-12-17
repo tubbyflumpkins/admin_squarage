@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
 import { refusalOf } from './refusal'
-import { elementsSessionRequest, shippingPart, type ElementsUpdate } from './elementsSession'
+import { elementsSessionRequest, linesPart, shippingPart, type ElementsUpdate } from './elementsSession'
 import { BadSignature, SessionNotOpen, checkoutPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
@@ -435,8 +435,9 @@ describe('eventReader', () => {
 
 describe("the website checkout's Stripe (own-page sessions)", () => {
   const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345'
+  const PIN = [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }]
   const request = elementsSessionRequest(
-    { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: TOKEN, delivery: 'ship', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }], expiresAt: new Date('2026-12-16T14:00:00Z') },
+    { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: TOKEN, delivery: 'ship', lines: PIN, expiresAt: new Date('2026-12-16T14:00:00Z') },
     { tax: true, pickupLocation: null },
     { siteUrl: 'https://www.example.com' },
   )
@@ -468,7 +469,7 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
       mode: 'payment', ui_mode: 'elements', 'permissions[update_shipping_details]': 'server_only', 'shipping_address_collection[allowed_countries][0]': 'US',
       'excluded_payment_method_types[0]': 'us_bank_account', 'wallet_options[link][display]': 'never', 'automatic_tax[enabled]': 'true', 'adaptive_pricing[enabled]': 'false',
       return_url: `https://www.example.com/checkout/done?t=${TOKEN}`, client_reference_id: 'order-1',
-      'metadata[order_id]': 'order-1', 'metadata[checkout_id]': 'checkout-1', 'payment_intent_data[metadata][order_id]': 'order-1', 'payment_intent_data[metadata][checkout_id]': 'checkout-1',
+      'metadata[order_id]': 'order-1', 'metadata[checkout_id]': 'checkout-1', 'metadata[lines_hash]': request.metadata.lines_hash, 'payment_intent_data[metadata][order_id]': 'order-1', 'payment_intent_data[metadata][checkout_id]': 'checkout-1',
       'line_items[0][price_data][unit_amount]': '500', 'line_items[0][quantity]': '2', 'line_items[0][price_data][product_data][tax_code]': 'txcd_99999999',
     })
     const keys = Object.keys(form)
@@ -483,7 +484,12 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
 
   test('readSession hands back what the reuse rule needs; an embedded session has no client secret here; one unknown is gone', async () => {
     answer = () => ({ status: 200, body: elements('open', { shipping_cost: { shipping_rate: 'shr_one' } }) })
-    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toEqual({ status: 'open', clientSecret: SECRET, fingerprint: 'e'.repeat(64), selectedRateId: 'shr_one', subtotalCents: null, hasShipTo: false, rateIds: [] })
+    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toEqual({ status: 'open', clientSecret: SECRET, fingerprint: 'e'.repeat(64), linesHash: null, selectedRateId: 'shr_one', subtotalCents: null, hasShipTo: false, rateIds: [] })
+    // The hash of its lines, from its metadata (a session made before the hash was written has none); anything that is not a hash is none
+    answer = () => ({ status: 200, body: elements('open', { metadata: { order_id: 'order-1', checkout_id: 'checkout-1', request_fingerprint: 'e'.repeat(64), lines_hash: 'a'.repeat(64) } }) })
+    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toMatchObject({ fingerprint: 'e'.repeat(64), linesHash: 'a'.repeat(64) })
+    answer = () => ({ status: 200, body: elements('open', { metadata: { lines_hash: 'not a hash' } }) })
+    expect((await checkoutPayments(env())!.readSession('cs_test_abc123')).linesHash).toBeNull()
     // The session's subtotal, whether an address is on it, and its rate ids in order: what a row is checked against
     answer = () => ({ status: 200, body: elements('open', { ...updated, collected_information: { shipping_details: { name: 'N', address: {} } } }) })
     expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toMatchObject({ subtotalCents: 1_000, hasShipTo: true, rateIds: ['shr_one', 'shr_two'] })
@@ -513,6 +519,22 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
     })
   })
 
+  test('an update of the lines posts them with their hash in the session\'s metadata, in ONE call (metadata[lines_hash], merged by Stripe into what the session holds)', async () => {
+    answer = () => ({ status: 200, body: elements('open', updated) })
+    const part = linesPart(PIN, 'ship', { tax: true, pickupLocation: null })
+    await checkoutPayments(env())!.updateSession('cs_test_abc123', part)
+    expect(seen).toHaveLength(1)
+    const form = Object.fromEntries(new URLSearchParams(seen[0].body))
+    expect(form).toMatchObject({ 'line_items[0][price_data][unit_amount]': '500', 'line_items[0][quantity]': '2', 'metadata[lines_hash]': part.metadata.lines_hash })
+    // Only the hash: no other metadata key is posted, so none is overwritten or unset
+    expect(Object.keys(form).filter((key) => key.startsWith('metadata'))).toEqual(['metadata[lines_hash]'])
+    // With an address: all of it in the same call
+    seen.length = 0
+    await checkoutPayments(env())!.updateSession('cs_test_abc123', { ...part, ...shippingPart(to, offers, { tax: true }) })
+    expect(seen).toHaveLength(1)
+    expect(Object.fromEntries(new URLSearchParams(seen[0].body))).toMatchObject({ 'metadata[lines_hash]': part.metadata.lines_hash, 'line_items[0][quantity]': '2', 'collected_information[shipping_details][address][state]': 'TX', 'shipping_options[0][shipping_rate_data][display_name]': 'Local delivery' })
+  })
+
   test('an address with no offer is refused before any call, however the update was built', async () => {
     const part = shippingPart(to, offers, { tax: true })
     const stripe = checkoutPayments(env())!
@@ -524,7 +546,7 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
 
   test('an update Stripe refuses is looked up: paid, expired and gone are SessionNotOpen; still open, the refusal itself', async () => {
     const refused = { status: 400, body: { error: { type: 'invalid_request_error', message: 'whatever Stripe says' } } }
-    const lines = { line_items: request.line_items }
+    const lines = linesPart(PIN, 'ship', { tax: true, pickupLocation: null })
     for (const [status, expected] of [['complete', 'complete'], ['expired', 'expired']] as const) {
       answer = (one) => (one.method === 'POST' ? refused : { status: 200, body: elements(status) })
       const failure = await checkoutPayments(env())!.updateSession('cs_test_abc123', lines).catch((error: unknown) => error)
@@ -541,8 +563,8 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
 
   test('an answer with no totals, or an option with no id, is an error: nothing to store', async () => {
     answer = () => ({ status: 200, body: elements('open', { ...updated, amount_total: null }) })
-    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', { line_items: request.line_items })).rejects.toThrow('no totals')
+    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', linesPart(PIN, 'ship', { tax: true, pickupLocation: null }))).rejects.toThrow('no totals')
     answer = () => ({ status: 200, body: elements('open', { ...updated, shipping_options: [{ shipping_amount: 1, shipping_rate: null }] }) })
-    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', { line_items: request.line_items })).rejects.toThrow('no id')
+    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', linesPart(PIN, 'ship', { tax: true, pickupLocation: null }))).rejects.toThrow('no id')
   })
 })

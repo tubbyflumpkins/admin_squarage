@@ -1,5 +1,6 @@
 import { STATUS_TOKEN, type Delivery, type ShipAddress } from '@/store/checkout'
 import { frozenLineName, type FrozenLine } from '@/store/freeze'
+import { LINES_HASH_KEY, linesHash } from '@/store/linesHash'
 import { MAX_OFFERS, type OfferDraft } from '@/shipping/rates'
 import { INTEGRATION_IDENTIFIER, NO_ADAPTIVE_PRICING, PRODUCT_TAX_CODE, SHIPPING_TAX_CODE, productName, type SessionLineItem } from './session'
 
@@ -56,8 +57,11 @@ export type ElementsSessionRequest = {
   wallet_options: { link: { display: typeof LINK_DISPLAY } }
   return_url: string
   client_reference_id: string
-  /** The order and the checkout; and the request's fingerprint, added by the start call (fingerprint.ts), never here. */
-  metadata: { order_id: string; checkout_id: string; request_fingerprint?: string }
+  /**
+   * The order and the checkout; the hash of the lines it is made with (linesHash: written again by every update that
+   * carries lines); and the request's fingerprint, added by the start call (fingerprint.ts), never here.
+   */
+  metadata: { order_id: string; checkout_id: string; lines_hash: string; request_fingerprint?: string }
   payment_intent_data: { metadata: { order_id: string; checkout_id: string } }
   expires_at: number
 }
@@ -68,8 +72,15 @@ export type ShippingPart = {
   shipping_options: [ElementsShippingOption, ...ElementsShippingOption[]]
 }
 
+/**
+ * A session's lines with their hash, together: the only way lines are written to an open session (linesPart). The
+ * metadata of an update is merged into the session's (docs.stripe.com/api/checkout/sessions/update: a key is
+ * unset only by posting it empty), so the order, the checkout and the fingerprint stay.
+ */
+export type LinesPart = { line_items: SessionLineItem[]; metadata: { lines_hash: string } }
+
 /** One update of an open session: its lines again, its address and offers, or all three at once. */
-export type ElementsUpdate = { line_items: SessionLineItem[] } | ShippingPart | ({ line_items: SessionLineItem[] } & ShippingPart)
+export type ElementsUpdate = LinesPart | ShippingPart | (LinesPart & ShippingPart)
 
 /** The tax switch, and the studio's tax location for a pickup (taxPickupLocation). */
 export type TaxSettings = { tax: boolean; pickupLocation: string | null }
@@ -80,7 +91,7 @@ export type ElementsCheckout = {
   orderId: string
   statusToken: string
   delivery: Delivery
-  lines: readonly Pick<FrozenLine, 'title' | 'variantTitle' | 'quantity' | 'unitCents'>[]
+  lines: readonly Pick<FrozenLine, 'variantId' | 'productId' | 'title' | 'variantTitle' | 'quantity' | 'unitCents'>[]
   expiresAt: Date
 }
 
@@ -93,7 +104,7 @@ const ID_MAX = 200
  * tax location, so it is taxed at the studio and not at the card's ZIP. Tax off: no tax fields at all, as
  * sessionRequest. Throws for a pickup with tax on and no location: that request would tax at the wrong place.
  */
-export function elementsLineItems(lines: ElementsCheckout['lines'], delivery: Delivery, settings: TaxSettings): SessionLineItem[] {
+export function elementsLineItems(lines: readonly Pick<FrozenLine, 'title' | 'variantTitle' | 'quantity' | 'unitCents'>[], delivery: Delivery, settings: TaxSettings): SessionLineItem[] {
   if (settings.tax && delivery === 'pickup' && !settings.pickupLocation) throw new Error('A pickup needs the tax location.')
   const before = settings.tax ? ({ tax_behavior: 'exclusive' } as const) : {}
   const taxCode = !settings.tax
@@ -105,6 +116,14 @@ export function elementsLineItems(lines: ElementsCheckout['lines'], delivery: De
     price_data: { currency: 'usd', unit_amount: line.unitCents, product_data: { name: productName(frozenLineName(line)), ...taxCode }, ...before },
     quantity: line.quantity,
   }))
+}
+
+/**
+ * The lines for one update of an open session, with their hash: never lines alone, or the session's hash would
+ * name lines it no longer holds.
+ */
+export function linesPart(lines: ElementsCheckout['lines'], delivery: Delivery, settings: TaxSettings): LinesPart {
+  return { line_items: elementsLineItems(lines, delivery, settings), metadata: { [LINES_HASH_KEY]: linesHash(lines) } }
 }
 
 /** One shipping option: a fixed amount under its label, taxed as shipping when the switch is on (SHIPPING_TAX_CODE), with its days when known. */
@@ -148,8 +167,8 @@ export function returnUrl(siteUrl: string, statusToken: string): string {
  * Both: Stripe's own-page mode, the lines from the frozen lines, tax by the Settings switch as /pay
  * (automatic_tax and the tax codes only when it is on), Adaptive Pricing off (US dollars, whatever the Dashboard
  * says), ACH left out, Link off, the order and the checkout named
- * in the session's and the payment's metadata, Stripe's label for the integration as sessionRequest sends it,
- * expiring when the checkout does.
+ * in the session's and the payment's metadata, the hash of its lines in the session's (linesHash), Stripe's label
+ * for the integration as sessionRequest sends it, expiring when the checkout does.
  *
  * Throws (nothing is sent) with no line, an id longer than Stripe keeps, a bad token or site address, or a
  * pickup with tax on and no tax location.
@@ -172,7 +191,7 @@ export function elementsSessionRequest(checkout: ElementsCheckout, settings: Tax
     wallet_options: { link: { display: LINK_DISPLAY } },
     return_url: returnUrl(at.siteUrl, checkout.statusToken),
     client_reference_id: checkout.orderId,
-    metadata: { ...names },
+    metadata: { ...names, [LINES_HASH_KEY]: linesHash(checkout.lines) },
     payment_intent_data: { metadata: { ...names } },
     expires_at: Math.floor(checkout.expiresAt.getTime() / 1000),
   }
@@ -196,9 +215,9 @@ export function shippingPart(to: { name: string; address: ShipAddress }, offers:
 /**
  * What of a session's request cannot be updated in place, for its fingerprint (fingerprint.ts): everything but
  * the lines' own names, prices and quantities (the lines' tax shape stays: it follows the switch and the
- * delivery), the clock, and the fingerprint itself. So the kind of session, the delivery shape, the return
- * address, the excluded methods, the Link flag, the tax switch and the pickup location are all in it; lines,
- * the address and the offers are not.
+ * delivery), the lines' hash (it moves with the lines), the clock, and the fingerprint itself. So the kind of
+ * session, the delivery shape, the return address, the excluded methods, the Link flag, the tax switch and the
+ * pickup location are all in it; lines, the address and the offers are not.
  */
 export function elementsFixedPart(request: ElementsSessionRequest): unknown {
   // JSON leaves out a key whose value is undefined, as requestFingerprint relies on too
@@ -207,7 +226,7 @@ export function elementsFixedPart(request: ElementsSessionRequest): unknown {
     ...request,
     line_items: undefined,
     expires_at: undefined,
-    metadata: { ...request.metadata, request_fingerprint: undefined },
+    metadata: { ...request.metadata, request_fingerprint: undefined, [LINES_HASH_KEY]: undefined },
     line_shape: { ...price, unit_amount: undefined, product_data: { ...price.product_data, name: undefined } },
   }
 }
