@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { sql } from 'drizzle-orm'
 import type { ProductPhoto } from '@/catalog/catalog'
 import { placePhotoIn, type PhotoPlace } from '@/catalog/photoOrder'
@@ -1238,6 +1238,148 @@ test("every photo move on a shelf is undone from the page, and every row is then
   await expect.poll(differing).toEqual([])
   expect(await rowsNow()).toEqual(start)
   expect(errors).toEqual([])
+})
+
+test("Undo after each kind of photo move puts every row back exactly: to another box by drag and by menu, within a box, Choose photo, one grid; stored positions with gaps and values no screen can make", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  /** Every row of a product's photos, whole. */
+  const rowsOf = async (productId: string) =>
+    (await database()`select id, position, alt, variant_id, option_values, is_dimensions, url from catalog_photos where product_id = ${productId} order by id`).map((p) => ({ ...p }))
+  const menu = async (photo: string, item: string) => {
+    await card(page, 'Photos').getByRole('button', { name: `Move ${photo}`, exact: true }).click()
+    await page.getByRole('menuitem', { name: item, exact: true }).click()
+  }
+
+  // A shelf (a box for each). Positions with gaps, as old rows have them; a finish alone (the website files it in
+  // every Birch size) and an untied photo in its own spelling, which no screen can make
+  const { id, variantIds } = await makeProduct('Undo press', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small']])
+  const [birchSmall, birchLarge, oakSmall] = variantIds
+  await database()`update catalog_products set collection_id = ${await shelfCollection()} where id = ${id}`
+  await insertTiedPhoto(id, 'chair', 0, 'E2E every one', null, [])
+  await insertTiedPhoto(id, 'stool', 2, 'E2E every two', null, [])
+  await insertTiedPhoto(id, 'table', 5, 'E2E birch small', birchSmall, ['Birch', 'Small'])
+  await insertTiedPhoto(id, 'chair', 7, 'E2E birch large', birchLarge, ['Birch', 'Large'])
+  await insertTiedPhoto(id, 'stool', 8, 'E2E oak small', oakSmall, ['Oak', 'Small'])
+  const alone = await insertTiedPhoto(id, 'table', 11, 'E2E finish alone', null, ['birch'])
+  const untied = await insertTiedPhoto(id, 'chair', 12, 'E2E untied small', null, [' birch', 'SMALL'])
+  const drawing = await insertTiedPhoto(id, 'stool', 14, 'E2E drawing', null, [], true)
+  const start = await rowsOf(id)
+  const changed = async () => JSON.stringify(await rowsOf(id)) !== JSON.stringify(start)
+  await page.goto(`/products/${id}`)
+  const photos = card(page, 'Photos')
+  const box = (name: string | RegExp) => photos.getByRole('region', { name })
+  const tilesIn = (name: string | RegExp) => box(name).getByRole('button', { name: /^E2E / })
+  /** Presses Undo in a card, and every row of the product is then as it was at the start. */
+  const undo = async (within: Locator = photos) => {
+    await within.getByRole('button', { name: 'Undo', exact: true }).click()
+    await expect.poll(changed).toBe(false)
+    expect(await rowsOf(id)).toEqual(start)
+    await expect(page.getByRole('button', { name: 'Undo', exact: true })).toHaveCount(0)
+  }
+  await expect(tilesIn('Every option')).toHaveText(['E2E every one', 'E2E every two', /^E2E finish alone/])
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E birch small', 'E2E untied small'])
+  await expect(photos.getByRole('button', { name: 'Undo', exact: true })).toHaveCount(0)
+
+  // 1. Dragged to another box: the finish alone becomes Birch / Large's, and the line says where it sits there
+  await tilesIn('Every option').nth(2).dragTo(box('Birch / Large'))
+  await expect(tilesIn('Birch / Large')).toHaveText(['E2E birch large', 'E2E finish alone'])
+  await expect(photos.getByRole('status')).toContainText('Moved E2E finish alone to Birch / Large. It is last there.')
+  await expect.poll(async () => (await database()`select variant_id, option_values from catalog_photos where id = ${alone}`)[0]).toEqual({ variant_id: birchLarge, option_values: ['Birch', 'Large'] })
+  // Undo gives back what no screen can: tied to nothing, showing the finish alone in its own spelling, and every stored position with its gap
+  await undo()
+  await expect(tilesIn('Every option').nth(2)).toContainText('Shows birch on the website')
+
+  // 2. Moved to another box from the menu: the untied photo goes to Every option and shows nothing
+  await menu('E2E untied small', 'Move to Every option')
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E birch small'])
+  await expect.poll(async () => (await database()`select option_values from catalog_photos where id = ${untied}`)[0].option_values).toEqual([])
+  await undo()
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E birch small', 'E2E untied small'])
+
+  // 3. Within a box, by dragging
+  await tilesIn('Every option').nth(1).dragTo(tilesIn('Every option').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Every option')).toHaveText(['E2E every two', 'E2E every one', /^E2E finish alone/])
+  await expect(photos.getByRole('status')).toContainText('Moved E2E every two.')
+  await undo()
+  await expect(tilesIn('Every option')).toHaveText(['E2E every one', 'E2E every two', /^E2E finish alone/])
+
+  // 4. Within a box, from the menu: to the front, and later
+  await menu('E2E finish alone', 'Move to the front')
+  await expect(tilesIn('Every option')).toHaveText([/^E2E finish alone/, 'E2E every one', 'E2E every two'])
+  await undo()
+  await menu('E2E birch small', 'Move later')
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E untied small', 'E2E birch small'])
+  await undo()
+
+  // 5. Choose photo, with a photo from EARLIER than the slideshow's first: two moves by hand would not put this
+  // back, one press does. Undo is in the card the choice was made in
+  const options = card(page, 'Options and prices')
+  await options.getByRole('group', { name: 'Options list' }).getByRole('button', { name: 'Choose photo for Oak / Small' }).click()
+  await page.getByRole('dialog', { name: 'Photo for Oak / Small' }).getByRole('button', { name: 'E2E every one' }).click()
+  await expect(tilesIn('Oak / Small')).toHaveText(['E2E every one', 'E2E oak small'])
+  await expect(options.getByRole('status')).toContainText('E2E every one is now first for Oak / Small.')
+  await undo(options)
+  await expect(tilesIn('Oak / Small')).toHaveText(['E2E oak small'])
+
+  // 6. The photos changed behind the page since the move: Undo is refused in plain words and writes nothing
+  await menu('E2E birch large', 'Move to Every option')
+  await expect(photos.getByRole('button', { name: 'Undo', exact: true })).toBeVisible()
+  await database()`update catalog_photos set position = position + 100 where id = ${drawing}`
+  const behind = await rowsOf(id)
+  await photos.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(page.getByText('That photo has moved since. Put it back by hand.')).toBeVisible()
+  expect(await rowsOf(id)).toEqual(behind)
+
+  // 7. One grid (a table): by dragging and from the menu, its stored positions with gaps too
+  const grid = await makeProduct('Undo grid', ['Color'], [['Black'], ['Blue']])
+  await insertTiedPhoto(grid.id, 'chair', 1, 'E2E g one', null, [])
+  await insertTiedPhoto(grid.id, 'stool', 4, 'E2E g two', grid.variantIds[0], ['Black'])
+  await insertTiedPhoto(grid.id, 'table', 9, 'E2E g three', null, [])
+  const gridStart = await rowsOf(grid.id)
+  await page.goto(`/products/${grid.id}`)
+  const tiles = photos.getByRole('button', { name: /^E2E g / })
+  const undoGrid = async () => {
+    await photos.getByRole('button', { name: 'Undo', exact: true }).click()
+    await expect.poll(async () => JSON.stringify(await rowsOf(grid.id)) === JSON.stringify(gridStart)).toBe(true)
+    await expect(tiles).toHaveText([/^E2E g one/, /^E2E g two/, /^E2E g three/])
+  }
+  await tiles.nth(2).dragTo(tiles.nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tiles).toHaveText([/^E2E g three/, /^E2E g one/, /^E2E g two/])
+  await expect.poll(async () => JSON.stringify(await rowsOf(grid.id)) === JSON.stringify(gridStart)).toBe(false)
+  await undoGrid()
+  await menu('E2E g one', 'Move later')
+  await expect(tiles).toHaveText([/^E2E g two/, /^E2E g one/, /^E2E g three/])
+  await undoGrid()
+  expect(errors).toEqual([])
+})
+
+test("Undo writes what a photo showed only when it could have been there: a value that is not the product's, another product's variant and the drawing are refused, and nothing is written", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const { id, variantIds } = await makeProduct('Undo guard', ['Color', 'Size'], [['Birch', 'Small'], ['Oak', 'Large']])
+  const other = await makeProduct('Undo guard other', ['Color'], [['Black']])
+  const a = await insertTiedPhoto(id, 'chair', 0, 'E2E a', variantIds[0], ['Birch', 'Small'])
+  const b = await insertTiedPhoto(id, 'stool', 1, 'E2E b', null, [], true)
+  const rows = [{ id: a, left: 0, was: 0 }, { id: b, left: 1, was: 1 }]
+  const left = { variantId: variantIds[0], optionValues: ['Birch', 'Small'] }
+  const stored = async () => (await database()`select id, position, variant_id, option_values from catalog_photos where product_id = ${id} order by id`).map((p) => ({ ...p }))
+  const start = await stored()
+  const send = (undo: unknown) => act(page, baseURL, 'undoPhotoMove', undo)
+  // text of the browser's own, a third value, a variant of another product: That option is gone.
+  expect(await send({ id: a, rows, left, was: { variantId: null, optionValues: ['Anything'] } })).toContain('That option is gone.')
+  expect(await send({ id: a, rows, left, was: { variantId: null, optionValues: ['Birch', 'Small', 'Oak'] } })).toContain('That option is gone.')
+  expect(await send({ id: a, rows, left, was: { variantId: other.variantIds[0], optionValues: [] } })).toContain('That option is gone.')
+  // the drawing is given nothing
+  expect(await send({ id: b, rows, left: { variantId: null, optionValues: [] }, was: { variantId: variantIds[1], optionValues: ['Oak', 'Large'] } })).toContain('That option is gone.')
+  // not as the move left them: a photo missing from what is sent, one sent twice, a position that is not the stored one, a tie that is not the stored one
+  expect(await send({ id: a, rows: [rows[0]], left, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
+  expect(await send({ id: a, rows: [rows[0], rows[0]], left, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
+  expect(await send({ id: a, rows: [{ id: a, left: 3, was: 0 }, rows[1]], left, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
+  expect(await send({ id: a, rows, left: { variantId: null, optionValues: ['Birch', 'Small'] }, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
+  expect(await stored()).toEqual(start)
+  // and what could have been there is written: a value of the product's own alone, in the spelling sent, at the positions sent
+  expect(await send({ id: a, rows: [{ id: a, left: 0, was: 6 }, { id: b, left: 1, was: 2 }], left, was: { variantId: null, optionValues: [' oak'] } })).toContain(OK)
+  expect(await stored()).toEqual(start.map((row) => (row.id === a ? { ...row, position: 6, variant_id: null, option_values: [' oak'] } : { ...row, position: 2 })))
 })
 
 test("the database moves a photo by placePhotoIn's own rule: sixty moves of every kind, the rows equal to the page's each time", async () => {
