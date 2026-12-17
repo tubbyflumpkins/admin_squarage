@@ -296,6 +296,7 @@ test('the list: its tabs are in the address; a status picked in a row saves and 
   }
   const tracked = await paid('List tracked')
   const untracked = await paid('List untracked')
+  const placed = await paid('List still to ship')
   const unpaid = await makeOrder(`${PREFIX}List unpaid`)
   await addTwoLines(unpaid.id)
   const cancelled = await makeOrder(`${PREFIX}List cancelled`)
@@ -349,6 +350,14 @@ test('the list: its tabs are in the address; a status picked in a row saves and 
   await expect(second).toBeHidden()
   await expect(rowIn('Shipped', untracked)).toHaveCount(1)
   expect(await sql`select 1 from shipments where order_id = ${untracked.id}`).toEqual([])
+  // Shipped by hand, it is not waiting to ship any more, though it has no shipment; an order still to ship is
+  const board = await context.newPage()
+  await board.goto('/shipping')
+  const waiting = board.getByRole('region', { name: 'Waiting to ship' })
+  const onBoard = (order: { number: number }) => waiting.getByRole('link', { name: new RegExp(`^Order #?0*${order.number}$`) })
+  await expect(onBoard(placed)).toHaveCount(1)
+  await expect(onBoard(untracked)).toHaveCount(0)
+  await board.close()
 
   // Delivered leaves Open for Done; set back from there, it returns
   await status(untracked).selectOption('delivered')

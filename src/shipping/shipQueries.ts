@@ -5,7 +5,7 @@ import { dayOfInstant, type Day } from '@/kit/days'
 import type { Delivery } from '@/orders/order'
 import { getShippingSettings } from '@/settings/queries'
 import { BUYING, DELIVERED_LATELY_DAYS, chosenService, labelAddressProblem, parseShipTo, serviceInForce } from './labels'
-import { refundedInFull } from './shipStatements'
+import { notSentYet, refundedInFull } from './shipStatements'
 import { boxesFor } from './productShipping'
 import { shippingOf } from './queries'
 import { boxTextOf } from './shippingSetup'
@@ -129,7 +129,7 @@ export type DeliveredRow = { orderId: string; number: number; customerName: stri
 export type ShippingBoard = { waiting: WaitingRow[]; onTheirWay: OnTheirWayRow[]; delivered: DeliveredRow[] }
 
 /**
- * The three lists. Waiting: paid, not cancelled, not refunded in full, a delivery (not a pickup), no live shipment, oldest first. On their way: live shipments
+ * The three lists. Waiting: paid, not cancelled, not refunded in full, a delivery (not a pickup), no live shipment, and not set to Shipped or Delivered by hand (notSentYet), oldest first. On their way: live shipments
  * not delivered, oldest first. Delivered lately: shipments delivered in the last 30 days, newest first.
  */
 export async function readShippingBoard(): Promise<ShippingBoard> {
@@ -142,6 +142,7 @@ export async function readShippingBoard(): Promise<ShippingBoard> {
       where o.paid_day is not null and o.cancelled_at is null and o.delivery in ('shipping', 'local_delivery')
         and not ${refundedInFull}
         and not exists (select 1 from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying'))
+        and ${notSentYet}
       order by o.paid_day, o.number`),
     store.execute(sql`
       select o.id as order_id, o.number, o.customer_name, o.cancelled_at is not null as cancelled, s.status, s.id, s.carrier, s.service, s.tracking_number, s.tracking_url, s.label_url, s.shipped_at

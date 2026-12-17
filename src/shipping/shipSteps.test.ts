@@ -5,7 +5,7 @@ import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, ste
 import { addTrackingByHand, markHandedOff, markShipmentDelivered, refreshTracking, removeShipment, voidLabel } from './shipActions'
 import {
   addByHand, addByHandBatch, completeBought, deliverShipment, handOff, handOffBatch, keepPending, keepReleased, recordFound, releaseBuying, rememberRefunded, rememberSettled,
-  removeHandShipment, trackShipment, voidShipment, withOrderStep,
+  notSentYet, removeHandShipment, trackShipment, voidShipment, withOrderStep,
 } from './shipStatements'
 import { getTransaction, refundLabel, type Transaction } from './shippo'
 
@@ -228,4 +228,10 @@ test('what moves nothing: an attempt released or dropped, a purchase still pendi
 
 test('a shipment being bought, voided or released is not live to either statement, so it never moves the order', () => {
   for (const statement of [forward, back]) expect(said(statement).sql).toContain("s.status not in ('buying', 'voided')")
+})
+
+test('Waiting to ship leaves out an order whose own step says it left: shipped or delivered by hand has no shipment row; a local delivery has no Shipped, so its leftover one still waits', () => {
+  const text = said(notSentYet).sql.replace(/\s+/g, ' ')
+  const rank = "(case coalesce(o.step, 'placed') when 'placed' then 0 when 'in_production' then 1 when 'built' then 2 when 'shipped' then 3 when 'ready_for_pickup' then 3 else 4 end)"
+  expect(text).toBe(`(case when o.delivery = 'local_delivery' and ${rank} = 3 then 2 else ${rank} end) < 3`)
 })

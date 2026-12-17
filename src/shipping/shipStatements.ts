@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { HELD_PREFIX } from '@/mail/marks'
-import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, stepAfterUnshipment } from '@/orders/statements'
+import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, stepAfterUnshipment, stepRankFor } from '@/orders/statements'
 import type { StoredShipTo } from './labels'
 
 // The SQL of shipping an order, one function for each write. Pure (no database, no Shippo): the Neon HTTP driver has
@@ -20,6 +20,13 @@ import type { StoredShipTo } from './labels'
 export const refundedInFull = sql`(o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents)`
 
 export const buyable = sql`o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping' and not ${refundedInFull}`
+
+/**
+ * The order has not left, by its own step: an order set to Shipped or Delivered by hand has no shipment row
+ * ("No tracking"), and is not waiting to ship. Read as its delivery reads the step (stepRankFor: a local delivery
+ * has no Shipped). For the Shipping page's "Waiting to ship".
+ */
+export const notSentYet = sql`${stepRankFor(sql`o.delivery`, sql`o.step`)} < 3`
 
 /** A label bought, or being bought, less than this long ago holds the turn too: a stale tab or a double press a few seconds later must not buy the same label again. */
 export const COOLDOWN_SECONDS = 60
