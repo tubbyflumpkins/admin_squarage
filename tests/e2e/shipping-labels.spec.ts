@@ -911,6 +911,46 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
   })
 
+  // Re-review R1: the list of a rate is what a void and the check before a buy stand on. A Shippo that did not apply the `rate` filter, or did not give the
+  // page size asked for, must never read as a whole list.
+  for (const mode of ['nofilter', 'smallpages'] as const) {
+    test(`Shippo's list of a rate answered wrong (${mode}): a void is refused with nothing asked or marked, a buy is refused, and with the list right both labels are given back (re-review R1)`, async ({ page, context, baseURL }) => {
+      await signIn(context, baseURL)
+      // another order's label is in the account
+      const other = await seed({ who: 'Sam Invented' })
+      await bought(page, other)
+      const order = await seed({ boxes: TWO })
+      await page.goto(`/orders/${order.id}`)
+      const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+      await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+      await expect(shipping.getByRole('link', { name: 'Print label 2' })).toBeVisible()
+      const made = (await fakeShippo.transactions()).slice(1)
+      expect(made).toHaveLength(2)
+      await fakeShippo.list(mode)
+      await voidPress(shipping)
+      await expect(shipping.getByText("Shippo could not list this shipment's labels. Nothing was voided. Try again.")).toBeVisible()
+      expect(await refundsAsked()).toEqual([])
+      expect((await shipmentsOf(order.id))[0].status).toBe('shipped')
+      if (mode === 'nofilter') {
+        // new prices on a third order: its rate has no transaction, but the list answered holds other rates' rows, so the buy is refused and nothing is made
+        const third = await seed({ who: 'Ray Invented' })
+        await page.goto(`/orders/${third.id}`)
+        const next = await pricesAndBuy(page)
+        await next.getByRole('button', { name: 'Buy label · $12.10' }).click()
+        await expect(next.getByText('Shippo could not be asked. Nothing was bought. Try again.')).toBeVisible()
+        expect(await shipmentsOf(third.id)).toHaveLength(0)
+        expect(await fakeShippo.transactions()).toHaveLength(3)
+        await page.goto(`/orders/${order.id}`)
+      }
+      await fakeShippo.list('ok')
+      await voidPress(shipping)
+      await expect(shipping.getByText('Voided')).toBeVisible()
+      expect((await refundsAsked()).sort()).toEqual(made.map((one) => one.id).sort())
+      // the other order's label was never touched
+      expect((await fakeShippo.transactions())[0].status).toBe('SUCCESS')
+    })
+  }
+
   test('two boxes, the second label still being made: a void gives back the first and is NOT voided; once Shippo has made it, the void finishes with both (review 2, I2)', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed({ boxes: TWO })

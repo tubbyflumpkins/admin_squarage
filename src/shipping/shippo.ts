@@ -422,11 +422,9 @@ export async function purchaseLabel(input: { rateId: string; shipmentId: string;
   return { kind: 'bought', transactions }
 }
 
-/** Every successful transaction of a rate, the ones in hand first. */
+/** Every standing transaction of a rate, the ones in hand first. THROWS when the rate's list cannot be read or cannot be trusted (listRateTransactions): its callers, for whom this read is best effort, keep what they have in hand. */
 async function siblings(rateId: string, have: Transaction[], options: QuoteOptions): Promise<Transaction[]> {
-  const { status, json } = await send({ method: 'GET', path: `/transactions/?rate=${encodeURIComponent(rateId)}&results=100`, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
-  if (status < 200 || status >= 300) return have
-  const found = transactionsOf(json).filter((one) => labelStands(one) && one.rateId === rateId)
+  const found = (await listRateTransactions(rateId, options)).filter(labelStands)
   const ids = new Set(have.map((one) => one.id))
   return [...have, ...found.filter((one) => !ids.has(one.id))]
 }
@@ -522,15 +520,28 @@ export async function getShipment(id: string, options: QuoteOptions = {}): Promi
   }
 }
 
-/** Every transaction of a rate, in any state: a rate that has one has been bought (or tried). Throws ShippoError. */
+/** The page asked of a rate's list: more than any shipment has labels (20 boxes), and what Shippo's documentation gives as the most a page holds. Its default is 5. */
+const RATE_LIST_PAGE = 100
+
+/**
+ * Every transaction of a rate, in any state: a rate that has one has been bought (or tried). Throws ShippoError.
+ *
+ * THE LIST IS NOT TAKEN ON TRUST. A void gives back the labels this returns and then calls the shipment voided, and the check before a buy reads "no
+ * transaction" as "not bought": an answer that is short and looks whole would lose a paid label or buy one twice. So the answer must be the whole list
+ * of this rate and nothing else, or it is `malformed`: a `next` page (the page size was not honoured), a row of another rate or one that names no
+ * rate (the `rate` filter was not applied), a row with no id. Every caller refuses on a failed read.
+ */
 export async function listRateTransactions(rateId: string, options: QuoteOptions = {}): Promise<Transaction[]> {
-  const { status, json } = await send({ method: 'GET', path: `/transactions/?rate=${encodeURIComponent(rateId)}&results=100`, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
+  const { status, json } = await send({ method: 'GET', path: `/transactions/?rate=${encodeURIComponent(rateId)}&results=${RATE_LIST_PAGE}`, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
   const problem = statusProblem(status)
   if (problem) throw problem
   if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
-  if (!Array.isArray(record(json)?.results)) throw new ShippoError('malformed', status)
-  // Only this rate's own transactions, whatever the list returns: a filter that were ignored must not pull another order's labels in
-  return transactionsOf(json).filter((one) => one.rateId === rateId)
+  const answer = record(json)
+  if (!Array.isArray(answer?.results)) throw new ShippoError('malformed', status)
+  if (typeof answer.next === 'string' && answer.next !== '') throw new ShippoError('malformed', status)
+  const all = transactionsOf(json)
+  if (all.length !== answer.results.length || all.some((one) => one.rateId !== rateId)) throw new ShippoError('malformed', status)
+  return all
 }
 
 /**
