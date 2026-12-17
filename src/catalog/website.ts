@@ -36,6 +36,11 @@ export function websiteAddress(handle: string): string {
   return style === null ? `${WEBSITE_ORIGIN}/products/${encodeURIComponent(handle)}` : `${WEBSITE_ORIGIN}/products/${CHAIR_PAGE_HANDLE}?style=${style}`
 }
 
+/** The same address without the site: what the Details card shows as the product's address (a chair's is the shared page opened on its style, not its own handle). */
+export function websitePath(handle: string): string {
+  return websiteAddress(handle).slice(WEBSITE_ORIGIN.length)
+}
+
 /**
  * Whether the website shows a different slideshow for each colour. Only the Warped page does: picking a finish
  * (and a size) shows that one's photos in order, then the photos that belong to every option. The other two

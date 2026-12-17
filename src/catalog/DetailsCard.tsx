@@ -13,8 +13,8 @@ import TextLink from '@/kit/TextLink'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { saveProductDetails } from './actions'
-import { productPath, tagsText, type Collection, type Product } from './catalog'
-import { HELD_BY_WEBSITE, WHERE_SHOWN, websiteAddress, type WebsiteField, type WebsitePage } from './website'
+import { tagsText, type Collection, type Product } from './catalog'
+import { HELD_BY_WEBSITE, WHERE_SHOWN, websiteAddress, websitePath, type WebsiteField, type WebsitePage } from './website'
 
 type Details = Pick<Product, 'id' | 'title' | 'handle' | 'collectionId' | 'collectionTitle' | 'description' | 'sizeText' | 'productType' | 'tags' | 'onWebsite'>
 type Form = { title: string; handle: string; collectionId: string | null; description: string; sizeText: string; productType: string; tags: string }
@@ -90,7 +90,7 @@ function DetailsForm({ product, collections, page, onClose, guard }: { product: 
             error={fields.collectionId}
           />
         </Shown>
-        <Shown where={productPath(form.handle.trim())}>
+        <Shown where={websitePath(form.handle.trim())}>
           <TextField label="Address on the website" name="handle" value={form.handle} onChange={set('handle')} required error={fields.handle} />
         </Shown>
         {save.message && <Notice tone="danger">{save.message}</Notice>}
@@ -153,10 +153,10 @@ export default function DetailsCard({ product, collections, page }: { product: D
               label: 'Address on the website',
               value: product.onWebsite ? (
                 <TextLink href={websiteAddress(product.handle)} tone="default" external>
-                  {productPath(product.handle)}
+                  {websitePath(product.handle)}
                 </TextLink>
               ) : (
-                productPath(product.handle)
+                websitePath(product.handle)
               ),
             },
           ]}

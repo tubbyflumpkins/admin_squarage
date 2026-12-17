@@ -42,7 +42,8 @@ test('off the website the address is words, not a link', () => {
 
 test("a chair: its page on the website is the one the three share, and the lines say what the website holds itself", () => {
   card({ handle: 'mateo-tabouret', title: 'Mateo Tabouret' }, 'chair')
-  expect(screen.getByRole('link', { name: /\/products\/mateo-tabouret/ })).toHaveAttribute('href', 'https://www.squarage.com/products/mateo-chair?style=tabouret')
+  // the address shown is the one it opens: the chairs' shared page on this style, not a page of its own handle
+  expect(screen.getByRole('link', { name: '/products/mateo-chair?style=tabouret (opens in a new tab)' })).toHaveAttribute('href', 'https://www.squarage.com/products/mateo-chair?style=tabouret')
   expect(whereOf('Name')).toBe("Mateo TabouretIn the cart and the bar that follows the page. The page's own title is Mateo Chair, which the website holds.")
   expect(screen.getByText(/^The website keeps the rest itself: the title Mateo Chair, the three style names, the nine colours/)).toBeInTheDocument()
 })

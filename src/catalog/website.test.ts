@@ -1,4 +1,4 @@
-import { HELD_BY_WEBSITE, WHERE_SHOWN, slideshowPerColour, websiteAddress, websitePage } from './website'
+import { HELD_BY_WEBSITE, WHERE_SHOWN, slideshowPerColour, websiteAddress, websitePage, websitePath } from './website'
 
 test('websitePage: the three chairs by their handles, a shelf by the warped collection, every other product the page the tiled pieces get', () => {
   expect(websitePage({ handle: 'mateo-pose', collectionHandle: 'pose' })).toBe('chair')
@@ -15,6 +15,9 @@ test("websiteAddress: the live site's page for the handle; the chairs share one 
   expect(websiteAddress('the-chuck')).toBe('https://www.squarage.com/products/the-chuck')
   expect(websiteAddress('mateo-pose')).toBe('https://www.squarage.com/products/mateo-chair?style=pose')
   expect(websiteAddress('mateo-tabouret')).toBe('https://www.squarage.com/products/mateo-chair?style=tabouret')
+  // what the Details card shows: the same address without the site
+  expect(websitePath('the-chuck')).toBe('/products/the-chuck')
+  expect(websitePath('mateo-tabouret')).toBe('/products/mateo-chair?style=tabouret')
   expect(websiteAddress('mateo-diner')).toBe('https://www.squarage.com/products/mateo-chair?style=dine')
   expect(websiteAddress('toString')).toBe('https://www.squarage.com/products/toString')
 })
