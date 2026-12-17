@@ -46,11 +46,13 @@ test('a project: created, a dated task, a link, notes, marked done, then deleted
   const projectUrl = page.url()
   await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1)
 
-  // A task, added on the project's own line, then given a due day
-  const line = page.getByLabel('New task')
-  await line.fill(taskTitle)
-  await line.press('Enter')
-  await expect(line).toHaveValue('')
+  // A task, added from the project's Add task (its project already set), then given a due day
+  await page.getByRole('button', { name: 'Add task', exact: true }).click()
+  const adding = page.getByRole('dialog', { name: 'New task' })
+  await expect(adding.getByLabel('Project')).toHaveValue(/.+/)
+  await adding.getByLabel('Title').fill(taskTitle)
+  await adding.getByRole('button', { name: 'Save' }).click()
+  await expect(adding).toBeHidden()
   await page.getByRole('button', { name: taskTitle, exact: true }).click()
   const taskDialog = page.getByRole('dialog', { name: 'Task' })
   await expect(taskDialog.getByLabel('Project')).toHaveValue(/.+/)
@@ -136,9 +138,10 @@ test('a creator creates a project, adds a task to it and deletes it; an unknown 
   await create.getByRole('button', { name: 'Create' }).click()
   await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
 
-  const line = page.getByLabel('New task')
-  await line.fill(taskTitle)
-  await line.press('Enter')
+  await page.getByRole('button', { name: 'Add task', exact: true }).click()
+  const adding = page.getByRole('dialog', { name: 'New task' })
+  await adding.getByLabel('Title').fill(taskTitle)
+  await adding.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByRole('button', { name: taskTitle, exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'Project actions' }).click()

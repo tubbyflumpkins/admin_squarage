@@ -15,7 +15,7 @@ src/projects/queries.ts        listProjects('open' | 'done'), getProject(id) (li
                                Throw with no database
 src/projects/actions.ts        createProject, renameProject, saveProjectNotes, setProjectDone, deleteProject,
                                addProjectLink, updateProjectLink, removeProjectLink (section projects)
-src/projects/ProjectTasks.tsx  the To-do card: QuickAdd with the project, TaskList (owner, no project column, flat), "Done (n)"
+src/projects/ProjectTasks.tsx  the To-do card: TaskList with Add task (the project set; owner, no project column, flat), "Done (n)"
 src/projects/ProjectLinks.tsx  the Links card: Add link, each row's menu Edit and Remove, a dialog for one link
 src/projects/ProjectNotes.tsx  the Notes card: one multi-line field and Save
 src/projects/ProjectEvents.tsx the Events card: each coming event once, its row opening it on the calendar (the calendar skill)
