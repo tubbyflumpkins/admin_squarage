@@ -78,7 +78,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
         Placed {formatDay(order.placedDay, today)}
       </PageHeader>
       <div className="mb-6 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-start gap-6">
-        <CustomerCard customer={order} confirmation={confirmationLine(confirmation)} />
+        <CustomerCard customer={order} confirmation={confirmationLine(confirmation, new Date())} />
         <ItemsCard
           orderId={order.id}
           items={order.items}

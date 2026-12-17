@@ -7,14 +7,14 @@ import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
 import { PAGE_SIZE, type SentRow } from './queries'
 import SendButton from './SendButton'
-import { actionOf, errorWords, KIND_WORDS, STATE_TONES, STATE_WORDS, stateOf } from './states'
+import { actionOf, errorWords, heldWords, KIND_WORDS, STATE_TONES, STATE_WORDS, stateOf } from './states'
 
 /**
  * The log of the emails an order sent or waits to send, newest first. When, which email, the order, the status in
  * plain words, the error if any, the recipient, and the action: Send now (waiting, held) or Send again (failed).
  * Opening the page sends nothing. A server component: the action is a client button.
  */
-export default function SentCard({ rows, total, page, today, hrefFor }: { rows: SentRow[]; total: number; page: number; today: Day; hrefFor: (page: number) => string }) {
+export default function SentCard({ rows, total, page, today, now, hrefFor }: { rows: SentRow[]; total: number; page: number; today: Day; now: Date; hrefFor: (page: number) => string }) {
   return (
     <Card title="Sent">
       {/* One line a row (the list's rows are one line tall); on a narrow screen the list scrolls inside the card */}
@@ -24,13 +24,19 @@ export default function SentCard({ rows, total, page, today, hrefFor }: { rows: 
             columns={[
               { key: 'order', width: 'max-content', render: (row) => <TextLink href={`/orders/${row.orderId}`} tone="default">Order {row.orderNumber}</TextLink> },
               { key: 'kind', width: '1fr', render: (row) => KIND_WORDS[row.kind] ?? row.kind },
-              { key: 'state', width: 'max-content', render: (row) => <Pill tone={STATE_TONES[stateOf(row)]}>{STATE_WORDS[stateOf(row)]}</Pill> },
+              { key: 'state', width: 'max-content', render: (row) => <Pill tone={STATE_TONES[stateOf(row, now)]}>{STATE_WORDS[stateOf(row, now)]}</Pill> },
               {
                 key: 'to',
                 width: '3fr',
                 render: (row) => (
                   <>
                     <Text as="span" size="sm">{row.toEmail}</Text>
+                    {heldWords(row) !== null && (
+                      <Text as="span" size="sm" tone="muted">
+                        {' '}
+                        · {heldWords(row)}
+                      </Text>
+                    )}
                     {errorWords(row) !== null && (
                       <Text as="span" size="sm" tone="danger">
                         {' '}
@@ -45,7 +51,7 @@ export default function SentCard({ rows, total, page, today, hrefFor }: { rows: 
             rows={rows}
             rowKey={(row) => row.id}
             trailing={(row) => {
-              const action = actionOf(stateOf(row))
+              const action = actionOf(stateOf(row, now))
               return action === null ? null : <SendButton id={row.id} label={action} />
             }}
             empty={{ title: 'Nothing sent yet.', hint: 'A paid order from the website queues its confirmation here.' }}

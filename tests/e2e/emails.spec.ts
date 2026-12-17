@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { claimStatement } from '@/mail/orderMailStatements'
+import { claimStatement, recordStatement } from '@/mail/orderMailStatements'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { makeOrder } from './orders'
 import { sessionCookie } from './session'
@@ -82,6 +82,7 @@ test('the log says each state in words, shows the recipient and the error, links
   const sent = await orderWithEmail('Sent', 'sent', null, '2026-12-10T20:00:00Z')
   const held = await orderWithEmail('Held', 'queued', 'Held: this machine mails only its allowed address.')
   const sending = await orderWithEmail('Sending', 'queued', `sending ${new Date().toISOString()}`)
+  const dead = await orderWithEmail('Dead', 'queued', `sending ${new Date(Date.now() - 11 * 60_000).toISOString()}`)
   await context.addCookies([await sessionCookie(admin, baseURL)])
   await page.goto('/emails')
   const row = (order: { to: string }) => page.getByRole('row').filter({ hasText: order.to })
@@ -100,6 +101,9 @@ test('the log says each state in words, shows the recipient and the error, links
   await expect(row(sending)).toContainText('Sending')
   await expect(row(sending)).not.toContainText('sending 2')
   await expect(row(sending).getByRole('button')).toHaveCount(0)
+  // A sender that died: after ten minutes the row reads Waiting and Send now claims it again
+  await expect(row(dead)).toContainText('Waiting')
+  await expect(row(dead).getByRole('button', { name: 'Send now' })).toBeVisible()
   await expect(row(waiting).getByRole('link', { name: `order ${waiting.number}` })).toHaveAttribute('href', `/orders/${waiting.id}`)
 
   // Opening the screen sent nothing and changed nothing; pressing Send with no key claims nothing
@@ -134,8 +138,17 @@ test('the claim: of two senders taking one row at once, one gets it, on the real
   // A claim older than ten minutes is a sender that died: the row can be taken again
   await database()`update order_emails set error = ${'sending ' + new Date(Date.now() - 11 * 60_000).toISOString()} where id = ${id}`
   expect(await take()).toHaveLength(1)
+  // The outcome is written only under the claim that sent it: a sender that overran the limit writes nothing over a newer claim
+  const [{ error: newer }] = await database()`select error from order_emails where id = ${id}`
+  const write = async (mark: string, status: 'sent' | 'failed') => {
+    const query = dialect.sqlToQuery(recordStatement(String(id), mark, status === 'sent' ? { status, resendId: 'r1', at: new Date() } : { status, error: 'x' }))
+    await database().query(query.sql, query.params)
+    return (await database()`select status from order_emails where id = ${id}`)[0].status
+  }
+  expect(await write('sending 2020-01-01T00:00:00.000Z', 'failed')).toBe('queued')
+  // (the row was re-claimed above by the stale take, so its mark is the newer one)
+  expect(await write(String(newer), 'sent')).toBe('sent')
   // A sent row is never taken
-  await database()`update order_emails set status = 'sent', error = null where id = ${id}`
   expect(await take()).toHaveLength(0)
   // A failed or held one is
   await database()`update order_emails set status = 'failed', error = 'x' where id = ${id}`

@@ -38,7 +38,7 @@ export default async function EmailsPage({ searchParams }: { searchParams: Promi
       <PageHeader title="Emails">What the studio sends, and who is on the newsletter.</PageHeader>
       <div className="flex flex-col gap-6">
         <TemplatesCard templates={templates} />
-        <SentCard rows={sent.rows} total={sent.total} page={sentPage} today={today} hrefFor={link('sent')} />
+        <SentCard rows={sent.rows} total={sent.total} page={sentPage} today={today} now={new Date()} hrefFor={link('sent')} />
         <SubscribersCard rows={subscribers.rows} total={subscribers.total} page={subscribersPage} today={today} hrefFor={link('subscribers')} />
       </div>
     </>
