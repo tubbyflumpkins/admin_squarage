@@ -1,7 +1,7 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 import { requireSectionForAction, AccessError } from '@/auth/access'
-import { addExpenseCategory, addPaidBy, deleteExpense, saveExpense } from './actions'
+import { addExpenseCategory, addPaidBy, deleteExpense, removeExpenseLookup, renameExpenseLookup, saveExpense } from './actions'
 
 vi.mock('@/auth/access', () => {
   class AccessError extends Error {
@@ -84,7 +84,14 @@ afterEach(() => vi.restoreAllMocks())
 
 test("a creator's session is refused by every action, under section expenses, and nothing is read or written", async () => {
   vi.mocked(requireSectionForAction).mockRejectedValue(new AccessError(403))
-  const results = await Promise.all([saveExpense(good), deleteExpense({ id: 'e1' }), addExpenseCategory({ name: 'Snacks' }), addPaidBy({ name: 'Mateo' })])
+  const results = await Promise.all([
+    saveExpense(good),
+    deleteExpense({ id: 'e1' }),
+    addExpenseCategory({ name: 'Snacks' }),
+    addPaidBy({ name: 'Mateo' }),
+    renameExpenseLookup({ kind: 'category', id: 'c1', name: 'Snacks' }),
+    removeExpenseLookup({ kind: 'paidBy', id: 'p1' }),
+  ])
   for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
   expect(fake.calls).toEqual([])
   for (const call of vi.mocked(requireSectionForAction).mock.calls) expect(call).toEqual(['expenses'])
@@ -222,4 +229,65 @@ test('a new expense needs lookup values, even one another row still stores', asy
     fields: { category: 'Pick a category from the list.', paidBy: 'Pick who paid from the list.' },
   })
   expect(writes()).toEqual([])
+})
+
+for (const [kind, table, column] of [
+  ['category', 'expense_categories', 'category'],
+  ['paidBy', 'expense_paid_by', 'paid_by'],
+] as const) {
+  test(`renaming a ${kind} is one statement that renames it and the expenses that store its old name`, async () => {
+    fake.results = [{ rows: [{ found: 1, renamed: 1, moved: 12 }] }]
+    expect(await renameExpenseLookup({ kind, id: 'l1', name: '  Shop supplies ' })).toEqual({ ok: true, data: { moved: 12 } })
+    const statements = executed()
+    expect(statements).toHaveLength(1)
+    const text = statements[0].sql.replace(/\s+/g, ' ')
+    expect(text).toContain(`update ${table} l set name = `)
+    expect(text).toContain(`update expenses e set ${column} = `)
+    expect(text).toContain(`where e.${column} = old.name`)
+    expect(text).toMatch(new RegExp(`not exists \\(select 1 from ${table} o where lower\\(o.name\\) = lower\\(\\$\\d+\\) and o.id <> \\$\\d+\\)`))
+    expect(statements[0].params).toEqual(expect.arrayContaining(['l1', 'Shop supplies']))
+    expect(text).not.toContain('updated_at')
+  })
+
+  test(`removing a ${kind} no expense stores, or moving its expenses, is one statement`, async () => {
+    fake.results = [{ rows: [{ found: 1, used: 3, target: 1, gone: 1, moved: 3 }] }]
+    expect(await removeExpenseLookup({ kind, id: 'l1', moveToId: 'l2' })).toEqual({ ok: true, data: { moved: 3 } })
+    const statements = executed()
+    expect(statements).toHaveLength(1)
+    const text = statements[0].sql.replace(/\s+/g, ' ')
+    expect(text).toContain(`delete from ${table} l using old`)
+    expect(text).toContain(`update expenses e set ${column} = (select name from target)`)
+    expect(statements[0].params).toEqual(expect.arrayContaining(['l1', 'l2']))
+  })
+}
+
+test('a rename to a name another one has (without case) is refused on the name', async () => {
+  fake.results = [{ rows: [{ found: 1, renamed: 0, moved: 0 }] }]
+  const result = await renameExpenseLookup({ kind: 'category', id: 'l1', name: 'workshop' })
+  expect(!result.ok && result.fields?.name).toBe('That name is there already.')
+})
+
+test('renaming one that is gone says so; a blank name writes nothing', async () => {
+  fake.results = [{ rows: [{ found: 0, renamed: 0, moved: 0 }] }]
+  expect(await renameExpenseLookup({ kind: 'paidBy', id: 'gone', name: 'Mateo' })).toEqual({ ok: false, message: 'That name is gone.' })
+  fake.calls = []
+  const blank = await renameExpenseLookup({ kind: 'paidBy', id: 'l1', name: ' ' })
+  expect(!blank.ok && blank.fields?.name).toBeTruthy()
+  expect(fake.calls).toEqual([])
+})
+
+test('removing one that expenses store, with nowhere to move them, is refused with their count', async () => {
+  fake.results = [{ rows: [{ found: 1, used: 12, target: 0, gone: 0, moved: 0 }] }]
+  expect(await removeExpenseLookup({ kind: 'category', id: 'l1' })).toEqual({ ok: false, message: 'Move its 12 expenses first.' })
+  fake.results = [{ rows: [{ found: 1, used: 1, target: 0, gone: 0, moved: 0 }] }]
+  const result = await removeExpenseLookup({ kind: 'category', id: 'l1', moveToId: 'l1' })
+  expect(!result.ok && result.fields?.moveToId).toBe('Pick where its expenses go.')
+})
+
+test('removing one already gone is ok; an unknown kind writes nothing', async () => {
+  fake.results = [{ rows: [{ found: 0, used: 0, target: 0, gone: 0, moved: 0 }] }]
+  expect(await removeExpenseLookup({ kind: 'category', id: 'gone' })).toEqual({ ok: true, data: { moved: 0 } })
+  fake.calls = []
+  expect((await removeExpenseLookup({ kind: 'expenses', id: 'l1' })).ok).toBe(false)
+  expect(fake.calls).toEqual([])
 })
