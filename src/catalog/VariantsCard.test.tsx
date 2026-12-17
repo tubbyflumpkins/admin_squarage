@@ -1,13 +1,14 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
-import { addVariant, placePhoto, savePrices, saveVariant, setVariantPhoto } from './actions'
+import { addVariant, placePhoto, savePrices, saveVariant, setVariantPhoto, undoPhotoMove } from './actions'
 import type { ProductPhoto, Variant } from './catalog'
+import { placePhotoIn } from './photoOrder'
 import VariantsCard from './VariantsCard'
 
 // The actions are stood in: nothing leaves the page
 vi.mock('./actions', () => ({
-  addVariant: vi.fn(), saveVariant: vi.fn(), removeVariant: vi.fn(), moveVariant: vi.fn(), saveOptionNames: vi.fn(), savePrices: vi.fn(), setVariantPhoto: vi.fn(), placePhoto: vi.fn(),
+  addVariant: vi.fn(), saveVariant: vi.fn(), removeVariant: vi.fn(), moveVariant: vi.fn(), saveOptionNames: vi.fn(), savePrices: vi.fn(), setVariantPhoto: vi.fn(), placePhoto: vi.fn(), undoPhotoMove: vi.fn(),
 }))
 
 const v = (id: string, optionValues: string[], priceCents = 45000, more: Partial<Variant> = {}): Variant => ({ id, optionValues, priceCents, weightLb: 30, forSale: true, ...more })
@@ -16,17 +17,18 @@ const photo = (id: string, alt: string, position: number, variantId: string | nu
 const table = { optionNames: ['Color'], variants: [v('black', ['Black']), v('teal', ['Teal'], 45000, { forSale: false }), v('blue', ['Blue'])] }
 const tablePhotos = [photo('p1', 'Main view', 0, null), photo('p2', 'In black', 1, 'black'), photo('p3', 'In blue', 2, 'blue'), photo('p4', 'Its sizes', 3, null, true)]
 
-function card(over: Partial<Parameters<typeof VariantsCard>[0]> = {}) {
+function cardOf(over: Partial<Parameters<typeof VariantsCard>[0]> = {}) {
   const props = { productId: 'p1', ...table, photos: tablePhotos, page: 'table' as const, ...over }
-  return render(
+  return (
     <ToastProvider>
       <VariantsCard {...props} />
-    </ToastProvider>,
+    </ToastProvider>
   )
 }
+const card = (over: Partial<Parameters<typeof VariantsCard>[0]> = {}) => render(cardOf(over))
 const ok = { ok: true as const, data: undefined }
 beforeEach(() => {
-  for (const action of [addVariant, saveVariant, savePrices, setVariantPhoto, placePhoto]) vi.mocked(action).mockReset()
+  for (const action of [addVariant, saveVariant, savePrices, setVariantPhoto, placePhoto, undoPhotoMove]) vi.mocked(action).mockReset()
 })
 const options = () => screen.getByRole('group', { name: 'Options list' })
 const rowOf = (name: string) => within(options()).getByRole('button', { name }).closest('[role="row"]') as HTMLElement
@@ -274,5 +276,32 @@ describe('a photo for each colour', () => {
     // Oak has none: it is simply Oak's
     expect(placePhoto).toHaveBeenLastCalledWith({ id: 'p2', before: null, box: { variantId: 'oak' } })
     expect(setVariantPhoto).not.toHaveBeenCalled()
+  })
+
+  test('a photo chosen for a slideshow can be undone from the card: one press, every photo back where it was and the photo what it was', async () => {
+    vi.mocked(placePhoto).mockResolvedValue(ok)
+    vi.mocked(undoPhotoMove).mockResolvedValue(ok)
+    const shelf = { optionNames: ['Color'], variants: [v('birch', ['Birch']), v('oak', ['Oak'])], page: 'shelf' as const }
+    const shows = (one: ProductPhoto, ...optionValues: string[]): ProductPhoto => ({ ...one, optionValues })
+    // the photo chosen sits EARLIER than the slideshow's first: the case two moves by hand do not put back
+    const stored = [photo('p1', 'Being made', 0, null), shows(photo('p2', 'Birch front', 1, 'birch'), 'Birch'), shows(photo('p3', 'Birch side', 2, 'birch'), 'Birch')]
+    const { rerender } = card({ ...shelf, photos: stored })
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Choose photo for Birch' }))
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Photo for Birch' })).getByRole('button', { name: 'Being made' }))
+    const to = { before: 'p2', box: { variantId: 'birch' } }
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'p1', ...to })
+    // the save is back with the photos as the move left them
+    rerender(cardOf({ ...shelf, photos: placePhotoIn(stored, 'p1', to, shelf.variants)! }))
+    const line = screen.getByRole('status')
+    expect(within(line).getByText('Being made is now first for Birch.')).toBeInTheDocument()
+    await userEvent.click(within(line).getByRole('button', { name: 'Undo' }))
+    expect(undoPhotoMove).toHaveBeenCalledWith({
+      id: 'p1',
+      rows: [{ id: 'p1', left: 0, was: 0 }, { id: 'p2', left: 1, was: 1 }, { id: 'p3', left: 2, was: 2 }],
+      left: { variantId: 'birch', optionValues: ['Birch'] },
+      was: { variantId: null, optionValues: [] },
+    })
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 })

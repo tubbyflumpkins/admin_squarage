@@ -24,6 +24,7 @@ import PriceDialog, { type PriceOpening } from './PriceDialog'
 import { pricesBy, priceShape, type PriceRow, type PriceShape } from './pricing'
 import { variantTitle } from './rules'
 import VariantDialog, { type VariantOpening } from './VariantDialog'
+import PhotoUndoLine, { type LastMove } from './PhotoUndoLine'
 import VariantPhotoDialog from './VariantPhotoDialog'
 import { WHERE_SHOWN, slideshowPerColour, type WebsitePage } from './website'
 
@@ -90,6 +91,8 @@ export default function VariantsCard({
   const [opening, setOpening] = useState<VariantOpening | null>(null)
   const [pricing, setPricing] = useState<PriceOpening | null>(null)
   const [choosingFor, setChoosingFor] = useState<string | null>(null)
+  // The last photo a slideshow was given here, while it can still be undone
+  const [lastPhoto, setLastPhoto] = useState<LastMove | null>(null)
   // Asked for from the one price's menu: prices by this option, shown though they are still all the same
   const [splitAt, setSplitAt] = useState<number | null>(null)
   const last = variants.at(-1)
@@ -224,11 +227,12 @@ export default function VariantsCard({
           empty={{ title: 'No options yet.' }}
         />
         </div>
+        <PhotoUndoLine photos={photos} last={lastPhoto} onDone={() => setLastPhoto(null)} />
       </div>
       <OptionsDialog productId={productId} optionNames={optionNames} open={editingNames} onClose={() => setEditingNames(false)} />
       <VariantDialog productId={productId} optionNames={optionNames} opening={opening} onClose={() => setOpening(null)} />
       <PriceDialog productId={productId} opening={pricing} onClose={() => setPricing(null)} onSaved={(scope) => scope.kind === 'all' && setSplitAt(null)} />
-      <VariantPhotoDialog variant={choosing} variants={variants} photos={photos} optionNames={optionNames} page={page} onClose={() => setChoosingFor(null)} />
+      <VariantPhotoDialog variant={choosing} variants={variants} photos={photos} optionNames={optionNames} page={page} onClose={() => setChoosingFor(null)} onMoved={setLastPhoto} />
     </Card>
   )
 }

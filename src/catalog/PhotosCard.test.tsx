@@ -3,12 +3,13 @@ import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import type { ProductPhoto, Variant } from './catalog'
 import PhotosCard from './PhotosCard'
-import { placePhoto, savePhoto } from './actions'
+import { placePhoto, savePhoto, undoPhotoMove } from './actions'
+import { placePhotoIn } from './photoOrder'
 import { sendPhotos } from './upload'
 
 // The upload (upload.ts has its own tests) and the actions are stood in: nothing leaves the page
 vi.mock('./upload', () => ({ sendPhotos: vi.fn() }))
-vi.mock('./actions', () => ({ savePhoto: vi.fn(), placePhoto: vi.fn(), removePhoto: vi.fn() }))
+vi.mock('./actions', () => ({ savePhoto: vi.fn(), placePhoto: vi.fn(), removePhoto: vi.fn(), undoPhotoMove: vi.fn() }))
 
 const variants: Variant[] = [
   { id: 'v1', optionValues: ['Black'], priceCents: 45000, weightLb: null, forSale: true },
@@ -20,14 +21,15 @@ const photos: ProductPhoto[] = [
   { id: 'ph3', url: '/images/kit/table.svg', alt: 'Its sizes', position: 2, isDimensions: true, variantId: null, optionValues: [] },
 ]
 
-function card(over: Partial<Parameters<typeof PhotosCard>[0]> = {}) {
+function cardOf(over: Partial<Parameters<typeof PhotosCard>[0]> = {}) {
   const props = { productId: 'p1', optionNames: ['Color'], variants, photos, page: 'table' as const, storeConnected: true, ...over }
-  return render(
+  return (
     <ToastProvider>
       <PhotosCard {...props} />
-    </ToastProvider>,
+    </ToastProvider>
   )
 }
+const card = (over: Partial<Parameters<typeof PhotosCard>[0]> = {}) => render(cardOf(over))
 const input = (container: HTMLElement) => container.querySelector('input[type="file"]') as HTMLInputElement
 const jpeg = (name: string) => new File(['x'], name, { type: 'image/jpeg' })
 
@@ -35,6 +37,7 @@ beforeEach(() => {
   vi.mocked(sendPhotos).mockReset()
   vi.mocked(savePhoto).mockReset()
   vi.mocked(placePhoto).mockReset()
+  vi.mocked(undoPhotoMove).mockReset()
 })
 
 const transfer = () => ({ dataTransfer: { effectAllowed: '', dropEffect: '', setData: vi.fn(), setDragImage: vi.fn() } })
@@ -237,6 +240,52 @@ describe('one grid (a product the website gives one slideshow)', () => {
     await waitFor(() => expect(tileNames()).toEqual(['The chair from the front', 'Photo 2', 'Its sizes']))
   })
 
+  test('a move that saved leaves a line saying what it did, with Undo: every photo back at the position it had, said by ids; then the line is gone', async () => {
+    vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
+    vi.mocked(undoPhotoMove).mockResolvedValue({ ok: true, data: undefined })
+    // stored positions with a gap, as old rows have them
+    const stored = [photos[0], { ...photos[1], position: 4 }, { ...photos[2], position: 9 }]
+    const { rerender } = card({ photos: stored })
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    await drag('Its sizes', tileOf('The chair from the front'))
+    // the save is back and the page has the stored photos again, as the move left them
+    rerender(cardOf({ photos: placePhotoIn(stored, 'ph3', { before: 'ph1' }, variants)! }))
+    const line = screen.getByRole('status')
+    expect(within(line).getByText('Moved Its sizes.')).toBeInTheDocument()
+    await userEvent.click(within(line).getByRole('button', { name: 'Undo' }))
+    expect(undoPhotoMove).toHaveBeenCalledWith({
+      id: 'ph3',
+      rows: [{ id: 'ph3', left: 0, was: 9 }, { id: 'ph1', left: 1, was: 0 }, { id: 'ph2', left: 2, was: 4 }],
+      left: { variantId: null, optionValues: [] },
+      was: { variantId: null, optionValues: [] },
+    })
+    expect(await screen.findByText('Put back.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  test('Undo is offered only while the photos are as the move left them; a refused move offers none; a refused Undo is a toast', async () => {
+    vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
+    const { rerender } = card()
+    await drag('Its sizes', tileOf('The chair from the front'))
+    const moved = placePhotoIn(photos, 'ph3', { before: 'ph1' }, variants)!
+    rerender(cardOf({ photos: moved }))
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    // something else changed them since (another tab, a photo removed): the line goes
+    rerender(cardOf({ photos: moved.slice(0, 2) }))
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    rerender(cardOf({ photos: moved }))
+    // the database is asked all the same, and may refuse
+    vi.mocked(undoPhotoMove).mockResolvedValue({ ok: false, message: 'That photo has moved since. Put it back by hand.' })
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(await screen.findByText('That photo has moved since. Put it back by hand.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    // a move that is refused leaves nothing to undo
+    vi.mocked(placePhoto).mockResolvedValue({ ok: false, message: 'The photos have changed. Look again.' })
+    await drag('Photo 3', tileOf('Its sizes'))
+    rerender(cardOf({ photos: placePhotoIn(moved, 'ph2', { before: 'ph3' }, variants)! }))
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
   test('a chair is one grid too, whatever its colours', () => {
     card({ page: 'chair' })
     expect(screen.queryAllByRole('region')).toHaveLength(0)
@@ -296,6 +345,38 @@ describe('a box for each colour (a product the website gives a slideshow a colou
     expect(placePhoto).toHaveBeenLastCalledWith({ id: 'a', box: { variantId: null } })
     await drag('Being made', region(/Teal/))
     expect(placePhoto).toHaveBeenLastCalledWith({ id: 'd', box: { variantId: 'teal' } })
+  })
+
+  test("Undo after a move to another box: the line says where it sits there, and Undo sends what it was tied to and showed, even what no screen can make", async () => {
+    vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
+    vi.mocked(undoPhotoMove).mockResolvedValue({ ok: true, data: undefined })
+    // Being made is tied to nothing and shows values no one variant has: it is with Every colour, and no screen can give a photo such values
+    const odd = shelfPhotos.map((photo) => (photo.id === 'd' ? { ...photo, optionValues: ['Birch', 'Matte'] } : photo))
+    const { rerender } = shelf({ photos: odd })
+    expect(tileNames(region('Every colour'))).toEqual(['Being made'])
+    await drag('Being made', region('Birch'))
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'd', box: { variantId: 'birch' } })
+    rerender(cardOf({ page: 'shelf', variants: shelfVariants, photos: placePhotoIn(odd, 'd', { box: { variantId: 'birch' } }, shelfVariants)! }))
+    expect(within(screen.getByRole('status')).getByText('Moved Being made to Birch. It is last there.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(undoPhotoMove).toHaveBeenCalledWith({
+      id: 'd',
+      rows: ['a', 'b', 'c', 'd', 'e'].map((id, at) => ({ id, left: at, was: at })),
+      left: { variantId: 'birch', optionValues: ['Birch'] },
+      was: { variantId: null, optionValues: ['Birch', 'Matte'] },
+    })
+  })
+
+  test('Undo after a move inside a box says only that it moved; into a box of one, no word of where', async () => {
+    vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
+    const { rerender } = shelf()
+    await drag('Birch side', tileOf('Birch front'))
+    const within_ = placePhotoIn(shelfPhotos, 'c', { before: 'a', box: { variantId: 'birch' } }, shelfVariants)!
+    rerender(cardOf({ page: 'shelf', variants: shelfVariants, photos: within_ }))
+    expect(within(screen.getByRole('status')).getByText('Moved Birch side.')).toBeInTheDocument()
+    await drag('Birch side', region(/Teal/))
+    rerender(cardOf({ page: 'shelf', variants: shelfVariants, photos: placePhotoIn(within_, 'c', { box: { variantId: 'teal' } }, shelfVariants)! }))
+    expect(within(screen.getByRole('status')).getByText('Moved Birch side to Teal.')).toBeInTheDocument()
   })
 
   test('the drawing does not drag, and nothing is dropped in its box', async () => {
