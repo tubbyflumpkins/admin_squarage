@@ -4,6 +4,8 @@ import { escapeHtml, makeSendWelcomeEmail, WELCOME_SUBJECT, welcomeEmailHtml } f
 const TO = 'someone@squarage.test'
 const CODE = 'WELCOME10-ABC123'
 const KEY = 'fake-resend-key'
+/** In production the guard lets every address through, as the welcome email always has. */
+const PRODUCTION = { VERCEL_ENV: 'production' }
 
 test("the HTML is the old admin's rendering, byte for byte", () => {
   // sha256 of the old WelcomeEmail template rendered by @react-email/render with this code
@@ -46,7 +48,7 @@ describe('sendWelcomeEmail', () => {
 
   test("one send, with the old admin's sender, reply-to, subject, HTML and tag", async () => {
     const { send, mailer } = fakeMailer(Promise.resolve({ data: { id: 'r1' }, error: null }))
-    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY }, mailer })(TO, CODE)
+    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, ...PRODUCTION }, mailer })(TO, CODE)
     expect(mailer).toHaveBeenCalledExactlyOnceWith(KEY)
     expect(send).toHaveBeenCalledTimes(1)
     const [payload, options] = send.mock.calls[0] as unknown as [Record<string, unknown>, Record<string, unknown>]
@@ -65,8 +67,26 @@ describe('sendWelcomeEmail', () => {
 
   test('RESEND_FROM_EMAIL and RESEND_REPLY_TO are used when set', async () => {
     const { send, mailer } = fakeMailer(Promise.resolve({ data: { id: 'r1' }, error: null }))
-    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, RESEND_FROM_EMAIL: 'shop@squarage.test', RESEND_REPLY_TO: 'reply@squarage.test' }, mailer })(TO, CODE)
+    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, ...PRODUCTION, RESEND_FROM_EMAIL: 'shop@squarage.test', RESEND_REPLY_TO: 'reply@squarage.test' }, mailer })(TO, CODE)
     expect(send.mock.calls[0]).toEqual([expect.objectContaining({ from: 'Squarage <shop@squarage.test>', replyTo: 'reply@squarage.test' }), expect.anything()])
+  })
+
+  test('outside production it mails only MAIL_ALLOWED_TO, through the one guarded sender', async () => {
+    const allowed = fakeMailer(Promise.resolve({ data: { id: 'r1' }, error: null }))
+    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, VERCEL_ENV: 'preview', MAIL_ALLOWED_TO: ` ${TO.toUpperCase()} ` }, mailer: allowed.mailer })(TO, CODE)
+    expect(allowed.send).toHaveBeenCalledTimes(1)
+    const held = fakeMailer(Promise.resolve({ data: { id: 'r1' }, error: null }))
+    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, VERCEL_ENV: 'preview', MAIL_ALLOWED_TO: 'someone-else@squarage.test' }, mailer: held.mailer })(TO, CODE)
+    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY }, mailer: held.mailer })(TO, CODE)
+    expect(held.send).not.toHaveBeenCalled()
+    expect(held.mailer).not.toHaveBeenCalled()
+    expect(logs).toContain('Held')
+  })
+
+  test('in production MAIL_ALLOWED_TO is ignored: any address is mailed', async () => {
+    const { send, mailer } = fakeMailer(Promise.resolve({ data: { id: 'r1' }, error: null }))
+    await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, ...PRODUCTION, MAIL_ALLOWED_TO: 'someone-else@squarage.test' }, mailer })(TO, CODE)
+    expect(send).toHaveBeenCalledTimes(1)
   })
 
   test('without RESEND_API_KEY nothing is sent and nothing throws', async () => {
@@ -87,13 +107,13 @@ describe('sendWelcomeEmail', () => {
       })
       const mailer = vi.fn(() => ({ emails: { send } }) as never)
       let settled = false
-      void makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY }, mailer })(TO, CODE).then(() => (settled = true))
+      void makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, ...PRODUCTION }, mailer })(TO, CODE).then(() => (settled = true))
       await vi.advanceTimersByTimeAsync(9_999)
       expect(settled).toBe(false)
       await vi.advanceTimersByTimeAsync(1)
       expect(settled).toBe(true)
       expect(signal?.aborted).toBe(true)
-      expect(logs).toContain('no answer from Resend in time')
+      expect(logs).toContain('No answer from Resend in time')
     } finally {
       vi.useRealTimers()
     }
@@ -101,9 +121,9 @@ describe('sendWelcomeEmail', () => {
 
   test('a refusal or a network error is logged as a reason, never thrown', async () => {
     const refused = fakeMailer(Promise.resolve({ data: null, error: { name: 'validation_error', message: `bad ${TO}`, statusCode: 422 } }))
-    await expect(makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY }, mailer: refused.mailer })(TO, CODE)).resolves.toBeUndefined()
+    await expect(makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, ...PRODUCTION }, mailer: refused.mailer })(TO, CODE)).resolves.toBeUndefined()
     expect(logs).toContain('validation_error')
     const broken = fakeMailer(Promise.reject(new Error(`ECONNRESET ${TO} ${KEY}`)))
-    await expect(makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY }, mailer: broken.mailer })(TO, CODE)).resolves.toBeUndefined()
+    await expect(makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, ...PRODUCTION }, mailer: broken.mailer })(TO, CODE)).resolves.toBeUndefined()
   })
 })
