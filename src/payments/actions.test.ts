@@ -418,10 +418,13 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
     fake.results = [madeAnswers(1)]
     expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'made', number: 42, already: false } })
     expect(transactions()).toBe(1)
-    const [project, made, named, add, save, lock, pay, remove, make, paidCheck, ...more] = executed()
+    const [linkLock, project, made, named, add, save, lock, pay, remove, make, paidCheck, ...more] = executed()
     expect(more).toEqual([])
     const orderId = made.params[0]
     const projectId = project.params[0]
+    // First of all, the link's advisory lock (the same one a website payment of the link takes), keyed on the token
+    expect(linkLock.text).toContain('pg_advisory_xact_lock')
+    expect(linkLock.params).toEqual(['link:' + TOKEN])
     expect(project.text).toBe("insert into projects (id, name) values ($1, '')")
     // custom_link, the link's name, no email, shipping 0 (labs left it to Shopify), placed and paid on labs' day, the token
     expect(made.params).toEqual([orderId, 'custom_link', NAME, '', 0, '2026-12-02', projectId, TOKEN])
