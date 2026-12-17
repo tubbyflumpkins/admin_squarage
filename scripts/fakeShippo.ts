@@ -9,6 +9,20 @@
  *   `currency: USD` and `estimated_days`), priced by the number of parcels. A request without `Authorization:
  *   ShippoToken <key>`, or without address_from, address_to and parcels, is refused (401, 400).
  *
+ * Labels (task A6) are bought, found and given back as docs.goshippo.com documents them:
+ * - POST /shipments/ also remembers each rate it gave (`object_id`, the parcel count), so a rate can be read and bought.
+ * - GET /rates/<id>: that rate, 404 when it was never given.
+ * - POST /transactions/ `{ rate, async, label_file_type, metadata }`: a purchase. One transaction a parcel, all of the rate; the answer is the
+ *   first (SUCCESS, a tracking number, an https label and tracking address, `metadata` as sent). No Authorization: 401.
+ * - GET /transactions/<id>, and GET /transactions/?rate=&results=&page=: transactions, `{ next, results }`.
+ * - POST /refunds/ `{ transaction }`: `{ status: QUEUED }` and the transaction becomes REFUNDPENDING.
+ * - /__fake/purchase `{ mode, delayMs? }` steers the next purchases (ok; `declined`: a transaction in ERROR with a message; `rejected`: 400;
+ *   `error`: 500 and nothing made; `lostafter`: the transaction is made and the connection dropped; `lostbefore`: connection dropped, nothing made;
+ *   `slowafter`: made, answered only after `delayMs`; `notjson`: made, a 200 that is not JSON; `queued`: made, WAITING until /__fake/finish; `results`:
+ *   a multi-parcel answer as `{ results: [...] }`), /__fake/refund `{ mode: ok | refused | error }`, /__fake/list `{ mode: ok | error }` (the
+ *   transactions list), /__fake/track `{ status }` (the tracking word a transaction now carries: TRANSIT, DELIVERED, ...), /__fake/finish (waiting
+ *   transactions become SUCCESS), /__fake/calls (every label call: `{ method, path, body }`, no key), /__fake/transactions (what the fake holds).
+ *
  * A test reads and steers it under /__fake/:
  * - GET /__fake/requests: every shipment asked for so far, `{ auth, body }` (the JSON as sent)
  * - POST /__fake/reset: no requests, every answer back to normal
@@ -23,9 +37,51 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 export type FakeShippoRequest = { auth: string | null; body: unknown }
 export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
 
-type State = { requests: FakeShippoRequest[]; mode: FakeShippoMode; delayMs: number }
+export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results'
 
-const fresh = (): State => ({ requests: [], mode: 'ok', delayMs: 0 })
+type FakeRate = { id: string; amount: string; provider: string; name: string; token: string; parcels: number }
+type FakeTransaction = {
+  id: string
+  rate: string
+  metadata: string
+  status: 'SUCCESS' | 'ERROR' | 'WAITING' | 'REFUNDPENDING'
+  tracking: string
+  trackingStatus: string
+  amount: string
+  provider: string
+  name: string
+  token: string
+  messages: unknown[]
+  createdAt: string
+}
+
+type State = {
+  requests: FakeShippoRequest[]
+  mode: FakeShippoMode
+  delayMs: number
+  rates: Map<string, FakeRate>
+  transactions: FakeTransaction[]
+  calls: { method: string; path: string; body: unknown }[]
+  purchase: { mode: FakePurchaseMode; delayMs: number }
+  refund: 'ok' | 'refused' | 'error'
+  list: 'ok' | 'error'
+  track: string
+  counter: number
+}
+
+const fresh = (): State => ({
+  requests: [],
+  mode: 'ok',
+  delayMs: 0,
+  rates: new Map(),
+  transactions: [],
+  calls: [],
+  purchase: { mode: 'ok', delayMs: 0 },
+  refund: 'ok',
+  list: 'ok',
+  track: 'UNKNOWN',
+  counter: 0,
+})
 
 function rate(provider: string, name: string, token: string, amount: string, days: number | null, currency = 'USD') {
   return {
@@ -64,6 +120,95 @@ function reply(response: ServerResponse, status: number, body: unknown) {
   response.end(typeof body === 'string' ? body : JSON.stringify(body))
 }
 
+const money = (amount: string) => amount
+const wholeAnswer = (one: FakeTransaction, state: State) => {
+  const tracked = one.status === 'SUCCESS' || one.status === 'REFUNDPENDING' ? { status: state.track, status_details: '', status_date: '2026-12-16T10:00:00.000Z' } : { status: 'UNKNOWN', status_details: '', status_date: null }
+  return {
+    object_id: one.id,
+    object_state: 'VALID',
+    status: one.status,
+    object_created: one.createdAt,
+    test: true,
+    rate: { object_id: one.rate, amount: money(one.amount), currency: 'USD', provider: one.provider, servicelevel_name: one.name, servicelevel_token: one.token },
+    tracking_number: one.status === 'ERROR' ? '' : one.tracking,
+    tracking_status: tracked,
+    tracking_url_provider: one.status === 'ERROR' ? '' : `https://fake-carrier.test/track/${one.tracking}`,
+    label_url: one.status === 'ERROR' ? '' : `https://fake-shippo.test/labels/${one.id}.pdf`,
+    messages: one.messages,
+    metadata: one.metadata,
+  }
+}
+
+/** The label calls: rates, purchases, transactions and refunds. A request without the key is refused first. */
+async function labelCalls(state: State, request: IncomingMessage, response: ServerResponse, path: string): Promise<void> {
+  const url = new URL(request.url ?? '', 'http://fake')
+  const text = request.method === 'POST' ? await read(request) : ''
+  let body: Record<string, unknown> = {}
+  try {
+    body = text === '' ? {} : (JSON.parse(text) as Record<string, unknown>)
+  } catch {}
+  const auth = request.headers.authorization ?? null
+  state.calls.push({ method: request.method ?? '', path: `${url.pathname}${url.search}`, body: request.method === 'POST' ? body : null })
+  if (!auth || !/^ShippoToken \S+$/.test(auth)) return reply(response, 401, { detail: 'Invalid token' })
+
+  const rateMatch = /^\/rates\/([^/]+)$/.exec(path)
+  if (rateMatch && request.method === 'GET') {
+    const found = state.rates.get(decodeURIComponent(rateMatch[1]))
+    if (!found) return reply(response, 404, { detail: 'Not found' })
+    return reply(response, 200, { object_id: found.id, amount: found.amount, currency: 'USD', provider: found.provider, servicelevel: { name: found.name, token: found.token }, estimated_days: 3, test: true })
+  }
+
+  if (path === '/transactions/' && request.method === 'POST') {
+    const mode = state.purchase.mode
+    if (mode === 'lostbefore') return void request.socket.destroy()
+    if (mode === 'error') return reply(response, 500, { detail: 'fake failure' })
+    const rate = state.rates.get(String(body.rate ?? ''))
+    if (mode === 'rejected' || !rate) return reply(response, 400, { detail: rate ? 'The label was refused.' : 'Rate not found.' })
+    if (mode === 'declined') {
+      state.counter += 1
+      const one: FakeTransaction = { id: `txn_fake_${state.counter}`, rate: rate.id, metadata: String(body.metadata ?? ''), status: 'ERROR', tracking: '', trackingStatus: 'UNKNOWN', amount: rate.amount, provider: rate.provider, name: rate.name, token: rate.token, createdAt: new Date().toISOString(), messages: [{ source: rate.provider, code: 'address', text: 'The address could not be found by the carrier.' }] }
+      state.transactions.push(one)
+      return reply(response, 201, wholeAnswer(one, state))
+    }
+    const made: FakeTransaction[] = []
+    for (let parcel = 0; parcel < rate.parcels; parcel += 1) {
+      state.counter += 1
+      made.push({ id: `txn_fake_${state.counter}`, rate: rate.id, metadata: parcel === 0 ? String(body.metadata ?? '') : '', status: mode === 'queued' ? 'WAITING' : 'SUCCESS', tracking: `FAKE${100_000 + state.counter}`, trackingStatus: 'UNKNOWN', amount: rate.amount, provider: rate.provider, name: rate.name, token: rate.token, createdAt: new Date().toISOString(), messages: [] })
+    }
+    state.transactions.push(...made)
+    if (mode === 'lostafter') return void request.socket.destroy()
+    if (state.purchase.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, state.purchase.delayMs))
+    if (mode === 'notjson') return reply(response, 200, '<html>not json</html>')
+    if (mode === 'results') return reply(response, 200, { results: made.map((one) => wholeAnswer(one, state)) })
+    return reply(response, 201, wholeAnswer(made[0], state))
+  }
+
+  const oneMatch = /^\/transactions\/([^/]+)$/.exec(path)
+  if (oneMatch && request.method === 'GET') {
+    const found = state.transactions.find((one) => one.id === decodeURIComponent(oneMatch[1]))
+    return found ? reply(response, 200, wholeAnswer(found, state)) : reply(response, 404, { detail: 'Not found' })
+  }
+  if (path === '/transactions/' && request.method === 'GET') {
+    if (state.list === 'error') return reply(response, 500, { detail: 'fake failure' })
+    const rate = url.searchParams.get('rate')
+    const size = Math.min(100, Math.max(1, Number(url.searchParams.get('results') ?? 25)))
+    const page = Math.max(1, Number(url.searchParams.get('page') ?? 1))
+    const all = state.transactions.filter((one) => rate === null || one.rate === rate)
+    const slice = all.slice((page - 1) * size, page * size)
+    return reply(response, 200, { next: page * size < all.length ? `${url.origin}/transactions/?page=${page + 1}&results=${size}` : null, previous: null, results: slice.map((one) => wholeAnswer(one, state)) })
+  }
+
+  if (path === '/refunds/' && request.method === 'POST') {
+    const found = state.transactions.find((one) => one.id === body.transaction)
+    if (!found) return reply(response, 400, { detail: 'Transaction not found.' })
+    if (state.refund === 'error') return reply(response, 500, { detail: 'fake failure' })
+    if (state.refund === 'refused') return reply(response, 200, { object_id: 'refund_fake', status: 'ERROR', transaction: found.id })
+    found.status = 'REFUNDPENDING'
+    return reply(response, 200, { object_id: 'refund_fake', status: 'QUEUED', transaction: found.id })
+  }
+  reply(response, 404, { detail: 'not found' })
+}
+
 export function startFakeShippo(port: number): Promise<Server> {
   let state = fresh()
   const server = createServer(async (request, response) => {
@@ -80,6 +225,29 @@ export function startFakeShippo(port: number): Promise<Server> {
         state.delayMs = asked.delayMs ?? (state.mode === 'slow' ? 30_000 : 0)
         return reply(response, 200, {})
       }
+      if (path === '/__fake/purchase' && request.method === 'POST') {
+        const asked = JSON.parse((await read(request)) || '{}') as { mode?: FakePurchaseMode; delayMs?: number }
+        state.purchase = { mode: asked.mode ?? 'ok', delayMs: asked.delayMs ?? 0 }
+        return reply(response, 200, {})
+      }
+      if (path === '/__fake/refund' && request.method === 'POST') {
+        state.refund = (JSON.parse((await read(request)) || '{}') as { mode?: State['refund'] }).mode ?? 'ok'
+        return reply(response, 200, {})
+      }
+      if (path === '/__fake/list' && request.method === 'POST') {
+        state.list = (JSON.parse((await read(request)) || '{}') as { mode?: State['list'] }).mode ?? 'ok'
+        return reply(response, 200, {})
+      }
+      if (path === '/__fake/track' && request.method === 'POST') {
+        state.track = (JSON.parse((await read(request)) || '{}') as { status?: string }).status ?? 'UNKNOWN'
+        return reply(response, 200, {})
+      }
+      if (path === '/__fake/finish' && request.method === 'POST') {
+        for (const one of state.transactions) if (one.status === 'WAITING') one.status = 'SUCCESS'
+        return reply(response, 200, {})
+      }
+      if (path === '/__fake/calls' && request.method === 'GET') return reply(response, 200, state.calls)
+      if (path === '/__fake/transactions' && request.method === 'GET') return reply(response, 200, state.transactions)
       if (path === '/shipments/' && request.method === 'POST') {
         const auth = request.headers.authorization ?? null
         const text = await read(request)
@@ -107,9 +275,17 @@ export function startFakeShippo(port: number): Promise<Server> {
             { ...rate('DHL', 'x', 'dhl_x', '9.00', 4), servicelevel: {} },
           ]
         }
-        return reply(response, 200, { object_id: 'shp_fake', status: 'SUCCESS', rates, messages: [], test: true })
+        // Each rate gets an id of its own and is remembered with the parcel count, so it can be read and bought later
+        state.counter += 1
+        const numbered = rates.map((one) => {
+          const given = one as { object_id: string; amount: string; provider: string; servicelevel?: { name?: string; token?: string }; currency: string }
+          const id = `rate_fake_${state.counter}_${given.servicelevel?.token ?? 'none'}`
+          if (given.currency === 'USD' && given.servicelevel?.token) state.rates.set(id, { id, amount: given.amount, provider: given.provider, name: given.servicelevel.name ?? '', token: given.servicelevel.token, parcels })
+          return { ...given, object_id: id }
+        })
+        return reply(response, 200, { object_id: 'shp_fake', status: 'SUCCESS', rates: numbered, messages: [], test: true })
       }
-      reply(response, 404, { detail: 'not found' })
+      return await labelCalls(state, request, response, path)
     } catch {
       reply(response, 500, { detail: 'fake crashed' })
     }

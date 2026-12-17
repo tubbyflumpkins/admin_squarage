@@ -1,0 +1,253 @@
+import { z } from 'zod'
+import type { Delivery } from '@/orders/order'
+import type { Box } from './productShipping'
+
+// The rules of shipping an order, pure and client-safe (no database, no Shippo, no React): the words a shipment's
+// status holds, which of them count as shipped, the address a label goes to, the service a customer paid for,
+// what a stored label is, and what a carrier's tracking word means here. The statements (shipStatements.ts), the
+// buy rule (buy.ts), the cards and the Shipping page read these, so what a person is told is what the server decides.
+
+// ---------------------------------------------------------------------------------------------------------
+// A shipment's status (shipments.status has no check: these are the words this app writes)
+
+/** `buying`: a label is being bought, or was and the answer was lost (never shown to a customer). `shipped`: a label was bought, or tracking added by hand. `voided`: the label was given back. */
+export const SHIPMENT_STATUSES = ['buying', 'shipped', 'in_transit', 'delivered', 'returned', 'failure', 'voided'] as const
+export type ShipmentStatus = (typeof SHIPMENT_STATUSES)[number]
+
+export const BUYING = 'buying'
+export const VOIDED = 'voided'
+export const DELIVERED = 'delivered'
+
+/** A shipment that counts: not being bought, not given back. */
+export const isLive = (status: string): boolean => status !== BUYING && status !== VOIDED
+
+/** The shipments a customer may be told of, and that decide an order's state: the live ones. */
+export const customerVisible = <T extends { status: string }>(shipments: readonly T[]): T[] => shipments.filter((one) => isLive(one.status))
+
+export const STATUS_WORDS: Record<ShipmentStatus, string> = {
+  buying: 'Not confirmed',
+  shipped: 'Shipped',
+  in_transit: 'On its way',
+  delivered: 'Delivered',
+  returned: 'Returned',
+  failure: 'Delivery failed',
+  voided: 'Voided',
+}
+
+/** The words for a status, whatever it holds (a carrier's own word is shown as it is). */
+export const statusWord = (status: string): string => (STATUS_WORDS as Record<string, string>)[status] ?? status
+
+/** What a carrier's tracking word (Shippo's `tracking_status.status`) does to a live shipment: the status it moves to, or null for no change. */
+export function trackedStatus(word: string | null): ShipmentStatus | null {
+  switch (word) {
+    case 'TRANSIT':
+      return 'in_transit'
+    case 'DELIVERED':
+      return DELIVERED
+    case 'RETURNED':
+      return 'returned'
+    case 'FAILURE':
+      return 'failure'
+    case 'PRE_TRANSIT':
+      return 'shipped'
+    default:
+      return null
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The address a label goes to
+
+/** `orders.ship_to` as this task reads it: the name and the address as data; the phone is not read (it never goes to Shippo). `changedAt` is set when the office changed the address after payment. */
+const shipToSchema = z.object({
+  name: z.string().trim().default(''),
+  address: z.object({
+    line1: z.string().trim().min(1),
+    line2: z.string().trim().optional(),
+    city: z.string().trim().min(1),
+    state: z.string().trim().min(1),
+    postal_code: z.string().trim().min(1),
+    country: z.string().trim().optional(),
+  }),
+  changedAt: z.string().optional(),
+})
+export type StoredShipTo = z.infer<typeof shipToSchema>
+
+/** The stored address (JSON, or the parsed value), or null when it is not a street address with a city, state and ZIP. */
+export function parseShipTo(stored: unknown): StoredShipTo | null {
+  let value = stored
+  if (typeof stored === 'string') {
+    try {
+      value = JSON.parse(stored)
+    } catch {
+      return null
+    }
+  }
+  const found = shipToSchema.safeParse(value)
+  return found.success ? found.data : null
+}
+
+/** What a label needs of an address: the carriers take a US two-letter state and a 5 or 9 digit ZIP. Said in words, or null. */
+export function labelAddressProblem(to: StoredShipTo | null, customerName: string): string | null {
+  if (to === null) return 'This order has no address as data. Use Change address, then try again.'
+  if ((to.name || customerName).trim() === '') return 'A label needs a name. Use Change address.'
+  if (!/^[A-Za-z]{2}$/.test(to.address.state)) return 'A label needs the two-letter state. Use Change address.'
+  if (!/^\d{5}(-\d{4})?$/.test(to.address.postal_code)) return 'A label needs a 5 digit ZIP. Use Change address.'
+  return null
+}
+
+/** The address as the card's change form edits it. */
+export const addressFormSchema = z.object({
+  name: z.string({ error: 'Write a name.' }).trim().min(1, 'Write a name.').max(100, 'Keep the name under 100 characters.'),
+  line1: z.string({ error: 'Write the street.' }).trim().min(1, 'Write the street.').max(100, 'Keep the street under 100 characters.'),
+  line2: z.string().trim().max(100, 'Keep line 2 under 100 characters.'),
+  city: z.string({ error: 'Write the city.' }).trim().min(1, 'Write the city.').max(60, 'Keep the city under 60 characters.'),
+  state: z.string({ error: 'Write the two-letter state.' }).trim().toUpperCase().regex(/^[A-Z]{2}$/, 'Write the two-letter state.'),
+  postalCode: z.string({ error: 'Write a 5 digit ZIP.' }).trim().regex(/^\d{5}(-\d{4})?$/, 'Write a 5 digit ZIP.'),
+})
+export type AddressForm = z.infer<typeof addressFormSchema>
+
+/** The address as one text for `orders.address`: the street lines, then "City, ST 90012" (the same shape the paid order writes). */
+export function addressTextOf(form: Pick<AddressForm, 'line1' | 'line2' | 'city' | 'state' | 'postalCode'>): string {
+  return [form.line1, form.line2, `${form.city}, ${form.state} ${form.postalCode}`].map((part) => part.trim()).filter(Boolean).join('\n')
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// What the customer chose and paid for
+
+/** The studio's own delivery as a service is named (priceShipping.ts' LOCAL_DELIVERY_LABEL: a test holds the two equal; that file carries the ZIP table, which a screen must not import). */
+export const LOCAL_DELIVERY_LABEL = 'Local delivery'
+
+/** Whether a service name means the studio's own delivery. */
+const isLocalService = (service: string): boolean => service.trim() === LOCAL_DELIVERY_LABEL
+
+/**
+ * The delivery service the order is in now, or null. A website order's `shipping_service` is the service the customer picked; an order edited to
+ * another delivery after payment no longer has it as current: a carrier's service is current only for a shipping order, and the studio's own
+ * delivery only for a local one.
+ */
+export function serviceInForce(delivery: Delivery, service: string | null): string | null {
+  if (service === null || service.trim() === '') return null
+  if (delivery === 'pickup') return null
+  if (delivery === 'local_delivery') return isLocalService(service) ? service : null
+  return isLocalService(service) ? null : service
+}
+
+/** What a stored offer says of the customer's choice: the carrier and the service's token, for finding the same service among today's rates. */
+export type ChosenService = { label: string; carrier: string; serviceToken: string }
+
+const offersSchema = z.object({ options: z.array(z.object({ label: z.string(), carrier: z.string().optional(), serviceToken: z.string().optional() }).passthrough()), selectedId: z.string().nullable().optional() }).passthrough()
+
+/**
+ * The carrier offer the customer chose: among the checkout's stored offers, the one whose label is the order's `shipping_service`, and that names
+ * a carrier and a service token. Null when there is none (a local delivery, freight, a link's fixed price, an order typed in by hand).
+ */
+export function chosenService(offers: unknown, shippingService: string | null): ChosenService | null {
+  if (shippingService === null) return null
+  const parsed = offersSchema.safeParse(offers)
+  if (!parsed.success) return null
+  const offer = parsed.data.options.find((one) => one.label === shippingService && one.carrier && one.serviceToken)
+  return offer ? { label: offer.label, carrier: offer.carrier!, serviceToken: offer.serviceToken! } : null
+}
+
+/** A rate as the screen shows it. */
+export type PriceRow = { rateId: string; carrier: string; service: string; serviceToken: string; amountCents: number; estimatedDays: number | null }
+
+/** The row among today's rates that is the customer's service (same carrier and service token), or null. */
+export function defaultRate<T extends { carrier: string; serviceToken: string }>(rates: readonly T[], chosen: ChosenService | null): T | null {
+  if (chosen === null) return null
+  return rates.find((rate) => rate.carrier === chosen.carrier && rate.serviceToken === chosen.serviceToken) ?? null
+}
+
+/** Today's rates, cheapest first (ties keep Shippo's order). */
+export function byPrice<T extends { amountCents: number }>(rates: readonly T[]): T[] {
+  return rates.map((rate, at) => ({ rate, at })).sort((a, b) => a.rate.amountCents - b.rate.amountCents || a.at - b.at).map(({ rate }) => rate)
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// A stored label (shipments.label_url is one text: no column holds a list)
+
+/**
+ * One label is its address alone. A shipment of several boxes has one label for each: the column then holds JSON, `{ "labels": [...], "transactions": [...] }`,
+ * every transaction so each can be given back. The first transaction is the one `shippo_transaction_id` holds.
+ */
+export type StoredLabels = { urls: string[]; transactionIds: string[] }
+
+export function encodeLabels(urls: readonly string[], transactionIds: readonly string[]): string | null {
+  if (urls.length === 0) return null
+  if (urls.length === 1 && transactionIds.length <= 1) return urls[0]
+  return JSON.stringify({ labels: urls, transactions: transactionIds })
+}
+
+export function decodeLabels(labelUrl: string | null, primaryTransactionId: string | null): StoredLabels {
+  const primary = primaryTransactionId === null ? [] : [primaryTransactionId]
+  if (labelUrl === null || labelUrl === '') return { urls: [], transactionIds: primary }
+  if (!labelUrl.startsWith('{')) return { urls: [labelUrl], transactionIds: primary }
+  try {
+    const found = z.object({ labels: z.array(z.string()), transactions: z.array(z.string()) }).safeParse(JSON.parse(labelUrl))
+    if (found.success) {
+      const ids = [...new Set([...primary, ...found.data.transactions])]
+      return { urls: found.data.labels, transactionIds: ids }
+    }
+  } catch {
+    // Not ours: no label to open
+  }
+  return { urls: [], transactionIds: primary }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The boxes of one shipment
+
+export type LabelBox = Pick<Box, 'lengthIn' | 'widthIn' | 'heightIn' | 'weightLb'>
+
+/** The most boxes one label purchase takes (priceShipping.ts' MAX_PARCELS: a test holds the two equal). */
+export const MAX_LABEL_BOXES = 20
+
+// ---------------------------------------------------------------------------------------------------------
+// By hand
+
+/** Tracking added by hand: the carrier's name, the number, and the page it can be followed on (https only). */
+export const byHandSchema = z.object({
+  orderId: z.string().min(1).max(255),
+  carrier: z.string({ error: 'Write the carrier.' }).trim().min(1, 'Write the carrier.').max(60, 'Keep the carrier under 60 characters.'),
+  trackingNumber: z.string({ error: 'Write the tracking number.' }).trim().min(1, 'Write the tracking number.').max(100, 'Keep the number under 100 characters.'),
+  trackingUrl: z
+    .string()
+    .trim()
+    .max(500, 'Keep the address under 500 characters.')
+    .refine((text) => text === '' || isHttps(text), 'The tracking address must start with https://.'),
+  emailCustomer: z.boolean(),
+})
+
+/** Whether a text is a web address on https. */
+export function isHttps(text: string): boolean {
+  try {
+    return new URL(text).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The Shipping page
+
+/** Whole days between two studio days, never negative. */
+export function waitedDays(paidDay: string, today: string): number {
+  const ms = Date.parse(`${today}T00:00:00Z`) - Date.parse(`${paidDay}T00:00:00Z`)
+  return Math.max(0, Math.round(ms / 86_400_000))
+}
+
+/** "Waiting 3 days", "Waiting 1 day", "Paid today". */
+export function waitedWords(days: number): string {
+  if (days <= 0) return 'Paid today'
+  return `Waiting ${days} ${days === 1 ? 'day' : 'days'}`
+}
+
+/** How many days the Delivered list reaches back. */
+export const DELIVERED_LATELY_DAYS = 30
+
+/** What the one button of a local delivery or a pickup says, and the service word its shipment row holds. */
+export const HANDOFF: Record<'local_delivery' | 'pickup', { button: string; service: string }> = {
+  local_delivery: { button: 'Mark delivered', service: LOCAL_DELIVERY_LABEL },
+  pickup: { button: 'Mark picked up', service: 'Pickup' },
+}

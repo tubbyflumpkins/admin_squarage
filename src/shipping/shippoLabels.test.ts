@@ -1,0 +1,283 @@
+// @vitest-environment node
+import type { Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { startFakeShippo } from '../../scripts/fakeShippo'
+import {
+  ShippoError,
+  findPurchase,
+  getRate,
+  getTransaction,
+  httpsAddress,
+  messagesOf,
+  purchaseLabel,
+  purchaseMark,
+  quoteLabel,
+  refundLabel,
+  type LabelShipment,
+  type QuoteOptions,
+} from './shippo'
+
+// The label calls against the fake Shippo: what leaves, how every answer is read, and that no call is made on a refused key.
+
+const TEST = 'shippo_test_fakekey123'
+const from = { name: 'Test Studio', street1: '1 Test St', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555 010 0100' }
+const to = { name: 'Pat Q. Customer', street1: '2 Test Ave', street2: 'Apt 4', city: 'Austin', state: 'TX', zip: '78701' }
+const box = { lengthIn: 40, widthIn: 20, heightIn: 8.5, weightLb: 35 }
+const one: LabelShipment = { from, to, parcels: [box] }
+const two: LabelShipment = { from, to, parcels: [box, box] }
+
+let server: Server
+let base: string
+const env = () => ({ SHIPPO_API_KEY: TEST, SHIPPO_API_BASE: base })
+const opts = (extra: Partial<QuoteOptions> = {}): QuoteOptions => ({ env: env(), ...extra })
+const control = (path: string, body?: unknown) => fetch(`${base}/__fake/${path}`, body === undefined ? undefined : { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json())
+const calls = () => control('calls') as Promise<{ method: string; path: string; body: Record<string, unknown> | null }[]>
+/** The shipments asked for (their JSON as sent). */
+const shipments = () => control('requests') as Promise<{ auth: string; body: Record<string, unknown> }[]>
+
+beforeAll(async () => {
+  server = await startFakeShippo(0)
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+})
+afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())))
+beforeEach(() => control('reset', {}))
+
+async function priced(shipment: LabelShipment = one) {
+  const { rates } = await quoteLabel(shipment, undefined, opts())
+  return rates.find((rate) => rate.serviceToken === 'ups_ground')!
+}
+
+describe('the guard, on every label call', () => {
+  const refusedEnvs = [{ SHIPPO_API_KEY: 'shippo_live_fakekey123' }, { SHIPPO_API_KEY: TEST, VERCEL_ENV: 'production' }, {}]
+  const everyCall: [string, (o: QuoteOptions) => Promise<unknown>][] = [
+    ['quoteLabel', (o) => quoteLabel(one, undefined, o)],
+    ['getRate', (o) => getRate('rate_1', o)],
+    ['purchaseLabel', (o) => purchaseLabel({ rateId: 'rate_1', shipmentId: 's1', parcelCount: 1 }, o)],
+    ['getTransaction', (o) => getTransaction('txn_1', o)],
+    ['findPurchase', (o) => findPurchase('s1', new Date(), o)],
+    ['refundLabel', (o) => refundLabel('txn_1', o)],
+  ]
+  test.each(everyCall)('%s: a key the guard refuses makes no request at all', async (_name, call) => {
+    const spy = vi.fn()
+    for (const e of refusedEnvs) await expect(call({ env: e, fetch: spy })).rejects.toMatchObject({ kind: 'refused' })
+    expect(spy).not.toHaveBeenCalled()
+  })
+
+  test('a test key outside production, a live key in production, reach the request', async () => {
+    const seen: string[] = []
+    const fake = (async (_url: string, init: RequestInit) => {
+      seen.push(String((init.headers as Record<string, string>).Authorization))
+      return Response.json({ rates: [] })
+    }) as unknown as typeof fetch
+    await quoteLabel(one, undefined, { env: { SHIPPO_API_KEY: TEST }, fetch: fake })
+    await quoteLabel(one, undefined, { env: { SHIPPO_API_KEY: 'shippo_live_fakekey123', VERCEL_ENV: 'production' }, fetch: fake })
+    expect(seen).toEqual([`ShippoToken ${TEST}`, 'ShippoToken shippo_live_fakekey123'])
+  })
+})
+
+describe('what leaves', () => {
+  test('a label quote carries the recipient name and street address, the parcels, and no email and no phone of the customer', async () => {
+    await quoteLabel(one, undefined, opts())
+    const [asked] = await shipments()
+    expect(asked.auth).toBe(`ShippoToken ${TEST}`)
+    expect(asked.body).toEqual({
+      address_from: { name: 'Test Studio', street1: '1 Test St', city: 'Los Angeles', state: 'CA', zip: '90012', country: 'US', phone: '555 010 0100' },
+      address_to: { name: 'Pat Q. Customer', street1: '2 Test Ave', street2: 'Apt 4', city: 'Austin', state: 'TX', zip: '78701', country: 'US', is_residential: true },
+      parcels: [{ length: '40', width: '20', height: '8.5', distance_unit: 'in', weight: '35', mass_unit: 'lb' }],
+      async: false,
+    })
+    // A hostile recipient object adds nothing: only named fields are written
+    const hostile = { ...one, to: { ...to, email: 'pat@example.com', phone: '555 0199' } } as unknown as LabelShipment
+    await control('reset', {})
+    await quoteLabel(hostile, undefined, opts())
+    const sent = JSON.stringify((await shipments())[0].body)
+    for (const leak of ['pat@example.com', 'email', '555 0199']) expect(sent).not.toContain(leak)
+    expect(sent.match(/555/g)).toHaveLength(1)
+  })
+
+  test('a purchase carries the rate, a synchronous answer, the label type and the mark, nothing else', async () => {
+    const rate = await priced()
+    await purchaseLabel({ rateId: rate.rateId, shipmentId: 'ship-1', parcelCount: 1 }, opts())
+    const purchase = (await calls()).find((c) => c.path === '/transactions/')!
+    expect(purchase.body).toEqual({ rate: rate.rateId, async: false, label_file_type: 'PDF', metadata: 'squarage-shipment:ship-1' })
+    expect(rate.amountCents).toBe(1210)
+    expect(purchaseMark('ship-1')).toBe('squarage-shipment:ship-1')
+  })
+
+  test('every call sends the key as ShippoToken and nothing of the customer is in a failure', async () => {
+    await control('answer', { mode: 'error' })
+    const error = await quoteLabel(one, undefined, opts()).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ShippoError)
+    expect(String((error as Error).message)).toBe('Shippo: server (500)')
+    for (const word of ['Pat', 'Austin', 'Test Ave', '78701', TEST]) expect(String((error as Error).message)).not.toContain(word)
+  })
+})
+
+describe('rates', () => {
+  test('a quote lists the rates with their ids, cheapest service names as Shippo gives them', async () => {
+    const { rates } = await quoteLabel(one, undefined, opts())
+    expect(rates.map((r) => [r.carrier, r.serviceToken, r.amountCents])).toEqual([
+      ['UPS', 'ups_ground', 1210],
+      ['UPS', 'ups_second_day_air', 3480],
+      ['USPS', 'usps_priority', 2655],
+    ])
+    expect(new Set(rates.map((r) => r.rateId)).size).toBe(3)
+  })
+
+  test('a rate is read back by its id with its price; an id Shippo does not know is a refusal', async () => {
+    const rate = await priced()
+    expect(await getRate(rate.rateId, opts())).toMatchObject({ rateId: rate.rateId, amountCents: 1210, carrier: 'UPS', serviceToken: 'ups_ground' })
+    await expect(getRate('rate_nope', opts())).rejects.toMatchObject({ kind: 'rejected', status: 404 })
+  })
+})
+
+describe('a purchase', () => {
+  test('bought: one transaction with its tracking number and https label and tracking addresses', async () => {
+    const rate = await priced()
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's1', parcelCount: 1 }, opts())
+    expect(bought.kind).toBe('bought')
+    if (bought.kind !== 'bought') return
+    expect(bought.transactions).toHaveLength(1)
+    const [tx] = bought.transactions
+    expect(tx).toMatchObject({ state: 'success', amountCents: 1210, carrier: 'UPS', mark: 'squarage-shipment:s1' })
+    expect(tx.trackingNumber).toMatch(/^FAKE/)
+    expect(tx.labelUrl).toMatch(/^https:\/\/fake-shippo\.test\/labels\//)
+    expect(tx.trackingUrl).toMatch(/^https:\/\/fake-carrier\.test\/track\//)
+  })
+
+  test('several boxes: one transaction a box, every label kept, whether the answer is the first or a list', async () => {
+    for (const mode of ['ok', 'results'] as const) {
+      await control('reset', {})
+      const rate = await priced(two)
+      await control('purchase', { mode })
+      const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's2', parcelCount: 2 }, opts())
+      expect(bought.kind).toBe('bought')
+      if (bought.kind !== 'bought') return
+      expect(bought.transactions).toHaveLength(2)
+      expect(new Set(bought.transactions.map((t) => t.labelUrl)).size).toBe(2)
+    }
+  })
+
+  test('Shippo says it failed (a transaction in ERROR): the failure with its own words', async () => {
+    const rate = await priced()
+    await control('purchase', { mode: 'declined' })
+    expect(await purchaseLabel({ rateId: rate.rateId, shipmentId: 's3', parcelCount: 1 }, opts())).toEqual({ kind: 'failed', messages: ['The address could not be found by the carrier.'] })
+  })
+
+  test('a 400 is a plain refusal: nothing was bought', async () => {
+    const rate = await priced()
+    await control('purchase', { mode: 'rejected' })
+    expect(await purchaseLabel({ rateId: rate.rateId, shipmentId: 's4', parcelCount: 1 }, opts())).toEqual({ kind: 'failed', messages: ['The label was refused.'] })
+  })
+
+  test('a throttle or a refused key is a plain refusal too', async () => {
+    const answers = [429, 401]
+    for (const status of answers) {
+      const fake = (async () => new Response(JSON.stringify({ detail: 'no' }), { status })) as unknown as typeof fetch
+      const answer = await purchaseLabel({ rateId: 'r', shipmentId: 's', parcelCount: 1 }, { env: { SHIPPO_API_KEY: TEST }, fetch: fake })
+      expect(answer.kind).toBe('failed')
+    }
+  })
+
+  test.each([
+    ['a 500', 'error', 'server'],
+    ['a dropped connection', 'lostafter', 'network'],
+    ['an answer that is not JSON', 'notjson', 'malformed'],
+  ] as const)('%s throws: the caller must treat the purchase as maybe made', async (_name, mode, kind) => {
+    const rate = await priced()
+    await control('purchase', { mode })
+    await expect(purchaseLabel({ rateId: rate.rateId, shipmentId: 's5', parcelCount: 1 }, opts())).rejects.toMatchObject({ kind })
+  })
+
+  test('a slow answer times out, and the purchase exists at Shippo all the same', async () => {
+    const rate = await priced()
+    await control('purchase', { mode: 'slowafter', delayMs: 600 })
+    await expect(purchaseLabel({ rateId: rate.rateId, shipmentId: 's6', parcelCount: 1 }, opts({ timeoutMs: 100 }))).rejects.toMatchObject({ kind: 'timeout' })
+    const found = await findPurchase('s6', new Date(), opts())
+    expect(found.kind).toBe('found')
+  })
+
+  test('a purchase still being made is pending, with its transaction id', async () => {
+    const rate = await priced()
+    await control('purchase', { mode: 'queued' })
+    const answer = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's7', parcelCount: 1 }, opts())
+    expect(answer).toMatchObject({ kind: 'pending' })
+    if (answer.kind !== 'pending') return
+    expect((await getTransaction(answer.transactionId!, opts())).state).toBe('waiting')
+    await control('finish', {})
+    expect((await getTransaction(answer.transactionId!, opts())).state).toBe('success')
+  })
+})
+
+describe('finding a purchase again', () => {
+  test('a purchase whose answer was lost is found by its mark, with its labels', async () => {
+    const rate = await priced(two)
+    await control('purchase', { mode: 'lostafter' })
+    await expect(purchaseLabel({ rateId: rate.rateId, shipmentId: 'lost-1', parcelCount: 2 }, opts())).rejects.toMatchObject({ kind: 'network' })
+    const found = await findPurchase('lost-1', new Date(), opts())
+    expect(found.kind).toBe('found')
+    if (found.kind === 'found') {
+      expect(found.transactions).toHaveLength(2)
+      expect(found.transactions.every((t) => t.state === 'success')).toBe(true)
+    }
+  })
+
+  test('a purchase that never happened is absent only when the whole list was read', async () => {
+    const rate = await priced()
+    await control('purchase', { mode: 'lostbefore' })
+    await expect(purchaseLabel({ rateId: rate.rateId, shipmentId: 'never-1', parcelCount: 1 }, opts())).rejects.toBeInstanceOf(ShippoError)
+    expect(await findPurchase('never-1', new Date(), opts())).toEqual({ kind: 'absent' })
+  })
+
+  test('a list that cannot be read is an error, never absent', async () => {
+    await control('list', { mode: 'error' })
+    await expect(findPurchase('anything', new Date(), opts())).rejects.toMatchObject({ kind: 'server' })
+  })
+
+  test('a list read page after page is read to its end', async () => {
+    const rate = await priced()
+    // 120 other transactions first, then ours: the mark is on the second page of 100
+    await control('purchase', { mode: 'ok' })
+    for (let n = 0; n < 120; n += 1) await purchaseLabel({ rateId: rate.rateId, shipmentId: `filler-${n}`, parcelCount: 1 }, opts())
+    await purchaseLabel({ rateId: rate.rateId, shipmentId: 'target', parcelCount: 1 }, opts())
+    expect((await findPurchase('target', new Date(), opts())).kind).toBe('found')
+    expect((await findPurchase('missing', new Date(), opts())).kind).toBe('absent')
+  }, 60_000)
+})
+
+describe('tracking, and giving a label back', () => {
+  test('a transaction carries the carrier\'s tracking word', async () => {
+    const rate = await priced()
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 't1', parcelCount: 1 }, opts())
+    if (bought.kind !== 'bought') throw new Error('not bought')
+    const id = bought.transactions[0].id
+    expect((await getTransaction(id, opts())).trackingStatus).toBe('UNKNOWN')
+    await control('track', { status: 'DELIVERED' })
+    expect(await getTransaction(id, opts())).toMatchObject({ trackingStatus: 'DELIVERED', trackingDate: new Date('2026-12-16T10:00:00.000Z') })
+  })
+
+  test('a refund is accepted, refused (the label was used), or not answered', async () => {
+    const rate = await priced()
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 'r1', parcelCount: 1 }, opts())
+    if (bought.kind !== 'bought') throw new Error('not bought')
+    const id = bought.transactions[0].id
+    await control('refund', { mode: 'refused' })
+    expect(await refundLabel(id, opts())).toMatchObject({ kind: 'refused' })
+    await control('refund', { mode: 'error' })
+    await expect(refundLabel(id, opts())).rejects.toMatchObject({ kind: 'server' })
+    await control('refund', { mode: 'ok' })
+    expect(await refundLabel(id, opts())).toEqual({ kind: 'accepted' })
+    expect((await getTransaction(id, opts())).state).toBe('refunded')
+  })
+})
+
+describe('words from Shippo', () => {
+  test('messages are cleaned and capped; an address that is not https is dropped', () => {
+    expect(messagesOf({ messages: [{ text: ' Bad address ' }, { text: 'Bad address' }, { text: '' }, 'plain'] })).toEqual(['Bad address', 'plain'])
+    expect(messagesOf({ detail: 'Nope' })).toEqual(['Nope'])
+    expect(messagesOf(null)).toEqual([])
+    expect(messagesOf({ messages: [{ text: 'x'.repeat(500) }] })[0]).toHaveLength(300)
+    expect(httpsAddress('https://a.test/x')).toBe('https://a.test/x')
+    for (const bad of ['http://a.test', 'javascript:alert(1)', 'data:text/html,x', '//a.test', '', null, 5]) expect(httpsAddress(bad)).toBeNull()
+  })
+})

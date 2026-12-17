@@ -170,3 +170,305 @@ export async function quoteShipment(shipment: Shipment, signal?: AbortSignal, op
   if (!Array.isArray(rates)) throw new ShippoError('malformed', status)
   return rates.map(rateOf).filter((rate): rate is ShippoRate => rate !== null)
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// Labels (task A6): the same file, the same guard, the same rule that nothing of a customer's reaches a log or an
+// error. What leaves for a label is the ship-from, the recipient's name and street address, and the parcels:
+// never the customer's email, never a phone. The calls that spend money (a purchase) and the ones that find a
+// purchase again are here, so the rule about them (src/shipping/buy.ts) can be read against what Shippo does.
+
+/** How long each label call may take. A purchase is slow (the carrier is asked for the label); the rest are plain reads. */
+export const LABEL_QUOTE_TIMEOUT_MS = 20_000
+export const PURCHASE_TIMEOUT_MS = 45_000
+export const SHIPPO_READ_TIMEOUT_MS = 15_000
+
+/** The recipient on a label: a name is required, a phone and an email are never sent. */
+export type LabelTo = QuoteTo & { name: string }
+export type LabelShipment = { from: QuoteFrom; to: LabelTo; parcels: readonly Parcel[] }
+
+/** A rate that can be bought: the rate's own id with it. */
+export type LabelRate = ShippoRate & { rateId: string }
+
+export type LabelQuote = { rates: LabelRate[] }
+
+type Call = { method: 'GET' | 'POST'; path: string; body?: unknown; timeoutMs: number; signal?: AbortSignal }
+type Answered = { status: number; json: unknown }
+
+/** One request: the guard first, then the call. Throws ShippoError for the guard, the time, no answer; the status is the caller's to read (see `statusProblem`). */
+async function send(call: Call, options: QuoteOptions): Promise<Answered> {
+  const env = options.env ?? process.env
+  const key = guardedKey(env)
+  if (call.signal?.aborted) throw new ShippoError('aborted')
+  const timeout = AbortSignal.timeout(call.timeoutMs)
+  const both = call.signal ? AbortSignal.any([call.signal, timeout]) : timeout
+  let response: Response
+  try {
+    response = await (options.fetch ?? fetch)(`${baseOf(env, key)}${call.path}`, {
+      method: call.method,
+      headers: { Authorization: `ShippoToken ${key}`, Accept: 'application/json', ...(call.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      ...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
+      signal: both,
+      cache: 'no-store',
+    })
+  } catch {
+    throw new ShippoError(call.signal?.aborted ? 'aborted' : timeout.aborted ? 'timeout' : 'network')
+  }
+  let json: unknown = null
+  try {
+    json = await response.json()
+  } catch {
+    // An answer that is not JSON: the caller decides what its status makes of it
+    if (timeout.aborted) throw new ShippoError('timeout', response.status)
+  }
+  return { status: response.status, json }
+}
+
+/** The failure class of a status that no call here accepts: 401 and 403, 429, 5xx. Null for any other status. */
+function statusProblem(status: number): ShippoError | null {
+  if (status === 401 || status === 403) return new ShippoError('unauthorized', status)
+  if (status === 429) return new ShippoError('rate_limited', status)
+  if (status >= 500) return new ShippoError('server', status)
+  return null
+}
+
+const record = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null)
+
+/** A web address that is https, or null. Shippo's label and tracking addresses are used as links: nothing else is. */
+export function httpsAddress(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2_000) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' ? url.toString() : null
+  } catch {
+    return null
+  }
+}
+
+/** Shippo's own words for a refusal, cleaned for a person to read: the messages of an answer, or its `detail`. Never logged. */
+export function messagesOf(json: unknown): string[] {
+  const found: string[] = []
+  const answer = record(json)
+  const list = Array.isArray(answer?.messages) ? answer.messages : []
+  for (const item of list) {
+    const message = record(item)
+    const words = typeof message?.text === 'string' ? message.text : typeof item === 'string' ? item : ''
+    if (words.trim() !== '') found.push(words.trim().slice(0, 300))
+  }
+  if (found.length === 0 && typeof answer?.detail === 'string' && answer.detail.trim() !== '') found.push(answer.detail.trim().slice(0, 300))
+  return [...new Set(found)].slice(0, 3)
+}
+
+function labelBody(shipment: LabelShipment) {
+  const { to, from } = shipment
+  return {
+    address_from: { name: from.name, street1: from.street1, ...(from.street2 ? { street2: from.street2 } : {}), city: from.city, state: from.state, zip: from.zip, country: 'US', ...(from.phone ? { phone: from.phone } : {}) },
+    address_to: { name: to.name, street1: to.street1, ...(to.street2 ? { street2: to.street2 } : {}), city: to.city, state: to.state, zip: to.zip, country: 'US', is_residential: true },
+    parcels: shipment.parcels.map((box) => ({ length: String(box.lengthIn), width: String(box.widthIn), height: String(box.heightIn), distance_unit: 'in', weight: String(box.weightLb), mass_unit: 'lb' })),
+    async: false,
+  }
+}
+
+/** One rate of an answer, with its id: null when it is not one that can be bought. */
+function labelRateOf(raw: unknown): LabelRate | null {
+  const rate = rateOf(raw)
+  const id = text((raw as Record<string, unknown> | null)?.object_id, 100)
+  return rate === null || id === null ? null : { ...rate, rateId: id }
+}
+
+/**
+ * Asks Shippo for the rates of a shipment to buy a label for (POST /shipments, `async: false`): the same call as a
+ * checkout's quote, but with the recipient's name, because a label cannot be made without it. Nothing is bought.
+ */
+export async function quoteLabel(shipment: LabelShipment, signal?: AbortSignal, options: QuoteOptions = {}): Promise<LabelQuote> {
+  const { status, json } = await send({ method: 'POST', path: '/shipments/', body: labelBody(shipment), timeoutMs: options.timeoutMs ?? LABEL_QUOTE_TIMEOUT_MS, signal }, options)
+  const problem = statusProblem(status)
+  if (problem) throw problem
+  if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
+  const rates = record(json)?.rates
+  if (!Array.isArray(rates)) throw new ShippoError('malformed', status)
+  return { rates: rates.map(labelRateOf).filter((rate): rate is LabelRate => rate !== null) }
+}
+
+/** One rate by its id, as Shippo has it now (its price, and the service it is for). Throws ShippoError. */
+export async function getRate(rateId: string, options: QuoteOptions = {}): Promise<LabelRate> {
+  const { status, json } = await send({ method: 'GET', path: `/rates/${encodeURIComponent(rateId)}`, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
+  const problem = statusProblem(status)
+  if (problem) throw problem
+  if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
+  const rate = labelRateOf(json)
+  if (rate === null) throw new ShippoError('malformed', status)
+  return rate
+}
+
+/** What the transaction states mean here. `success`: the label exists; `failed`: Shippo made none; `waiting`: still being made; `refunded`: given back (or asked to be). */
+export type TransactionState = 'success' | 'failed' | 'waiting' | 'refunded' | 'unknown'
+
+/** A transaction (one label), as this app reads it. Every field a person could be shown is checked: addresses are https or null. */
+export type Transaction = {
+  id: string
+  state: TransactionState
+  trackingNumber: string | null
+  trackingUrl: string | null
+  labelUrl: string | null
+  /** What the purchase was marked with (`metadata`), or '' */
+  mark: string
+  /** The rate's id, when the answer names it */
+  rateId: string | null
+  /** What Shippo charged, in cents, when the answer holds a rate with an amount; else null */
+  amountCents: number | null
+  carrier: string | null
+  service: string | null
+  /** The carrier's tracking status word (TRANSIT, DELIVERED, ...), upper case, or null */
+  trackingStatus: string | null
+  trackingDate: Date | null
+  messages: string[]
+}
+
+const STATES: Record<string, TransactionState> = { SUCCESS: 'success', ERROR: 'failed', WAITING: 'waiting', QUEUED: 'waiting', REFUNDED: 'refunded', REFUNDPENDING: 'refunded', REFUNDREJECTED: 'success' }
+
+/** A transaction of an answer, or null when it names no id. */
+export function transactionOf(raw: unknown): Transaction | null {
+  const one = record(raw)
+  const id = text(one?.object_id, 100)
+  if (one === null || id === null) return null
+  const rate = record(one.rate)
+  const tracking = record(one.tracking_status)
+  const word = typeof one.tracking_status === 'string' ? one.tracking_status : typeof tracking?.status === 'string' ? tracking.status : null
+  const date = typeof tracking?.status_date === 'string' ? new Date(tracking.status_date) : null
+  const level = typeof rate?.servicelevel_name === 'string' ? rate.servicelevel_name : null
+  return {
+    id,
+    state: STATES[typeof one.status === 'string' ? one.status.toUpperCase() : ''] ?? 'unknown',
+    trackingNumber: text(one.tracking_number, 200),
+    trackingUrl: httpsAddress(one.tracking_url_provider),
+    labelUrl: httpsAddress(one.label_url),
+    mark: typeof one.metadata === 'string' ? one.metadata : '',
+    rateId: text(typeof one.rate === 'string' ? one.rate : rate?.object_id, 100),
+    amountCents: parseCents(rate?.amount),
+    carrier: text(rate?.provider),
+    service: text(level),
+    trackingStatus: word === null || word.trim() === '' ? null : word.trim().toUpperCase(),
+    trackingDate: date !== null && !Number.isNaN(date.getTime()) ? date : null,
+    messages: messagesOf(raw),
+  }
+}
+
+/** The transactions of an answer that is one, a list of them (`results`), or an object holding several. */
+function transactionsOf(json: unknown): Transaction[] {
+  const answer = record(json)
+  const list = Array.isArray(answer?.results) ? answer.results : Array.isArray(json) ? json : [json]
+  return list.map(transactionOf).filter((one): one is Transaction => one !== null)
+}
+
+/** The mark a purchase carries and is found by: the shipment's id. */
+export const PURCHASE_MARK_PREFIX = 'squarage-shipment:'
+export const purchaseMark = (shipmentId: string) => `${PURCHASE_MARK_PREFIX}${shipmentId}`
+
+/** How a purchase ended, as far as Shippo said. */
+export type Purchase =
+  | { kind: 'bought'; transactions: Transaction[] }
+  /** Shippo plainly made no label: its words are for the office to read. */
+  | { kind: 'failed'; messages: string[] }
+  /** Shippo has the purchase and has not finished it. */
+  | { kind: 'pending'; transactionId: string | null }
+
+/**
+ * Buys the label for a rate (POST /transactions, `async: false`, `metadata` the mark, so the purchase can be found
+ * if its answer is lost). Returns what Shippo said it did. THROWS ShippoError for every answer that does not say:
+ * no answer, a time out, a 5xx, an answer that is not a transaction, a refused key. The caller must treat a throw
+ * after a request was made as "the purchase may have happened" (src/shipping/buy.ts).
+ * A multi-parcel rate gives one transaction per parcel; each one's label is kept (every sibling is read by the rate).
+ */
+export async function purchaseLabel(input: { rateId: string; shipmentId: string; parcelCount: number }, options: QuoteOptions = {}): Promise<Purchase> {
+  const { status, json } = await send(
+    { method: 'POST', path: '/transactions/', body: { rate: input.rateId, async: false, label_file_type: 'PDF', metadata: purchaseMark(input.shipmentId) }, timeoutMs: options.timeoutMs ?? PURCHASE_TIMEOUT_MS },
+    options,
+  )
+  const problem = statusProblem(status)
+  // A refused key or a throttle: nothing was bought, and Shippo said so
+  if (status === 401 || status === 403 || status === 429) return { kind: 'failed', messages: messagesOf(json).length > 0 ? messagesOf(json) : [problem!.message] }
+  if (problem) throw problem
+  if (status >= 400) return { kind: 'failed', messages: messagesOf(json) }
+  if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
+  const all = transactionsOf(json)
+  if (all.length === 0) throw new ShippoError('malformed', status)
+  const failed = all.find((one) => one.state === 'failed')
+  if (failed && !all.some((one) => one.state === 'success')) return { kind: 'failed', messages: failed.messages }
+  const [first] = all
+  if (first.state === 'waiting' || (first.state !== 'success' && first.state !== 'failed')) return { kind: 'pending', transactionId: first.id }
+  let transactions = all.filter((one) => one.state === 'success')
+  if (input.parcelCount > 1 && transactions.length < input.parcelCount && first.rateId !== null) {
+    // The other parcels' labels are the other transactions of the rate; a read that fails leaves the one in hand (a later "Check again" finds the rest)
+    transactions = await siblings(first.rateId, transactions, options).catch(() => transactions)
+  }
+  return { kind: 'bought', transactions }
+}
+
+/** Every successful transaction of a rate, the ones in hand first. */
+async function siblings(rateId: string, have: Transaction[], options: QuoteOptions): Promise<Transaction[]> {
+  const { status, json } = await send({ method: 'GET', path: `/transactions/?rate=${encodeURIComponent(rateId)}&results=100`, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
+  if (status < 200 || status >= 300) return have
+  const found = transactionsOf(json).filter((one) => one.state === 'success')
+  const ids = new Set(have.map((one) => one.id))
+  return [...have, ...found.filter((one) => !ids.has(one.id))]
+}
+
+/** One transaction by its id. Throws ShippoError. */
+export async function getTransaction(id: string, options: QuoteOptions = {}): Promise<Transaction> {
+  const { status, json } = await send({ method: 'GET', path: `/transactions/${encodeURIComponent(id)}`, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
+  const problem = statusProblem(status)
+  if (problem) throw problem
+  if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
+  const one = transactionOf(json)
+  if (one === null) throw new ShippoError('malformed', status)
+  return one
+}
+
+/** What a search for a purchase found. `absent` only when Shippo's whole list, read to its end, held none with the mark. */
+export type Found = { kind: 'found'; transactions: Transaction[] } | { kind: 'absent' }
+
+const MAX_PAGES = 20
+
+/**
+ * Looks for the purchase marked with this shipment's id among the account's transactions made since `since`: the
+ * list, a page at a time, read to its end. A transaction with the mark and its siblings (the other parcels of its
+ * rate) are returned. THROWS ShippoError when the list cannot be read to its end (a page that fails, a list too
+ * long to read): never `absent` on a guess.
+ */
+export async function findPurchase(shipmentId: string, since: Date, options: QuoteOptions = {}): Promise<Found> {
+  const mark = purchaseMark(shipmentId)
+  const from = new Date(since.getTime() - 60 * 60 * 1000).toISOString()
+  let path: string | null = `/transactions/?results=100&page=1&object_created_gte=${encodeURIComponent(from)}`
+  const mine: Transaction[] = []
+  for (let page = 1; path !== null; page += 1) {
+    if (page > MAX_PAGES) throw new ShippoError('malformed')
+    const { status, json } = await send({ method: 'GET', path, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
+    const problem = statusProblem(status)
+    if (problem) throw problem
+    if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
+    const answer = record(json)
+    if (!Array.isArray(answer?.results)) throw new ShippoError('malformed', status)
+    mine.push(...transactionsOf(json).filter((one) => one.mark === mark))
+    const next = typeof answer.next === 'string' && answer.next !== '' ? answer.next : null
+    path = next === null ? null : `/transactions/?results=100&page=${page + 1}&object_created_gte=${encodeURIComponent(from)}`
+  }
+  if (mine.length === 0) return { kind: 'absent' }
+  const [first] = mine
+  const all = first.rateId === null || first.state !== 'success' ? mine : await siblings(first.rateId, mine.filter((one) => one.state === 'success'), options).catch(() => mine)
+  return { kind: 'found', transactions: all.length === 0 ? mine : all }
+}
+
+/** Shippo's answer to a refund request: `accepted` (queued, pending or done) or `refused` (the label was used). Throws ShippoError when it did not say. */
+export type RefundAnswer = { kind: 'accepted' } | { kind: 'refused'; messages: string[] }
+
+export async function refundLabel(transactionId: string, options: QuoteOptions = {}): Promise<RefundAnswer> {
+  const { status, json } = await send({ method: 'POST', path: '/refunds/', body: { transaction: transactionId, async: false }, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
+  const problem = statusProblem(status)
+  if (problem) throw problem
+  if (status >= 400) return { kind: 'refused', messages: messagesOf(json) }
+  if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
+  const word = typeof record(json)?.status === 'string' ? String(record(json)!.status).toUpperCase() : ''
+  if (word === 'QUEUED' || word === 'PENDING' || word === 'SUCCESS') return { kind: 'accepted' }
+  if (word === 'ERROR') return { kind: 'refused', messages: messagesOf(json) }
+  throw new ShippoError('malformed', status)
+}
