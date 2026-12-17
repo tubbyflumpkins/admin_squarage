@@ -7,6 +7,11 @@ import { databaseLabel, safeErrorLine } from './scripts/migrations'
 // localhost: cookies ignore ports, and a localhost cookie from this app would clobber the website's dev session
 config({ path: '.env.local', quiet: true })
 
+// On a failure Playwright writes the whole page, as text, into test-results/<test>/error-context.md. The tests'
+// database is a branch of the copy, so a page holds real rows (labs' customer links on Orders): no snapshot.
+// This is the one switch Playwright has for it (its fixture's _takePageSnapshot); a worker loads this file too
+process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1'
+
 // The tests have a database of their own (E2E_DATABASE_URL), never the copy Dylan looks at (DATABASE_URL). The
 // server (scripts/e2e-server.ts), the global setup and the specs all take it from e2eDatabaseUrl, which refuses
 // anything else; a refusal stops the run here, before a build
