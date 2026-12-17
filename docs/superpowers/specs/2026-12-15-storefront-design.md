@@ -161,6 +161,53 @@ GET /api/store/order/<statusToken>
 
 The return address says nothing: a paid and an unpaid return from Klarna arrive identically. The done page asks this call. While the row is open and unpaid in the database, admin asks Stripe for the session's status (cached a few seconds per checkout) to tell `open` from `confirming`. Only the webhook makes the order.
 
+#### The order answer since the orders redesign (2026-12-17): the receipt and the tracker
+
+The website's `/order/<token>` page is the customer's receipt, for every order: a website order, and one made in the office (cash, a bank transfer, a payment link). Every order now has a `statusToken`. The call, its bearer secret, its rate limits, `X-Store-Client-IP`, the JSON 404 and the three checkout states (`open`, `confirming`, `expired`) are unchanged. The order answer changes in three ways. All of it is additive: a caller that reads only the old keys keeps working.
+
+**1. Three new keys on every order answer** (sent to every caller, whatever header it sends):
+
+```ts
+placedDay: string                    // 'YYYY-MM-DD', the day the order was placed, in the studio's time
+payment: {
+  status: 'paid' | 'unpaid' | 'refunded',   // 'refunded' only when everything Stripe took was given back
+  day: string | null,                // 'YYYY-MM-DD' it was paid, in the studio's time; null when not paid
+  how: 'cash' | 'transfer' | 'online' | null,   // 'online' is a card or a wallet through the website or a payment link;
+                                     // null when not paid, or when an old order does not say
+  refundedCents: number              // 0 when nothing was refunded; a part refund leaves status 'paid'
+}
+steps: Array<{
+  key: 'placed' | 'in_production' | 'built' | 'shipped' | 'ready_for_pickup' | 'delivered' | 'picked_up',
+  label: string,                     // ready to show: 'Order placed', 'In production', 'Built', 'Shipped',
+                                     // 'Ready for pickup', 'Delivered', 'Picked up'
+  reached: boolean,
+  day: string | null                 // 'YYYY-MM-DD' the step was reached; null when not reached, or reached on a day that was not recorded
+}>
+```
+
+- `steps` is the whole row to draw, in order, for this order's `delivery`: `shipping` has placed, in_production, built, shipped, delivered; `pickup` has placed, in_production, built, ready_for_pickup, picked_up; `local_delivery` has four: placed, in_production, built, delivered. Every step up to the one the order is at has `reached: true`; the current step is the last one reached. Draw the labels as sent; do not derive the row from `delivery`.
+- `steps` is `[]` for an order that is cancelled or refunded in full: draw no tracker, the `state` says why.
+- `payment.how` never names a company. Suggested words: "Paid Dec 5, 2026 in cash", "by bank transfer", "online"; with `how: null`, "Paid Dec 5, 2026". A part refund: "Refunded $X" under it.
+- A step never promises a date. There is no estimated day in the answer.
+
+**2. `state` is read from the order's step**, not from its shipments, and stays one of the same words: `refunded` (first, as before), `cancelled`, `delivered` (the step is delivered or picked_up), `shipped` (the step is shipped), else `paid`. A pickup that is ready for pickup is `paid`: nothing has shipped, and `steps` says the rest. `shipments` is unchanged (live shipments only) and still carries the tracking.
+
+**3. An order that is not paid is answered only to a caller that asks for it.** The request header is:
+
+```
+X-Store-Order-Version: 2
+```
+
+- With the header exactly `2`: an order that is not paid (and not cancelled) is answered like any other, with `state: 'unpaid'`, `payment.status: 'unpaid'`, and `totalCents` the total due (lines + shipping + tax - discount). `'unpaid'` is the sixth word of `state` and only such an order has it.
+- Without the header, or with any other value: such an order is the JSON 404 `not_found`, as today, so a page built before this never shows an unpaid order as paid.
+- Everything else is the same with or without the header.
+
+The rest of the answer is as it was: `number` (a plain number; the website writes it as it likes, admin and the emails write `#0102`, at least four digits), `lines` (each `{ title, variantTitle, quantity, unitCents, lineCents, imageSrc }`; an order made in the office has lines with `variantTitle: null` and `imageSrc: null`), `subtotalCents`, `discountCents`, `shippingCents`, `taxCents`, `totalCents` (what Stripe took when Stripe paid it, else lines + shipping + tax - discount), `delivery`, `shipTo: { city, state } | null`, `shipments`. **Never** the name, the email, the phone, the street, the ZIP, a payment id or any id but the order's number.
+
+A receipt therefore has: the number and `placedDay`; the lines with their pictures; the four amounts and the total; `payment` (whether, when and how); where it goes (`delivery`, `shipTo`); the tracker (`steps`) and the tracking (`shipments`).
+
+The office can email this page's link to the customer (the receipt email, and the emails about a step), so the page may be opened long after the order was placed, by an order that never went through the website's checkout.
+
 ### The Stripe session
 
 Delivery:
