@@ -2,7 +2,7 @@ import 'server-only'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { orderItems, orders, shipments, tasks } from '@/db/schema'
-import { parseShipTo, shipStateOf } from '@/shipping/labels'
+import { parseShipTo } from '@/shipping/labels'
 import { storeOrigin } from '@/store/origin'
 import type { Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
@@ -28,7 +28,7 @@ function database() {
  */
 async function readOrders(orderId?: string): Promise<Order[]> {
   const store = database()
-  const [rows, items, shipped] = await Promise.all([
+  const [rows, items] = await Promise.all([
     store
       .select({
         id: orders.id,
@@ -76,14 +76,8 @@ async function readOrders(orderId?: string): Promise<Order[]> {
       .from(orderItems)
       .where(orderId === undefined ? undefined : eq(orderItems.orderId, orderId))
       .orderBy(asc(orderItems.position), asc(orderItems.createdAt)),
-    store
-      .select({ orderId: shipments.orderId, status: shipments.status, deliveredAt: shipments.deliveredAt })
-      .from(shipments)
-      .where(orderId === undefined ? undefined : eq(shipments.orderId, orderId)),
   ])
   const byOrder = new Map<string, OrderItem[]>()
-  const shipmentsBy = new Map<string, { status: string; deliveredAt: Date | null }[]>()
-  for (const { orderId: owner, ...one } of shipped) shipmentsBy.set(owner, [...(shipmentsBy.get(owner) ?? []), one])
   for (const { orderId: owner, ...item } of items) byOrder.set(owner, [...(byOrder.get(owner) ?? []), item])
   return rows.map(({ cancelledAt, step, stepDays, shipTo, ...row }) => ({
     ...row,
@@ -93,7 +87,6 @@ async function readOrders(orderId?: string): Promise<Order[]> {
     step: stepOf(row.delivery, step),
     stepDays: stepDaysOf(stepDays),
     items: byOrder.get(row.id) ?? [],
-    shipState: shipStateOf(shipmentsBy.get(row.id) ?? []),
   }))
 }
 
