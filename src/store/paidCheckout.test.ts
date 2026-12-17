@@ -337,9 +337,23 @@ describe('reading an event', () => {
     expect(checkoutEffectOf(event('checkout.session.expired', session({ payment_status: undefined }))).kind).toBe('ignored')
   })
 
-  test('a session that is not paid and not readable, or paid for nothing (no_payment_required), is ignored', () => {
-    expect(checkoutEffectOf(event('checkout.session.completed', session({ payment_status: 'no_payment_required' }))).kind).toBe('ignored')
+  test('a session that is unpaid and not readable is ignored', () => {
     expect(checkoutEffectOf(event('checkout.session.completed', session({ id: '', payment_status: 'unpaid' }))).kind).toBe('ignored')
+  })
+
+  test('a completed session paid for nothing (no_payment_required), or with a status this code does not know, is unreadable_paid (a task), never ignored', () => {
+    for (const type of ['checkout.session.completed', 'checkout.session.async_payment_succeeded']) {
+      for (const status of ['no_payment_required', 'a_word_from_a_later_version']) {
+        // A $0 checkout has no payment intent: the task names the session
+        expect(checkoutEffectOf(event(type, session({ payment_status: status, payment_intent: null, amount_total: 0 }))), `${type} ${status}`).toEqual({ kind: 'unreadable_paid', reference: { kind: 'Checkout session', id: 'cs_test_current' } })
+        expect(checkoutEffectOf(event(type, session({ payment_status: status })))).toEqual({ kind: 'unreadable_paid', reference: { kind: 'Payment', id: 'pi_invented' } })
+        // and when the session's own id cannot be read either: the event
+        expect(checkoutEffectOf(event(type, session({ payment_status: status, id: 5, payment_intent: null })))).toEqual({ kind: 'unreadable_paid', reference: null })
+      }
+    }
+    // an expiry or a failed bank payment of such a session carries nothing to tell the owner
+    expect(checkoutEffectOf(event('checkout.session.expired', session({ payment_status: 'no_payment_required' }))).kind).toBe('expired')
+    expect(checkoutEffectOf(event('checkout.session.async_payment_failed', session({ payment_status: 'no_payment_required' }))).kind).toBe('not_paid')
   })
 
   describe('a part that cannot be read is absent to the checks, which fail closed: the order is still made', () => {

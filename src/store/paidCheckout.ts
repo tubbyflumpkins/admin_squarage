@@ -81,13 +81,15 @@ export type CheckoutEffect =
   /** A completed session that is unpaid (a bank payment started), or an async payment that failed: recorded, nothing else. */
   | { kind: 'not_paid'; sessionId: string; checkoutId: string }
   | { kind: 'expired'; sessionId: string; checkoutId: string }
-  /** The event names a checkout but is no payment to make an order of (an unreadable unpaid session, `no_payment_required`): recorded `ignored`, nothing else. */
+  /** The event names a checkout but is no payment to make an order of (an unpaid session that cannot be read, an expiry or a failure with no id): recorded `ignored`, nothing else. */
   | { kind: 'ignored' }
   /**
    * A completed session that says it is paid, or whose `payment_status` cannot be read, whose core (its id, its
-   * payment intent, what it took) cannot be read: recorded `unreadable` with a task for the owner. `reference`: the
-   * payment intent's id (a `Payment`), else the session's (a `Checkout session`), else null (the event), for the
-   * task to name by its last six characters. Never `ignored`: money may have arrived.
+   * payment intent, what it took) cannot be read; or one that completed as anything but `paid` or `unpaid`
+   * (`no_payment_required`: a checkout that came to $0, which nothing here makes an order of yet): recorded
+   * `unreadable` with a task for the owner. `reference`: the payment intent's id (a `Payment`), else the session's
+   * (a `Checkout session`), else null (the event), for the task to name by its last six characters. Never
+   * `ignored`: a customer finished a checkout, and money may have arrived.
    */
   | { kind: 'unreadable_paid'; reference: { kind: 'Payment' | 'Checkout session'; id: string } | null }
 
@@ -127,8 +129,8 @@ export function checkoutIdOf(event: StripeEvent): string | null {
 
 /**
  * What a session event naming a checkout means: `paid` (completed or async succeeded, payment_status `paid`),
- * `expired`, `not_paid` (unpaid, or an async payment that failed), `unreadable_paid` (says paid, its core is not
- * readable) or `ignored`. A paid session needs only its core strict (id, status, payment intent, amount_total);
+ * `expired`, `not_paid` (unpaid, or an async payment that failed), `unreadable_paid` (says paid and its core is not
+ * readable, or completed as anything but paid or unpaid: `no_payment_required`) or `ignored`. A paid session needs only its core strict (id, status, payment intent, amount_total);
  * every other part is read alone and one that cannot be read is absent to the checks, which fail closed on it.
  * Only for an event checkoutIdOf named.
  */
@@ -146,14 +148,16 @@ export function checkoutEffectOf(event: StripeEvent): CheckoutEffect {
     return checkout === null ? null : { kind: 'Checkout session', id: checkout }
   }
   if (!first.success) {
-    // A payment status that is read as something other than paid is no payment (unpaid, no_payment_required); one that cannot be read at all may be money
-    const unpaid = typeof raw.payment_status === 'string' && raw.payment_status !== 'paid'
+    // Only `unpaid` is known to be no payment. Any other word, or none that can be read, on a completed session may be money or an order owed
+    const unpaid = raw.payment_status === 'unpaid'
     return paying && !unpaid ? { kind: 'unreadable_paid', reference: referenceOf(raw.payment_intent, raw.id) } : { kind: 'ignored' }
   }
   const sessionId = first.data.id
   if (event.type === 'checkout.session.expired') return { kind: 'expired', sessionId, checkoutId }
   if (event.type === 'checkout.session.async_payment_failed' || first.data.payment_status === 'unpaid') return { kind: 'not_paid', sessionId, checkoutId }
-  if (first.data.payment_status !== 'paid') return { kind: 'ignored' }
+  // Completed as something other than paid or unpaid (`no_payment_required`, a cart a discount took to $0; or a word this
+  // code does not know): the customer finished, so it is never ignored. No order is made of it yet: the owner gets a task
+  if (first.data.payment_status !== 'paid') return { kind: 'unreadable_paid', reference: referenceOf(raw.payment_intent, sessionId) }
   const base = core.safeParse(raw)
   if (!base.success) return { kind: 'unreadable_paid', reference: referenceOf(raw.payment_intent, sessionId) }
 

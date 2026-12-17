@@ -509,6 +509,24 @@ test('a paid session whose core cannot be read is recorded unreadable with a tas
   expect(await count('orders', 'checkout_id', made.id)).toBe(1)
 })
 
+test('a checkout completed with no payment required ($0) is never ignored: recorded unreadable with a task naming its session, no order, the row left open', async ({ request }) => {
+  const made = await checkout()
+  const free = completed(made, { payment_status: 'no_payment_required', payment_intent: null, amount_total: 0 })
+  const title = unreadablePaymentTitle({ kind: 'Checkout session', id: made.session })
+  try {
+    expect(await deliver(request, free.body)).toBe(200)
+    expect(await eventRow(free.id)).toMatchObject({ outcome: 'unreadable', order: made.orderId })
+    expect(await count('orders', 'checkout_id', made.id)).toBe(0)
+    expect(await rowOf(made.id)).toMatchObject({ status: 'open', done: false })
+    expect(await looseTasks(title)).toBe(1)
+    // Stripe sending it again raises no second task
+    expect(await deliver(request, free.body)).toBe(200)
+    expect(await looseTasks(title)).toBe(1)
+  } finally {
+    await database()`delete from tasks where title = ${title} and project_id is null`
+  }
+})
+
 test('a payment for a row the webhook cannot use (a link\'s, no lines, lines it cannot read): recorded unreadable_checkout with a task, 200, no order', async ({ request }) => {
   const sql = database()
   const rows = [

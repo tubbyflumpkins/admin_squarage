@@ -177,6 +177,9 @@ test('a paid session whose core cannot be read: recorded unreadable with a task 
     [{ payment_status: undefined }, 'A payment arrived that could not be read. Look at it in Stripe. Payment …itPaid.'],
     [{ payment_status: undefined, payment_intent: null }, 'A payment arrived that could not be read. Look at it in Stripe. Checkout session …itPaid.'],
     [{ amount_total: null, payment_intent: null, id: 5 }, 'A payment arrived that could not be read. Look at it in Stripe. Event …654321.'],
+    // A checkout that came to $0 (no_payment_required): no order is made of it yet, so the owner is told, never nothing
+    [{ payment_status: 'no_payment_required', payment_intent: null, amount_total: 0 }, 'A payment arrived that could not be read. Look at it in Stripe. Checkout session …itPaid.'],
+    [{ payment_status: 'no_payment_required' }, 'A payment arrived that could not be read. Look at it in Stripe. Payment …itPaid.'],
   ] as const) {
     const { deps, sent, reads } = stand(() => 'none', (statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'unreadable' }] : [])))
     expect(await post(deps, body('checkout.session.completed', session(over)))).toEqual({ status: 200 })
@@ -237,11 +240,10 @@ test('an expiry names no read of the row: one batch that locks the checkout, rec
   expect(close.params).toContain('cs_test_unitPaid')
 })
 
-test('an unpaid completion, an async failure and a session paid for nothing are recorded ignored, and nothing else', async () => {
+test('an unpaid completion and an async failure are recorded ignored, and nothing else', async () => {
   for (const payload of [
     body('checkout.session.completed', session({ payment_status: 'unpaid' })),
     body('checkout.session.async_payment_failed', session({ payment_status: 'unpaid' })),
-    body('checkout.session.completed', session({ payment_status: 'no_payment_required' })),
   ]) {
     const { deps, sent, reads } = stand(() => 'none', (statements) => statements.map(() => [{ outcome: 'ignored' }]))
     expect(await post(deps, payload)).toEqual({ status: 200 })
