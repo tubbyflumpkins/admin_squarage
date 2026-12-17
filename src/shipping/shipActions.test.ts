@@ -393,6 +393,33 @@ describe('a partial void, and a shipment with no label (I5, M1)', () => {
     expect(JSON.stringify(saved)).toContain('tx-3')
   })
 
+  test('after a partial void only the labels that still stand can be printed: the refunded ones\' files leave the record (review 2, m7)', async () => {
+    live.rows = [three()]
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, labelUrl: `https://l.test/${id.slice(3)}` }))
+    vi.mocked(refundLabel).mockImplementation(async (id) => (id === 'tx-2' ? { kind: 'refused', messages: ['Used.'] } : { kind: 'accepted' }))
+    expect((await voidLabel({ shipmentId: 's1' })).ok).toBe(false)
+    const saved = JSON.stringify(live.executed.at(-1))
+    expect(saved).toContain('https://l.test/2')
+    expect(saved).not.toContain('https://l.test/1')
+    expect(saved).not.toContain('https://l.test/3')
+    // the statement is the live-shipment one (review 2, m8)
+    expect(saved).toContain("status not in ('buying', 'voided')")
+  })
+
+  test('a label whose state could not be read this press keeps every file on record (nothing is dropped on a guess)', async () => {
+    live.rows = [three()]
+    vi.mocked(getTransaction).mockImplementation(async (id) => {
+      if (id === 'tx-2') throw new ShippoError('timeout')
+      return tx({ id, labelUrl: `https://l.test/${id.slice(3)}` })
+    })
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'accepted' })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect((await voidLabel({ shipmentId: 's1' })).ok).toBe(false)
+    const saved = JSON.stringify(live.executed.at(-1))
+    for (const n of [1, 2, 3]) expect(saved).toContain(`https://l.test/${n}`)
+    logged.mockRestore()
+  })
+
   test('the retry asks only for the rest, and voids once every label is back', async () => {
     live.rows = [three({ label_url: JSON.stringify({ labels: ['a', 'b', 'c'], transactions: ['tx-1', 'tx-2', 'tx-3'], boxes: 3, refunded: ['tx-1', 'tx-3'] }) })]
     vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id }))

@@ -215,9 +215,15 @@ export function changeAddress(input: { orderId: string; name: string; address: S
     returning id`
 }
 
-/** Which labels of a shipment have been given back so far, remembered in the stored labels (a partial void). Only a live shipment. */
-export function rememberRefunded(id: string, labelUrl: string): SQL {
-  return sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status <> 'buying' returning id`
+/**
+ * Which labels of a shipment have been given back so far, remembered in the stored labels (a partial void). Only a LIVE shipment: a late answer from a
+ * second void, pressed in another tab, must not write its shorter list over the record of the void that finished. `voided` is for the one voided row
+ * that still has something to give back (a released attempt whose label turned up in Shippo): then only a voided row.
+ */
+export function rememberRefunded(id: string, labelUrl: string, voided = false): SQL {
+  return voided
+    ? sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status = 'voided' returning id`
+    : sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status not in ('buying', 'voided') returning id`
 }
 
 /**

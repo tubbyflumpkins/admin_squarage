@@ -320,11 +320,14 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     const total = ids.length + unfinished
     const done = new Set(stored.refunded)
     const trouble: string[] = []
+    // The file of each label read this press, for the record of a partial void: only the labels that still stand are left to print
+    const files = new Map<string, string | null>()
     for (const [at, transactionId] of ids.entries()) {
       if (done.has(transactionId)) continue
       try {
         // A label already given back needs no second request
         const held = await getTransaction(transactionId)
+        files.set(transactionId, held.labelUrl)
         if (held.state === 'refunded') {
           done.add(transactionId)
           continue
@@ -342,8 +345,11 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     if (unfinished > 0) trouble.push(`Shippo has not finished making ${unfinished === 1 ? 'a label' : `${unfinished} labels`} of this shipment. Void again in a minute.`)
     if (done.size < total) {
       if (done.size > stored.refunded.length) {
-        const remembered = reencode(stored, { transactionIds: ids, refunded: [...done] })
-        if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered))
+        // A label whose state could not be read this press: every file stays (nothing is dropped on a guess)
+        const left = ids.filter((id) => !done.has(id))
+        const urls = left.every((id) => files.has(id)) ? left.flatMap((id) => files.get(id) ?? []) : stored.urls
+        const remembered = reencode(stored, { transactionIds: ids, refunded: [...done], urls })
+        if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered, releasedFound))
       }
       revalidateOffice()
       const said = total > 1 ? `${done.size} of ${total} labels refunded. Void again to finish. ` : ''
@@ -351,7 +357,7 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     }
     if (releasedFound) {
       const remembered = reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString() })
-      if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered))
+      if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered, true))
     } else {
       // The day the refund was asked goes in the same statement as the void, so it is never missing: the card says "Refund asked <day>", and after 14 days that it is overdue
       await batch(voidShipment(shipment.orderId, shipment.id, reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString() })))

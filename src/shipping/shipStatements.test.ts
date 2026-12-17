@@ -121,8 +121,10 @@ describe('giving a label back, and the rest', () => {
     expect(params).toContain(false)
   })
 
-  test('a partial void is remembered on any shipment but one being bought (a released attempt whose label turned up too)', () => {
-    expect(q(rememberRefunded('s1', '{}')).sql).toContain("status <> 'buying'")
+  test('a partial void is remembered only on a live shipment: a late answer from a second void never writes over a voided row\'s record; a released attempt whose label turned up says so (review 2, m8)', () => {
+    expect(q(rememberRefunded('s1', '{}')).sql).toContain("status not in ('buying', 'voided')")
+    expect(q(rememberRefunded('s1', '{}', true)).sql).toContain("status = 'voided'")
+    expect(q(rememberRefunded('s1', '{}', true)).sql).not.toContain('not in')
   })
 
   test('labels read again from Shippo are written only while the stored labels are still what was read (a void written in between is never undone), never on a row being bought', () => {
