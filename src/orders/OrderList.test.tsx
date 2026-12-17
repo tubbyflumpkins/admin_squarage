@@ -156,16 +156,28 @@ describe('Shipped... asks for the tracking first', () => {
     expect(addTrackingByHand).not.toHaveBeenCalled()
   })
 
-  test('with tracking: the shipment is added, the customer emailed when the tick says so, then the step set', async () => {
+  test('with tracking: one call adds the shipment (which ships the order itself) and emails the customer when the tick says so; the step is not set a second time', async () => {
     const dialog = await open()
     await userEvent.type(within(dialog).getByLabelText(/^Carrier/), 'UPS')
     await userEvent.type(within(dialog).getByLabelText(/^Tracking number/), '1Z999')
     expect(within(dialog).getByRole('switch', { name: 'Email the customer the tracking' })).toBeChecked()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add tracking' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(addTrackingByHand).toHaveBeenCalledWith({ orderId: 'o1', carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: '', emailCustomer: true })
-    expect(setOrderStep).toHaveBeenCalledWith({ id: 'o1', step: 'shipped' })
-    expect(vi.mocked(addTrackingByHand).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(setOrderStep).mock.invocationCallOrder[0])
+    expect(addTrackingByHand).toHaveBeenCalledExactlyOnceWith({ orderId: 'o1', carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: '', emailCustomer: true })
+    expect(setOrderStep).not.toHaveBeenCalled()
+  })
+
+  test('an order not paid yet cannot hold tracking: the dialog says so and offers the step alone', async () => {
+    show([summary({ step: 'built', money: 'unpaid', paidDay: null, dueDay: null })])
+    await userEvent.selectOptions(status('#0023'), 'Shipped...')
+    const dialog = screen.getByRole('dialog', { name: 'Order #0023 shipped' })
+    expect(within(dialog).getByText('This order is not paid yet. Tracking is added once it is paid.')).toBeInTheDocument()
+    expect(within(dialog).queryByLabelText(/^Carrier/)).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: 'Add tracking' })).toBeNull()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark shipped' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(setOrderStep).toHaveBeenCalledExactlyOnceWith({ id: 'o1', step: 'shipped' })
+    expect(addTrackingByHand).not.toHaveBeenCalled()
   })
 
   test('the tick taken off, or an order with no email address: no email is asked for', async () => {

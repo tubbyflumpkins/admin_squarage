@@ -158,7 +158,7 @@ export default function StatusCard({ order, today, mail = null }: { order: Statu
         )}
         {send.message && <Notice tone="danger">{send.message}</Notice>}
       </div>
-      <StepDialogs asking={asking ? { step: asking, order: { id: order.id, number: order.number, hasEmail: order.hasEmail } } : null} onClose={() => setAsking(null)} />
+      <StepDialogs asking={asking ? { step: asking, order: { id: order.id, number: order.number, hasEmail: order.hasEmail, tracks: order.paidDay !== null } } : null} onClose={() => setAsking(null)} />
     </Card>
   )
 }

@@ -121,7 +121,7 @@ test('moving forward to Shipped asks for the tracking first; No tracking sets th
   await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
-test('the next-step button asks the same; with the tracking, the shipment is added and then the step', async () => {
+test('the next-step button asks the same; with the tracking, one call adds the shipment, which ships the order itself', async () => {
   vi.mocked(addTrackingByHand).mockResolvedValue({ ok: true, data: undefined })
   vi.mocked(setOrderStep).mockResolvedValue({ ok: true, data: undefined })
   render(card(order({ step: 'built' })))
@@ -130,8 +130,9 @@ test('the next-step button asks the same; with the tracking, the shipment is add
   await userEvent.type(within(dialog).getByLabelText('Carrier'), 'UPS')
   await userEvent.type(within(dialog).getByLabelText('Tracking number'), '1Z999')
   await userEvent.click(within(dialog).getByRole('button', { name: 'Add tracking' }))
-  expect(addTrackingByHand).toHaveBeenCalledWith({ orderId: 'o1', carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: '', emailCustomer: true })
-  await vi.waitFor(() => expect(setOrderStep).toHaveBeenCalledWith({ id: 'o1', step: 'shipped' }))
+  expect(addTrackingByHand).toHaveBeenCalledExactlyOnceWith({ orderId: 'o1', carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: '', emailCustomer: true })
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(setOrderStep).not.toHaveBeenCalled()
 })
 
 test('set back to Shipped from Delivered, nothing is asked', async () => {

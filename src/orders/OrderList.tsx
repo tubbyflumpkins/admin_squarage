@@ -57,7 +57,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
 
   async function choose(row: OrderSummary, step: OrderStep) {
     if (step === stepOf(row)) return
-    if ((step === 'shipped' || step === 'ready_for_pickup') && asksFirst(stepOf(row), step, row.hasEmail)) return setAsking({ step, order: { id: row.id, number: row.number, hasEmail: row.hasEmail } })
+    if ((step === 'shipped' || step === 'ready_for_pickup') && asksFirst(stepOf(row), step, row.hasEmail)) return setAsking({ step, order: { id: row.id, number: row.number, hasEmail: row.hasEmail, tracks: row.paidDay !== null } })
     const picked: Picked = { step, busy: true, rows }
     setPick(row.id, null, picked)
     // callAction, not useAction: two rows can be set in quick succession
