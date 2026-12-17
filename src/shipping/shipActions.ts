@@ -275,7 +275,9 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
         else done.add(transactionId)
       } catch (error) {
         logFailure('void', error)
-        trouble.push(`${ids.length > 1 ? `Label ${at + 1}: ` : ''}${SHIPPO_DOWN}`)
+        const word = error instanceof ShippoError && error.kind === 'malformed' ? error.word : undefined
+        const said = word ? `Shippo answered with a word we do not know (${word}). Nothing changed here. Look at it in Shippo.` : SHIPPO_DOWN
+        trouble.push(`${ids.length > 1 ? `Label ${at + 1}: ` : ''}${said}`)
       }
     }
     if (done.size < ids.length) {
@@ -291,10 +293,8 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
       const remembered = reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString() })
       if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered))
     } else {
-      await batch(voidShipment(shipment.orderId, shipment.id))
-      // When the refund was asked: the card says "Refund asked <day>", and after 14 days that it is overdue
-      const asked = reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString() })
-      if (asked !== null) await database().execute(rememberSettled(shipment.id, asked))
+      // The day the refund was asked goes in the same statement as the void, so it is never missing: the card says "Refund asked <day>", and after 14 days that it is overdue
+      await batch(voidShipment(shipment.orderId, shipment.id, reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString() })))
     }
     revalidateOffice()
     return ok()

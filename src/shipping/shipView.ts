@@ -135,7 +135,7 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     released: stored.released === null ? null : { day: dayOfInstant(new Date(stored.released.at)), word: stored.released.word ?? null },
     releasedFound: row.status === 'voided' && stored.released !== null && stored.found && stored.refunded.length < stored.transactionIds.length,
     removed: row.status === 'voided' && stored.released === null && stored.transactionIds.length === 0,
-    refund: row.status !== 'voided' || stored.transactionIds.length === 0 ? null : refundViewOf(stored, now),
+    refund: row.status !== 'voided' || stored.transactionIds.length === 0 ? null : refundViewOf(stored, now, row.shippedDay),
     removable: stored.transactionIds.length > 0 || stored.urls.length > 0 || row.status === 'buying' ? null : row.carrier === null && (row.service === 'Local delivery' || row.service === 'Pickup') ? 'Undo delivered' : 'Remove tracking',
     email: emailLineOf(email, hasAddress, row.status, now),
   }

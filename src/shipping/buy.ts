@@ -1,5 +1,5 @@
 import type { ExpectedTo } from './shipStatements'
-import { ShippoError, type Found, type LabelRate, type Purchase, type ShippoShipment, type Transaction } from './shippo'
+import { ShippoError, labelStands, type Found, type LabelRate, type Purchase, type ShippoShipment, type Transaction } from './shippo'
 import { RELEASE_AFTER_MS, decodeLabels, encodeLabels, reencode, orderMark, plainName, shipmentMatches, type ExpectedShipment } from './labels'
 
 // THE BUY RULE: a label that was paid for is never lost and never bought twice. Pure of the database and of Shippo
@@ -113,7 +113,7 @@ const wordsOf = (messages: readonly string[], fallback: string) => (messages.len
  * label given back already (`voided`) completes the row as a record of money that went and came back.
  */
 export function completionOf(id: string, transactions: readonly Transaction[], fallbackCostCents: number | null, emailId: string | null, boxes: number | null = null, voided = false): Completion {
-  const made = voided ? [...transactions] : transactions.filter((one) => one.state === 'success')
+  const made = voided ? [...transactions] : transactions.filter(labelStands)
   const [first] = made
   const urls = made.flatMap((one) => (one.labelUrl === null ? [] : [one.labelUrl]))
   return {
@@ -233,7 +233,7 @@ async function look(row: Row, deps: BuyDeps): Promise<Seen> {
 
 /** What found transactions mean for the row. */
 function readingOf(transactions: readonly Transaction[]): 'made' | 'refunded' | 'failed' | 'waiting' | 'unknown' {
-  if (transactions.some((one) => one.state === 'success')) return 'made'
+  if (transactions.some(labelStands)) return 'made'
   if (transactions.some((one) => one.state === 'waiting')) return 'waiting'
   if (transactions.length > 0 && transactions.every((one) => one.state === 'refunded')) return 'refunded'
   if (transactions.some((one) => one.state === 'failed')) return 'failed'
@@ -354,7 +354,7 @@ export async function checkReleased(shipmentId: string, deps: BuyDeps): Promise<
     return { ok: false, message: NO_ANSWER, shipmentId }
   }
   if (seen.kind === 'absent') return { ok: false, message: 'Shippo still has no record of this attempt.', shipmentId }
-  const made = seen.transactions.filter((one) => one.state === 'success')
+  const made = seen.transactions.filter(labelStands)
   if (made.length === 0) return { ok: false, message: 'Shippo has a record of this attempt but no label that can be used.', shipmentId }
   const stored = decodeLabels(row.labelUrl ?? null, row.shippoTransactionId)
   const labelUrl = reencode(stored, { urls: made.flatMap((one) => (one.labelUrl === null ? [] : [one.labelUrl])), transactionIds: made.map((one) => one.id), found: true })!

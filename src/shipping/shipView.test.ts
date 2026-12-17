@@ -55,6 +55,8 @@ describe('the refund of a voided shipment', () => {
     expect(shipmentViewOf(row({ status: 'voided', labelUrl: stored({ askedAt: '2026-11-20T00:00:00.000Z' }) }), null, true, NOW).refund).toMatchObject({ kind: 'overdue' })
     expect(shipmentViewOf(row({ status: 'voided', labelUrl: stored({ askedAt: '2026-12-10T00:00:00.000Z' }) }), null, true, NOW).refund).toMatchObject({ kind: 'asked' })
     expect(shipmentViewOf(row(), null, true, NOW).refund).toBeNull()
+    // no ask day kept (a row voided before it was): counted from the shipped day
+    expect(shipmentViewOf(row({ status: 'voided', shippedDay: '2026-11-01' }), null, true, NOW).refund).toMatchObject({ kind: 'overdue' })
   })
   test('a shipment with no Shippo label can be removed (words by kind); one with a label cannot', () => {
     expect(shipmentViewOf(row({ labelUrl: null, shippoTransactionId: null }), null, true, NOW).removable).toBe('Remove tracking')

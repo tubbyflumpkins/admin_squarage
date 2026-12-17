@@ -232,14 +232,16 @@ export const REFUND_OVERDUE_DAYS = 14
 
 /** What a card says of a voided label's refund. */
 export type RefundView = { kind: 'refunded' | 'asked' | 'rejected' | 'other' | 'overdue'; day: string | null; word: string | null }
-export function refundViewOf(stored: StoredLabels, now: Date): RefundView {
+/** `since`: a voided row made before the ask day was kept counts from its shipped day (an ISO day), the earliest the refund can have been asked. */
+export function refundViewOf(stored: StoredLabels, now: Date, since: string | null = null): RefundView {
   const day = stored.askedAt
   if (stored.settled) return { kind: 'refunded', day, word: null }
   const meaning = stored.refundWord === null ? 'asked' : refundMeaning(stored.refundWord)
   if (meaning === 'rejected') return { kind: 'rejected', day, word: stored.refundWord }
   if (meaning === 'other') return { kind: 'other', day, word: stored.refundWord }
   if (meaning === 'refunded') return { kind: 'refunded', day, word: null }
-  const old = day !== null && now.getTime() - new Date(day).getTime() > REFUND_OVERDUE_DAYS * 86_400_000
+  const from = day ?? (since === null ? null : `${since}T00:00:00Z`)
+  const old = from !== null && now.getTime() - new Date(from).getTime() > REFUND_OVERDUE_DAYS * 86_400_000
   return { kind: old ? 'overdue' : 'asked', day, word: null }
 }
 

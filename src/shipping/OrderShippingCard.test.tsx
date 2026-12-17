@@ -365,7 +365,8 @@ describe('a voided label\'s refund, by Shippo\'s words (S-N1)', () => {
 
   test('asked more than 14 days ago and not refunded: Ask Shippo', () => {
     voidedWith({ kind: 'overdue', day: ago(20), word: null })
-    expect(screen.getByText(/not refunded after 14 days\. Ask Shippo\./)).toBeInTheDocument()
+    // a warning Notice, like a rejection, not muted words on the cost line
+    expect(screen.getByRole('alert')).toHaveTextContent('Not refunded after 14 days. Ask Shippo.')
   })
 
   test('rejected: a warning, and the cost line never says refunded or asked', () => {

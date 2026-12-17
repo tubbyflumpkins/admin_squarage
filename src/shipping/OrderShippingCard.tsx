@@ -350,7 +350,7 @@ function refundWords(shipment: ShipmentView, today: Day): string {
     case 'asked':
       return refund.day ? `, refund asked ${inPhrase(formatDay(dayOfInstant(new Date(refund.day)), today))}` : ', refund asked'
     case 'overdue':
-      return ', not refunded after 14 days. Ask Shippo.'
+      return ''
     case 'rejected':
       return ''
     case 'other':
@@ -408,6 +408,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
         </div>
       )}
       {isVoided && shipment.refund?.kind === 'rejected' && <Notice tone="danger">Shippo did not refund this label. Look at it in Shippo.</Notice>}
+      {isVoided && shipment.refund?.kind === 'overdue' && <Notice tone="danger">Not refunded after 14 days. Ask Shippo.</Notice>}
       {isVoided && !shipment.released && shipment.throughShippo && shipment.refund !== null && shipment.refund.kind !== 'refunded' && (
         <div>
           <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>

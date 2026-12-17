@@ -8,6 +8,7 @@ import {
   getRate,
   getShipment,
   getTransactionWithSiblings,
+  labelStands,
   listRateTransactions,
   getTransaction,
   httpsAddress,
@@ -326,6 +327,23 @@ describe('refund words (S-N1)', () => {
     }
     const odd = (async () => Response.json({ status: 'REFUNDREJECTED' })) as unknown as typeof fetch
     await expect(refundLabel('tx', { env: { SHIPPO_API_KEY: TEST }, fetch: odd })).rejects.toMatchObject({ kind: 'malformed' })
+  })
+
+  test('a refund REJECTED by Shippo is its own state: the label stands, and it is never counted as refunded or as a plain success', async () => {
+    const fake = (async () => Response.json({ object_id: 'tx', status: 'REFUNDREJECTED' })) as unknown as typeof fetch
+    const held = await getTransaction('tx', { env: { SHIPPO_API_KEY: TEST }, fetch: fake })
+    expect(held.state).toBe('refund_rejected')
+    expect(held.state).not.toBe('refunded')
+    expect(held.state).not.toBe('success')
+    expect(labelStands(held)).toBe(true)
+    expect(labelStands({ state: 'refunded' })).toBe(false)
+  })
+
+  test('an unknown refund word throws carrying the word, and only a clean upper-case word', async () => {
+    const odd = (word: string) => (async () => Response.json({ status: word })) as unknown as typeof fetch
+    await expect(refundLabel('tx', { env: { SHIPPO_API_KEY: TEST }, fetch: odd('REFUNDWEIRD') })).rejects.toMatchObject({ kind: 'malformed', word: 'REFUNDWEIRD' })
+    const bad = await refundLabel('tx', { env: { SHIPPO_API_KEY: TEST }, fetch: odd('has spaces <b>') }).catch((e: ShippoError) => e)
+    expect((bad as ShippoError).word).toBeUndefined()
   })
 
   test('a transaction\'s own refund words are kept as Shippo wrote them', async () => {

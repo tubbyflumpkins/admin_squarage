@@ -222,7 +222,9 @@ describe('giving a label back', () => {
     expect(refundLabel).toHaveBeenCalledWith('tx-1')
     expect(live.batches).toHaveLength(1)
     // the day the refund was asked is kept in the stored labels, for "refund asked <day>" and the 14 days
-    expect(JSON.stringify(live.executed.at(-1))).toContain('askedAt')
+    // ... in the SAME statement as the void, never a second one after it
+    expect(JSON.stringify(live.batches[0])).toContain('askedAt')
+    expect(live.executed).toHaveLength(1)
   })
 
   test('a refund Shippo refuses (the label was used) voids nothing and shows its words', async () => {
@@ -389,6 +391,29 @@ describe('tracking by hand behind the order lock (S-N3)', () => {
     live.rows = [[{ delivery: 'shipping', paid: true, cancelled: false, refunded: false, customer_name: 'P', ship_to: null, shipping_service: null, checkout_id: null }]]
     live.batchAnswers = [[{ rows: [] }, { rows: [{ added: 0, queued: 0 }] }]]
     expect((await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })).ok).toBe(false)
+  })
+})
+
+describe('a rejected refund is not a refund, and a word we do not know is said (N12, N10)', () => {
+  const shipped = () => [{ id: 's1', order_id: 'o1', status: 'shipped', shippo_transaction_id: 'tx-1', label_url: null }]
+  test('a transaction whose refund was REJECTED still stands: Void asks for the refund again, never skips it as already refunded', async () => {
+    live.rows = [shipped()]
+    vi.mocked(getTransaction).mockResolvedValue(tx({ state: 'refund_rejected', word: 'REFUNDREJECTED' }))
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'refused', messages: ['Used.'] })
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Used.' })
+    expect(refundLabel).toHaveBeenCalledWith('tx-1')
+    expect(live.batches).toEqual([])
+  })
+
+  test('a refund answered with a word we do not know says so, with the word, and changes nothing; the log holds no word', async () => {
+    live.rows = [shipped()]
+    vi.mocked(getTransaction).mockResolvedValue(tx())
+    vi.mocked(refundLabel).mockRejectedValue(new ShippoError('malformed', 200, 'REFUNDWEIRD'))
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo answered with a word we do not know (REFUNDWEIRD). Nothing changed here. Look at it in Shippo.' })
+    expect(live.batches).toEqual([])
+    expect(logged.mock.calls.flat().join(' ')).toBe('Shipping: void: Shippo: malformed (200)')
+    logged.mockRestore()
   })
 })
 

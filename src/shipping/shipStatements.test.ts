@@ -136,6 +136,12 @@ describe('giving a label back, and the rest', () => {
     expect(q(recordFound('s1', '{}', 'tx-2', { costCents: 4904, carrier: 'USPS', service: 'Priority Mail', trackingNumber: 'T', trackingUrl: null })).sql).toContain("status = 'voided' and label_url like '%\"released\"%'")
   })
 
+  test('a void writes the day the refund was asked in the same statement', () => {
+    const [, voided] = voidShipment('o1', 's1', '{"asked":1}')
+    expect(q(voided).sql).toContain('label_url = coalesce($')
+    expect(q(voided).params).toContain('{"asked":1}')
+  })
+
   test('delivered by hand: a live shipment only; tracking never moves a delivered or given-back one', () => {
     expect(q(deliverShipment('s1')).sql).toContain("status not in ('voided', 'buying')")
     expect(q(trackShipment('s1', 'in_transit', null)).sql).toContain("status not in ('voided', 'buying', 'delivered')")

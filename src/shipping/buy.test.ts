@@ -358,6 +358,12 @@ describe('checking again', () => {
     expect(rows.get('id-1')?.done).toMatchObject({ voided: true, costCents: 1210, emailId: null })
   })
 
+  test('found with a refund that was REJECTED: the label stands, so the row completes as a made label, never as refunded', async () => {
+    const { deps, rows } = await stuck({ shippo: { find: async () => ({ kind: 'found', transactions: [tx({ state: 'refund_rejected', word: 'REFUNDREJECTED' })] }) } })
+    expect(await checkPurchase('id-1', deps)).toMatchObject({ ok: true })
+    expect(rows.get('id-1')?.done?.voided).toBeUndefined()
+  })
+
   test('found in a state we do not know (REFUNDERROR): the row stays, and the words give Shippo\'s word (I6)', async () => {
     const { deps, rows } = await stuck({ shippo: { find: async () => ({ kind: 'found', transactions: [tx({ state: 'unknown', word: 'REFUNDERROR' })] }) } })
     const answer = await checkPurchase('id-1', deps)

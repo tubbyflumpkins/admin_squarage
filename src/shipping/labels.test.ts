@@ -255,6 +255,10 @@ describe('what Shippo\'s words for a refund mean (S-N1)', () => {
     expect(refundViewOf({ ...base, askedAt: '2026-12-15T00:00:00Z' }, now).kind).toBe('asked')
     expect(refundViewOf({ ...base, askedAt: '2026-11-30T00:00:00Z' }, now).kind).toBe('overdue')
     expect(refundViewOf({ ...base, refundWord: 'ODD' }, now)).toMatchObject({ kind: 'other', word: 'ODD' })
+    // an old voided row with no ask day counts from its shipped day (the earliest it can have been asked)
+    expect(refundViewOf(base, now, '2026-11-20').kind).toBe('overdue')
+    expect(refundViewOf(base, now, '2026-12-10').kind).toBe('asked')
+    expect(refundViewOf(base, now).kind).toBe('asked')
   })
 
   test('re-encoding changes only what is named: a released mark, found and the ask day survive a settle', () => {

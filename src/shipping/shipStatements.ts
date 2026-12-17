@@ -120,13 +120,13 @@ export function shippedEmailOf(shipmentId: string): SQL {
 }
 
 /**
- * The label given back (Shippo accepted the refund): the shipment is `voided`, and its shipped email, if it still waits (not sent, not being sent), is
+ * The label given back (Shippo accepted the refund): the shipment is `voided` (and the day the refund was asked is written in the same statement, `labelUrl`), and its shipped email, if it still waits (not sent, not being sent), is
  * ended with its reason. Only a live shipment. One transaction: the order's row locked first.
  */
-export function voidShipment(orderId: string, id: string): [SQL, SQL, SQL] {
+export function voidShipment(orderId: string, id: string, labelUrl: string | null = null): [SQL, SQL, SQL] {
   return [
     lockOrder(orderId),
-    sql`update shipments set status = 'voided', updated_at = now() where id = ${id} and order_id = ${orderId} and status not in ('voided', 'buying') returning id`,
+    sql`update shipments set status = 'voided', label_url = coalesce(${labelUrl}::text, label_url), updated_at = now() where id = ${id} and order_id = ${orderId} and status not in ('voided', 'buying') returning id`,
     sql`
       update order_emails set status = 'failed', error = 'Not sent: the label was voided.'
       where shipment_id = ${id} and kind = 'shipped' and status = 'queued' and (error is null or left(error, ${HELD_PREFIX.length}) = ${HELD_PREFIX})`,

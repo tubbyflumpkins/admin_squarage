@@ -39,6 +39,8 @@ export class ShippoError extends Error {
   constructor(
     readonly kind: ShippoErrorClass,
     readonly status?: number,
+    /** Shippo's own status word for an answer we do not know (upper case letters only, short): said to the office, never logged with anything else */
+    readonly word?: string,
   ) {
     super(`Shippo: ${kind}${status === undefined ? '' : ` (${status})`}`)
     this.name = 'ShippoError'
@@ -307,7 +309,7 @@ export async function getRate(rateId: string, options: QuoteOptions = {}): Promi
 }
 
 /** What the transaction states mean here. `success`: the label exists; `failed`: Shippo made none; `waiting`: still being made; `refunded`: given back (or asked to be). */
-export type TransactionState = 'success' | 'failed' | 'waiting' | 'refunded' | 'unknown'
+export type TransactionState = 'success' | 'failed' | 'waiting' | 'refunded' | 'refund_rejected' | 'unknown'
 
 /** A transaction (one label), as this app reads it. Every field a person could be shown is checked: addresses are https or null. */
 export type Transaction = {
@@ -332,7 +334,10 @@ export type Transaction = {
   word: string
 }
 
-const STATES: Record<string, TransactionState> = { SUCCESS: 'success', ERROR: 'failed', WAITING: 'waiting', QUEUED: 'waiting', REFUNDED: 'refunded', REFUNDPENDING: 'refunded', REFUNDREJECTED: 'success' }
+const STATES: Record<string, TransactionState> = { SUCCESS: 'success', ERROR: 'failed', WAITING: 'waiting', QUEUED: 'waiting', REFUNDED: 'refunded', REFUNDPENDING: 'refunded', REFUNDREJECTED: 'refund_rejected' }
+
+/** Whether the label is still good: made and not given back (a refund that was rejected leaves it standing, and is NEVER counted as a refund). */
+export const labelStands = (one: Pick<Transaction, 'state'>): boolean => one.state === 'success' || one.state === 'refund_rejected'
 
 /** A transaction of an answer, or null when it names no id. */
 export function transactionOf(raw: unknown): Transaction | null {
@@ -419,7 +424,7 @@ export async function purchaseLabel(input: { rateId: string; shipmentId: string;
 async function siblings(rateId: string, have: Transaction[], options: QuoteOptions): Promise<Transaction[]> {
   const { status, json } = await send({ method: 'GET', path: `/transactions/?rate=${encodeURIComponent(rateId)}&results=100`, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
   if (status < 200 || status >= 300) return have
-  const found = transactionsOf(json).filter((one) => one.state === 'success' && one.rateId === rateId)
+  const found = transactionsOf(json).filter((one) => labelStands(one) && one.rateId === rateId)
   const ids = new Set(have.map((one) => one.id))
   return [...have, ...found.filter((one) => !ids.has(one.id))]
 }
@@ -465,7 +470,7 @@ export async function findPurchase(shipmentId: string, since: Date, options: Quo
   }
   if (mine.length === 0) return { kind: 'absent' }
   const [first] = mine
-  const all = first.rateId === null || first.state !== 'success' ? mine : await siblings(first.rateId, mine.filter((one) => one.state === 'success'), options).catch(() => mine)
+  const all = first.rateId === null || !labelStands(first) ? mine : await siblings(first.rateId, mine.filter(labelStands), options).catch(() => mine)
   return { kind: 'found', transactions: all.length === 0 ? mine : all }
 }
 
@@ -481,7 +486,8 @@ export async function refundLabel(transactionId: string, options: QuoteOptions =
   const word = typeof record(json)?.status === 'string' ? String(record(json)!.status).toUpperCase() : ''
   if (word === 'QUEUED' || word === 'PENDING' || word === 'SUCCESS') return { kind: 'accepted' }
   if (word === 'ERROR') return { kind: 'refused', messages: messagesOf(json) }
-  throw new ShippoError('malformed', status)
+  // A word we do not know (REFUNDREJECTED among them) is never taken for success: it throws, carrying the word for the office to read
+  throw new ShippoError('malformed', status, /^[A-Z_]{1,30}$/.test(word) ? word : undefined)
 }
 
 
@@ -528,7 +534,7 @@ export async function listRateTransactions(rateId: string, options: QuoteOptions
 /** One transaction by its id, and with it every other made label of its rate (a shipment of several boxes). Throws ShippoError. */
 export async function getTransactionWithSiblings(id: string, options: QuoteOptions = {}): Promise<Transaction[]> {
   const held = await getTransaction(id, options)
-  if (held.state !== 'success' || held.rateId === null) return [held]
+  if (!labelStands(held) || held.rateId === null) return [held]
   const all = await siblings(held.rateId, [held], options).catch(() => [held])
   return all
 }
