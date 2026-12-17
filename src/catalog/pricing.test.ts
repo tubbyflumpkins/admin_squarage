@@ -1,4 +1,4 @@
-import { priceShape } from './pricing'
+import { pricesBy, priceShape } from './pricing'
 
 const v = (id: string, optionValues: string[], priceCents: number) => ({ id, optionValues, priceCents })
 
@@ -45,4 +45,14 @@ test('no single option sets the price: each variant its own, named by its values
 
 test('prices that differ on a product with no options (two Defaults cannot be, but rows could say so) are each their own', () => {
   expect(priceShape([], [v('a', [], 1), v('b', [], 2)]).kind).toBe('each')
+})
+
+test('pricesBy: the rows for one option whatever the shape, so a product at one price can be split by it; null when that option does not set the price', () => {
+  const same = [v('a', ['Birch', 'Small'], 100), v('b', ['Birch', 'Large'], 100), v('c', ['Oak', 'small '], 100)]
+  expect(pricesBy(same, 1)).toEqual([
+    { key: 'option:1:small', label: 'Small', priceCents: 100, scope: { kind: 'option', at: 1, value: 'Small' } },
+    { key: 'option:1:large', label: 'Large', priceCents: 100, scope: { kind: 'option', at: 1, value: 'Large' } },
+  ])
+  expect(pricesBy([v('a', ['Birch', 'Small'], 100), v('b', ['Birch', 'Large'], 200)], 0)).toBeNull()
+  expect(pricesBy(same, 2)).toBeNull()
 })

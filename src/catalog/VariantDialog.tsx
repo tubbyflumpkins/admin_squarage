@@ -6,7 +6,6 @@ import ConfirmButton from '@/kit/ConfirmButton'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import MoneyField from '@/kit/MoneyField'
 import Notice from '@/kit/Notice'
-import NumberField from '@/kit/NumberField'
 import TextField from '@/kit/TextField'
 import Toggle from '@/kit/Toggle'
 import { useAction } from '@/lib/useAction'
@@ -15,18 +14,23 @@ import { addVariant, removeVariant, saveVariant } from './actions'
 import type { Variant } from './catalog'
 import { variantTitle } from './rules'
 
-export type VariantForm = { values: string[]; priceCents: number | null; weightLb: number | null; forSale: boolean }
-
-/** What the dialog opens on: a variant to change, or none for a new one, and the fields to start from. */
-export type VariantOpening = { variant: Variant | null; start: VariantForm }
-
-const sameForm = (a: VariantForm, b: VariantForm) =>
-  a.priceCents === b.priceCents && a.weightLb === b.weightLb && a.forSale === b.forSale && a.values.every((value, at) => value === b.values[at])
+export type VariantForm = { values: string[]; priceCents: number | null; forSale: boolean }
 
 /**
- * One variant's fields: a value for each option name, its price, its shipping weight in whole pounds, and for
- * sale or not. A real form (MoneyField and NumberField need one). While anything differs from what it opened
- * with, closing asks first. Remove, on one that exists, takes two presses; the product's last one is refused.
+ * What the dialog opens on: a variant to change, or none for a new one, and the fields to start from. A new one
+ * on a product whose prices differ asks its price (`askPrice`); otherwise it takes the price in `start` unasked
+ * (the product's one price). `weightLb` is the weight a new one is stored with (the last variant's): never shown.
+ */
+export type VariantOpening = { variant: Variant | null; start: VariantForm; askPrice?: boolean; weightLb?: number | null }
+
+const sameForm = (a: VariantForm, b: VariantForm) => a.priceCents === b.priceCents && a.forSale === b.forSale && a.values.every((value, at) => value === b.values[at])
+
+/**
+ * One variant's fields: a value for each option name, and for sale or not. No price and no weight: the price is
+ * set in the card's price (one for the product, or by option), the weight in the Shipping card, and saving one
+ * that exists sends neither. A new one on a product whose prices differ asks its price. A real form (MoneyField
+ * needs one). While anything differs from what it opened with, closing asks first. Remove, on one that exists,
+ * takes two presses; the product's last one is refused.
  */
 function VariantFields({ productId, optionNames, opening, onClose, guard }: { productId: string; optionNames: readonly string[]; opening: VariantOpening; onClose: () => void; guard: CloseGuard }) {
   const { variant, start } = opening
@@ -46,8 +50,9 @@ function VariantFields({ productId, optionNames, opening, onClose, guard }: { pr
   function submit(e: FormEvent) {
     e.preventDefault()
     remove.clear()
-    const fields = { values: form.values, priceCents: form.priceCents, weightLb: form.weightLb, forSale: form.forSale }
-    void (variant ? save.run({ id: variant.id, ...fields }) : add.run({ productId, ...fields }))
+    void (variant
+      ? save.run({ id: variant.id, values: form.values, forSale: form.forSale })
+      : add.run({ productId, values: form.values, priceCents: form.priceCents, weightLb: opening.weightLb ?? null, forSale: form.forSale }))
   }
   function confirmRemove() {
     if (!variant) return
@@ -56,7 +61,8 @@ function VariantFields({ productId, optionNames, opening, onClose, guard }: { pr
   }
 
   const fields = write.fields
-  const failure = fields.values ?? write.message ?? remove.message
+  // A price that is refused with no field to mark (a new one at the product's one price) is said in the notice
+  const failure = fields.values ?? (!variant && !opening.askPrice ? fields.priceCents : undefined) ?? write.message ?? remove.message
   const busy = write.busy || remove.busy
   return (
     <form onSubmit={submit}>
@@ -64,10 +70,11 @@ function VariantFields({ productId, optionNames, opening, onClose, guard }: { pr
         {optionNames.map((name, at) => (
           <TextField key={name} label={name} name={`value-${at}`} value={form.values[at] ?? ''} onChange={setValue(at)} required autoFocus={at === 0} />
         ))}
-        <div className="grid grid-cols-2 gap-4">
-          <MoneyField label="Price" name="priceCents" cents={form.priceCents} onChange={set('priceCents')} required error={fields.priceCents} />
-          <NumberField label="Weight" name="weightLb" value={form.weightLb} onChange={set('weightLb')} min={0} max={100_000} suffix="lb" error={fields.weightLb} />
-        </div>
+        {!variant && opening.askPrice && (
+          <div className="w-40">
+            <MoneyField label="Price" name="priceCents" cents={form.priceCents} onChange={set('priceCents')} required error={fields.priceCents} />
+          </div>
+        )}
         <Toggle label="For sale" checked={form.forSale} onChange={set('forSale')} />
         {failure && <Notice tone="danger">{failure}</Notice>}
         {asking && !failure && <Notice tone="neutral">You have unsaved changes.</Notice>}

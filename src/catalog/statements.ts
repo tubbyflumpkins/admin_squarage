@@ -1,4 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
+import type { PhotoPlace } from './photoOrder'
+import type { PriceScope } from './pricing'
 import { TRIMMED, type OptionChange } from './rules'
 
 // The SQL of every write to a product's options and variants. The Neon HTTP driver has no interactive
@@ -62,13 +64,17 @@ export function insertVariant(variant: VariantFields & { id: string; productId: 
 }
 
 /**
- * Everything a variant has: only while the values are one for each of the product's option names and no other
- * variant of it has the same values. Returns its id when saved.
+ * A variant's values and whether it is for sale: only while the values are one for each of the product's option
+ * names and no other variant of it has the same values. Its price and its weight are written only when given: the
+ * product page gives neither (the price is the Prices block's, updatePrices; the weight the Shipping card's), so a
+ * save from a page that is behind cannot put an old price back. Returns its id when saved.
  */
-export function updateVariant(variant: VariantFields & { id: string }): SQL {
+export function updateVariant(variant: Pick<VariantFields, 'values' | 'forSale'> & Partial<Pick<VariantFields, 'priceCents' | 'weightLb'>> & { id: string }): SQL {
   const values = asJson(variant.values)
+  const price = variant.priceCents === undefined ? sql`` : sql` price_cents = ${variant.priceCents},`
+  const weight = variant.weightLb === undefined ? sql`` : sql` weight_lb = ${variant.weightLb}::int,`
   return sql`
-    update catalog_variants v set option_values = ${values}, price_cents = ${variant.priceCents}, weight_lb = ${variant.weightLb}::int,
+    update catalog_variants v set option_values = ${values},${price}${weight}
       for_sale = ${variant.forSale}, updated_at = now()
     from catalog_products p
     where v.id = ${variant.id} and p.id = v.product_id
@@ -116,6 +122,38 @@ export function moveVariantRow(variantId: string, direction: 'up' | 'down'): SQL
 }
 
 /**
+ * One price, set on the product's variants the scope names: every one of them, the ones whose value for the
+ * option at `at` is `value` (compared as sameValues compares: trimmed, without case), or one variant, only while
+ * it is the product's own. Nothing else of a variant changes. Returns the id of each one it is set on.
+ */
+export function updatePrices(productId: string, scope: PriceScope, priceCents: number): SQL {
+  const which =
+    scope.kind === 'all'
+      ? sql`true`
+      : scope.kind === 'variant'
+        ? sql`v.id = ${scope.variantId}`
+        : sameValuesSql(sql`jsonb_build_array(v.option_values ->> ${scope.at}::int)`, asJson([scope.value]))
+  return sql`
+    update catalog_variants v set price_cents = ${priceCents}::int, updated_at = now()
+    where v.product_id = ${productId} and ${which}
+    returning v.id`
+}
+
+/**
+ * The photos tied to a variant show that variant's values (catalog_photos.option_values: what the website reads
+ * to pick a photo for a finish, a size or a colour). Run in the same transaction after a write that changes a
+ * variant's values, so the two never part: every photo of the product tied to a variant gets that variant's
+ * values where they differ. A photo tied to none is left as it is.
+ */
+export function syncPhotoValues(productId: SQL): SQL {
+  return sql`
+    update catalog_photos ph set option_values = v.option_values, updated_at = now()
+    from catalog_variants v
+    where v.product_id = (${productId}) and ph.variant_id = v.id and ph.product_id = v.product_id and ph.option_values <> v.option_values
+    returning ph.id`
+}
+
+/**
  * The product's option names, and every variant's values with them, in one statement. It takes the product
  * only while its names are still `stored` (what the action read and planned `change` from: anything else since
  * and it writes nothing). Added (`fill` given): every variant gets `fill` as its value for the new name. Removed:
@@ -141,11 +179,11 @@ export function writeOptionNames(write: { productId: string; stored: readonly st
             from taken where v.product_id = taken.id returning v.id`
         : sql`select null::text as id where false`
   // Gone to no options, the one variant left is "Default": a photo tied to it would show and undo nothing, so the
-  // product's photos are tied to none in the same statement
+  // product's photos are tied to none, and show no option value, in the same statement
   const untie =
     write.names.length === 0
-      ? sql`update catalog_photos ph set variant_id = null, updated_at = now()
-          from taken where ph.product_id = taken.id and ph.variant_id is not null returning ph.id`
+      ? sql`update catalog_photos ph set variant_id = null, option_values = '[]'::jsonb, updated_at = now()
+          from taken where ph.product_id = taken.id and (ph.variant_id is not null or ph.option_values <> '[]'::jsonb) returning ph.id`
       : sql`select null::text as id where false`
   return sql`
     with taken as (
@@ -165,6 +203,11 @@ export function writeOptionNames(write: { productId: string; stored: readonly st
 // Photos: the same shape. Every write to a product's photos is one transaction behind the product's lock, so
 // two tabs at once run one after another: at most one dimensions drawing, the order numbered once. The files
 // are in the photo store and nothing here touches them: a removed photo is a removed row.
+
+/** The option values a photo shows once it belongs to this variant: the variant's own, or none for every option (null) and for a variant that is gone. */
+function valuesOfVariant(variantId: string | null): SQL {
+  return sql`coalesce((select v.option_values from catalog_variants v where v.id = ${variantId}), '[]'::jsonb)`
+}
 
 /** The product's lock, found from one of its photos (a photo never moves to another product). */
 export function lockProductOfPhoto(photoId: string): SQL {
@@ -189,7 +232,8 @@ export function insertPhoto(photo: PhotoFile): SQL {
  * in one statement. A variant is set only when it belongs to the photo's own product (the schema would take any
  * variant's id), so a variant of another product, or one gone, writes nothing. Made the drawing, it is the
  * product's only one: the others lose it in the same statement. A drawing belongs to no variant (the caller
- * hands null). Returns its id when saved.
+ * hands null). The option values it shows follow: the drawing shows none, a photo whose variant changes shows the
+ * new variant's (none for every option), and one whose variant stays keeps what it has. Returns its id when saved.
  */
 export function updatePhoto(photo: { id: string; alt: string; variantId: string | null; isDimensions: boolean }): SQL {
   return sql`
@@ -202,33 +246,96 @@ export function updatePhoto(photo: { id: string; alt: string; variantId: string 
       from ok where ${photo.isDimensions}::boolean and o.product_id = ok.product_id and o.id <> ok.id and o.is_dimensions
       returning o.id
     )
-    update catalog_photos p set alt = ${photo.alt}, variant_id = ${photo.variantId}, is_dimensions = ${photo.isDimensions}::boolean, updated_at = now()
+    update catalog_photos p set alt = ${photo.alt}, variant_id = ${photo.variantId}, is_dimensions = ${photo.isDimensions}::boolean,
+      option_values = case
+        when ${photo.isDimensions}::boolean then '[]'::jsonb
+        when p.variant_id is not distinct from ${photo.variantId}::text then p.option_values
+        else ${valuesOfVariant(photo.variantId)}
+      end,
+      updated_at = now()
     from ok where p.id = ok.id
     returning p.id`
 }
 
+/** A photo and where it is put (PhotoPlace, photoOrder.ts): just before another photo, or last; and, with `box`, the variant it then belongs to (null: every option). */
+export type PhotoPlacing = PhotoPlace & { id: string }
+
 /**
- * One place earlier (`up`) or later (`down`) among its product's photos: it trades places with its neighbour,
- * the photos numbered 0, 1, 2… in their order as it goes (moveVariantRow's way). At either end it does nothing.
+ * Puts a photo somewhere in its product's order, and with `box` says what it belongs to, in one statement. It is
+ * taken out and put just before `before`; with no `before`, after the last photo of its box (the photos tied to
+ * that variant, or to none, the drawing never counted), or last of all when it has no box or the box is empty.
+ * The photos are then numbered 0, 1, 2… and only rows that change are written. Said by ids, never by places, so
+ * a move made from a page that is behind lands where it was meant, or not at all: `before` gone writes nothing.
+ * With a box the photo belongs to that variant, only while it is its own product's and the photo is not the
+ * drawing, and shows that variant's values; with null it belongs to every option and shows none. Answers `found`
+ * (1: the photo is there and may go in that box), `placed` (1: where it goes was found) and `written` (rows changed).
  */
-export function movePhotoRow(photoId: string, direction: 'up' | 'down'): SQL {
-  const step = direction === 'up' ? -1 : 1
+export function placePhotoRow(place: PhotoPlacing): SQL {
+  const setBox = place.box !== undefined
+  const variantId = place.box?.variantId ?? null
+  const values = valuesOfVariant(variantId)
+  const inBox = setBox ? sql`not o.is_dimensions and o.variant_id is not distinct from ${variantId}::text` : sql`true`
   return sql`
-    with ordered as (
-      select o.id, o.position, (row_number() over (order by o.position, o.id))::int - 1 as at
-      from catalog_photos o
-      where o.product_id = (select product_id from catalog_photos where id = ${photoId})
-    ), me as (
-      select at from ordered where id = ${photoId}
-    ), target as (
-      select o.at from ordered o, me where o.at = me.at + ${step}::int
-    ), moved as (
-      select o.id, o.position as was, case when o.id = ${photoId} then t.at when o.at = t.at then m.at else o.at end as position
-      from ordered o, me m, target t
+    with me as (
+      select ph.id, ph.product_id from catalog_photos ph
+      where ph.id = ${place.id}
+        and (${variantId}::text is null or (not ph.is_dimensions and exists (select 1 from catalog_variants v where v.id = ${variantId} and v.product_id = ph.product_id)))
+    ), ordered as (
+      select o.id, o.position, o.variant_id, o.is_dimensions, (row_number() over (order by o.position, o.id))::int - 1 as at
+      from catalog_photos o join me on o.product_id = me.product_id
+    ), slot as (
+      select case
+        when ${place.before}::text is not null then (select o.at from ordered o where o.id = ${place.before} and o.id <> me.id)
+        else coalesce((select max(o.at) + 1 from ordered o where o.id <> me.id and ${inBox}), (select count(*)::int from ordered))
+      end as at
+      from me
+    ), placed as (
+      select o.id, o.position as was,
+        (row_number() over (order by (case when o.id = ${place.id} then s.at - 0.5 else o.at end), o.id))::int - 1 as position
+      from ordered o, slot s
+      where s.at is not null
+    ), written as (
+      update catalog_photos p set
+        position = placed.position,
+        variant_id = case when ${setBox}::boolean and p.id = ${place.id} then ${variantId}::text else p.variant_id end,
+        option_values = case when ${setBox}::boolean and p.id = ${place.id} then ${values} else p.option_values end,
+        updated_at = now()
+      from placed
+      where p.id = placed.id
+        and (placed.position <> placed.was
+          or (${setBox}::boolean and p.id = ${place.id} and (p.variant_id is distinct from ${variantId}::text or p.option_values <> ${values})))
+      returning p.id
     )
-    update catalog_photos v set position = moved.position, updated_at = now()
-    from moved where v.id = moved.id and moved.position <> moved.was
-    returning v.id`
+    select (select count(*)::int from me) as found, (select count(*)::int from slot where at is not null) as placed, (select count(*)::int from written) as written`
+}
+
+/**
+ * The one photo a variant has, for a product the website shows one photo a colour: `photoId` then belongs to the
+ * variant and shows its values, and every other photo tied to that variant belongs to every option and shows
+ * none, in one statement. With null the variant has no photo. Only while the photo is the variant's own
+ * product's and is not the drawing. Answers `variant` (1: it is there), `allowed` (1: the photo may be its) and
+ * `written` (rows changed).
+ */
+export function setVariantPhotoRow(choice: { variantId: string; photoId: string | null }): SQL {
+  return sql`
+    with variant as (
+      select v.id, v.product_id, v.option_values from catalog_variants v where v.id = ${choice.variantId}
+    ), allowed as (
+      select variant.* from variant
+      where ${choice.photoId}::text is null
+        or exists (select 1 from catalog_photos ph where ph.id = ${choice.photoId} and ph.product_id = variant.product_id and not ph.is_dimensions)
+    ), written as (
+      update catalog_photos p set
+        variant_id = case when p.id = ${choice.photoId}::text then allowed.id else null end,
+        option_values = case when p.id = ${choice.photoId}::text then allowed.option_values else '[]'::jsonb end,
+        updated_at = now()
+      from allowed
+      where p.product_id = allowed.product_id
+        and (p.id = ${choice.photoId}::text or p.variant_id = allowed.id)
+        and (p.id is distinct from ${choice.photoId}::text or p.variant_id is distinct from allowed.id or p.option_values <> allowed.option_values)
+      returning p.id
+    )
+    select (select count(*)::int from variant) as variant, (select count(*)::int from allowed) as allowed, (select count(*)::int from written) as written`
 }
 
 /** Removes a photo's row. Its file stays in the store: nothing deletes from it. */

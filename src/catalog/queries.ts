@@ -130,6 +130,7 @@ export async function getProduct(id: string): Promise<Product | null> {
         tags: catalogProducts.tags,
         collectionId: catalogProducts.collectionId,
         collectionTitle: catalogCollections.title,
+        collectionHandle: catalogCollections.handle,
         optionNames: catalogProducts.optionNames,
         designId: catalogProducts.designId,
         onWebsite: catalogProducts.onWebsite,

@@ -23,7 +23,15 @@ export type PriceShape =
 
 const keyOf = (value: string | undefined) => foldCase((value ?? '').trim())
 
-/** The values of the option at `at`, in the variants' order, each with its price when every variant holding it costs the same; null when two differ. */
+/**
+ * A price for each value of the option at `at`, in the variants' order: what the page lists when prices are set by
+ * that option. Null when two variants with one value cost differently (that option does not set the price), or a
+ * variant has no value there.
+ */
+export function pricesBy(variants: readonly Priced[], at: number): PriceRow[] | null {
+  return byOption(variants, at)
+}
+
 function byOption(variants: readonly Priced[], at: number): PriceRow[] | null {
   const rows = new Map<string, PriceRow>()
   for (const variant of variants) {
