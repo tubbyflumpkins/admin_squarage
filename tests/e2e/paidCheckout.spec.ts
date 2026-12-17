@@ -9,8 +9,6 @@ import { linesHash } from '@/store/linesHash'
 import type { EventBatch } from '@/payments/statements'
 import { unreadablePaymentTitle, unusableCheckoutTitle } from '@/store/paidCheckout'
 import { REFUND_AHEAD_PREFIX, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadTitle } from '@/payments/payment'
-import { buildOrderEmail } from '@/mail/orderMail'
-import { orderStateOf } from '@/store/orderStatus'
 import { taskTitle, unknownCheckoutTitle, type Flag } from '@/store/paidCheckout'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { deliver, eventBody as eventBodyOf, unique } from './stripeEvents'
@@ -378,17 +376,15 @@ test('a refund in full recorded more than an hour before the checkout\'s paid ev
   expect(await count('orders', 'checkout_id', made.id)).toBe(1)
   const money = await moneyOf(made)
   expect(money).toEqual({ paid: true, via: 'stripe', took: total, refunded: total, cancelled: false })
-  // The state the order page and the website's order page show
-  expect(orderStateOf({ cancelled: false, paidCents: Number(money.took), refundedCents: Number(money.refunded), shipments: [] })).toBe('refunded')
+  // Paid by Stripe and all of it refunded: the state the order page and the website's order page show as Refunded (orderStateOf, its own unit tests)
   // Its build tasks as an order refunded in full after its payment keeps them, one task saying what happened, the loose one finished
   const number = await numberOf(made)
   expect(await tasksOf(made)).toEqual([`Build 2 × ${PREFIX}Shelf, Oak`, `Build ${PREFIX}Stool`, personTaskTitle('refunded_ahead', number)].sort())
   expect(await looseAhead(made.intent)).toEqual([true])
   expect(await keptAhead(made.intent)).toEqual({ type: 'refund_ahead', cents: String(total), order: made.orderId, outcome: 'refunded' })
-  // The confirmation row is queued as always (the batch sends nothing); the send refuses it for an order refunded in full
+  // The confirmation row is queued as always (the batch sends nothing). The send refuses it for an order refunded in full: buildOrderEmail,
+  // proven in src/mail/orderMail.test.ts (its module cannot be loaded by a browser spec)
   expect(await emailsOf(made)).toEqual([{ kind: 'confirmation', to: EMAIL, status: 'queued', sent: false }])
-  expect(buildOrderEmail('confirmation', { number, customerName: 'Invented', delivery: 'shipping', shippingCents: 1500, taxCents: 0, discountCents: 0, shippingService: STANDARD.label, address: '', shipToName: null, statusToken: made.token, cancelled: false, paidCents: Number(money.took), refundedCents: Number(money.refunded), lines: [], frozen: null, shipment: null }, 'https://www.squarage.invalid'))
-    .toEqual({ problem: 'Not sent: the order was refunded in full.' })
 
   // The refund again, now that the order exists: stale, nothing more
   const again = refund(made.intent, made.orderId, total)
