@@ -1,7 +1,7 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
 import { CARRIER_OFFERS, FREIGHT_LABEL, LOCAL_DELIVERY_LABEL, MAX_PARCELS, carrierOffers, priceShipping, type PriceInput } from './priceShipping'
 import type { ShippedLine } from './productShipping'
-import { validDraft, type RateAddress, type RateSource } from './rates'
+import type { RateAddress } from './rates'
 import { ShippoError, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'
 import { zipDistanceMiles } from './zipDistance'
 
