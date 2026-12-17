@@ -21,7 +21,9 @@ export const fakeShippo = {
   /** How the next label purchases are answered (see scripts/fakeShippo.ts), until reset. */
   purchase: (mode: FakePurchaseMode, delayMs?: number) => control('purchase', { mode, delayMs }),
   /** How a refund is answered: ok, refused (the label was used), error. */
-  refund: (mode: 'ok' | 'refused' | 'error') => control('refund', { mode }),
+  refund: (mode: 'ok' | 'refused' | 'error' | 'refunderror' | 'refusesecond') => control('refund', { mode }),
+  /** A purchase dropped in 'late' mode reaches Shippo's books now. */
+  land: () => control('land', {}),
   /** How the list of transactions is answered: ok or error. */
   list: (mode: 'ok' | 'error') => control('list', { mode }),
   /** The tracking word the labels carry now: TRANSIT, DELIVERED, ... */

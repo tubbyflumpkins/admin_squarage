@@ -1,48 +1,64 @@
-import { ShippoError, type Found, type LabelRate, type Purchase, type Transaction } from './shippo'
-import { UNSETTLED_MS, encodeLabels, plainName } from './labels'
+import { ShippoError, type Found, type LabelRate, type Purchase, type ShippoShipment, type Transaction } from './shippo'
+import { RELEASE_AFTER_MS, encodeLabels, orderMark, plainName, shipmentMatches, type ExpectedShipment } from './labels'
 
 // THE BUY RULE: a label that was paid for is never lost and never bought twice. Pure of the database and of Shippo
 // (both are handed in), so every test stands them in and the rule is read here, in one place.
 //
+// Before a row is written, the rate is tied to THIS order as it is now: Shippo's own shipment for the rate must carry this order's mark, the address
+// the order holds now and the parcels the press says (so a rate from another order, or quoted before an address or the boxes changed, buys nothing), the
+// price must be the price shown, the order must not be refunded in full, the page must have shown the live shipments the order has (a second label
+// is only a deliberate one), and the rate must have no transaction at Shippo yet.
+//
 // The states of a shipment's row while a label is bought:
 //
-//   (none) --begin--> buying --Shippo: bought----------> shipped        (the row holds what Shippo charged and every label)
-//                       |  \--Shippo: failed (its words)-> (row gone)      (nothing was bought)
-//                       |  \--Shippo: still making it----> buying          (its transaction id kept; "Check again" finishes it)
-//                       |  \--no answer (time out, drop, 5xx, an answer that is not a transaction)-> buying
-//                       |       "Check again" asks Shippo for the transaction marked with this row's id:
-//                       |         found, made ------------------> shipped
+//   (none) --begin--> buying --Shippo: bought----------> shipped        (what Shippo charged, every label, the boxes)
+//                       |  \--Shippo: failed (its words, 400 401 403 404 422 429 and an ERROR transaction)-> (row gone)
+//                       |  \--Shippo: still making it----> buying        (its transaction id kept)
+//                       |  \--no answer (time out, drop, 5xx, 408, 409, an answer that is not a transaction)-> buying
+//                       |       "Check again" asks Shippo for the transaction marked with this row's id (or by its id):
+//                       |         found, made ------------------> shipped (every label of the rate, the cost, the boxes)
+//                       |         found, given back already ----> voided  (a record that money went and came back)
 //                       |         found, failed ----------------> (row gone, Shippo's words)
 //                       |         found, still making ----------> buying
-//                       |         the whole list read, none, the row older than UNSETTLED_MS -> (row gone)
-//                       |         the list cannot be read, or the row is younger ----------> buying
+//                       |         found, a state we do not know -> buying (said with Shippo's word)
+//                       |         not found, list read to its end -> buying (NEVER released by a check)
+//                       |         list unreadable --------------> buying
+//                       |       the owner's "Release" press, only from RELEASE_AFTER_MS on, and only after a fresh full read says not found
+//                       |       (or the state is unknown): -> (row gone)
 //
-// `begin` writes the row before Shippo is called, in a batch behind the order's lock that fails if the order already
-// has a `buying` row (two presses, two tabs, two users: one row). The purchase is marked (`metadata`) with the row's
-// id so it can be found again. A row is released only on Shippo's plain word, never on a guess.
+// `begin` writes the row before Shippo is called, in a batch behind the order's lock that fails if the order already has a `buying` row. The purchase is
+// marked (`metadata`) with the row's id so it can be found again. Nothing releases a row on a clock alone: a purchase may still land at Shippo long after
+// our request gave up, and a release lets the office buy another label for the order.
 
 export const BUSY = 'A label was bought, or is being bought, for this order a moment ago. Look at its shipments first.'
 export const NOT_SET_UP = 'Shippo is not set up on this machine.'
 export const NO_ANSWER = 'We could not confirm this label. Check again.'
 export const PRICE_CHANGED = 'The price changed. Get label prices again.'
-export const NOT_NOW = 'This order cannot get a label now. It must be paid, not cancelled, and a carrier delivery.'
+export const NOT_NOW = 'This order cannot get a label now. It must be paid, not cancelled, not refunded, and a carrier delivery.'
 export const NOT_SAVED = 'The label was bought but did not save here. Check again.'
-export const NOT_FOUND_YET = 'Shippo has no record of it yet. Wait a minute, then check again.'
+export const CHANGED = 'The address or boxes changed. Get label prices again.'
+export const STALE = 'This order already has a label. Reload the page.'
+export const ALREADY_USED = 'This price was already used. Check again or get new prices.'
+export const NOT_FOUND_YET = 'Shippo has no record of this label yet. Check again later.'
+export const NOT_FOUND_OLD = 'Shippo has no record of this label. You can release it.'
+export const TOO_YOUNG = 'This can be released only 30 minutes after it was tried.'
 
-export { UNSETTLED_MS }
+export { RELEASE_AFTER_MS }
 
 export type Row = { id: string; orderId: string; carrier: string | null; service: string | null; shippoTransactionId: string | null; createdAt: Date }
 
-/** What the rule needs of the database. Each answers whether it changed a row. */
+/** What the rule needs of the database. */
 export interface BuyStore {
-  /** The buying row, if the order took its turn: `busy` (another press holds it), `ineligible` (the order cannot get a label now) */
-  begin(input: { id: string; orderId: string; carrier: string; service: string }): Promise<'began' | 'busy' | 'ineligible'>
+  /** The buying row, if the order took its turn: `busy` (another press holds it), `ineligible` (the order cannot get a label now), `stale` (it has other live shipments than the page showed) */
+  begin(input: { id: string; orderId: string; carrier: string; service: string; known: number }): Promise<'began' | 'busy' | 'ineligible' | 'stale'>
   /** Row gone: nothing was bought */
   release(id: string): Promise<void>
   /** Shippo holds an unfinished purchase: remember its transaction */
   keepPending(id: string, transactionId: string): Promise<void>
   /** The row completed, and the shipped email row queued when `emailId` is given; the email row's id when one was queued, null when not. Throws when the database cannot be written. */
   complete(done: Completion): Promise<{ done: boolean; emailId: string | null }>
+  /** The shipped email row for a shipment that was completed by someone else first: its id when queued, null when not */
+  queueEmail(shipmentId: string, emailId: string): Promise<string | null>
   load(id: string): Promise<Row | null>
 }
 
@@ -56,6 +72,7 @@ export type Completion = {
   transactionId: string
   costCents: number | null
   emailId: string | null
+  voided?: boolean
 }
 
 /** What the rule needs of Shippo (shippo.ts' functions, handed in). */
@@ -63,21 +80,33 @@ export interface BuyShippo {
   /** Throws `refused` when the key guard says no */
   ready(): void
   rate(rateId: string): Promise<LabelRate>
+  /** Shippo's own shipment of a rate: its mark, address and parcels */
+  shipment(shipmentId: string): Promise<ShippoShipment>
+  /** Every transaction of the rate, in any state */
+  rateTransactions(rateId: string): Promise<Transaction[]>
   purchase(input: { rateId: string; shipmentId: string; parcelCount: number }): Promise<Purchase>
   find(shipmentId: string, since: Date): Promise<Found>
-  transaction(id: string): Promise<Transaction>
+  /** The transaction and every other label of its rate */
+  transaction(id: string): Promise<Transaction[]>
+  /** A rate's price and its shipment's number of parcels, for a purchase found again: parcels null when it cannot be read */
+  rateInfo(rateId: string): Promise<{ amountCents: number; parcelCount: number | null }>
 }
 
 export type BuyDeps = { store: BuyStore; shippo: BuyShippo; newId: () => string; now: () => Date }
 
 /** The answer to a press: the shipment's id and the email row to send, or the words to show. `unsettled` marks a row left `buying`. */
-export type BuyAnswer = { ok: true; shipmentId: string; emailId: string | null } | { ok: false; message: string; shipmentId?: string; unsettled?: boolean }
+export type BuyAnswer =
+  | { ok: true; shipmentId: string; emailId: string | null; outcome: 'saved' | 'released' }
+  | { ok: false; message: string; shipmentId?: string; unsettled?: boolean }
 
 const wordsOf = (messages: readonly string[], fallback: string) => (messages.length > 0 ? messages.join(' ') : fallback)
 
-/** The completion of a row from what Shippo made: the first transaction is the shipment's, every label is kept. */
-export function completionOf(id: string, transactions: readonly Transaction[], fallbackCostCents: number | null, emailId: string | null): Completion {
-  const made = transactions.filter((one) => one.state === 'success')
+/**
+ * The completion of a row from what Shippo made: the first transaction is the shipment's, every label is kept, with the number of boxes when known. A
+ * label given back already (`voided`) completes the row as a record of money that went and came back.
+ */
+export function completionOf(id: string, transactions: readonly Transaction[], fallbackCostCents: number | null, emailId: string | null, boxes: number | null = null, voided = false): Completion {
+  const made = voided ? [...transactions] : transactions.filter((one) => one.state === 'success')
   const [first] = made
   const urls = made.flatMap((one) => (one.labelUrl === null ? [] : [one.labelUrl]))
   return {
@@ -86,63 +115,92 @@ export function completionOf(id: string, transactions: readonly Transaction[], f
     service: first.service === null ? null : plainName(first.service),
     trackingNumber: first.trackingNumber,
     trackingUrl: first.trackingUrl,
-    labelUrl: encodeLabels(urls, made.map((one) => one.id)),
+    labelUrl: encodeLabels(urls, made.map((one) => one.id), boxes, voided ? made.map((one) => one.id) : []),
     transactionId: first.id,
     // One rate pays for the shipment, whatever its number of boxes: its amount is on every transaction of it
     costCents: first.amountCents ?? fallbackCostCents,
-    emailId,
+    emailId: voided ? null : emailId,
+    ...(voided ? { voided: true } : {}),
   }
 }
 
-/** Saves a purchase that was made. Never throws: a database that fails here leaves the row `buying`, and "Check again" completes it. */
-async function save(deps: BuyDeps, done: Completion): Promise<BuyAnswer> {
+/**
+ * Saves a purchase that was made. Never throws: a database that fails here leaves the row `buying`, and "Check again" completes it. A row a concurrent
+ * Check again completed first still gets the email this press ticked.
+ */
+async function save(deps: BuyDeps, done: Completion, outcome: 'saved' = 'saved'): Promise<BuyAnswer> {
   try {
     const saved = await deps.store.complete(done)
-    return { ok: true, shipmentId: done.id, emailId: saved.emailId }
+    let emailId = saved.emailId
+    if (!saved.done && done.emailId !== null) emailId = await deps.store.queueEmail(done.id, done.emailId).catch(() => null)
+    return { ok: true, shipmentId: done.id, emailId, outcome }
   } catch {
     return { ok: false, message: NOT_SAVED, shipmentId: done.id, unsettled: true }
   }
 }
 
+/** What the press says it is buying, and for whom: the order's mark, the address it holds now, the boxes typed, and how many live shipments the page showed. */
+export type BuyInput = {
+  orderId: string
+  rateId: string
+  expectedCents: number
+  expected: Pick<ExpectedShipment, 'to' | 'parcels'>
+  known: number
+  emailCustomer: boolean
+}
+
 /**
- * The second press: buy the label for a rate. Nothing is bought until the price Shippo holds now equals the price the person saw.
+ * The second press: buy the label for a rate. Nothing is written or bought until the rate is this order's, as it is now, at the price shown.
  */
-export async function buyLabel(input: { orderId: string; rateId: string; expectedCents: number; parcelCount: number; emailCustomer: boolean }, deps: BuyDeps): Promise<BuyAnswer> {
+export async function buyLabel(input: BuyInput, deps: BuyDeps): Promise<BuyAnswer> {
   try {
     deps.shippo.ready()
   } catch {
     return { ok: false, message: NOT_SET_UP }
   }
+  const asked = 'Shippo could not be asked. Nothing was bought. Try again.'
   let rate: LabelRate
+  let held: ShippoShipment
   try {
     rate = await deps.shippo.rate(input.rateId)
+    if (rate.amountCents !== input.expectedCents) return { ok: false, message: PRICE_CHANGED }
+    if (rate.shipmentId === null) return { ok: false, message: CHANGED }
+    held = await deps.shippo.shipment(rate.shipmentId)
   } catch (error) {
     const gone = error instanceof ShippoError && error.kind === 'rejected'
-    return { ok: false, message: gone ? 'That price is no longer there. Get label prices again.' : 'Shippo could not be asked. Nothing was bought. Try again.' }
+    return { ok: false, message: gone ? 'That price is no longer there. Get label prices again.' : asked }
   }
-  if (rate.amountCents !== input.expectedCents) return { ok: false, message: PRICE_CHANGED }
+  if (!shipmentMatches(held, { mark: orderMark(input.orderId), to: input.expected.to, parcels: input.expected.parcels })) return { ok: false, message: CHANGED }
+  try {
+    if ((await deps.shippo.rateTransactions(input.rateId)).length > 0) return { ok: false, message: ALREADY_USED }
+  } catch {
+    return { ok: false, message: asked }
+  }
 
   const id = deps.newId()
-  let began: 'began' | 'busy' | 'ineligible'
+  let began: 'began' | 'busy' | 'ineligible' | 'stale'
   try {
-    began = await deps.store.begin({ id, orderId: input.orderId, carrier: plainName(rate.carrier), service: plainName(rate.service) })
+    began = await deps.store.begin({ id, orderId: input.orderId, carrier: plainName(rate.carrier), service: plainName(rate.service), known: input.known })
   } catch {
     return { ok: false, message: 'That did not save. Nothing was bought. Try again.' }
   }
   if (began === 'busy') return { ok: false, message: BUSY }
   if (began === 'ineligible') return { ok: false, message: NOT_NOW }
+  if (began === 'stale') return { ok: false, message: STALE }
 
   const emailId = input.emailCustomer ? deps.newId() : null
+  // The number of boxes is Shippo's, from the shipment it holds, never the browser's
+  const boxes = held.parcels.length
   let purchase: Purchase
   try {
-    purchase = await deps.shippo.purchase({ rateId: input.rateId, shipmentId: id, parcelCount: input.parcelCount })
+    purchase = await deps.shippo.purchase({ rateId: input.rateId, shipmentId: id, parcelCount: boxes })
   } catch {
     // No answer: the purchase may have been made. The row stays; "Check again" asks Shippo
     return { ok: false, message: NO_ANSWER, shipmentId: id, unsettled: true }
   }
   switch (purchase.kind) {
     case 'bought':
-      return save(deps, completionOf(id, purchase.transactions, rate.amountCents, emailId))
+      return save(deps, completionOf(id, purchase.transactions, rate.amountCents, emailId, boxes))
     case 'failed':
       try {
         await deps.store.release(id)
@@ -156,41 +214,97 @@ export async function buyLabel(input: { orderId: string; rateId: string; expecte
   }
 }
 
+/** What Shippo says of a row's purchase, as far as it can be read. Throws when it cannot be. */
+type Seen = { kind: 'absent' } | { kind: 'found'; transactions: Transaction[] }
+
+async function look(row: Row, deps: BuyDeps): Promise<Seen> {
+  if (row.shippoTransactionId !== null) return { kind: 'found', transactions: await deps.shippo.transaction(row.shippoTransactionId) }
+  const found = await deps.shippo.find(row.id, row.createdAt)
+  return found.kind === 'absent' ? { kind: 'absent' } : { kind: 'found', transactions: found.transactions }
+}
+
+/** What found transactions mean for the row. */
+function readingOf(transactions: readonly Transaction[]): 'made' | 'refunded' | 'failed' | 'waiting' | 'unknown' {
+  if (transactions.some((one) => one.state === 'success')) return 'made'
+  if (transactions.some((one) => one.state === 'waiting')) return 'waiting'
+  if (transactions.length > 0 && transactions.every((one) => one.state === 'refunded')) return 'refunded'
+  if (transactions.some((one) => one.state === 'failed')) return 'failed'
+  return 'unknown'
+}
+
+/** The completion of a found purchase: its cost from the transaction or else from the rate, the number of boxes from the rate's shipment. */
+async function completeFound(row: Row, transactions: Transaction[], deps: BuyDeps, voided: boolean): Promise<BuyAnswer> {
+  const [first] = transactions
+  const info = first.rateId === null ? null : await deps.shippo.rateInfo(first.rateId).catch(() => null)
+  return save(deps, completionOf(row.id, transactions, info?.amountCents ?? null, null, info?.parcelCount ?? null, voided))
+}
+
 /**
- * "Check again" on a row that is still `buying`: asks Shippo what became of the purchase and settles the row only on Shippo's plain word.
- * (A completed row has nothing to check: `ok` with no email.) The shipped email is not queued here: the press that bought it is gone, and the row
- * shows "Email not sent" with Send now.
+ * "Check again" on a row that is still `buying`: asks Shippo what became of the purchase. It settles the row only on a transaction Shippo shows (made, given
+ * back, failed); a purchase it cannot find is NEVER released here, however old: see releaseUnconfirmed. The shipped email is not queued here (the press that
+ * ticked the box is gone): the shipment shows "Email not sent" with Send now.
  */
 export async function checkPurchase(shipmentId: string, deps: BuyDeps): Promise<BuyAnswer> {
   const row = await deps.store.load(shipmentId).catch(() => null)
-  if (row === null) return { ok: true, shipmentId, emailId: null }
+  if (row === null) return { ok: true, shipmentId, emailId: null, outcome: 'saved' }
   try {
     deps.shippo.ready()
   } catch {
     return { ok: false, message: NOT_SET_UP, shipmentId, unsettled: true }
   }
-  let transactions: Transaction[]
+  let seen: Seen
   try {
-    if (row.shippoTransactionId !== null) {
-      transactions = [await deps.shippo.transaction(row.shippoTransactionId)]
-    } else {
-      const found = await deps.shippo.find(row.id, row.createdAt)
-      if (found.kind === 'absent') {
-        if (deps.now().getTime() - row.createdAt.getTime() < UNSETTLED_MS) return { ok: false, message: NOT_FOUND_YET, shipmentId, unsettled: true }
-        await deps.store.release(row.id)
-        return { ok: false, message: 'Shippo has no label for that press. Nothing was bought. You can get label prices again.' }
-      }
-      transactions = found.transactions
-    }
+    seen = await look(row, deps)
   } catch {
     return { ok: false, message: NO_ANSWER, shipmentId, unsettled: true }
   }
-  const [first] = transactions
-  if (first.state === 'success') return save(deps, completionOf(row.id, transactions, null, null))
-  if (first.state === 'failed') {
-    await deps.store.release(row.id).catch(() => {})
-    return { ok: false, message: wordsOf(first.messages, 'Shippo did not make the label.') }
+  if (seen.kind === 'absent') {
+    const old = deps.now().getTime() - row.createdAt.getTime() >= RELEASE_AFTER_MS
+    return { ok: false, message: old ? NOT_FOUND_OLD : NOT_FOUND_YET, shipmentId, unsettled: true }
   }
-  // Still being made, given back already, or a word we do not know: it is not ours to release
-  return { ok: false, message: 'Shippo has not finished this label. Check again in a minute.', shipmentId, unsettled: true }
+  const reading = readingOf(seen.transactions)
+  if (reading === 'made') return completeFound(row, seen.transactions, deps, false)
+  if (reading === 'refunded') return completeFound(row, seen.transactions, deps, true)
+  if (reading === 'failed') {
+    const failed = seen.transactions.find((one) => one.state === 'failed')!
+    await deps.store.release(row.id).catch(() => {})
+    return { ok: false, message: wordsOf(failed.messages, 'Shippo did not make the label.') }
+  }
+  if (reading === 'waiting') return { ok: false, message: 'Shippo has not finished this label. Check again in a minute.', shipmentId, unsettled: true }
+  const word = seen.transactions[0]?.word || 'unknown'
+  return { ok: false, message: `Shippo holds this label in a state we do not know (${word}). Check it in Shippo, then release.`, shipmentId, unsettled: true }
+}
+
+/**
+ * The owner's "Release": only from RELEASE_AFTER_MS after the row was made, and only after a FRESH full read of Shippo: a transaction found is settled as
+ * Check again settles it (made, given back, failed), one still being made refuses, one in a state we do not know or none at all releases the row. A list
+ * that cannot be read never releases.
+ */
+export async function releaseUnconfirmed(shipmentId: string, deps: BuyDeps): Promise<BuyAnswer> {
+  const row = await deps.store.load(shipmentId).catch(() => null)
+  if (row === null) return { ok: true, shipmentId, emailId: null, outcome: 'saved' }
+  if (deps.now().getTime() - row.createdAt.getTime() < RELEASE_AFTER_MS) return { ok: false, message: TOO_YOUNG, shipmentId, unsettled: true }
+  try {
+    deps.shippo.ready()
+  } catch {
+    return { ok: false, message: NOT_SET_UP, shipmentId, unsettled: true }
+  }
+  let seen: Seen
+  try {
+    seen = await look(row, deps)
+  } catch {
+    return { ok: false, message: NO_ANSWER, shipmentId, unsettled: true }
+  }
+  if (seen.kind === 'found') {
+    const reading = readingOf(seen.transactions)
+    if (reading === 'made') return completeFound(row, seen.transactions, deps, false)
+    if (reading === 'refunded') return completeFound(row, seen.transactions, deps, true)
+    if (reading === 'waiting') return { ok: false, message: 'Shippo has not finished this label. Check again in a minute.', shipmentId, unsettled: true }
+  }
+  try {
+    await deps.store.release(row.id)
+  } catch {
+    return { ok: false, message: NO_ANSWER, shipmentId, unsettled: true }
+  }
+  return { ok: true, shipmentId, emailId: null, outcome: 'released' }
 }

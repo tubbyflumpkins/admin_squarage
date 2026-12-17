@@ -6,6 +6,9 @@ import {
   ShippoError,
   findPurchase,
   getRate,
+  getShipment,
+  getTransactionWithSiblings,
+  listRateTransactions,
   getTransaction,
   httpsAddress,
   messagesOf,
@@ -23,8 +26,8 @@ const TEST = 'shippo_test_fakekey123'
 const from = { name: 'Test Studio', street1: '1 Test St', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555 010 0100' }
 const to = { name: 'Pat Q. Customer', street1: '2 Test Ave', street2: 'Apt 4', city: 'Austin', state: 'TX', zip: '78701' }
 const box = { lengthIn: 40, widthIn: 20, heightIn: 8.5, weightLb: 35 }
-const one: LabelShipment = { from, to, parcels: [box] }
-const two: LabelShipment = { from, to, parcels: [box, box] }
+const one: LabelShipment = { from, to, parcels: [box], mark: 'squarage-order:o1' }
+const two: LabelShipment = { from, to, parcels: [box, box], mark: 'squarage-order:o1' }
 
 let server: Server
 let base: string
@@ -84,6 +87,7 @@ describe('what leaves', () => {
       address_from: { name: 'Test Studio', street1: '1 Test St', city: 'Los Angeles', state: 'CA', zip: '90012', country: 'US', phone: '555 010 0100' },
       address_to: { name: 'Pat Q. Customer', street1: '2 Test Ave', street2: 'Apt 4', city: 'Austin', state: 'TX', zip: '78701', country: 'US', is_residential: true },
       parcels: [{ length: '40', width: '20', height: '8.5', distance_unit: 'in', weight: '35', mass_unit: 'lb' }],
+      metadata: 'squarage-order:o1',
       async: false,
     })
     // A hostile recipient object adds nothing: only named fields are written
@@ -217,6 +221,68 @@ describe('a purchase', () => {
     expect((await getTransaction(answer.transactionId!, opts())).state).toBe('waiting')
     await control('finish', {})
     expect((await getTransaction(answer.transactionId!, opts())).state).toBe('success')
+  })
+})
+
+describe('a rate tied to its order, and what Shippo holds for it (C1, I2)', () => {
+  test('a rate names its shipment, and the shipment is read back with its mark, address and parcels', async () => {
+    const rate = await priced(two)
+    expect(rate.shipmentId).toMatch(/^shp_fake_/)
+    expect(await getShipment(rate.shipmentId!, opts())).toEqual({
+      mark: 'squarage-order:o1',
+      to: { name: 'Pat Q. Customer', street1: '2 Test Ave', street2: 'Apt 4', city: 'Austin', state: 'TX', zip: '78701' },
+      parcels: [{ lengthIn: 40, widthIn: 20, heightIn: 8.5, weightLb: 35 }, { lengthIn: 40, widthIn: 20, heightIn: 8.5, weightLb: 35 }],
+    })
+    await expect(getShipment('shp_nope', opts())).rejects.toMatchObject({ kind: 'rejected', status: 404 })
+  })
+
+  test('a rate that has been bought lists its transaction; one never bought lists none', async () => {
+    const rate = await priced()
+    expect(await listRateTransactions(rate.rateId, opts())).toEqual([])
+    await purchaseLabel({ rateId: rate.rateId, shipmentId: 's-used', parcelCount: 1 }, opts())
+    expect(await listRateTransactions(rate.rateId, opts())).toHaveLength(1)
+  })
+
+  test('a transaction read by its id comes with the other labels of its rate', async () => {
+    const rate = await priced(two)
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's-two', parcelCount: 2 }, opts())
+    if (bought.kind !== 'bought') throw new Error('not bought')
+    expect((await getTransactionWithSiblings(bought.transactions[0].id, opts())).map((t) => t.id).sort()).toEqual(bought.transactions.map((t) => t.id).sort())
+  })
+
+  test('a 408 and a 409 do not say nothing was made: the purchase throws, the row would stay', async () => {
+    for (const status of [408, 409]) {
+      const fake = (async () => new Response(JSON.stringify({ detail: 'x' }), { status })) as unknown as typeof fetch
+      await expect(purchaseLabel({ rateId: 'r', shipmentId: 's', parcelCount: 1 }, { env: { SHIPPO_API_KEY: TEST }, fetch: fake })).rejects.toMatchObject({ kind: 'rejected', status })
+    }
+    // and the statuses that say Shippo made nothing release: 400, 401, 403, 404, 422, 429
+    for (const status of [400, 401, 403, 404, 422, 429]) {
+      const fake = (async () => new Response(JSON.stringify({ detail: 'x' }), { status })) as unknown as typeof fetch
+      expect((await purchaseLabel({ rateId: 'r', shipmentId: 's', parcelCount: 1 }, { env: { SHIPPO_API_KEY: TEST }, fetch: fake })).kind).toBe('failed')
+    }
+  })
+
+  test('a purchase that lands after the answer was dropped is found when it does', async () => {
+    const rate = await priced()
+    await control('purchase', { mode: 'late' })
+    await expect(purchaseLabel({ rateId: rate.rateId, shipmentId: 's-late', parcelCount: 1 }, opts())).rejects.toMatchObject({ kind: 'network' })
+    expect(await findPurchase('s-late', new Date(), opts())).toEqual({ kind: 'absent' })
+    await control('land', {})
+    expect((await findPurchase('s-late', new Date(), opts())).kind).toBe('found')
+  })
+
+  test('a refund the carrier has not settled reads as refunded; REFUNDERROR is a state we do not know, with its word', async () => {
+    const rate = await priced()
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's-r', parcelCount: 1 }, opts())
+    if (bought.kind !== 'bought') throw new Error('not bought')
+    const id = bought.transactions[0].id
+    await refundLabel(id, opts())
+    expect((await getTransaction(id, opts())).state).toBe('refunded')
+    await control('refund', { mode: 'refunderror' })
+    const second = await purchaseLabel({ rateId: (await priced()).rateId, shipmentId: 's-r2', parcelCount: 1 }, opts())
+    if (second.kind !== 'bought') throw new Error('not bought')
+    await refundLabel(second.transactions[0].id, opts())
+    expect(await getTransaction(second.transactions[0].id, opts())).toMatchObject({ state: 'unknown', word: 'REFUNDERROR' })
   })
 })
 

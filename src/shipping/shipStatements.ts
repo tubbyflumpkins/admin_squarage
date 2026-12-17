@@ -8,8 +8,8 @@ import type { StoredShipTo } from './labels'
 // locks the order's row, and a write that must be one decision is one statement. The order's row lock is the same
 // one every order write takes (lockOrder), so a label bought and an order saved wait for each other.
 
-/** An order a label can be bought for: paid, not cancelled, a carrier delivery. */
-const buyable = sql`o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping'`
+/** An order a label can be bought for: paid, not cancelled, not refunded in full (a part refund can still be shipped: the office decides), a carrier delivery. */
+export const buyable = sql`o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping' and not (o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents)`
 
 /** A label bought, or being bought, less than this long ago holds the turn too: a stale tab or a double press a few seconds later must not buy the same label again. */
 export const COOLDOWN_SECONDS = 60
@@ -18,9 +18,9 @@ export const COOLDOWN_SECONDS = 60
  * THE BUY RULE'S FIRST STEP, before Shippo is called: a `buying` row for the order, written only if the order has no
  * other `buying` one and no live shipment made in the last COOLDOWN_SECONDS. Two statements in one transaction: the
  * order's row locked (so a second press, tab or user waits here and then reads what the first committed), then the
- * insert whose `not exists` is that read. The answer of the second statement has a row only for the press that took the turn.
+ * insert whose `not exists` is that read. `known` is the number of live shipments the page showed: if the order has another count now (a label bought in another tab, a void), nothing is written, so a second label is only ever a deliberate one. The answer of the second statement has a row only for the press that took the turn.
  */
-export function beginBuying(input: { id: string; orderId: string; carrier: string; service: string }): [SQL, SQL] {
+export function beginBuying(input: { id: string; orderId: string; carrier: string; service: string; known: number }): [SQL, SQL] {
   return [
     lockOrder(input.orderId),
     sql`
@@ -30,6 +30,7 @@ export function beginBuying(input: { id: string; orderId: string; carrier: strin
       where o.id = ${input.orderId} and ${buyable}
         and not exists (select 1 from shipments s where s.order_id = o.id and s.status = 'buying')
         and not exists (select 1 from shipments s where s.order_id = o.id and s.status <> 'voided' and s.created_at > now() - make_interval(secs => ${COOLDOWN_SECONDS}))
+        and (select count(*) from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying')) = ${input.known}::int
       returning id`,
   ]
 }
@@ -56,6 +57,8 @@ export type Bought = {
   costCents: number | null
   /** The new `shipped` email row's id, or null to queue none */
   emailId: string | null
+  /** Shippo says the label was given back already: the row is a record of money that went and came back, `voided`, and no email is queued */
+  voided?: boolean
 }
 
 /**
@@ -66,7 +69,7 @@ export type Bought = {
 export function completeBought(input: Bought): SQL {
   return sql`
     with done as (
-      update shipments set status = 'shipped', carrier = coalesce(${input.carrier}::text, carrier), service = coalesce(${input.service}::text, service),
+      update shipments set status = ${input.voided ? 'voided' : 'shipped'}, carrier = coalesce(${input.carrier}::text, carrier), service = coalesce(${input.service}::text, service),
         tracking_number = ${input.trackingNumber}::text, tracking_url = ${input.trackingUrl}::text, label_url = ${input.labelUrl}::text,
         shippo_transaction_id = ${input.transactionId}, cost_cents = ${input.costCents}::int, shipped_at = now(), updated_at = now()
       where id = ${input.id} and status = 'buying'
@@ -75,7 +78,7 @@ export function completeBought(input: Bought): SQL {
       insert into order_emails (id, order_id, shipment_id, kind, to_email, status)
       select ${input.emailId}::text, d.order_id, d.id, 'shipped', o.customer_email, 'queued'
       from done d join orders o on o.id = d.order_id
-      where ${input.emailId}::text is not null and o.customer_email <> ''
+      where ${input.emailId}::text is not null and ${!input.voided}::boolean and o.customer_email <> ''
       on conflict do nothing
       returning id
     )
@@ -171,4 +174,17 @@ export function changeAddress(input: { orderId: string; name: string; address: S
       address = ${input.text}, updated_at = now()
     where id = ${input.orderId} and cancelled_at is null
     returning id`
+}
+
+/** Which labels of a shipment have been given back so far, remembered in the stored labels (a partial void). Only a live shipment. */
+export function rememberRefunded(id: string, labelUrl: string): SQL {
+  return sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status not in ('voided', 'buying') returning id`
+}
+
+/** "Remove this tracking" / "Undo delivered": a shipment with no Shippo label goes. Never one with a transaction or a label, never one being bought. */
+export function removeHandShipment(orderId: string, id: string): [SQL, SQL] {
+  return [
+    lockOrder(orderId),
+    sql`delete from shipments where id = ${id} and order_id = ${orderId} and shippo_transaction_id is null and label_url is null and status <> 'buying' returning id`,
+  ]
 }

@@ -19,7 +19,7 @@
  * - /__fake/purchase `{ mode, delayMs? }` steers the next purchases (ok; `declined`: a transaction in ERROR with a message; `rejected`: 400;
  *   `error`: 500 and nothing made; `lostafter`: the transaction is made and the connection dropped; `lostbefore`: connection dropped, nothing made;
  *   `slowafter`: made, answered only after `delayMs`; `notjson`: made, a 200 that is not JSON; `queued`: made, WAITING until /__fake/finish; `results`:
- *   a multi-parcel answer as `{ results: [...] }`), /__fake/refund `{ mode: ok | refused | error }`, /__fake/list `{ mode: ok | error }` (the
+ *   a multi-parcel answer as `{ results: [...] }`; `late`: the connection is dropped and nothing made until /__fake/land), /__fake/refund `{ mode: ok | refused | error | refunderror | refusesecond }` (refunderror: the transaction becomes REFUNDERROR; refusesecond: the second refund asked is refused), /__fake/land, /__fake/list `{ mode: ok | error }` (the
  *   transactions list), /__fake/track `{ status }` (the tracking word a transaction now carries: TRANSIT, DELIVERED, ...), /__fake/finish (waiting
  *   transactions become SUCCESS), /__fake/calls (every label call: `{ method, path, body }`, no key), /__fake/transactions (what the fake holds).
  *
@@ -37,14 +37,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 export type FakeShippoRequest = { auth: string | null; body: unknown }
 export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
 
-export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results'
+export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results' | 'late'
 
-type FakeRate = { id: string; amount: string; provider: string; name: string; token: string; parcels: number }
+type FakeRate = { id: string; amount: string; provider: string; name: string; token: string; parcels: number; shipment: string }
+type FakeShipment = { id: string; metadata: string; address_to: unknown; parcels: unknown[] }
 type FakeTransaction = {
   id: string
   rate: string
   metadata: string
-  status: 'SUCCESS' | 'ERROR' | 'WAITING' | 'REFUNDPENDING'
+  status: 'SUCCESS' | 'ERROR' | 'WAITING' | 'REFUNDPENDING' | 'REFUNDERROR'
   tracking: string
   trackingStatus: string
   amount: string
@@ -63,7 +64,10 @@ type State = {
   transactions: FakeTransaction[]
   calls: { method: string; path: string; body: unknown }[]
   purchase: { mode: FakePurchaseMode; delayMs: number }
-  refund: 'ok' | 'refused' | 'error'
+  refund: 'ok' | 'refused' | 'error' | 'refunderror' | 'refusesecond'
+  refundCalls: number
+  shipments: Map<string, FakeShipment>
+  late: Record<string, unknown> | null
   list: 'ok' | 'error'
   track: string
   counter: number
@@ -78,6 +82,9 @@ const fresh = (): State => ({
   calls: [],
   purchase: { mode: 'ok', delayMs: 0 },
   refund: 'ok',
+  refundCalls: 0,
+  shipments: new Map(),
+  late: null,
   list: 'ok',
   track: 'UNKNOWN',
   counter: 0,
@@ -155,12 +162,22 @@ async function labelCalls(state: State, request: IncomingMessage, response: Serv
   if (rateMatch && request.method === 'GET') {
     const found = state.rates.get(decodeURIComponent(rateMatch[1]))
     if (!found) return reply(response, 404, { detail: 'Not found' })
-    return reply(response, 200, { object_id: found.id, amount: found.amount, currency: 'USD', provider: found.provider, servicelevel: { name: found.name, token: found.token }, estimated_days: 3, test: true })
+    return reply(response, 200, { object_id: found.id, amount: found.amount, currency: 'USD', provider: found.provider, servicelevel: { name: found.name, token: found.token }, estimated_days: 3, shipment: found.shipment, test: true })
+  }
+
+  const shipmentMatch = /^\/shipments\/([^/]+)$/.exec(path)
+  if (shipmentMatch && request.method === 'GET') {
+    const found = state.shipments.get(decodeURIComponent(shipmentMatch[1]))
+    return found ? reply(response, 200, { object_id: found.id, metadata: found.metadata, address_to: found.address_to, parcels: found.parcels.map((one, at) => ({ object_id: `prc_${found.id}_${at}`, ...(one as object) })) }) : reply(response, 404, { detail: 'Not found' })
   }
 
   if (path === '/transactions/' && request.method === 'POST') {
     const mode = state.purchase.mode
     if (mode === 'lostbefore') return void request.socket.destroy()
+    if (mode === 'late') {
+      state.late = body
+      return void request.socket.destroy()
+    }
     if (mode === 'error') return reply(response, 500, { detail: 'fake failure' })
     const rate = state.rates.get(String(body.rate ?? ''))
     if (mode === 'rejected' || !rate) return reply(response, 400, { detail: rate ? 'The label was refused.' : 'Rate not found.' })
@@ -201,7 +218,13 @@ async function labelCalls(state: State, request: IncomingMessage, response: Serv
   if (path === '/refunds/' && request.method === 'POST') {
     const found = state.transactions.find((one) => one.id === body.transaction)
     if (!found) return reply(response, 400, { detail: 'Transaction not found.' })
+    state.refundCalls += 1
     if (state.refund === 'error') return reply(response, 500, { detail: 'fake failure' })
+    if (state.refund === 'refunderror') {
+      found.status = 'REFUNDERROR'
+      return reply(response, 200, { object_id: 'refund_fake', status: 'QUEUED', transaction: found.id })
+    }
+    if (state.refund === 'refusesecond' && state.refundCalls === 2) return reply(response, 200, { object_id: 'refund_fake', status: 'ERROR', transaction: found.id })
     if (state.refund === 'refused') return reply(response, 200, { object_id: 'refund_fake', status: 'ERROR', transaction: found.id })
     found.status = 'REFUNDPENDING'
     return reply(response, 200, { object_id: 'refund_fake', status: 'QUEUED', transaction: found.id })
@@ -242,6 +265,18 @@ export function startFakeShippo(port: number): Promise<Server> {
         state.track = (JSON.parse((await read(request)) || '{}') as { status?: string }).status ?? 'UNKNOWN'
         return reply(response, 200, {})
       }
+      if (path === '/__fake/land' && request.method === 'POST') {
+        // A purchase whose answer was dropped ('late') reaches Shippo's books only now: its transactions appear, marked as the press marked them
+        const asked = state.late
+        const rate = asked ? state.rates.get(String(asked.rate ?? '')) : undefined
+        if (!asked || !rate) return reply(response, 400, { detail: 'nothing is late' })
+        for (let parcel = 0; parcel < rate.parcels; parcel += 1) {
+          state.counter += 1
+          state.transactions.push({ id: `txn_fake_${state.counter}`, rate: rate.id, metadata: parcel === 0 ? String(asked.metadata ?? '') : '', status: 'SUCCESS', tracking: `FAKE${100_000 + state.counter}`, trackingStatus: 'UNKNOWN', amount: rate.amount, provider: rate.provider, name: rate.name, token: rate.token, createdAt: new Date().toISOString(), messages: [] })
+        }
+        state.late = null
+        return reply(response, 200, {})
+      }
       if (path === '/__fake/finish' && request.method === 'POST') {
         for (const one of state.transactions) if (one.status === 'WAITING') one.status = 'SUCCESS'
         return reply(response, 200, {})
@@ -252,7 +287,7 @@ export function startFakeShippo(port: number): Promise<Server> {
       if (path === '/shipments/' && request.method === 'POST') {
         const auth = request.headers.authorization ?? null
         const text = await read(request)
-        let body: { address_from?: unknown; address_to?: unknown; parcels?: unknown } = {}
+        let body: { address_from?: unknown; address_to?: unknown; parcels?: unknown; metadata?: unknown } = {}
         try {
           body = JSON.parse(text)
         } catch {}
@@ -278,13 +313,15 @@ export function startFakeShippo(port: number): Promise<Server> {
         }
         // Each rate gets an id of its own and is remembered with the parcel count, so it can be read and bought later
         state.counter += 1
+        const shipmentId = `shp_fake_${state.counter}`
+        state.shipments.set(shipmentId, { id: shipmentId, metadata: String((body as { metadata?: unknown }).metadata ?? ''), address_to: body.address_to, parcels: body.parcels as unknown[] })
         const numbered = rates.map((one) => {
           const given = one as { object_id: string; amount: string; provider: string; servicelevel?: { name?: string; token?: string }; currency: string }
           const id = `rate_fake_${state.counter}_${given.servicelevel?.token ?? 'none'}`
-          if (given.currency === 'USD' && given.servicelevel?.token) state.rates.set(id, { id, amount: given.amount, provider: given.provider, name: given.servicelevel.name ?? '', token: given.servicelevel.token, parcels })
-          return { ...given, object_id: id }
+          if (given.currency === 'USD' && given.servicelevel?.token) state.rates.set(id, { id, amount: given.amount, provider: given.provider, name: given.servicelevel.name ?? '', token: given.servicelevel.token, parcels, shipment: shipmentId })
+          return { ...given, object_id: id, shipment: shipmentId }
         })
-        return reply(response, 200, { object_id: 'shp_fake', status: 'SUCCESS', rates: numbered, messages: [], test: true })
+        return reply(response, 200, { object_id: shipmentId, status: 'SUCCESS', rates: numbered, messages: [], test: true })
       }
       return await labelCalls(state, request, response, path)
     } catch {

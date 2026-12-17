@@ -46,6 +46,7 @@ async function shipmentsOf(orderId: string, hasAddress: boolean, now: Date) {
       status: String(row.status),
       shippedDay: dayOf(row.shipped_at),
       deliveredDay: dayOf(row.delivered_at),
+      createdAt: instant(row.created_at) ?? new Date(0),
     }
     return shipmentViewOf(shipment, row.email_id === null ? null : { id: String(row.email_id), status: String(row.email_status), error: text(row.email_error) }, hasAddress, now)
   })
@@ -57,7 +58,8 @@ export async function getOrderShipping(orderId: string): Promise<OrderShippingVi
   const [order] = (
     await store.execute(sql`
       select o.id, o.customer_name, o.customer_email, o.delivery, o.address, o.shipping_cents, o.shipping_service, o.ship_to::text as ship_to,
-        o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, o.checkout_id
+        o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, o.checkout_id,
+        (o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents) as refunded
       from orders o where o.id = ${orderId} limit 1`)
   ).rows
   if (order === undefined) return null
@@ -93,6 +95,7 @@ export async function getOrderShipping(orderId: string): Promise<OrderShippingVi
     delivery,
     paid: order.paid === true,
     cancelled: order.cancelled === true,
+    refunded: order.refunded === true,
     service,
     shippingCents: Number(order.shipping_cents),
     chosen: chosenService(storedOffers, text(order.shipping_service)),
@@ -101,6 +104,7 @@ export async function getOrderShipping(orderId: string): Promise<OrderShippingVi
     customerName: String(order.customer_name),
     hasEmail,
     shipFromSet: settings.shipFrom !== null,
+    liveCount: all.filter((one) => one.status !== BUYING && one.status !== 'voided').length,
     boxes: boxes.slice(0, 20).map((box) => ({ ...boxTextOf(box) })),
     boxesNote,
     unsettled: all.find((one) => one.status === BUYING) ?? null,

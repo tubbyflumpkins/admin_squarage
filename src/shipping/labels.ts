@@ -183,35 +183,78 @@ export function byPrice<T extends { amountCents: number }>(rates: readonly T[]):
 // A stored label (shipments.label_url is one text: no column holds a list)
 
 /**
- * One label is its address alone. A shipment of several boxes has one label for each: the column then holds JSON, `{ "labels": [...], "transactions": [...] }`,
- * every transaction so each can be given back. The first transaction is the one `shippo_transaction_id` holds.
+ * One label is its address alone. A shipment of several boxes (or one whose labels are partly refunded) is JSON in the same column:
+ * `{ "labels": [...], "transactions": [...], "boxes": 3, "refunded": [...] }`: every transaction so each can be given back, how many boxes the
+ * shipment has (so fewer labels than boxes can be said), and which transactions were given back so far (a partial void is remembered). The
+ * first transaction is the one `shippo_transaction_id` holds. Any other reader of this column, in this app or the one that shares the database, must read it this way.
  */
-export type StoredLabels = { urls: string[]; transactionIds: string[] }
+export type StoredLabels = { urls: string[]; transactionIds: string[]; boxes: number | null; refunded: string[] }
 
-export function encodeLabels(urls: readonly string[], transactionIds: readonly string[]): string | null {
-  if (urls.length === 0) return null
-  if (urls.length === 1 && transactionIds.length <= 1) return urls[0]
-  return JSON.stringify({ labels: urls, transactions: transactionIds })
+export function encodeLabels(urls: readonly string[], transactionIds: readonly string[], boxes: number | null = null, refunded: readonly string[] = []): string | null {
+  if (urls.length === 0 && transactionIds.length <= 1) return null
+  if (urls.length === 1 && transactionIds.length <= 1 && (boxes === null || boxes <= 1) && refunded.length === 0) return urls[0]
+  return JSON.stringify({ labels: urls, transactions: transactionIds, ...(boxes === null ? {} : { boxes }), ...(refunded.length === 0 ? {} : { refunded }) })
 }
 
 export function decodeLabels(labelUrl: string | null, primaryTransactionId: string | null): StoredLabels {
   const primary = primaryTransactionId === null ? [] : [primaryTransactionId]
-  if (labelUrl === null || labelUrl === '') return { urls: [], transactionIds: primary }
-  if (!labelUrl.startsWith('{')) return { urls: [labelUrl], transactionIds: primary }
+  if (labelUrl === null || labelUrl === '') return { urls: [], transactionIds: primary, boxes: null, refunded: [] }
+  if (!labelUrl.startsWith('{')) return { urls: [labelUrl], transactionIds: primary, boxes: null, refunded: [] }
   try {
-    const found = z.object({ labels: z.array(z.string()), transactions: z.array(z.string()) }).safeParse(JSON.parse(labelUrl))
+    const found = z.object({ labels: z.array(z.string()), transactions: z.array(z.string()), boxes: z.number().int().optional(), refunded: z.array(z.string()).optional() }).safeParse(JSON.parse(labelUrl))
     if (found.success) {
       const ids = [...new Set([...primary, ...found.data.transactions])]
-      return { urls: found.data.labels, transactionIds: ids }
+      return { urls: found.data.labels, transactionIds: ids, boxes: found.data.boxes ?? null, refunded: found.data.refunded ?? [] }
     }
   } catch {
     // Not ours: no label to open
   }
-  return { urls: [], transactionIds: primary }
+  return { urls: [], transactionIds: primary, boxes: null, refunded: [] }
 }
 
-/** A row younger than this is never released on "not found": a purchase that took long may still be landing at Shippo (buy.ts). */
-export const UNSETTLED_MS = 2 * 60 * 1000
+/** What a card says of a shipment's labels, in words, or null when there is nothing to say: fewer labels than boxes, or some given back and not all. */
+export function labelNotice(stored: StoredLabels): string | null {
+  const made = stored.transactionIds.length
+  if (stored.refunded.length > 0 && stored.refunded.length < made) return `${stored.refunded.length} of ${made} labels refunded. Void again to finish.`
+  if (stored.boxes !== null && made > 0 && made < stored.boxes) return `${made} of ${stored.boxes} labels were made. Check Shippo.`
+  return null
+}
+
+/**
+ * A `buying` row can be released by the owner only this long after it was made, and then only if a fresh full read of Shippo's list says it has no
+ * record. Nothing releases a row on a clock alone: a purchase may still land at Shippo long after our request gave up (buy.ts).
+ */
+export const RELEASE_AFTER_MS = 30 * 60 * 1000
+
+// ---------------------------------------------------------------------------------------------------------
+// A rate belongs to an order as it is now
+
+/** The mark Shippo keeps on the shipment a rate was quoted on: this order's. */
+export const orderMark = (orderId: string): string => `squarage-order:${orderId}`
+
+const norm = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase()
+const measure = (n: number) => Math.round(n * 100) / 100
+
+export type ExpectedShipment = {
+  mark: string
+  to: { name: string; street1: string; street2: string; city: string; state: string; zip: string }
+  parcels: readonly { lengthIn: number; widthIn: number; heightIn: number; weightLb: number }[]
+}
+
+/**
+ * Whether the shipment Shippo holds for a rate is the one this order wants now: quoted for THIS order (its mark), to the address as it is now (name, street,
+ * line 2, city, state, ZIP, compared trimmed and case-insensitively), with the parcels the press says (same number, each one's sizes and weight).
+ */
+export function shipmentMatches(held: ExpectedShipment, expected: ExpectedShipment): boolean {
+  if (held.mark !== expected.mark) return false
+  const keys = ['name', 'street1', 'street2', 'city', 'state', 'zip'] as const
+  if (keys.some((key) => norm(held.to[key]) !== norm(expected.to[key]))) return false
+  if (held.parcels.length !== expected.parcels.length) return false
+  return held.parcels.every((one, at) => {
+    const want = expected.parcels[at]
+    return measure(one.lengthIn) === measure(want.lengthIn) && measure(one.widthIn) === measure(want.widthIn) && measure(one.heightIn) === measure(want.heightIn) && measure(one.weightLb) === measure(want.weightLb)
+  })
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // The boxes of one shipment

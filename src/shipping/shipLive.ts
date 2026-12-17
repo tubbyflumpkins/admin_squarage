@@ -4,8 +4,8 @@ import { after } from 'next/server'
 import { db } from '@/db'
 import { sendRow } from '@/mail/orderMailLive'
 import type { BuyDeps, BuyShippo, BuyStore, Row } from './buy'
-import { beginBuying, completeBought, keepPending, queueShippedEmail, releaseBuying } from './shipStatements'
-import { findPurchase, getRate, getTransaction, guardedKey, purchaseLabel } from './shippo'
+import { beginBuying, buyable, completeBought, keepPending, queueShippedEmail, releaseBuying } from './shipStatements'
+import { findPurchase, getRate, getShipment, getTransactionWithSiblings, guardedKey, listRateTransactions, purchaseLabel } from './shippo'
 
 // The buy rule as this server runs it: the real database and Shippo behind buy.ts. The database writes are the
 // statements of shipStatements.ts, a batch where they must not race. Not a 'use server' file.
@@ -28,11 +28,17 @@ export const liveBuyStore: BuyStore = {
   async begin(input) {
     const answers = await batch(beginBuying(input))
     if (answers[1].rows.length > 0) return 'began'
-    // Not taken: another press holds the turn (or made a shipment a moment ago), or the order cannot get a label now
-    const [eligible] = (
-      await database().execute(sql`select 1 as yes from orders o where o.id = ${input.orderId} and o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping'`)
+    // Not taken: the order cannot get a label now, another press holds the turn (or made a shipment a moment ago), or the page showed other live shipments than there are
+    const [facts] = (
+      await database().execute(sql`
+        select (${buyable}) as eligible,
+          exists (select 1 from shipments s where s.order_id = o.id and s.status = 'buying') as buying,
+          (select count(*) from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying'))::int as live
+        from orders o where o.id = ${input.orderId}`)
     ).rows
-    return eligible === undefined ? 'ineligible' : 'busy'
+    if (facts === undefined || facts.eligible !== true) return 'ineligible'
+    if (facts.buying === true) return 'busy'
+    return Number(facts.live) !== input.known ? 'stale' : 'busy'
   },
   async release(id) {
     await database().execute(releaseBuying(id))
@@ -43,6 +49,10 @@ export const liveBuyStore: BuyStore = {
   async complete(done) {
     const [answer] = (await database().execute(completeBought(done))).rows
     return { done: Number(answer?.done) === 1, emailId: Number(answer?.queued) === 1 ? done.emailId : null }
+  },
+  async queueEmail(shipmentId, emailId) {
+    const [row] = (await database().execute(queueShippedEmail(emailId, shipmentId))).rows
+    return row === undefined ? null : String(row.id)
   },
   async load(id): Promise<Row | null> {
     const [row] = (
@@ -57,9 +67,16 @@ export const liveBuyStore: BuyStore = {
 export const liveShippo: BuyShippo = {
   ready: () => void guardedKey(),
   rate: (rateId) => getRate(rateId),
+  shipment: (id) => getShipment(id),
+  rateTransactions: (rateId) => listRateTransactions(rateId),
   purchase: (input) => purchaseLabel(input),
   find: (shipmentId, since) => findPurchase(shipmentId, since),
-  transaction: (id) => getTransaction(id),
+  transaction: (id) => getTransactionWithSiblings(id),
+  async rateInfo(rateId) {
+    const rate = await getRate(rateId)
+    const parcelCount = rate.shipmentId === null ? null : await getShipment(rate.shipmentId).then((one) => one.parcels.length, () => null)
+    return { amountCents: rate.amountCents, parcelCount }
+  },
 }
 
 export function liveBuyDeps(): BuyDeps {

@@ -20,7 +20,7 @@ import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
 import { DELIVERY_LABELS } from '@/orders/order'
 import { formatDay, type Day } from '@/kit/days'
-import { HANDOFF, MAX_LABEL_BOXES, statusWord } from './labels'
+import { HANDOFF, MAX_LABEL_BOXES, RELEASE_AFTER_MS, statusWord } from './labels'
 import {
   addTrackingByHand,
   buyShippingLabel,
@@ -30,6 +30,8 @@ import {
   markHandedOff,
   markShipmentDelivered,
   refreshTracking,
+  releaseLabelAttempt,
+  removeShipment,
   sendShippedNow,
   voidLabel,
   type LabelPrices,
@@ -53,7 +55,7 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
   const [addressOpen, setAddressOpen] = useState(false)
   const [handOpen, setHandOpen] = useState(false)
   const carrier = view.delivery === 'shipping'
-  const canShip = view.paid && !view.cancelled
+  const canShip = view.paid && !view.cancelled && !view.refunded
   const live = view.shipments.filter((one) => one.status !== 'voided')
   const handoff = view.delivery === 'pickup' || view.delivery === 'local_delivery' ? view.delivery : null
   const changed = view.shipTo?.changedAt
@@ -95,7 +97,7 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
         )}
         {!canShip && carrier && (
           <Text size="sm" tone="muted">
-            {view.cancelled ? 'This order is cancelled. No label can be bought.' : 'This order is not paid. No label can be bought.'}
+            {view.refunded ? 'This order was refunded. No label can be bought.' : view.cancelled ? 'This order is cancelled. No label can be bought.' : 'This order is not paid. No label can be bought.'}
           </Text>
         )}
 
@@ -124,15 +126,17 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
 function Buying({ view }: { view: OrderShippingView }) {
   const toast = useToast()
   const [boxes, setBoxes] = useState<BoxText[]>(() => (view.boxes.length > 0 ? view.boxes : [{ ...BLANK_BOX }]))
-  const [prices, setPrices] = useState<{ for: string; data: LabelPrices } | null>(null)
+  const [prices, setPrices] = useState<{ for: string; address: string; data: LabelPrices } | null>(null)
   const [rateId, setRateId] = useState<string | null>(null)
   const [email, setEmail] = useState(true)
   const [tried, setTried] = useState(false)
   const key = JSON.stringify(boxes)
-  const fresh = prices !== null && prices.for === key ? prices.data : null
+  // The address as the page holds it now: prices asked for another address (changed here or in another tab) are gone
+  const address = JSON.stringify(view.shipTo)
+  const fresh = prices !== null && prices.for === key && prices.address === address ? prices.data : null
   const quote = useAction(getLabelPrices, {
     onDone: (data) => {
-      setPrices({ for: key, data })
+      setPrices({ for: key, address, data })
       // The customer's service when today's rates have it; otherwise none is picked for the person: they choose, and see the price on the button
       setRateId(data.defaultRateId)
     },
@@ -143,6 +147,7 @@ function Buying({ view }: { view: OrderShippingView }) {
       setPrices(null)
     },
   })
+  const another = view.liveCount > 0
   const picked = fresh?.rates.find((rate) => rate.rateId === rateId) ?? null
   const edit = (at: number, field: BoxField, value: string) => setBoxes(boxes.map((box, i) => (i === at ? { ...box, [FIELD_TEXT[field]]: value } : box)))
   const problem = boxes.map((box) => boxProblems(boxInputOf(box)))
@@ -155,6 +160,7 @@ function Buying({ view }: { view: OrderShippingView }) {
 
   return (
     <div className="flex flex-col gap-4">
+      {another && <Notice tone="neutral">This order already has a label. A second one is bought only on purpose.</Notice>}
       <Text weight="medium">Boxes</Text>
       {view.boxesNote && (
         <Text size="sm" tone="muted">
@@ -243,9 +249,9 @@ function Buying({ view }: { view: OrderShippingView }) {
               variant="primary"
               busy={buy.busy}
               disabled={picked === null}
-              onClick={() => picked && void buy.run({ orderId: view.orderId, rateId: picked.rateId, expectedCents: picked.amountCents, boxCount: boxes.length, emailCustomer: email && view.hasEmail })}
+              onClick={() => picked && void buy.run({ orderId: view.orderId, rateId: picked.rateId, expectedCents: picked.amountCents, boxes, known: view.liveCount, emailCustomer: email && view.hasEmail })}
             >
-              {picked ? `Buy label · ${money(picked.amountCents)}` : 'Buy label'}
+              {picked ? `${another ? 'Buy another label' : 'Buy label'} · ${money(picked.amountCents)}` : another ? 'Buy another label' : 'Buy label'}
             </Button>
           </div>
         </div>
@@ -254,20 +260,30 @@ function Buying({ view }: { view: OrderShippingView }) {
   )
 }
 
-/** A purchase whose answer was lost: nothing is assumed, and Check again asks Shippo. */
+/** A purchase whose answer was lost: nothing is assumed, and Check again asks Shippo. 30 minutes on, the owner may release it, never before and never by a check alone. */
 function Unsettled({ shipment }: { shipment: ShipmentView }) {
   const toast = useToast()
   const check = useAction(checkLabelPurchase, { onDone: (data) => toast.show(data.message) })
+  const release = useAction(releaseLabelAttempt, { onDone: (data) => toast.show(data.message) })
+  const releasableAt = shipment.createdMs + RELEASE_AFTER_MS
+  const old = Date.now() >= releasableAt
   return (
     <Notice tone="danger">
       <span className="flex flex-col gap-2">
         <span>We could not confirm this label. Check again.</span>
-        <span>
+        {!old && (
+          <span>
+            It can be released from {new Date(releasableAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' })}.
+          </span>
+        )}
+        <span className="flex flex-wrap items-center gap-3">
           <Button size="sm" busy={check.busy} onClick={() => void check.run({ shipmentId: shipment.id })}>
             Check again
           </Button>
+          {old && <ConfirmButton label="Shippo has no record of this label. Release it" confirmLabel="Release it for good?" busy={release.busy} onConfirm={() => void release.run({ shipmentId: shipment.id })} />}
         </span>
-        {check.message && <span>{check.message}</span>}
+        {old && <span>Only do this if no label arrived. If one shows up later in Shippo, void it there.</span>}
+        {(check.message ?? release.message) && <span>{check.message ?? release.message}</span>}
       </span>
     </Notice>
   )
@@ -295,9 +311,10 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
   const refresh = useAction(refreshTracking, { onDone: (data) => toast.show(data.message) })
   const deliver = useAction(markShipmentDelivered)
   const voided = useAction(voidLabel)
+  const removed = useAction(removeShipment)
   const send = useAction(sendShippedNow, { onDone: (data) => toast.show(data.message) })
   const isVoided = shipment.status === 'voided'
-  const failure = refresh.message ?? deliver.message ?? voided.message ?? send.message
+  const failure = refresh.message ?? deliver.message ?? voided.message ?? removed.message ?? send.message
   const title = [shipment.carrier, shipment.service].filter(Boolean).join(' ') || 'Shipment'
   return (
     <div className="flex flex-col gap-2" role="group" aria-label={title}>
@@ -320,6 +337,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           ...(isVoided ? [] : [{ label: 'Email', value: shipment.email.words === '' ? 'None' : shipment.email.words }]),
         ]}
       />
+      {!isVoided && shipment.labelNotice && <Notice tone="neutral">{shipment.labelNotice}</Notice>}
       {!isVoided && (
         <div className="flex flex-wrap items-center gap-3">
           {shipment.labelUrls.map((url, at) => (
@@ -343,6 +361,9 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
             <Button size="sm" busy={send.busy} onClick={() => void send.run({ shipmentId: shipment.id })}>
               {shipment.email.action}
             </Button>
+          )}
+          {shipment.removable && (
+            <ConfirmButton label={shipment.removable} confirmLabel={shipment.removable === 'Undo delivered' ? 'Undo it?' : 'Remove it?'} tone="plain" busy={removed.busy} onConfirm={() => void removed.run({ shipmentId: shipment.id })} />
           )}
           {shipment.throughShippo && shipment.status !== 'delivered' && (
             <ConfirmButton label="Void label" confirmLabel="Give the label back?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />

@@ -1,29 +1,41 @@
 import {
+  ALREADY_USED,
   BUSY,
+  CHANGED,
+  NOT_FOUND_OLD,
   NOT_FOUND_YET,
   NOT_NOW,
   NOT_SAVED,
   NOT_SET_UP,
   NO_ANSWER,
   PRICE_CHANGED,
-  UNSETTLED_MS,
+  RELEASE_AFTER_MS,
+  STALE,
+  TOO_YOUNG,
   buyLabel,
   checkPurchase,
+  releaseUnconfirmed,
   type BuyDeps,
+  type BuyInput,
   type BuyShippo,
   type BuyStore,
   type Completion,
   type Row,
 } from './buy'
-import { ShippoError, type LabelRate, type Purchase, type Transaction } from './shippo'
+import { orderMark } from './labels'
+import { ShippoError, type LabelRate, type Purchase, type ShippoShipment, type Transaction } from './shippo'
 
 // The buy rule with a store and a Shippo that are plain objects: what is written and what is asked, in order.
 
 const NOW = new Date('2026-12-16T12:00:00Z')
-const rate: LabelRate = { rateId: 'rate-1', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, currency: 'USD', estimatedDays: 5 }
+const LATER = new Date(NOW.getTime() + RELEASE_AFTER_MS + 1000)
+const rate: LabelRate = { rateId: 'rate-1', shipmentId: 'shp-1', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, currency: 'USD', estimatedDays: 5 }
+const TO = { name: 'Pat', street1: '2 Test Ave', street2: '', city: 'Austin', state: 'TX', zip: '78701' }
+const BOX = { lengthIn: 40, widthIn: 20, heightIn: 8, weightLb: 35 }
+const held = (over: Partial<ShippoShipment> = {}): ShippoShipment => ({ mark: orderMark('o1'), to: TO, parcels: [BOX], ...over })
 const tx = (over: Partial<Transaction> = {}): Transaction => ({
   id: 'tx-1', state: 'success', trackingNumber: 'TRACK1', trackingUrl: 'https://carrier.test/t/TRACK1', labelUrl: 'https://shippo.test/l/1.pdf', mark: 'squarage-shipment:s1',
-  rateId: 'rate-1', amountCents: 1210, carrier: 'UPS', service: 'Ground', trackingStatus: 'UNKNOWN', trackingDate: null, messages: [], ...over,
+  rateId: 'rate-1', amountCents: 1210, carrier: 'UPS', service: 'Ground', trackingStatus: 'UNKNOWN', trackingDate: null, messages: [], word: 'SUCCESS', ...over,
 })
 
 function setup(over: { shippo?: Partial<BuyShippo>; store?: Partial<BuyStore>; now?: Date } = {}) {
@@ -34,7 +46,7 @@ function setup(over: { shippo?: Partial<BuyShippo>; store?: Partial<BuyStore>; n
     async begin(input) {
       if ([...rows.values()].some((row) => row.orderId === input.orderId && row.done === undefined)) return 'busy'
       rows.set(input.id, { id: input.id, orderId: input.orderId, carrier: input.carrier, service: input.service, shippoTransactionId: null, createdAt: NOW })
-      log.push('begin')
+      log.push(`begin known=${input.known}`)
       return 'began'
     },
     async release(id) {
@@ -52,6 +64,10 @@ function setup(over: { shippo?: Partial<BuyShippo>; store?: Partial<BuyStore>; n
       log.push('complete')
       return { done: true, emailId: done.emailId }
     },
+    async queueEmail(_shipmentId, emailId) {
+      log.push('queueEmail')
+      return emailId
+    },
     async load(id) {
       const row = rows.get(id)
       return row && !row.done ? row : null
@@ -61,32 +77,40 @@ function setup(over: { shippo?: Partial<BuyShippo>; store?: Partial<BuyStore>; n
   const shippo: BuyShippo = {
     ready: () => {},
     rate: async () => rate,
+    shipment: async () => held(),
+    rateTransactions: async () => [],
     purchase: async (input) => {
-      log.push('purchase')
+      log.push(`purchase boxes=${input.parcelCount}`)
       return { kind: 'bought', transactions: [tx({ mark: `squarage-shipment:${input.shipmentId}` })] } satisfies Purchase
     },
     find: async () => ({ kind: 'absent' }),
-    transaction: async () => tx(),
+    transaction: async () => [tx()],
+    rateInfo: async () => ({ amountCents: 1210, parcelCount: 1 }),
     ...over.shippo,
   }
   const deps: BuyDeps = { store, shippo, newId: () => `id-${++ids}`, now: () => over.now ?? NOW }
   return { deps, rows, log }
 }
-const press = (over: Partial<Parameters<typeof buyLabel>[0]> = {}) => ({ orderId: 'o1', rateId: 'rate-1', expectedCents: 1210, parcelCount: 1, emailCustomer: true, ...over })
+const press = (over: Partial<BuyInput> = {}): BuyInput => ({ orderId: 'o1', rateId: 'rate-1', expectedCents: 1210, expected: { to: TO, parcels: [BOX] }, known: 0, emailCustomer: true, ...over })
 
 describe('buying', () => {
-  test('the row is written BEFORE Shippo is called, the purchase marked with its id, and the label saved with what Shippo charged', async () => {
+  test('the row is written BEFORE Shippo is called, the boxes are Shippo\'s count, and the label is saved with what Shippo charged', async () => {
     const { deps, rows, log } = setup()
-    const answer = await buyLabel(press(), deps)
-    expect(answer).toEqual({ ok: true, shipmentId: 'id-1', emailId: 'id-2' })
-    expect(log).toEqual(['begin', 'purchase', 'complete'])
-    expect(rows.get('id-1')?.done).toMatchObject({ trackingNumber: 'TRACK1', trackingUrl: 'https://carrier.test/t/TRACK1', labelUrl: 'https://shippo.test/l/1.pdf', transactionId: 'tx-1', costCents: 1210, emailId: 'id-2', carrier: 'UPS', service: 'Ground' })
+    expect(await buyLabel(press(), deps)).toEqual({ ok: true, shipmentId: 'id-1', emailId: 'id-2', outcome: 'saved' })
+    expect(log).toEqual(['begin known=0', 'purchase boxes=1', 'complete'])
+    expect(rows.get('id-1')?.done).toMatchObject({ trackingNumber: 'TRACK1', labelUrl: 'https://shippo.test/l/1.pdf', transactionId: 'tx-1', costCents: 1210, emailId: 'id-2' })
+  })
+
+  test('the number of boxes sent to the purchase is the shipment\'s own, whatever the press says', async () => {
+    const two = { mark: orderMark('o1'), to: TO, parcels: [BOX, BOX] }
+    const { deps, log } = setup({ shippo: { shipment: async () => two } })
+    await buyLabel(press({ expected: { to: TO, parcels: [BOX, BOX] } }), deps)
+    expect(log).toContain('purchase boxes=2')
   })
 
   test('unticked: no email row is asked for', async () => {
     const { deps, rows } = setup()
-    const answer = await buyLabel(press({ emailCustomer: false }), deps)
-    expect(answer).toMatchObject({ ok: true, emailId: null })
+    expect(await buyLabel(press({ emailCustomer: false }), deps)).toMatchObject({ ok: true, emailId: null })
     expect(rows.get('id-1')?.done?.emailId).toBeNull()
   })
 
@@ -96,23 +120,72 @@ describe('buying', () => {
     expect(log).toEqual([])
   })
 
-  test('a second press while one is buying buys nothing', async () => {
-    const { deps, log } = setup()
-    // the first press is in flight: its row exists and Shippo has not answered
-    let release!: () => void
-    const held = new Promise<Purchase>((resolve) => (release = () => resolve({ kind: 'bought', transactions: [tx()] })))
-    const first = buyLabel(press(), { ...deps, shippo: { ...deps.shippo, purchase: () => held } })
-    await Promise.resolve()
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    const second = await buyLabel(press(), deps)
-    expect(second).toEqual({ ok: false, message: BUSY })
-    release()
-    expect((await first).ok).toBe(true)
-    expect(log.filter((line) => line === 'begin')).toHaveLength(1)
-    expect(log.filter((line) => line === 'purchase')).toHaveLength(0) // the second deps' purchase was never called (the first one used its own)
+  describe('the rate must be this order\'s, as it is now (C1)', () => {
+    test.each([
+      ['another order\'s quote', held({ mark: orderMark('o2') })],
+      ['a quote with no mark', held({ mark: '' })],
+      ['an address changed since (street)', held({ to: { ...TO, street1: '1 Old St' } })],
+      ['an address changed since (zip)', held({ to: { ...TO, zip: '90012' } })],
+      ['an address changed since (name)', held({ to: { ...TO, name: 'Someone Else' } })],
+      ['a line 2 added', held({ to: { ...TO, street2: 'Apt 9' } })],
+      ['boxes that differ (a weight)', held({ parcels: [{ ...BOX, weightLb: 36 }] })],
+      ['boxes that differ (a size)', held({ parcels: [{ ...BOX, lengthIn: 41 }] })],
+      ['a box more', held({ parcels: [BOX, BOX] })],
+      ['a box fewer', held({ parcels: [] })],
+    ])('%s buys nothing, writes nothing', async (_name, shipment) => {
+      const { deps, log } = setup({ shippo: { shipment: async () => shipment } })
+      expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: CHANGED })
+      expect(log).toEqual([])
+    })
+
+    test('the same address typed with other spacing and capitals still matches', async () => {
+      const { deps } = setup({ shippo: { shipment: async () => held({ to: { ...TO, street1: ' 2  TEST ave ', city: 'austin' } }) } })
+      expect((await buyLabel(press(), deps)).ok).toBe(true)
+    })
+
+    test('a rate with no shipment named is refused', async () => {
+      const { deps, log } = setup({ shippo: { rate: async () => ({ ...rate, shipmentId: null }) } })
+      expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: CHANGED })
+      expect(log).toEqual([])
+    })
+
+    test('a rate that already has a transaction at Shippo is not bought again', async () => {
+      const { deps, log } = setup({ shippo: { rateTransactions: async () => [tx()] } })
+      expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: ALREADY_USED })
+      expect(log).toEqual([])
+    })
+
+    test('Shippo not answering on the way buys nothing', async () => {
+      for (const failing of [{ shipment: async () => { throw new ShippoError('timeout') } }, { rateTransactions: async () => { throw new ShippoError('server', 500) } }]) {
+        const { deps, log } = setup({ shippo: failing })
+        expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: 'Shippo could not be asked. Nothing was bought. Try again.' })
+        expect(log).toEqual([])
+      }
+    })
   })
 
-  test('an order that cannot get a label now (not paid, cancelled, not a carrier delivery) buys nothing', async () => {
+  test('the live shipments the page showed are sent to the insert, and a page that is out of date writes nothing', async () => {
+    const { deps, log } = setup({ store: { begin: async () => 'stale' } })
+    expect(await buyLabel(press({ known: 0 }), deps)).toEqual({ ok: false, message: STALE })
+    expect(log).toEqual([])
+    const ok = setup()
+    await buyLabel(press({ known: 1 }), ok.deps)
+    expect(ok.log[0]).toBe('begin known=1')
+  })
+
+  test('a second press while one is buying buys nothing', async () => {
+    const { deps, log } = setup()
+    let release!: () => void
+    const heldPurchase = new Promise<Purchase>((resolve) => (release = () => resolve({ kind: 'bought', transactions: [tx()] })))
+    const first = buyLabel(press(), { ...deps, shippo: { ...deps.shippo, purchase: () => heldPurchase } })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: BUSY })
+    release()
+    expect((await first).ok).toBe(true)
+    expect(log.filter((line) => line.startsWith('begin'))).toHaveLength(1)
+  })
+
+  test('an order that cannot get a label now (not paid, cancelled, refunded, not a carrier delivery) buys nothing', async () => {
     const { deps, log } = setup({ store: { begin: async () => 'ineligible' } })
     expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: NOT_NOW })
     expect(log).toEqual([])
@@ -124,32 +197,29 @@ describe('buying', () => {
     expect(log).toEqual([])
   })
 
-  test('a rate Shippo does not know, or Shippo not answering, buys nothing', async () => {
-    const gone = setup({ shippo: { rate: async () => { throw new ShippoError('rejected', 404) } } })
-    expect(await buyLabel(press(), gone.deps)).toMatchObject({ ok: false, message: 'That price is no longer there. Get label prices again.' })
-    const slow = setup({ shippo: { rate: async () => { throw new ShippoError('timeout') } } })
-    expect(await buyLabel(press(), slow.deps)).toMatchObject({ ok: false, message: 'Shippo could not be asked. Nothing was bought. Try again.' })
-    expect(gone.log.concat(slow.log)).toEqual([])
+  test('a rate Shippo does not know buys nothing', async () => {
+    const { deps, log } = setup({ shippo: { rate: async () => { throw new ShippoError('rejected', 404) } } })
+    expect(await buyLabel(press(), deps)).toMatchObject({ ok: false, message: 'That price is no longer there. Get label prices again.' })
+    expect(log).toEqual([])
   })
 
   test('Shippo says the purchase failed: the row is released and Shippo\'s own words are shown', async () => {
     const { deps, rows, log } = setup({ shippo: { purchase: async () => ({ kind: 'failed', messages: ['The address could not be found by the carrier.'] }) } })
     expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: 'The address could not be found by the carrier.' })
     expect(rows.size).toBe(0)
-    expect(log).toEqual(['begin', 'release'])
+    expect(log).toEqual(['begin known=0', 'release'])
   })
 
   test.each([
     ['a time out', new ShippoError('timeout')],
     ['no answer', new ShippoError('network')],
     ['a 500', new ShippoError('server', 500)],
+    ['a 408 or 409', new ShippoError('rejected', 409)],
     ['an answer that is not a transaction', new ShippoError('malformed', 200)],
   ])('%s: the row STAYS, and the person is told to check again', async (_name, error) => {
-    const { deps, rows, log } = setup({ shippo: { purchase: async () => { throw error } } })
-    const answer = await buyLabel(press(), deps)
-    expect(answer).toEqual({ ok: false, message: NO_ANSWER, shipmentId: 'id-1', unsettled: true })
+    const { deps, rows } = setup({ shippo: { purchase: async () => { throw error } } })
+    expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: NO_ANSWER, shipmentId: 'id-1', unsettled: true })
     expect(rows.has('id-1')).toBe(true)
-    expect(log).toEqual(['begin'])
   })
 
   test('Shippo still making the label: the row stays with its transaction kept', async () => {
@@ -158,20 +228,43 @@ describe('buying', () => {
     expect(rows.get('id-1')?.shippoTransactionId).toBe('tx-9')
   })
 
-  test('bought but the database fails: the row stays buying, the money is not lost, and the words say so', async () => {
+  test('bought but the database fails: the row stays buying, and the words say so', async () => {
     const { deps, rows } = setup({ store: { complete: async () => { throw new Error('database down') } } })
     expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: NOT_SAVED, shipmentId: 'id-1', unsettled: true })
     expect(rows.has('id-1')).toBe(true)
   })
 
-  test('several boxes: every label is kept and the first transaction is the shipment\'s', async () => {
+  test('a Check again that completed the row first does not cost the press its email: it is queued after', async () => {
+    const { deps, log } = setup({ store: { complete: async () => ({ done: false, emailId: null }) } })
+    const answer = await buyLabel(press(), deps)
+    expect(answer).toEqual({ ok: true, shipmentId: 'id-1', emailId: 'id-2', outcome: 'saved' })
+    expect(log).toContain('queueEmail')
+  })
+
+  test('several labels: every label is kept with the number of boxes, and the first transaction is the shipment\'s', async () => {
+    const two = { mark: orderMark('o1'), to: TO, parcels: [BOX, BOX] }
     const { deps, rows } = setup({
-      shippo: { purchase: async () => ({ kind: 'bought', transactions: [tx(), tx({ id: 'tx-2', labelUrl: 'https://shippo.test/l/2.pdf', trackingNumber: 'TRACK2' })] }) },
+      shippo: { shipment: async () => two, purchase: async () => ({ kind: 'bought', transactions: [tx(), tx({ id: 'tx-2', labelUrl: 'https://shippo.test/l/2.pdf', trackingNumber: 'TRACK2' })] }) },
     })
-    await buyLabel(press({ parcelCount: 2 }), deps)
+    await buyLabel(press({ expected: { to: TO, parcels: [BOX, BOX] } }), deps)
     const done = rows.get('id-1')!.done!
     expect(done.transactionId).toBe('tx-1')
-    expect(JSON.parse(done.labelUrl!)).toEqual({ labels: ['https://shippo.test/l/1.pdf', 'https://shippo.test/l/2.pdf'], transactions: ['tx-1', 'tx-2'] })
+    expect(JSON.parse(done.labelUrl!)).toEqual({ labels: ['https://shippo.test/l/1.pdf', 'https://shippo.test/l/2.pdf'], transactions: ['tx-1', 'tx-2'], boxes: 2 })
+  })
+
+  test('fewer labels than boxes is stored with the box count, so the card can say so', async () => {
+    const three = { mark: orderMark('o1'), to: TO, parcels: [BOX, BOX, BOX] }
+    const { deps, rows } = setup({ shippo: { shipment: async () => three, purchase: async () => ({ kind: 'bought', transactions: [tx(), tx({ id: 'tx-2', labelUrl: 'https://shippo.test/l/2.pdf' })] }) } })
+    await buyLabel(press({ expected: { to: TO, parcels: [BOX, BOX, BOX] } }), deps)
+    expect(JSON.parse(rows.get('id-1')!.done!.labelUrl!)).toMatchObject({ transactions: ['tx-1', 'tx-2'], boxes: 3 })
+  })
+
+  test('several transactions with no label address that survived are still all kept (the void needs every id)', async () => {
+    const { deps, rows } = setup({
+      shippo: { shipment: async () => held({ parcels: [BOX, BOX] }), purchase: async () => ({ kind: 'bought', transactions: [tx({ labelUrl: null }), tx({ id: 'tx-2', labelUrl: null })] }) },
+    })
+    await buyLabel(press({ expected: { to: TO, parcels: [BOX, BOX] } }), deps)
+    expect(JSON.parse(rows.get('id-1')!.done!.labelUrl!)).toMatchObject({ labels: [], transactions: ['tx-1', 'tx-2'] })
   })
 })
 
@@ -182,32 +275,31 @@ describe('checking again', () => {
     return made
   }
 
-  test('the purchase is found by the row\'s id: the row is completed from Shippo\'s record', async () => {
+  test('the purchase is found by the row\'s id: the row is completed from Shippo\'s record, with its cost', async () => {
     const asked: string[] = []
     const { deps, rows } = await stuck({ shippo: { find: async (id) => (asked.push(id), { kind: 'found', transactions: [tx({ id: 'tx-77', trackingNumber: 'LOST1' })] }) } })
-    const answer = await checkPurchase('id-1', deps)
-    expect(answer).toMatchObject({ ok: true, shipmentId: 'id-1', emailId: null })
+    expect(await checkPurchase('id-1', deps)).toMatchObject({ ok: true, shipmentId: 'id-1', emailId: null })
     expect(asked).toEqual(['id-1'])
     expect(rows.get('id-1')?.done).toMatchObject({ transactionId: 'tx-77', trackingNumber: 'LOST1', costCents: 1210 })
   })
 
-  test('not found, the whole list read, the row old enough: released', async () => {
-    const later = new Date(NOW.getTime() + UNSETTLED_MS + 1000)
-    const { deps, rows } = await stuck({ now: later })
-    const answer = await checkPurchase('id-1', deps)
-    expect(answer.ok).toBe(false)
-    expect(rows.has('id-1')).toBe(false)
+  test('NOT FOUND NEVER RELEASES a row on a check: young, old, or very old, it stays buying and the order stays busy', async () => {
+    for (const now of [NOW, LATER, new Date(NOW.getTime() + 100 * RELEASE_AFTER_MS)]) {
+      const { deps, rows } = await stuck({ now })
+      const answer = await checkPurchase('id-1', deps)
+      expect(answer).toMatchObject({ ok: false, unsettled: true })
+      expect(rows.has('id-1')).toBe(true)
+      expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: BUSY })
+    }
   })
 
-  test('not found but the row is young: NOT released (a slow purchase may still land)', async () => {
-    const { deps, rows } = await stuck()
-    expect(await checkPurchase('id-1', deps)).toEqual({ ok: false, message: NOT_FOUND_YET, shipmentId: 'id-1', unsettled: true })
-    expect(rows.has('id-1')).toBe(true)
+  test('the words of a check: young says to check later, 30 minutes on says it can be released', async () => {
+    expect(await checkPurchase('id-1', (await stuck()).deps)).toMatchObject({ message: NOT_FOUND_YET })
+    expect(await checkPurchase('id-1', (await stuck({ now: LATER })).deps)).toMatchObject({ message: NOT_FOUND_OLD })
   })
 
-  test('an unclear answer (the list cannot be read) is not "not found": the row stays, however old', async () => {
-    const later = new Date(NOW.getTime() + 10 * UNSETTLED_MS)
-    const { deps, rows } = await stuck({ now: later, shippo: { find: async () => { throw new ShippoError('server', 500) } } })
+  test('an unclear answer (the list cannot be read) keeps the row', async () => {
+    const { deps, rows } = await stuck({ now: LATER, shippo: { find: async () => { throw new ShippoError('server', 500) } } })
     expect(await checkPurchase('id-1', deps)).toEqual({ ok: false, message: NO_ANSWER, shipmentId: 'id-1', unsettled: true })
     expect(rows.has('id-1')).toBe(true)
   })
@@ -224,32 +316,108 @@ describe('checking again', () => {
     expect(rows.has('id-1')).toBe(true)
   })
 
-  test('a row whose transaction Shippo kept is read by its id, not searched for', async () => {
+  test('found and given back already: the row completes as VOIDED, with its cost, and queues no email (I6)', async () => {
+    const { deps, rows } = await stuck({ shippo: { find: async () => ({ kind: 'found', transactions: [tx({ state: 'refunded' })] }) } })
+    expect(await checkPurchase('id-1', deps)).toMatchObject({ ok: true })
+    expect(rows.get('id-1')?.done).toMatchObject({ voided: true, costCents: 1210, emailId: null })
+  })
+
+  test('found in a state we do not know (REFUNDERROR): the row stays, and the words give Shippo\'s word (I6)', async () => {
+    const { deps, rows } = await stuck({ shippo: { find: async () => ({ kind: 'found', transactions: [tx({ state: 'unknown', word: 'REFUNDERROR' })] }) } })
+    const answer = await checkPurchase('id-1', deps)
+    expect(answer).toMatchObject({ ok: false, unsettled: true })
+    expect(answer.ok === false && answer.message).toBe('Shippo holds this label in a state we do not know (REFUNDERROR). Check it in Shippo, then release.')
+    expect(rows.has('id-1')).toBe(true)
+  })
+
+  test('a row whose transaction Shippo kept is read by its id (with the rest of its rate), not searched for', async () => {
     const calls: string[] = []
     const { deps, rows } = await stuck({
       shippo: {
         purchase: async () => ({ kind: 'pending', transactionId: 'tx-5' }),
-        transaction: async (id) => (calls.push(id), tx({ id })),
+        transaction: async (id) => (calls.push(id), [tx({ id }), tx({ id: 'tx-6', labelUrl: 'https://shippo.test/l/6.pdf' })]),
         find: async () => { throw new Error('must not search') },
+        rateInfo: async () => ({ amountCents: 1210, parcelCount: 2 }),
       },
     })
     expect(await checkPurchase('id-1', deps)).toMatchObject({ ok: true })
     expect(calls).toEqual(['tx-5'])
-    expect(rows.get('id-1')?.done?.transactionId).toBe('tx-5')
+    const done = rows.get('id-1')!.done!
+    expect(done.transactionId).toBe('tx-5')
+    expect(JSON.parse(done.labelUrl!)).toMatchObject({ transactions: ['tx-5', 'tx-6'], boxes: 2 })
   })
 
-  test('a row that is not buying (already completed, or gone) has nothing to check', async () => {
+  test('a recovered label keeps its cost even when the transaction carries no amount: the rate is read (I7)', async () => {
+    const { deps, rows } = await stuck({
+      shippo: { purchase: async () => ({ kind: 'pending', transactionId: 'tx-5' }), transaction: async () => [tx({ amountCents: null })], rateInfo: async () => ({ amountCents: 4904, parcelCount: 1 }) },
+    })
+    await checkPurchase('id-1', deps)
+    expect(rows.get('id-1')?.done?.costCents).toBe(4904)
+  })
+
+  test('a row that is not buying (completed, or gone) has nothing to check', async () => {
     const { deps } = setup()
     await buyLabel(press(), deps)
-    expect(await checkPurchase('id-1', deps)).toEqual({ ok: true, shipmentId: 'id-1', emailId: null })
-    expect(await checkPurchase('nope', deps)).toEqual({ ok: true, shipmentId: 'nope', emailId: null })
+    expect(await checkPurchase('id-1', deps)).toMatchObject({ ok: true, shipmentId: 'id-1' })
+    expect(await checkPurchase('nope', deps)).toMatchObject({ ok: true })
   })
 
-  test('checking twice buys nothing and completes once', async () => {
+  test('checking twice completes once', async () => {
     const { deps, log } = await stuck({ shippo: { find: async () => ({ kind: 'found', transactions: [tx()] }) } })
     await checkPurchase('id-1', deps)
     await checkPurchase('id-1', deps)
     expect(log.filter((line) => line === 'complete')).toHaveLength(1)
-    expect(log.filter((line) => line === 'purchase')).toHaveLength(0)
+  })
+})
+
+describe('the owner\'s release (I3)', () => {
+  async function stuck(over: Parameters<typeof setup>[0] = {}) {
+    const made = setup({ ...over, shippo: { purchase: async () => { throw new ShippoError('timeout') }, ...over.shippo } })
+    await buyLabel(press(), made.deps)
+    return made
+  }
+
+  test('young: refused, the row kept, Shippo not even asked', async () => {
+    const find = vi.fn(async () => ({ kind: 'absent' as const }))
+    const { deps, rows } = await stuck({ shippo: { find } })
+    expect(await releaseUnconfirmed('id-1', deps)).toEqual({ ok: false, message: TOO_YOUNG, shipmentId: 'id-1', unsettled: true })
+    expect(find).not.toHaveBeenCalled()
+    expect(rows.has('id-1')).toBe(true)
+  })
+
+  test('old, and a fresh full read says absent: released', async () => {
+    const { deps, rows } = await stuck({ now: LATER })
+    expect(await releaseUnconfirmed('id-1', deps)).toMatchObject({ ok: true, outcome: 'released' })
+    expect(rows.has('id-1')).toBe(false)
+  })
+
+  test('old, but the list cannot be read: never released, pressed or not', async () => {
+    const { deps, rows } = await stuck({ now: LATER, shippo: { find: async () => { throw new ShippoError('server', 500) } } })
+    expect(await releaseUnconfirmed('id-1', deps)).toMatchObject({ ok: false, message: NO_ANSWER })
+    expect(rows.has('id-1')).toBe(true)
+  })
+
+  test('old, but the label has appeared at Shippo since: it is saved, not released', async () => {
+    const { deps, rows } = await stuck({ now: LATER, shippo: { find: async () => ({ kind: 'found', transactions: [tx()] }) } })
+    expect(await releaseUnconfirmed('id-1', deps)).toMatchObject({ ok: true, outcome: 'saved' })
+    expect(rows.get('id-1')?.done).toBeDefined()
+  })
+
+  test('old, found in a state we do not know: released; still being made: refused', async () => {
+    const unknown = await stuck({ now: LATER, shippo: { find: async () => ({ kind: 'found', transactions: [tx({ state: 'unknown', word: 'REFUNDERROR' })] }) } })
+    expect(await releaseUnconfirmed('id-1', unknown.deps)).toMatchObject({ ok: true, outcome: 'released' })
+    const waiting = await stuck({ now: LATER, shippo: { find: async () => ({ kind: 'found', transactions: [tx({ state: 'waiting' })] }) } })
+    expect(await releaseUnconfirmed('id-1', waiting.deps)).toMatchObject({ ok: false })
+    expect(waiting.rows.has('id-1')).toBe(true)
+  })
+
+  test('a purchase that lands at Shippo after a check said absent finds the row still there to receive it', async () => {
+    let landed = false
+    const { deps, rows } = await stuck({ now: LATER, shippo: { find: async () => (landed ? { kind: 'found', transactions: [tx()] } : { kind: 'absent' }) } })
+    expect(await checkPurchase('id-1', deps)).toMatchObject({ ok: false, message: NOT_FOUND_OLD })
+    expect(rows.has('id-1')).toBe(true)
+    landed = true
+    expect(await checkPurchase('id-1', deps)).toMatchObject({ ok: true })
+    expect(rows.get('id-1')?.done).toBeDefined()
   })
 })

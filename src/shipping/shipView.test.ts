@@ -2,7 +2,7 @@ import { emailLineOf, shipmentViewOf, type ShipmentRow } from './shipView'
 
 const NOW = new Date('2026-12-16T12:00:00Z')
 const row = (over: Partial<ShipmentRow> = {}): ShipmentRow => ({
-  id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: 'T1', trackingUrl: 'https://c.test/T1', labelUrl: 'https://l.test/1.pdf', shippoTransactionId: 'tx1', costCents: 1210, status: 'shipped', shippedDay: '2026-12-16', deliveredDay: null, ...over,
+  id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: 'T1', trackingUrl: 'https://c.test/T1', labelUrl: 'https://l.test/1.pdf', shippoTransactionId: 'tx1', costCents: 1210, status: 'shipped', shippedDay: '2026-12-16', deliveredDay: null, createdAt: NOW, ...over,
 })
 
 describe('the email line of a shipment', () => {

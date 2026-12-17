@@ -2,7 +2,7 @@ import type { Day } from '@/kit/days'
 import type { Delivery } from '@/orders/order'
 import { HELD_PREFIX } from '@/mail/marks'
 import { stateOf } from '@/mail/states'
-import { decodeLabels, isLive, type ChosenService, type StoredShipTo } from './labels'
+import { decodeLabels, isLive, labelNotice, type ChosenService, type StoredShipTo } from './labels'
 
 // What the order page's Shipping card and the Shipping page are given: plain data, built from rows here (pure, so a
 // test builds it from invented rows). Never a status token, a payment, a Shippo id or a key.
@@ -23,6 +23,12 @@ export type ShipmentView = {
   deliveredDay: Day | null
   /** Bought through Shippo (so it can be refreshed and given back) */
   throughShippo: boolean
+  /** Said when the labels are not all there (fewer than boxes) or only some were refunded; null otherwise */
+  labelNotice: string | null
+  /** When the row was made (ms): a `buying` row can be released 30 minutes on */
+  createdMs: number
+  /** A shipment with no Shippo label can be taken off: its button's words, or null */
+  removable: 'Remove tracking' | 'Undo delivered' | null
   email: EmailLine
 }
 
@@ -31,6 +37,8 @@ export type OrderShippingView = {
   delivery: Delivery
   paid: boolean
   cancelled: boolean
+  /** Refunded in full: no label, no tracking by hand */
+  refunded: boolean
   /** The service the customer picked and is current for the delivery, or null */
   service: string | null
   shippingCents: number
@@ -41,6 +49,8 @@ export type OrderShippingView = {
   customerName: string
   hasEmail: boolean
   shipFromSet: boolean
+  /** How many live shipments there are: sent with a buy, so a label is only ever a deliberate second one */
+  liveCount: number
   /** The boxes the order's lines make, as typed text for the editor; empty when none can be worked out */
   boxes: { length: string; width: string; height: string; weight: string }[]
   /** Said when the lines do not give the boxes: "Freight", or lines with no set-up */
@@ -83,6 +93,7 @@ export type ShipmentRow = {
   status: string
   shippedDay: Day | null
   deliveredDay: Day | null
+  createdAt: Date
 }
 
 export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: boolean, now: Date): ShipmentView {
@@ -99,6 +110,9 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     shippedDay: row.shippedDay,
     deliveredDay: row.deliveredDay,
     throughShippo: stored.transactionIds.length > 0,
+    labelNotice: labelNotice(stored),
+    createdMs: row.createdAt.getTime(),
+    removable: stored.transactionIds.length > 0 || stored.urls.length > 0 || row.status === 'buying' ? null : row.carrier === null && (row.service === 'Local delivery' || row.service === 'Pickup') ? 'Undo delivered' : 'Remove tracking',
     email: emailLineOf(email, hasAddress, row.status, now),
   }
 }

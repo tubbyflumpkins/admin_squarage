@@ -8,13 +8,13 @@ import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
-import { NOT_NOW, buyLabel, checkPurchase } from './buy'
-import { HANDOFF, MAX_LABEL_BOXES, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
+import { NOT_NOW, buyLabel, checkPurchase, releaseUnconfirmed } from './buy'
+import { HANDOFF, MAX_LABEL_BOXES, encodeLabels, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
-import { addByHand, changeAddress, deliverShipment, handOff, trackShipment, voidShipment } from './shipStatements'
+import { addByHand, changeAddress, deliverShipment, handOff, rememberRefunded, removeHandShipment, trackShipment, voidShipment } from './shipStatements'
 import { ShippoError, failureClass, getTransaction, quoteLabel, refundLabel } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
@@ -24,6 +24,7 @@ import { ShippoError, failureClass, getTransaction, quoteLabel, refundLabel } fr
 const id = z.string().min(1).max(255)
 const GONE = 'That order is gone.'
 const SHIPMENT_GONE = 'That shipment is gone.'
+const REFUNDED = 'This order was refunded. No label can be bought.'
 const SHIPPO_DOWN = 'Shippo could not be reached. Nothing changed. Try again.'
 const boxText = z.object({ length: z.string().max(12), width: z.string().max(12), height: z.string().max(12), weight: z.string().max(12) })
 
@@ -41,12 +42,12 @@ function boxesProblem(boxes: readonly BoxText[]): string | null {
   return parsed.success ? null : (parsed.error.issues[0]?.message ?? 'Check the boxes.')
 }
 
-type OrderRow = { delivery: string; paid: boolean; cancelled: boolean; customerName: string; shipTo: string | null; shippingService: string | null; checkoutId: string | null }
+type OrderRow = { delivery: string; paid: boolean; cancelled: boolean; refunded: boolean; customerName: string; shipTo: string | null; shippingService: string | null; checkoutId: string | null }
 
 async function readOrder(orderId: string): Promise<OrderRow | null> {
   const [row] = (
     await database().execute(sql`
-      select o.delivery, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, o.customer_name, o.ship_to::text as ship_to, o.shipping_service, o.checkout_id
+      select o.delivery, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, (o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents) as refunded, o.customer_name, o.ship_to::text as ship_to, o.shipping_service, o.checkout_id
       from orders o where o.id = ${orderId}`)
   ).rows
   if (row === undefined) return null
@@ -54,6 +55,7 @@ async function readOrder(orderId: string): Promise<OrderRow | null> {
     delivery: String(row.delivery),
     paid: row.paid === true,
     cancelled: row.cancelled === true,
+    refunded: row.refunded === true,
     customerName: String(row.customer_name),
     shipTo: row.ship_to === null ? null : String(row.ship_to),
     shippingService: row.shipping_service === null ? null : String(row.shipping_service),
@@ -88,6 +90,7 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
     const data = pricesSchema.parse(input)
     const order = await readOrder(data.orderId)
     if (!order) return fail(GONE)
+    if (order.refunded) return fail(REFUNDED)
     if (!order.paid || order.cancelled || order.delivery !== 'shipping') return fail(NOT_NOW)
     const problem = boxesProblem(data.boxes)
     if (problem) return fail(problem)
@@ -103,6 +106,7 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
           from: { name: shipFrom.name, street1: shipFrom.street1, ...(shipFrom.street2 ? { street2: shipFrom.street2 } : {}), city: shipFrom.city, state: shipFrom.state, zip: shipFrom.zip, phone: shipFrom.phone, ...(shipFrom.email ? { email: shipFrom.email } : {}) },
           to: { name: shipTo.name || order.customerName, street1: shipTo.address.line1, ...(shipTo.address.line2 ? { street2: shipTo.address.line2 } : {}), city: shipTo.address.city, state: shipTo.address.state.toUpperCase(), zip: shipTo.address.postal_code },
           parcels: data.boxes.map((box) => ({ lengthIn: Number(box.length), widthIn: Number(box.width), heightIn: Number(box.height), weightLb: Number(box.weight) })),
+          mark: orderMark(data.orderId),
         },
         undefined,
       )
@@ -148,16 +152,44 @@ const buySchema = z.object({
   orderId: id,
   rateId: z.string().min(1).max(200),
   expectedCents: z.number().int().min(0).max(99_999_999),
-  boxCount: z.number().int().min(1).max(MAX_LABEL_BOXES),
+  /** The boxes the prices were asked for: the rate must have been quoted for exactly these */
+  boxes: z.array(boxText).min(1).max(MAX_LABEL_BOXES),
+  /** How many live shipments the page showed: a second label is only a deliberate one */
+  known: z.number().int().min(0).max(100),
   emailCustomer: z.boolean(),
 })
 
-/** "Buy label": the rule of buy.ts, with the real store and Shippo. The shipped email, if asked, is sent after the response. */
+/**
+ * "Buy label": the rule of buy.ts, with the real store and Shippo. The rate must be this order's, quoted for the address it holds now and the boxes
+ * sent (Shippo's own shipment is read and compared), the order must not be refunded in full. The shipped email, if asked, is sent after the response.
+ */
 export async function buyShippingLabel(input: unknown): Promise<ActionResult<{ message: string }>> {
   try {
     await requireSectionForAction('orders')
     const data = buySchema.parse(input)
-    const answer = await buyLabel({ orderId: data.orderId, rateId: data.rateId, expectedCents: data.expectedCents, parcelCount: data.boxCount, emailCustomer: data.emailCustomer }, liveBuyDeps())
+    const order = await readOrder(data.orderId)
+    if (!order) return fail(GONE)
+    if (order.refunded) return fail(REFUNDED)
+    if (!order.paid || order.cancelled || order.delivery !== 'shipping') return fail(NOT_NOW)
+    const problem = boxesProblem(data.boxes)
+    if (problem) return fail(problem)
+    const shipTo = parseShipTo(order.shipTo)
+    const addressProblem = labelAddressProblem(shipTo, order.customerName)
+    if (addressProblem || shipTo === null) return fail(addressProblem ?? 'This order has no address.')
+    const answer = await buyLabel(
+      {
+        orderId: data.orderId,
+        rateId: data.rateId,
+        expectedCents: data.expectedCents,
+        expected: {
+          to: { name: shipTo.name || order.customerName, street1: shipTo.address.line1, street2: shipTo.address.line2 ?? '', city: shipTo.address.city, state: shipTo.address.state.toUpperCase(), zip: shipTo.address.postal_code },
+          parcels: data.boxes.map((box) => ({ lengthIn: Number(box.length), widthIn: Number(box.width), heightIn: Number(box.height), weightLb: Number(box.weight) })),
+        },
+        known: data.known,
+        emailCustomer: data.emailCustomer,
+      },
+      liveBuyDeps(),
+    )
     revalidateOffice()
     if (!answer.ok) return fail(answer.message)
     sendAfterResponse(answer.emailId)
@@ -184,10 +216,32 @@ export async function checkLabelPurchase(input: unknown): Promise<ActionResult<{
   }
 }
 
+/**
+ * The owner's "Release", for a row Shippo has no record of (or holds in a state we do not know), 30 minutes or more after it was made, and only after a
+ * fresh full read of Shippo. A label that turns out to exist is saved instead.
+ */
+export async function releaseLabelAttempt(input: unknown): Promise<ActionResult<{ message: string }>> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byShipment.parse(input)
+    const answer = await releaseUnconfirmed(data.shipmentId, liveBuyDeps())
+    revalidateOffice()
+    if (!answer.ok) return fail(answer.message)
+    return ok({ message: answer.outcome === 'released' ? 'Released. You can get label prices again.' : 'The label was there, and is saved.' })
+  } catch (error) {
+    revalidateOffice()
+    return failureOf(error)
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Void, track, deliver
 
-/** The label given back: Shippo is asked for the refund of every label of the shipment first, and only then is the shipment voided (the order is waiting again). */
+/**
+ * The label given back: Shippo is asked for the refund of EVERY label of the shipment, each one's outcome kept. The shipment is voided only when every
+ * label is refunded; until then the row remembers which were (in its stored labels), the customer still sees it, and the card says "1 of 3 labels
+ * refunded. Void again to finish." A retry asks only for the rest. A shipment with no Shippo label (by hand, a delivery done) is not voided here: see removeShipment.
+ */
 export async function voidLabel(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('orders')
@@ -196,20 +250,55 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     if (!shipment) return fail(SHIPMENT_GONE)
     if (shipment.status === 'voided') return ok()
     if (shipment.status === 'buying') return fail('This label is not confirmed yet. Check it first.')
-    const { transactionIds } = decodeLabels(shipment.labelUrl, shipment.transactionId)
-    for (const transactionId of transactionIds) {
+    const stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
+    const ids = stored.transactionIds
+    if (ids.length === 0) return fail('This shipment has no label to void. Use Remove tracking.')
+    const done = new Set(stored.refunded)
+    const trouble: string[] = []
+    for (const [at, transactionId] of ids.entries()) {
+      if (done.has(transactionId)) continue
       try {
         // A label already given back needs no second request
         const held = await getTransaction(transactionId)
-        if (held.state === 'refunded') continue
+        if (held.state === 'refunded') {
+          done.add(transactionId)
+          continue
+        }
         const asked = await refundLabel(transactionId)
-        if (asked.kind === 'refused') return fail(asked.messages.length > 0 ? asked.messages.join(' ') : 'Shippo refused the refund. The label may have been used.')
+        if (asked.kind === 'refused') trouble.push(`${ids.length > 1 ? `Label ${at + 1}: ` : ''}${asked.messages.length > 0 ? asked.messages.join(' ') : 'Shippo refused the refund. The label may have been used.'}`)
+        else done.add(transactionId)
       } catch (error) {
         logFailure('void', error)
-        return fail(SHIPPO_DOWN)
+        trouble.push(`${ids.length > 1 ? `Label ${at + 1}: ` : ''}${SHIPPO_DOWN}`)
       }
     }
+    if (done.size < ids.length) {
+      if (done.size > stored.refunded.length) {
+        const remembered = encodeLabels(stored.urls, ids, stored.boxes, [...done])
+        if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered))
+      }
+      revalidateOffice()
+      const said = ids.length > 1 ? `${done.size} of ${ids.length} labels refunded. Void again to finish. ` : ''
+      return fail(`${said}${trouble.join(' ')}`.trim())
+    }
     await batch(voidShipment(shipment.orderId, shipment.id))
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** "Remove tracking" / "Undo delivered": a shipment with no Shippo label (added by hand, or a local delivery or pickup marked done) goes, and the order is waiting again. No call to Shippo. */
+export async function removeShipment(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byShipment.parse(input)
+    const shipment = await readShipment(data.shipmentId)
+    if (!shipment) return ok()
+    if (shipment.status === 'buying') return fail('This label is not confirmed yet. Check it first.')
+    if (shipment.transactionId !== null || shipment.labelUrl !== null) return fail('This one has a Shippo label. Void it instead.')
+    await batch(removeHandShipment(shipment.orderId, shipment.id))
     revalidateOffice()
     return ok()
   } catch (error) {
@@ -270,6 +359,7 @@ export async function addTrackingByHand(input: unknown): Promise<ActionResult> {
     const data = byHandSchema.parse(input)
     const order = await readOrder(data.orderId)
     if (!order) return fail(GONE)
+    if (order.refunded) return fail('This order was refunded. Tracking cannot be added.')
     if (!order.paid || order.cancelled || order.delivery !== 'shipping') return fail('Tracking can be added to a paid order that ships by carrier.')
     const emailId = data.emailCustomer ? crypto.randomUUID() : null
     const [answer] = (await database().execute(addByHand({ id: crypto.randomUUID(), orderId: data.orderId, carrier: data.carrier, trackingNumber: data.trackingNumber, trackingUrl: data.trackingUrl === '' ? null : data.trackingUrl, emailId }))).rows

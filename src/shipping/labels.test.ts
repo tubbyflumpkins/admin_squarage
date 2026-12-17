@@ -12,6 +12,9 @@ import {
   defaultRate,
   encodeLabels,
   isLive,
+  labelNotice,
+  orderMark,
+  shipmentMatches,
   labelAddressProblem,
   parseShipTo,
   plainName,
@@ -117,16 +120,45 @@ describe('the service the customer paid for', () => {
 })
 
 describe('a stored label', () => {
-  test('one label is its address alone; several are kept as JSON with every transaction, and read back', () => {
+  test('one label is its address alone; several are kept as JSON with every transaction, the boxes and what was refunded, and read back', () => {
     expect(encodeLabels(['https://a.test/1.pdf'], ['t1'])).toBe('https://a.test/1.pdf')
-    const many = encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'])!
-    expect(JSON.parse(many)).toEqual({ labels: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactions: ['t1', 't2'] })
-    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'] })
-    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'] })
-    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'] })
-    expect(decodeLabels(null, null)).toEqual({ urls: [], transactionIds: [] })
-    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'] })
+    const many = encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'], 2)!
+    expect(JSON.parse(many)).toEqual({ labels: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactions: ['t1', 't2'], boxes: 2 })
+    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [] })
+    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [] })
+    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [] })
+    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [] })
     expect(encodeLabels([], [])).toBeNull()
+    expect(encodeLabels([], ['t1'])).toBeNull()
+  })
+
+  test('more than one transaction is always kept, even when no label address survived (I4b); a partial refund and the box count are remembered', () => {
+    expect(JSON.parse(encodeLabels([], ['t1', 't2'])!)).toEqual({ labels: [], transactions: ['t1', 't2'] })
+    expect(decodeLabels(encodeLabels([], ['t1', 't2']), 't1').transactionIds).toEqual(['t1', 't2'])
+    const partial = encodeLabels(['https://a.test/1.pdf'], ['t1'], null, ['t1'])!
+    expect(decodeLabels(partial, 't1')).toMatchObject({ refunded: ['t1'] })
+    expect(decodeLabels(encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'], 2, ['t2']), 't1').refunded).toEqual(['t2'])
+  })
+
+  test('a notice is said for fewer labels than boxes and for a partial refund, and for nothing else', () => {
+    expect(labelNotice(decodeLabels(encodeLabels(['a', 'b'].map((x) => `https://a.test/${x}`), ['t1', 't2'], 3), 't1'))).toBe('2 of 3 labels were made. Check Shippo.')
+    expect(labelNotice(decodeLabels(encodeLabels(['a', 'b', 'c'].map((x) => `https://a.test/${x}`), ['t1', 't2', 't3'], 3, ['t1']), 't1'))).toBe('1 of 3 labels refunded. Void again to finish.')
+    expect(labelNotice(decodeLabels(encodeLabels(['a', 'b'].map((x) => `https://a.test/${x}`), ['t1', 't2'], 2), 't1'))).toBeNull()
+    expect(labelNotice(decodeLabels('https://a.test/1.pdf', 't1'))).toBeNull()
+  })
+})
+
+describe('a rate belongs to an order as it is now (C1)', () => {
+  const to = { name: 'Pat', street1: '2 Test Ave', street2: '', city: 'Austin', state: 'TX', zip: '78701' }
+  const box = { lengthIn: 40, widthIn: 20, heightIn: 8, weightLb: 35 }
+  const held = { mark: orderMark('o1'), to, parcels: [box] }
+  test('the mark names the order', () => expect(orderMark('o1')).toBe('squarage-order:o1'))
+  test('it matches the same order, address and boxes, spacing and capitals aside; anything else does not', () => {
+    expect(shipmentMatches(held, held)).toBe(true)
+    expect(shipmentMatches({ ...held, to: { ...to, street1: ' 2  TEST AVE ' } }, held)).toBe(true)
+    for (const other of [{ mark: orderMark('o2') }, { to: { ...to, zip: '75201' } }, { to: { ...to, street2: 'Apt 1' } }, { parcels: [{ ...box, heightIn: 9 }] }, { parcels: [box, box] }, { parcels: [] }]) {
+      expect(shipmentMatches({ ...held, ...other }, held)).toBe(false)
+    }
   })
 })
 

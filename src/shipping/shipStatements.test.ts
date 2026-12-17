@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, addByHand, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, addByHand, rememberRefunded, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -11,7 +11,7 @@ const q = (statement: SQL) => {
 }
 
 describe('the first step of a purchase', () => {
-  const [lock, insert] = beginBuying({ id: 's1', orderId: 'o1', carrier: 'UPS', service: 'Ground' })
+  const [lock, insert] = beginBuying({ id: 's1', orderId: 'o1', carrier: 'UPS', service: 'Ground', known: 1 })
 
   test('the order\'s row is locked first, then a `buying` row is written only if none is buying and no shipment was made a moment ago', () => {
     expect(q(lock).sql).toBe('select id from orders where id = $1 for update')
@@ -26,9 +26,16 @@ describe('the first step of a purchase', () => {
     expect(params).toContain(COOLDOWN_SECONDS)
   })
 
-  test('only a paid order that is not cancelled and ships by carrier takes a label', () => {
+  test('only a paid order that is not cancelled, not refunded in full, and ships by carrier takes a label', () => {
     const { sql } = q(insert)
     expect(sql).toContain("o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping'")
+    expect(sql).toContain('o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents')
+  })
+
+  test('the live shipments the page showed are counted inside the same insert: another count writes nothing', () => {
+    const { sql, params } = q(insert)
+    expect(sql).toContain("(select count(*) from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying')) = $")
+    expect(params).toContain(1)
   })
 
   test('a row released goes only while it is still buying', () => {
@@ -42,7 +49,8 @@ describe('a purchase made', () => {
 
   test('the row becomes shipped only while buying, with the cost, and the email row is written in the same statement', () => {
     const { sql, params } = q(completeBought({ ...base, emailId: 'e1' }))
-    expect(sql).toContain("update shipments set status = 'shipped'")
+    expect(sql).toContain('update shipments set status = $')
+    expect(params).toContain('shipped')
     expect(sql).toContain("where id = $")
     expect(sql).toContain("and status = 'buying'")
     expect(sql).toContain('shipped_at = now()')
@@ -56,7 +64,7 @@ describe('a purchase made', () => {
 
   test('unticked: the email id is null, and the same statement queues nothing', () => {
     const { sql, params } = q(completeBought({ ...base, emailId: null }))
-    expect(sql).toContain('is not null and o.customer_email')
+    expect(sql).toContain('::boolean and o.customer_email')
     expect(params).not.toContain('e1')
     expect(params.filter((p) => p === null).length).toBeGreaterThanOrEqual(2)
   })
@@ -76,6 +84,25 @@ describe('giving a label back, and the rest', () => {
     expect(q(voided).sql).toContain("status not in ('voided', 'buying')")
     expect(q(email).sql).toContain("set status = 'failed', error = 'Not sent: the label was voided.'")
     expect(q(email).sql).toContain("status = 'queued'")
+  })
+
+  test('a purchase found given back is completed as voided, with no email row', () => {
+    const { sql, params } = q(completeBought({ id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: 'T', trackingUrl: null, labelUrl: null, transactionId: 'tx1', costCents: 1210, emailId: null, voided: true }))
+    expect(params).toContain('voided')
+    expect(params).not.toContain('shipped')
+    expect(sql).toContain('::boolean and o.customer_email')
+    expect(params).toContain(false)
+  })
+
+  test('a partial void is remembered only on a live shipment', () => {
+    expect(q(rememberRefunded('s1', '{}')).sql).toContain("status not in ('voided', 'buying')")
+  })
+
+  test('removing a hand shipment: the order locked, never a row with a transaction or label or one being bought', () => {
+    const [lock, remove] = removeHandShipment('o1', 's1')
+    expect(q(lock).sql).toContain('for update')
+    expect(q(remove).sql).toContain('shippo_transaction_id is null and label_url is null')
+    expect(q(remove).sql).toContain("status <> 'buying'")
   })
 
   test('delivered by hand: a live shipment only; tracking never moves a delivered or given-back one', () => {
