@@ -21,7 +21,9 @@ src/projects/ProjectNotes.tsx  the Notes card: one multi-line field and Save
 src/projects/ProjectEvents.tsx the Events card: each coming event once, its row opening it on the calendar (the calendar skill)
 src/projects/ProjectActions.tsx the page's menu: Rename, Mark done or Reopen, Delete (asks first); deletionNote
 src/projects/NewProject.tsx    the list's primary button: one field, then on to the new project
-src/projects/ProjectsView.tsx  the Open and Done pages' header, tabs and list columns, shared (next date or done day, "N left")
+src/projects/ProjectsView.tsx  the Open and Done pages' header and tabs, shared; Open draws ProjectCards, Done a compact List (done day, "N left")
+src/projects/cards.ts          projectCards(projects, openTasks, upcomingEvents, today): each card's next 3 events and next 3 open tasks (pure)
+src/projects/ProjectCards.tsx  the Open page's cards (kit LinkCard): 3 across on a desktop, 2 on a tablet, 1 on a phone
 src/app/(office)/projects/page.tsx, done/page.tsx, [id]/page.tsx
 tests/e2e/projects.spec.ts
 ```
@@ -44,6 +46,7 @@ The cards are separate so a second page (an order's, in stage 3) lays out the sa
 - A link's address is stored only through `safeHttpUrl`; anything else returns `fields.url`, "Use a web address that starts with http or https." Links render as `TextLink external`: a new tab, `rel="noopener noreferrer"`.
 - Removing a link already gone returns ok, on purpose: the person wanted it gone, and it is. The other link and project actions say "That link is gone." / "That project is gone."
 - A link's label and address are drawn by `TextLink external`, which runs `safeHttpUrl` again as it renders: a row stored any other way (a carry-over, a hand edit) with a `javascript:` address shows its label with no link.
+- **The Open page is cards** (Dylan, 2026-12-17: few projects, so not a list like the to-do). Each `LinkCard` is one link to the project: "Coming up", its next three events (`listUpcomingEvents` for every project, read once, each once on its next day, with its time), then "N to-dos" and the next three open tasks by due day with the owner's first name, an overdue one red and written "Overdue, Dec 10". Due days are shown with the to-dos, not repeated among the events. Neither: "Nothing coming up." The page reads `listProjects('open')`, `listOpenTasks({ viewer })` and `listUpcomingEvents({ viewer, from: today })` at once and sorts them out in `projectCards`; the cards keep the list's order (next date, then name). An order's project is never listed, so a card never shows an order. Done stays a compact List.
 - Row and page menus use `Menu` with no `trigger` (the kit's round more icon).
 - Notes are saved whole with the button (busy while saving, pressable once changed). Leaving with unsaved notes is not guarded.
 - Marking done sets `done_at` only. Its tasks stay as they are, open ones included, and a done project drops out of the task pickers (`listProjectNames`); `TaskDialog` keeps a task's own project in its picker.

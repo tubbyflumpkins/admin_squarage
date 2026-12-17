@@ -62,12 +62,14 @@ test('a project: created, a dated task, a link, notes, marked done, then deleted
   // the header's line beneath the name: the next date
   await expect(page.locator('main header').getByText(formatDay(due, today), { exact: true })).toBeVisible()
 
-  // On the list: its next date and "1 left"
+  // On the Open page: a card, one link, with "1 to-do" and the task with its day
   await page.goto('/projects')
-  const row = page.getByRole('row').filter({ hasText: name })
-  await expect(row).toContainText(formatDay(due, today))
-  await expect(row).toContainText('1 left')
-  await row.getByRole('link', { name }).click()
+  const projectCard = page.locator('section').filter({ has: page.getByRole('heading', { level: 3, name, exact: true }) })
+  await expect(projectCard).toContainText('1 to-do')
+  await expect(projectCard).toContainText(taskTitle)
+  await expect(projectCard).toContainText(formatDay(due, today))
+  await expect(projectCard.getByRole('link')).toHaveCount(1)
+  await projectCard.getByRole('link', { name }).click()
   await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
 
   // A link: a refused address says so; a bare one is stored as https and opens in a new tab
@@ -103,7 +105,7 @@ test('a project: created, a dated task, a link, notes, marked done, then deleted
   await page.getByRole('menuitem', { name: 'Mark done' }).click()
   await expect(page.getByText('Done', { exact: true })).toBeVisible()
   await page.goto('/projects')
-  await expect(page.getByRole('row').filter({ hasText: name })).toHaveCount(0)
+  await expect(page.getByRole('heading', { level: 3, name, exact: true })).toHaveCount(0)
   await page.getByRole('link', { name: 'Done', exact: true }).click()
   await expect(page).toHaveURL(/\/projects\/done$/)
   await expect(page.getByRole('row').filter({ hasText: name })).toHaveCount(1)
