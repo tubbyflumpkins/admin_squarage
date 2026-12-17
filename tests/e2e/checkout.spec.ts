@@ -247,12 +247,13 @@ test('with Stripe Tax on: the totals are Stripe\'s, the offer carries the shippi
   })
 })
 
-test('what cannot be started says so: nothing to buy, a link, no publishable key, Stripe failing; an unknown id starts anew', async ({ request }) => {
+test('what cannot be started says so: nothing to buy, a link that is not there, no publishable key, Stripe failing; an unknown id starts anew', async ({ request }) => {
   const ids = await catalog()
   await withTax(false, async () => {
     const cart = { source: { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 1 }] }, delivery: 'ship' }
     expect(await start(request, { source: { kind: 'cart', lines: [{ variantId: ids.hiddenVariant, quantity: 1 }] }, delivery: 'ship' })).toMatchObject({ status: 422, body: { problem: 'empty' } })
-    expect(await start(request, { source: { kind: 'link', token: 'e2eInventedShareToken01', option: 0 }, delivery: 'ship' })).toMatchObject({ status: 422, body: { problem: 'invalid' } })
+    // a link is a real call now (checkout-link.spec.ts): one that does not exist is the one 404 every refused link answers
+    expect(await start(request, { source: { kind: 'link', token: 'e2eInventedShareToken01', option: 0 }, delivery: 'ship' })).toMatchObject({ status: 404, body: { problem: 'not_found' } })
     expect(await start(request, 'not the request')).toMatchObject({ status: 422, body: { problem: 'invalid' } })
     // the second server has no publishable key: the page could not be built, so nothing is started
     expect(await start(request, cart, KEYLESS)).toMatchObject({ status: 503, body: { problem: 'retry' } })
