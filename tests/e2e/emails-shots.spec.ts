@@ -67,6 +67,8 @@ test('the templates and the three parts', async ({ page, context, baseURL }) => 
     await page.goto('/emails')
     await page.getByRole('group', { name: 'Email' }).getByRole('button', { name: 'Order confirmation' }).click()
     await expect(page.locator('iframe')).toHaveAttribute('srcdoc', /Sample Customer/)
+    // The picker's pill glides for 200 ms
+    await page.waitForTimeout(400)
     // Any address that is not an invented one is replaced before the picture
     await page.evaluate(() => {
       const mine = /(@example\.test)$/

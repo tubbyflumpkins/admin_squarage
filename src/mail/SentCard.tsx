@@ -23,13 +23,16 @@ export default function SentCard({ rows, total, page, today, hrefFor }: { rows: 
             key: 'what',
             width: '1fr',
             render: (row) => (
-              <div className="flex flex-col">
-                <Text as="span">
-                  {KIND_WORDS[row.kind] ?? row.kind} for{' '}
-                  <TextLink href={`/orders/${row.orderId}`} tone="default">
-                    order {row.orderNumber}
-                  </TextLink>
-                </Text>
+              <div className="flex flex-col gap-0.5">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <Text as="span">
+                    {KIND_WORDS[row.kind] ?? row.kind} for{' '}
+                    <TextLink href={`/orders/${row.orderId}`} tone="default">
+                      order {row.orderNumber}
+                    </TextLink>
+                  </Text>
+                  <Pill tone={STATE_TONES[stateOf(row)]}>{STATE_WORDS[stateOf(row)]}</Pill>
+                </div>
                 <Text as="span" size="sm" tone="muted">
                   {formatDay(dayOfInstant(row.sentAt ?? row.createdAt), today)} · {row.toEmail}
                 </Text>
@@ -41,7 +44,6 @@ export default function SentCard({ rows, total, page, today, hrefFor }: { rows: 
               </div>
             ),
           },
-          { key: 'state', width: 'max-content', render: (row) => <Pill tone={STATE_TONES[stateOf(row)]}>{STATE_WORDS[stateOf(row)]}</Pill> },
         ]}
         rows={rows}
         rowKey={(row) => row.id}
