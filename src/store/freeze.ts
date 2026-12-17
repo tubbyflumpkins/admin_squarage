@@ -35,8 +35,8 @@ export type FrozenLine = {
   imageSrc: string | null
 }
 
-/** Why a cart line is not as the site sent it: the variant cannot be bought, its price differs from the one shown, or its quantity was clamped. */
-export type CartChange = { variantId: string; reason: 'gone' | 'price' | 'quantity' }
+/** Why a cart line is not as the site sent it (a link's option has no variant: `variantId` null, reason `price` when its price moved): the variant cannot be bought, its price differs from the one shown, or its quantity was clamped. */
+export type CartChange = { variantId: string | null; reason: 'gone' | 'price' | 'quantity' }
 
 /**
  * The catalog rows a cart is priced from: only products On the website (the reader hands in no other), each

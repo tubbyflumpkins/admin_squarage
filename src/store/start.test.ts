@@ -91,14 +91,6 @@ describe('the body', () => {
     expect(deps.stripe.calls).toEqual([])
   })
 
-  test('a custom link is not built yet: 422 invalid, and nothing is read or made', async () => {
-    const { ask } = setup()
-    const deps = fakeDeps()
-    expect(await ask(deps, { source: { kind: 'link', token: 'AbCdEfGhIjKlMnOpQrStUv', option: 0 }, delivery: 'ship' })).toEqual({ status: 422, body: { problem: 'invalid' } })
-    expect(deps.db.calls).toEqual([])
-    expect(deps.stripe.calls).toEqual([])
-  })
-
   test('422 empty when nothing is left to buy: no lines, or every line gone', async () => {
     const { ask } = setup()
     const deps = fakeDeps()

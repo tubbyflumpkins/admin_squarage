@@ -7,11 +7,12 @@ import type { OfferDraft } from '@/shipping/rates'
 import { bearerMatches } from './auth'
 import { CHECKOUT_ID, publicOption, type AnswerLine, type Delivery, type ShippingMode, type ShipTo, type StoredOffers } from './checkout'
 import {
-  RETRY, TOO_MANY, UNAUTHORIZED, closedAnswer, customerAddress, expiryFrom, letGo, named, quoteOffers, replaceSession, requestFor, storedOffersOf, tryChange, why,
-  type Answer, type CheckoutDeps, type Turns, type storeLimits,
+  NOT_FOUND, RETRY, TOO_MANY, UNAUTHORIZED, closedAnswer, customerAddress, endOpenOfLink, expiryFrom, letGo, named, quoteFor, replaceSession, requestFor, shipRuleOf, storedOffersOf, tryChange, why,
+  type Answer, type CheckoutDeps, type ShipRule, type Turns, type storeLimits,
 } from './checkoutCore'
 import type { CheckoutRow } from './checkoutRows'
 import { MAX_CART_LINES, freezeCart, frozenLineCents, frozenLineName, withinOrderLimit, type Frozen, type FrozenLine } from './freeze'
+import { planLink, type LinkOffer, type LinkShipping } from './link'
 
 // POST /api/store/checkout, the start call: price a cart, freeze its lines in a `checkouts` row, and make (or
 // reuse, or update) its one Stripe session. The answer, branch by branch; the route hands in the request's parts
@@ -54,7 +55,10 @@ const startBody = z.object({
   contact: z.object({ name: typed(200), email: typed(320).refine((value) => value == null || EMAIL.test(value)), phone: typed(40) }).nullish(),
 })
 
-type Start = { checkoutId: string | null; lines: { variantId: string; quantity: number; unitCents?: number }[]; delivery: Delivery; contact: { name?: string; email?: string; phone?: string } }
+/** A custom link's start: the link's token (a bearer: never logged), the option's number, and what the option asks as the link is now. */
+type LinkStart = { token: string; option: number; offer: LinkOffer }
+
+type Start = { checkoutId: string | null; lines: { variantId: string; quantity: number; unitCents?: number }[]; delivery: Delivery; contact: { name?: string; email?: string; phone?: string }; link?: LinkStart }
 
 export type StartInput = {
   authorization: string | null
@@ -70,8 +74,11 @@ export type StartInput = {
 
 type Ready = CheckoutDeps & { payments: CheckoutPayments; publishableKey: string }
 
-/** How a checkout's shipping is priced: a cart's delivery by carrier, a pickup with none. (A link's `fixed` and `free` come with task A5.) */
-const shippingModeOf = (delivery: Delivery): ShippingMode => (delivery === 'pickup' ? 'pickup' : 'calculated')
+/** How a checkout's shipping is priced, as the answer says it: a cart's delivery by carrier, a pickup with none, a link's own `fixed` (with its amount), `free` or `calculated`. */
+function shippingAnswer(delivery: Delivery, link: LinkShipping | undefined): { mode: ShippingMode; amountCents?: number } {
+  if (link === undefined) return { mode: delivery === 'pickup' ? 'pickup' : 'calculated' }
+  return link.mode === 'fixed' ? { mode: 'fixed', amountCents: link.amountCents } : { mode: link.mode }
+}
 
 const answerLines = (lines: readonly FrozenLine[]): AnswerLine[] =>
   lines.map((line) => ({ variantId: line.variantId, title: line.title, variantTitle: line.variantTitle, quantity: line.quantity, unitCents: line.unitCents, lineCents: frozenLineCents(line), imageSrc: line.imageSrc }))
@@ -87,6 +94,8 @@ type View = {
   shipTo: ShipTo | null
   offers: StoredOffers | null
   selectedId: string | null
+  /** A link's shipping; absent for a cart. */
+  link?: LinkShipping
 }
 
 /** The 200: every field of the design's answer, and the publishable key. The client secret is in this body and nowhere else. */
@@ -103,7 +112,7 @@ function started(view: View): Answer {
       lines: answerLines(view.frozen.lines),
       subtotalCents: view.frozen.subtotalCents,
       changes: view.frozen.changes,
-      shipping: { mode: shippingModeOf(view.delivery) },
+      shipping: shippingAnswer(view.delivery, view.link),
       shipTo: view.shipTo,
       options: view.offers?.options.map(publicOption) ?? [],
       selectedId: view.selectedId,
@@ -154,6 +163,8 @@ function contactChange(row: CheckoutRow, contact: Start['contact']): Start['cont
 export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTurn: Turns) {
   /** The cart priced from the catalog as it is now, or the answer that ends the call: nothing to buy, or not an amount that can be charged. */
   async function priced(start: Start, deps: Ready): Promise<Frozen | Answer> {
+    // A link's option is frozen as the link says it is now (the start call read it, and checked it can be charged)
+    if (start.link) return { lines: start.link.offer.lines.map((line) => ({ ...line })), subtotalCents: start.link.offer.subtotalCents, changes: [] }
     let frozen: Frozen
     try {
       frozen = freezeCart(start.lines, await deps.catalog(start.lines.map((line) => line.variantId)), deps.photos)
@@ -168,10 +179,19 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     return frozen
   }
 
-  /** A new checkout: the row (no session yet), then the session, then its id on the row. */
-  async function fresh(start: Start, settings: TaxSettings, deps: Ready, now: Date): Promise<Answer> {
+  /**
+   * A new checkout: the row (no session yet), then the session, then its id on the row. For a link, every other open
+   * checkout of that link is ended first (another option, another browser, the one this replaces), and `movedFrom`
+   * is the price the replaced checkout held, so the answer can say the price moved.
+   */
+  async function fresh(start: Start, settings: TaxSettings, deps: Ready, now: Date, movedFrom?: number): Promise<Answer> {
     const frozen = await priced(start, deps)
     if ('status' in frozen) return frozen
+    if (start.link) {
+      const ended = await endOpenOfLink(start.link.token, start.checkoutId, deps)
+      if (ended !== null) return ended
+      if (movedFrom !== undefined && movedFrom !== frozen.subtotalCents) frozen.changes.push({ variantId: null, reason: 'price' })
+    }
     const minted = deps.mint()
     const expiresAt = expiryFrom(now)
     let request: ElementsSessionRequest
@@ -184,7 +204,12 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
 
     let marker: string
     try {
-      marker = await deps.rows.insert({ id: minted.checkoutId, orderId: minted.orderId, projectId: minted.projectId, statusToken: minted.statusToken, lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact: start.contact, expiresAt })
+      marker = await deps.rows.insert({
+        id: minted.checkoutId, orderId: minted.orderId, projectId: minted.projectId, statusToken: minted.statusToken, lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery,
+        // What the request gives wins; the link's customer fills the rest (a checkout this call makes only: a reuse never writes the link's name over what the customer typed)
+        contact: start.link ? { ...(start.link.offer.customerName ? { name: start.link.offer.customerName } : {}), ...(start.link.offer.customerEmail ? { email: start.link.offer.customerEmail } : {}), ...start.contact } : start.contact,
+        expiresAt, ...(start.link ? { link: { token: start.link.token, option: start.link.option, fingerprint: start.link.offer.fingerprint } } : {}),
+      })
     } catch (error) {
       deps.log(`Store checkout ${named(minted.checkoutId)}: the checkout could not be saved: ${why(error)}`)
       return RETRY
@@ -201,7 +226,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       await letGo(deps.payments, made.id, minted.checkoutId, deps.log)
       return RETRY
     }
-    return started({ id: minted.checkoutId, statusToken: minted.statusToken, clientSecret: made.clientSecret, publishableKey: deps.publishableKey, expiresAt, delivery: start.delivery, frozen, shipTo: null, offers: null, selectedId: null })
+    return started({ id: minted.checkoutId, statusToken: minted.statusToken, clientSecret: made.clientSecret, publishableKey: deps.publishableKey, expiresAt, delivery: start.delivery, frozen, shipTo: null, offers: null, selectedId: null, link: start.link?.offer.shipping })
   }
 
   /** The checkout the request names, if it is still one: reused, updated in place, or given a new session. Otherwise a new checkout. */
@@ -213,8 +238,10 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       deps.log(`Store checkout ${named(id)}: the checkout could not be read: ${why(error)}`)
       return RETRY
     }
-    // Unknown, or not a cart's (a custom link's, task A5): a new checkout, and nothing of that row is said
-    if (row === null || row.kind !== 'cart') return fresh(start, settings, deps, now)
+    // Unknown, or not this kind's (a cart's start never touches a link's row, nor a link's a cart's), or another link's, or another option's: a new
+    // checkout, and nothing of that row is said (another option of this link is ended by the new checkout, as the one open checkout of the link)
+    const mine = start.link === undefined ? row?.kind === 'cart' : row?.kind === 'link' && row.shareToken === start.link.token && row.shareOption === start.link.option
+    if (row === null || !mine) return fresh(start, settings, deps, now)
     if (row.status === 'completed') return closedAnswer(row.statusToken)
     const { sessionId, orderId, statusToken } = row
     if (row.status !== 'open' || sessionId === null || orderId === null || statusToken === null) return fresh(start, settings, deps, now)
@@ -233,6 +260,9 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       await tryChange(deps.rows, id, row.marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
       return fresh(start, settings, deps, now)
     }
+    // The link is not as this checkout was made (re-priced, another finish, a shipping change, revoked): it is not reused. A new checkout
+    // is made from the link as it is now, which ends this one and its session first.
+    if (start.link && row.shareFingerprint !== start.link.offer.fingerprint) return fresh(start, settings, deps, now, row.subtotalCents)
     const open = { ...row, sessionId, orderId, statusToken }
 
     const frozen = await priced(start, deps)
@@ -260,7 +290,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       return RETRY
     }
     const contact = contactChange(row, start.contact)
-    const view = { id, statusToken, publishableKey: deps.publishableKey, delivery: start.delivery, frozen }
+    const view = { id, statusToken, publishableKey: deps.publishableKey, delivery: start.delivery, frozen, link: start.link?.offer.shipping }
 
     // What cannot be updated in place differs (the delivery shape above all), or the session holds an address the
     // row does not have: a new session on the same row
@@ -287,7 +317,14 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     let drafts: OfferDraft[] | null = null
     let part: ShippingPart | null = null
     if (row.shipTo !== null) {
-      const quote = await quoteOffers(deps.rates, frozen.lines, row.shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`), deps.rateBudgetMs)
+      let rule: ShipRule | null = null
+      try {
+        rule = start.link ? await shipRuleOf(start.link.offer, deps.links) : null
+      } catch (error) {
+        deps.log(`Store checkout ${named(id)}: the link's shipping could not be read: ${why(error)}`)
+        return RETRY
+      }
+      const quote = await quoteFor(deps.rates, rule, frozen.lines, row.shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`), deps.rateBudgetMs)
       if (quote === 'no_rates') {
         // The new cart cannot be priced to the stored address: no payment may be possible on a session holding
         // it, so that session goes and the address with it
@@ -336,6 +373,34 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     return started({ ...view, clientSecret: session.clientSecret, expiresAt: row.expiresAt, shipTo: row.shipTo, offers, selectedId: offers?.selectedId ?? null })
   }
 
+  /**
+   * The link as it is now, or the answer that ends the call. Unknown, revoked, not payable and no such option are
+   * one answer (404 `not_found`); a link already paid is `closed` (409), with the status token only when the caller
+   * named the very checkout that was paid (a caller holding only the link's token gets none). A refused link also
+   * ends its open checkouts: a revoked link is not left payable on a session made before.
+   */
+  async function linkStart(token: string, option: number, start: Start, deps: Ready): Promise<LinkStart | Answer> {
+    let plan: ReturnType<typeof planLink>
+    let order: Awaited<ReturnType<Ready['links']['orderOf']>>
+    try {
+      plan = planLink(await deps.links.rows(token), option)
+      order = await deps.links.orderOf(token)
+    } catch (error) {
+      // Never the error's message: a query's parameters carry the token
+      deps.log(`Store checkout: a link could not be read: ${why(error)}`)
+      return RETRY
+    }
+    // An order that holds the link's token has paid it, whatever labs has marked yet
+    if (plan.kind === 'closed' || order !== null) {
+      return closedAnswer(order !== null && order.checkoutId !== null && order.checkoutId === start.checkoutId ? order.statusToken : null)
+    }
+    if (plan.kind === 'not_found') {
+      const ended = await endOpenOfLink(token, start.checkoutId, deps)
+      return ended ?? NOT_FOUND
+    }
+    return { token, option, offer: plan.offer }
+  }
+
   return async function handle(input: StartInput, deps: CheckoutDeps): Promise<Answer> {
     const now = deps.now()
     if (!bearerMatches(input.authorization, deps.secret)) return limits.wrongSecret(input.callerIp, now.getTime()) ? UNAUTHORIZED : TOO_MANY
@@ -343,12 +408,12 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
 
     const parsed = startBody.safeParse(input.readBody ? await input.readBody() : input.body)
     if (!parsed.success) return INVALID
-    // A custom link's checkout (`source.kind: 'link'`) is task A5: it starts here, beside the cart's
-    if (parsed.data.source.kind !== 'cart') return INVALID
-    const { contact } = parsed.data
+    const { contact, source } = parsed.data
+    // A link's start calls are counted per link too: a link's page must not be a way to make this server call Stripe without bound
+    if (source.kind === 'link' && !limits.link(source.token, now.getTime())) return TOO_MANY
     const start: Start = {
       checkoutId: parsed.data.checkoutId != null && CHECKOUT_ID.test(parsed.data.checkoutId) ? parsed.data.checkoutId : null,
-      lines: parsed.data.source.lines.map((line) => ({ variantId: line.variantId, quantity: line.quantity, ...(line.unitCents == null ? {} : { unitCents: line.unitCents }) })),
+      lines: source.kind === 'cart' ? source.lines.map((line) => ({ variantId: line.variantId, quantity: line.quantity, ...(line.unitCents == null ? {} : { unitCents: line.unitCents }) })) : [],
       delivery: parsed.data.delivery,
       contact: { ...(contact?.name ? { name: contact.name } : {}), ...(contact?.email ? { email: contact.email } : {}), ...(contact?.phone ? { phone: contact.phone } : {}) },
     }
@@ -369,14 +434,27 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       deps.log('Store checkout: could not read the settings')
       return RETRY
     }
+    const ready: Ready = { ...deps, payments, publishableKey }
+
+    if (source.kind === 'link') {
+      const found = await linkStart(source.token, source.option, start, ready)
+      if ('status' in found) return found
+      start.link = found
+      // The link decides the shape of the checkout: a shelf ships (its customer does not choose Pick up), an invoice with no delivery is a pickup
+      if (start.delivery === 'pickup' && found.offer.delivery !== 'pickup') return INVALID
+      start.delivery = found.offer.delivery
+    }
+
     // A pickup is taxed at the studio's tax location, as /pay needs it: with the tax switch on and none set it is
     // refused. With the switch off the session carries no tax details at all.
     if (start.delivery === 'pickup' && settings.tax && settings.pickupLocation === null) {
       deps.log('Store checkout: STRIPE_TAX_PICKUP_LOCATION is not set, so a pickup cannot be started')
       return RETRY
     }
-    const ready: Ready = { ...deps, payments, publishableKey }
     const id = start.checkoutId
-    return id === null ? fresh(start, settings, ready, now) : inTurn(id, () => resume(id, start, settings, ready, now))
+    const link = start.link
+    // A link's calls take one turn at a time per link (a second browser must not slip a second open checkout in beside the first), then per checkout
+    const run = () => (id === null ? fresh(start, settings, ready, now) : inTurn(id, () => resume(id, start, settings, ready, now)))
+    return link ? inTurn(`link:${link.token}`, run) : run()
   }
 }

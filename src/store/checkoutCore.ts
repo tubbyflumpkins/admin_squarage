@@ -3,10 +3,11 @@ import { elementsFingerprinted } from '@/payments/fingerprint'
 import { elementsSessionRequest, type ElementsSessionRequest, type TaxSettings } from '@/payments/elementsSession'
 import { typeAndCodeOf } from '@/payments/refusal'
 import type { CheckoutPayments, UpdatedSession } from '@/payments/stripe'
-import { RATE_BUDGET_MS, orderOffers, validDraft, type OfferDraft, type RateSource } from '@/shipping/rates'
+import { RATE_BUDGET_MS, orderOffers, validDraft, type OfferDraft, type RateLine, type RateSource } from '@/shipping/rates'
 import { CHECKOUT_SECONDS, type Delivery, type ShipAddress, type StoredOffers } from './checkout'
 import type { CheckoutChange, CheckoutRow, CheckoutRows } from './checkoutRows'
 import type { CartRows, FrozenLine, PhotoSettings } from './freeze'
+import type { LinkOffer, LinkStore } from './link'
 
 // What the website checkout's two calls share (start.ts, shipping.ts): their dependencies, their answers, the
 // rate limits, the per-checkout turn, and replacing a checkout's session. No database and no Stripe of its own:
@@ -35,6 +36,8 @@ export type CheckoutDeps = {
   catalog: (variantIds: readonly string[]) => Promise<CartRows>
   photos: PhotoSettings
   rows: CheckoutRows
+  /** Labs' links (`shared_designs`, read only), the order that holds a link, and a variant's product. */
+  links: LinkStore
   rates: RateSource
   /** How long a rate source may take before it counts as `no_rates` (RATE_BUDGET_MS when left out). */
   rateBudgetMs?: number
@@ -47,6 +50,8 @@ export type CheckoutDeps = {
 export const UNAUTHORIZED: Answer = { status: 401, body: { problem: 'unauthorized' } }
 export const TOO_MANY: Answer = { status: 429, body: { problem: 'retry' }, headers: { 'Retry-After': '60' } }
 export const RETRY: Answer = { status: 503, body: { problem: 'retry' } }
+/** A link that is unknown, revoked, not payable, or has no such option: one body for all, so a guesser learns nothing. */
+export const NOT_FOUND: Answer = { status: 404, body: { problem: 'not_found' } }
 
 /**
  * Already paid: show the order. The status token is sent only to a caller that named that very checkout (and
@@ -65,7 +70,7 @@ const MINUTE = 60_000
 /**
  * The two calls' limits, per running server instance (in memory: enough on one Mac; a database counter is a
  * go-live item). A wrong secret: 30 a minute per calling address, so guessing is slowed (the check itself never
- * depends on the count). The start call: 30 a minute per customer address. The shipping call: 12 a minute per
+ * depends on the count). The start call: 30 a minute per customer address, and 20 a minute per link for a custom link's. The shipping call: 12 a minute per
  * checkout and 30 per customer address, since each will cost a carrier call.
  */
 export function storeLimits() {
@@ -73,10 +78,14 @@ export function storeLimits() {
   const starts = createRateLimit({ windowMs: MINUTE, max: 30 })
   const shippingByCheckout = createRateLimit({ windowMs: MINUTE, max: 12 })
   const shippingByAddress = createRateLimit({ windowMs: MINUTE, max: 30 })
+  // A link's page must not be a way to make this server call Stripe without bound, whoever opens it: 20 starts a minute per link token
+  const startsByLink = createRateLimit({ windowMs: MINUTE, max: 20 })
   return {
     /** True while this caller's wrong tries are within the limit; counts one. */
     wrongSecret: (caller: string, nowMs: number) => wrong.allow(caller, nowMs),
     start: (address: string, nowMs: number) => starts.allow(address, nowMs),
+    /** A custom link's start calls, counted per link token (the token is a key in memory only: never logged). */
+    link: (token: string, nowMs: number) => startsByLink.allow(token, nowMs),
     shipping: (checkoutId: string, address: string, nowMs: number) => shippingByAddress.allow(address, nowMs) && shippingByCheckout.allow(checkoutId, nowMs),
   }
 }
@@ -136,7 +145,7 @@ export const expiryFrom = (now: Date) => new Date(now.getTime() + CHECKOUT_SECON
  * by price) and at most five. `no_rates` when the source has none, fails (a carrier's failure is never the
  * customer's address at fault), or answers something Stripe could not take.
  */
-export async function quoteOffers(source: RateSource, lines: readonly FrozenLine[], address: ShipAddress, failed: (error: unknown) => void, budgetMs: number = RATE_BUDGET_MS): Promise<OfferDraft[] | 'no_rates'> {
+export async function quoteOffers(source: RateSource, lines: readonly RateLine[], address: ShipAddress, failed: (error: unknown) => void, budgetMs: number = RATE_BUDGET_MS): Promise<OfferDraft[] | 'no_rates'> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -275,3 +284,84 @@ export async function replaceSession(
   }
   return { ok: true, clientSecret: made.clientSecret, expiresAt }
 }
+
+// A custom link's checkout (task A5): how it is shipped, and the one-open-checkout-per-link rule
+
+/**
+ * How a link's shipping is priced: `calculated` (the "Ships like" variant stands in for the line, so its boxes go
+ * through the same rate source a cart's line does), or the link's own `fixed` or `free` (one offer, no carrier).
+ * A cart has none: its lines are priced as they are.
+ */
+export type ShipRule = { mode: 'calculated'; lines: RateLine[] } | { mode: 'fixed'; amountCents: number } | { mode: 'free' }
+
+/**
+ * The rule a link's offers are priced by. A fixed or a free link is its own one offer. A calculated one is priced as
+ * a line of the "Ships like" variant would be (quantity 1; `shipping_weight_lb` is not used): a variant that is gone,
+ * or none picked, stands in as a line with no set-up, which the composed rate source answers `no_rates` for (and the
+ * dev-only flat test rate where its rule allows). Null for a pickup: nothing is priced. Throws when the catalog cannot be read.
+ */
+export async function shipRuleOf(offer: Pick<LinkOffer, 'shipping' | 'subtotalCents'>, links: Pick<LinkStore, 'productOf'>): Promise<ShipRule | null> {
+  const { shipping, subtotalCents } = offer
+  if (shipping.mode === 'fixed') return { mode: 'fixed', amountCents: shipping.amountCents }
+  if (shipping.mode === 'free') return { mode: 'free' }
+  if (shipping.mode === 'pickup') return null
+  const productId = shipping.shipsLikeVariantId === null ? null : await links.productOf(shipping.shipsLikeVariantId)
+  return { mode: 'calculated', lines: [{ variantId: productId === null ? null : shipping.shipsLikeVariantId, productId, quantity: 1, unitCents: subtotalCents }] }
+}
+
+/** The offer of a fixed or a free link: exactly one, a plain label, no carrier call and no set-up. */
+export const FIXED_LABEL = 'Shipping'
+export const FREE_LABEL = 'Free shipping'
+
+/** The offers for `lines` to an address under `rule` (a cart: null). Same answer shape as quoteOffers. */
+export async function quoteFor(
+  source: RateSource, rule: ShipRule | null, lines: readonly RateLine[], address: ShipAddress, failed: (error: unknown) => void, budgetMs: number = RATE_BUDGET_MS,
+): Promise<OfferDraft[] | 'no_rates'> {
+  if (rule?.mode === 'fixed') return [{ kind: 'fixed', label: FIXED_LABEL, amountCents: rule.amountCents }]
+  if (rule?.mode === 'free') return [{ kind: 'free', label: FREE_LABEL, amountCents: 0 }]
+  return quoteOffers(source, rule?.lines ?? lines, address, failed, budgetMs)
+}
+
+/**
+ * Ends every open checkout of a link (`except`: not this one), so a link has one open checkout at a time. For each,
+ * the session first (an unpaid one is expired; one Stripe says is paid is left to the webhook and the answer is
+ * `closed`, with the status token only for the checkout `asked` for by the caller), then the row. A row that was
+ * written under it is read again once. Stripe or the database not answering: `retry`, and nothing is made after.
+ * Null when every one is ended (or there was none).
+ */
+export async function endOpenOfLink(token: string, asked: string | null, deps: CheckoutDeps & { payments: CheckoutPayments }): Promise<Answer | null> {
+  let open: CheckoutRow[]
+  try {
+    open = await deps.rows.openOfLink(token)
+  } catch (error) {
+    deps.log(`Store checkout: a link's open checkouts could not be read: ${why(error)}`)
+    return RETRY
+  }
+  for (const other of open) {
+    if (other.sessionId !== null) {
+      let closed: 'expired' | 'complete' | 'gone'
+      try {
+        closed = await deps.payments.expireSession(other.sessionId)
+      } catch (error) {
+        deps.log(`Store checkout ${named(other.id)}: Stripe did not close session ${named(other.sessionId)}: ${why(error)}`)
+        return RETRY
+      }
+      if (closed === 'complete') return closedAnswer(other.id === asked ? other.statusToken : null)
+    }
+    let marker: string | null = other.marker
+    let ended = await tryChange(deps.rows, other.id, marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
+    if (ended === null) {
+      // Another writer moved the row (its shipping call, say): read it as it is now and end it once more
+      try {
+        const again = await deps.rows.read(other.id)
+        marker = again !== null && again.status === 'open' ? again.marker : null
+      } catch {
+        marker = null
+      }
+      ended = marker === null ? 'gone' : await tryChange(deps.rows, other.id, marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
+      if (ended === null) return RETRY
+    }
+  }
+  return null
+}
+

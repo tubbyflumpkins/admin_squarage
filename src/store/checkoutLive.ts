@@ -11,6 +11,7 @@ import { quoteShipment } from '@/shipping/shippo'
 import { newStatusToken } from './checkout'
 import { createTurns, storeLimits, type Answer, type CheckoutDeps } from './checkoutCore'
 import { liveCheckoutRows } from './checkoutRows'
+import { liveLinkStore } from './linkRead'
 import { storeOrigin } from './origin'
 import { readCartRows } from './read'
 import { createShippingHandler } from './shipping'
@@ -50,6 +51,7 @@ export function liveDeps(): CheckoutDeps {
     catalog: readCartRows,
     photos: { origin: storeOrigin(process.env.STORE_PHOTO_ORIGIN), backup: photoBackupOn({ PHOTO_BACKUP: process.env.PHOTO_BACKUP }), manifest },
     rows: liveCheckoutRows(),
+    links: liveLinkStore(),
     rates: composedRateSource({ shippingOf, settings: getShippingSettings, quote: quoteShipment, log: (line) => console.error(line) }),
     mint: () => ({ checkoutId: randomUUID(), orderId: randomUUID(), projectId: randomUUID(), statusToken: newStatusToken() }),
     now: () => new Date(),

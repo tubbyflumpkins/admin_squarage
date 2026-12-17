@@ -1,17 +1,6 @@
 // @vitest-environment node
+import { shelfRow, invoiceRow } from './checkoutFakes'
 import { linkCustomerName, linkFingerprint, linkUnchanged, planLink, type LinkRow } from './link'
-
-export const shelfRow = (over: Partial<LinkRow> = {}): LinkRow => ({
-  token: 'AbCdEfGhIjKlMnOpQrStUv', optionNumber: 1, status: 'open', customerName: 'Link Customer', customerEmail: 'link.customer@example.test', priceCents: 120_000, currency: 'USD',
-  shippingCents: null, shippingWeightLb: 45, shipsLike: 'The Tall Standard', shipsLikeVariantId: 'v-ship', variant: 'console', finish: 'Walnut', designName: 'Tall Wave', render: { width: 48 }, revokedAt: null, ...over,
-})
-
-export const invoiceRow = (over: Partial<LinkRow> = {}): LinkRow =>
-  shelfRow({
-    variant: 'materials', finish: 'Birch', designName: null, priceCents: 25_000, shippingCents: null,
-    render: { version: 1, title: 'Baltic Birch', items: [{ description: 'Baltic Birch Plywood 4x8', quantity: 5, unitCents: 4_000 }, { description: 'Edge banding', quantity: 2, unitCents: 2_500 }], sheet: null, delivery: 'none' },
-    ...over,
-  })
 
 describe('a shelf option', () => {
   test('is one line at its price: the design name, then the variant and finish as the variant title, a thing to build', () => {

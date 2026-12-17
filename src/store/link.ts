@@ -196,3 +196,16 @@ export function linkCustomerName(rows: readonly LinkRow[], option: number): stri
   const row = rows.find((one) => one.optionNumber === option) ?? rows[0]
   return (row?.customerName ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
 }
+
+/**
+ * What the checkout asks of the database about links (the reads of linkRead.ts; the tests stand their own in). Every
+ * read throws when the database cannot be asked, and a throw is never shown to a customer: the call says `retry`.
+ */
+export interface LinkStore {
+  /** Every row of the link with this token (one per option), or none. `shared_designs` is labs' table: read only. */
+  rows(token: string): Promise<LinkRow[]>
+  /** The order that holds this link's token, if one does: the checkout it was made from and that order's status token (each null for one made by hand). */
+  orderOf(token: string): Promise<{ checkoutId: string | null; statusToken: string | null } | null>
+  /** The product a catalog variant belongs to, or null when no such variant exists (a link's "Ships like" may go stale). */
+  productOf(variantId: string): Promise<string | null>
+}

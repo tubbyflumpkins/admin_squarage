@@ -4,6 +4,7 @@ import type { RateSource } from '@/shipping/rates'
 import type { CheckoutDeps } from './checkoutCore'
 import type { CheckoutChange, CheckoutRow, CheckoutRows, NewCheckout } from './checkoutRows'
 import type { CartRows } from './freeze'
+import type { LinkRow, LinkStore } from './link'
 
 // Stand-ins for the unit tests of the two checkout calls (start.test.ts, shipping.test.ts). Tests only: nothing
 // under src/app imports this. The rows keep the real rule (a write takes only while the row is open and its
@@ -87,6 +88,63 @@ export function fakeRows(seed: CheckoutRow[] = []) {
     },
   }
   return Object.assign(state, { rows })
+}
+
+/** A labs link's option row: a console in Walnut, $1,200, shipping calculated, ships like a catalog variant. */
+export const shelfRow = (over: Partial<LinkRow> = {}): LinkRow => ({
+  token: 'AbCdEfGhIjKlMnOpQrStUv', optionNumber: 1, status: 'open', customerName: 'Link Customer', customerEmail: 'link.customer@example.test', priceCents: 120_000, currency: 'USD',
+  shippingCents: null, shippingWeightLb: 45, shipsLike: 'The Tall Standard', shipsLikeVariantId: 'v-ship', variant: 'console', finish: 'Walnut', designName: 'Tall Wave', render: { width: 48 }, revokedAt: null, ...over,
+})
+
+/** An invoice: 5 sheets and edge banding, $250, delivery none (the pickup shape). */
+export const invoiceRow = (over: Partial<LinkRow> = {}): LinkRow =>
+  shelfRow({
+    variant: 'materials', finish: 'Birch', designName: null, priceCents: 25_000, shippingCents: null,
+    render: { version: 1, title: 'Baltic Birch', items: [{ description: 'Baltic Birch Plywood 4x8', quantity: 5, unitCents: 4_000 }, { description: 'Edge banding', quantity: 2, unitCents: 2_500 }], sheet: null, delivery: 'none' },
+    ...over,
+  })
+
+export type LinkCall = { op: 'rows' | 'orderOf' | 'productOf'; key: string }
+
+/**
+ * A stand-in for labs' tables as the checkout reads them (`deps.labs`; `deps.links` is its store): the rows of each link by token, the orders that hold a token, and which catalog
+ * variants exist (with their product). A test sets them; `failNext` makes the next read throw once as a database
+ * that did not answer (its text carries a token, as a driver's does).
+ */
+export function fakeLinks() {
+  const state = {
+    held: new Map<string, LinkRow[]>(),
+    orders: new Map<string, { checkoutId: string | null; statusToken: string | null }>(),
+    variants: new Map<string, string>([['v-ship', 'p-ship']]),
+    calls: [] as LinkCall[],
+    failNext: false,
+    set(rows: LinkRow[]) {
+      state.held.set(rows[0].token, rows)
+    },
+  }
+  const failing = () => {
+    if (!state.failNext) return
+    state.failNext = false
+    throw Object.assign(new Error('select … from shared_designs s where s.token = $1 params: AbCdEfGhIjKlMnOpQrStUv'), { name: 'NeonDbError' })
+  }
+  const store: LinkStore = {
+    async rows(token) {
+      state.calls.push({ op: 'rows', key: token })
+      failing()
+      return structuredClone(state.held.get(token) ?? [])
+    },
+    async orderOf(token) {
+      state.calls.push({ op: 'orderOf', key: token })
+      failing()
+      return state.orders.get(token) ?? null
+    },
+    async productOf(variantId) {
+      state.calls.push({ op: 'productOf', key: variantId })
+      failing()
+      return state.variants.get(variantId) ?? null
+    },
+  }
+  return Object.assign(state, { store })
 }
 
 export type StripeCall =
@@ -207,13 +265,14 @@ export const CATALOG: CartRows = {
 export const SECRET = 'unit-store-secret-not-real'
 export const CUSTOMER = { name: 'Test Customer', email: 'test@example.test', phone: '512-555-0100', line1: '1 Test St', line2: 'Unit 9', city: 'Austin', state: 'TX', postal_code: '78701' }
 
-export type FakeDeps = CheckoutDeps & { logs: string[]; db: ReturnType<typeof fakeRows>; stripe: ReturnType<typeof fakeStripe>; minted: { checkoutId: string; orderId: string; projectId: string; statusToken: string }[]; at: { now: Date }; tax: TaxSettings; quote: { rates: RateSource } }
+export type FakeDeps = CheckoutDeps & { logs: string[]; db: ReturnType<typeof fakeRows>; stripe: ReturnType<typeof fakeStripe>; labs: ReturnType<typeof fakeLinks>; minted: { checkoutId: string; orderId: string; projectId: string; statusToken: string }[]; at: { now: Date }; tax: TaxSettings; quote: { rates: RateSource } }
 
 /** A whole set of dependencies with nothing real in it. `over` replaces any of them. */
 export function fakeDeps(over: Partial<CheckoutDeps> = {}, seed: CheckoutRow[] = []): FakeDeps {
   const logs: string[] = []
   const db = fakeRows(seed)
   const stripe = fakeStripe()
+  const labs = fakeLinks()
   const minted: FakeDeps['minted'] = []
   const at = { now: new Date('2026-12-16T10:00:00Z') }
   const tax: TaxSettings = { tax: true, pickupLocation: 'taxloc_unit' }
@@ -229,6 +288,7 @@ export function fakeDeps(over: Partial<CheckoutDeps> = {}, seed: CheckoutRow[] =
     catalog: async (ids) => ({ ...CATALOG, variants: CATALOG.variants.filter((variant) => ids.includes(variant.id)) }),
     photos: { origin: null, backup: false, manifest: {} },
     rows: db.rows,
+    links: labs.store,
     rates: { quote: (lines, address, signal) => quote.rates.quote(lines, address, signal) },
     mint: () => {
       const n = minted.length + 1
@@ -241,7 +301,7 @@ export function fakeDeps(over: Partial<CheckoutDeps> = {}, seed: CheckoutRow[] =
       logs.push(line)
     },
     ...over,
-    logs, db, stripe, minted, at, tax, quote,
+    logs, db, stripe, labs, minted, at, tax, quote,
   }
 }
 
@@ -255,6 +315,9 @@ export function expectCleanLogs(deps: FakeDeps): void {
     // a checkout's id is its holder's bearer: a log line names it by its last 6 characters, never whole
     ...deps.minted.flatMap((ids) => [ids.statusToken, ids.checkoutId]),
     ...[...deps.db.held.keys()],
+    // a link's token is its holder's bearer: never in a log line, however it failed
+    ...[...deps.labs.held.keys()],
+    ...deps.labs.orders.values().map((order) => order.statusToken ?? '').filter((token) => token !== ''),
     ...[...deps.stripe.sessions].flatMap(([id, session]) => [id, session.clientSecret]),
     'params:', 'Invalid address',
   ]
