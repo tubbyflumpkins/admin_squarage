@@ -5,10 +5,11 @@ import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type Updat
 import { bearerMatches } from './auth'
 import { CHECKOUT_ID, publicOption, type ShipAddress, type ShipTo } from './checkout'
 import {
-  RETRY, TOO_MANY, UNAUTHORIZED, customerAddress, named, quoteOffers, replaceSession, requestFor, storedOffersOf, tryChange, why,
-  type Answer, type CheckoutDeps, type Turns, type storeLimits,
+  RETRY, TOO_MANY, UNAUTHORIZED, customerAddress, named, quoteFor, replaceSession, requestFor, shipRuleOf, storedOffersOf, tryChange, why,
+  type Answer, type CheckoutDeps, type ShipRule, type Turns, type storeLimits,
 } from './checkoutCore'
 import type { CheckoutRow } from './checkoutRows'
+import { planLink } from './link'
 
 // POST /api/store/checkout/<checkoutId>/shipping: an address in, delivery offers out, written to the checkout's
 // Stripe session together. The answer, branch by branch; pure of the server, as start.ts.
@@ -97,7 +98,6 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
       deps.log(`Store checkout ${named(id)}: the checkout could not be read: ${why(error)}`)
       return RETRY
     }
-    // (A custom link's checkout, task A5, comes through here too: its own shipping rule belongs to the rate source.)
     if (row === null) return EXPIRED
     if (row.status === 'completed') return CLOSED
     const { sessionId, orderId, statusToken } = row
@@ -105,7 +105,23 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
     if (row.delivery === 'pickup') return PICKUP
     const stripe = deps.payments
 
-    const drafts = await quoteOffers(deps.rates, row.lines, shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`), deps.rateBudgetMs)
+    // A custom link's checkout is priced by the link's own rule, read as the link is NOW: a link that is not as this checkout was made
+    // (re-priced, revoked, shipping changed) is not priced for: the page starts again through the start call, which makes a new checkout.
+    let rule: ShipRule | null = null
+    if (row.kind === 'link') {
+      if (row.shareToken === null || row.shareOption === null) return EXPIRED
+      try {
+        const plan = planLink(await deps.links.rows(row.shareToken), row.shareOption)
+        // Paid (labs says so, or an order already holds the link's token): nothing more is priced for it
+        if (plan.kind === 'closed' || (await deps.links.orderOf(row.shareToken)) !== null) return CLOSED
+        if (plan.kind !== 'ok' || plan.offer.fingerprint !== row.shareFingerprint) return EXPIRED
+        rule = await shipRuleOf(plan.offer, deps.links)
+      } catch (error) {
+        deps.log(`Store checkout ${named(id)}: the link could not be read: ${why(error)}`)
+        return RETRY
+      }
+    }
+    const drafts = await quoteFor(deps.rates, rule, row.lines, shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`), deps.rateBudgetMs)
     if (drafts === 'no_rates') {
       // Never had an address: the session is left alone (it cannot be confirmed), and nothing is stored
       if (row.shipTo === null) return { status: 200, body: { options: [], problem: 'no_rates' } }
