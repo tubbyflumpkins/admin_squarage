@@ -425,6 +425,29 @@ describe('checking again', () => {
     expect(JSON.parse(done.labelUrl!)).toMatchObject({ transactions: ['tx-5', 'tx-6'], boxes: 2 })
   })
 
+  test('a kept transaction id that Shippo refuses to read (a 404) is looked for by the row\'s mark instead: the row is never stuck on it (review 2, m1)', async () => {
+    const gone = async () => { throw new ShippoError('rejected', 404) }
+    // found by its mark: completed
+    const found = await stuck({ shippo: { purchase: async () => ({ kind: 'pending', transactionId: 'tx-5' }), transaction: gone, find: async () => ({ kind: 'found', transactions: [tx({ id: 'tx-9' })] }) } })
+    expect(await checkPurchase('id-1', found.deps)).toMatchObject({ ok: true, outcome: 'saved' })
+    expect(found.rows.get('id-1')!.done).toMatchObject({ transactionId: 'tx-9' })
+    // not found by its mark either: the check never releases, and 30 minutes on the owner can (the id is kept on the record)
+    const absent = await stuck({ shippo: { purchase: async () => ({ kind: 'pending', transactionId: 'tx-5' }), transaction: gone } })
+    expect(await checkPurchase('id-1', absent.deps)).toEqual({ ok: false, message: NOT_FOUND_YET, shipmentId: 'id-1', unsettled: true })
+    expect(await releaseUnconfirmed('id-1', BY, { ...absent.deps, now: () => LATER })).toMatchObject({ ok: true, outcome: 'released' })
+    expect(absent.rows.get('id-1')!.kept).toMatchObject({ transactionId: 'tx-5' })
+  })
+
+  test('a kept transaction id that cannot be read for any other reason (a time out, a 5xx) is NOT searched for: the answer is unclear and the row stays', async () => {
+    const searched: string[] = []
+    for (const error of [new ShippoError('timeout'), new ShippoError('server', 500), new ShippoError('malformed', 200)]) {
+      const { deps, rows } = await stuck({ shippo: { purchase: async () => ({ kind: 'pending', transactionId: 'tx-5' }), transaction: async () => { throw error }, find: async (id) => (searched.push(id), { kind: 'absent' }) } })
+      expect(await checkPurchase('id-1', deps)).toEqual({ ok: false, message: NO_ANSWER, shipmentId: 'id-1', unsettled: true })
+      expect(rows.get('id-1')!.done).toBeUndefined()
+    }
+    expect(searched).toEqual([])
+  })
+
   test('a recovered label keeps its cost even when the transaction carries no amount: the rate is read (I7)', async () => {
     const { deps, rows } = await stuck({
       shippo: { purchase: async () => ({ kind: 'pending', transactionId: 'tx-5' }), transaction: async () => [tx({ amountCents: null })], rateInfo: async () => ({ amountCents: 4904, parcelCount: 1 }) },

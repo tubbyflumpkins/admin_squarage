@@ -16,7 +16,8 @@ import { RELEASE_AFTER_MS, decodeLabels, encodeLabels, reencode, orderMark, plai
 //                       |  \--Shippo: failed (its words, 400 401 403 404 422 429 and an ERROR transaction)-> (row gone)
 //                       |  \--Shippo: still making it----> buying        (its transaction id kept)
 //                       |  \--no answer (time out, drop, 5xx, 408, 409, an answer that is not a transaction)-> buying
-//                       |       "Check again" asks Shippo for the transaction marked with this row's id (or by its id):
+//                       |       "Check again" asks Shippo for the transaction marked with this row's id (or by its id; an id Shippo answers 404 for
+//                       |       is looked for by the mark instead):
 //                       |         found, made ------------------> shipped (every label of the rate, the cost, the boxes)
 //                       |         found, given back already ----> voided  (a record that money went and came back)
 //                       |         found, failed ----------------> (row gone, Shippo's words)
@@ -246,7 +247,15 @@ export async function buyLabel(input: BuyInput, deps: BuyDeps): Promise<BuyAnswe
 type Seen = { kind: 'absent' } | { kind: 'found'; transactions: Transaction[] }
 
 async function look(row: Row, deps: BuyDeps): Promise<Seen> {
-  if (row.shippoTransactionId !== null) return { kind: 'found', transactions: await deps.shippo.transaction(row.shippoTransactionId) }
+  if (row.shippoTransactionId !== null) {
+    try {
+      return { kind: 'found', transactions: await deps.shippo.transaction(row.shippoTransactionId) }
+    } catch (error) {
+      // Shippo says it has no such transaction (a 404: one it dropped unfinished, or an id kept under another key). The row must not be stuck on an
+      // id that can never be read: it is looked for by its mark, as a row with no id is. Any other failure is unclear, and stays a failure
+      if (!(error instanceof ShippoError && error.kind === 'rejected' && error.status === 404)) throw error
+    }
+  }
   const found = await deps.shippo.find(row.id, row.createdAt)
   return found.kind === 'absent' ? { kind: 'absent' } : { kind: 'found', transactions: found.transactions }
 }
