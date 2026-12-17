@@ -3,8 +3,9 @@ import { E2E_STORE_SITE_URL } from '../../scripts/e2eEnv'
 import { addDays, todayInStudio } from '@/kit/days'
 import { orderNumber, type Delivery, type OrderStep } from '@/orders/order'
 import { orderWrite, payOrder } from '@/orders/statements'
+import { actionAnswer } from './actionAnswer'
 import { e2eDatabase as database } from './database'
-import { PREFIX, addTwoLines, callAction, card, errorsOf, makeOrder, ownRows, send } from './orders'
+import { PREFIX, addTwoLines, card, errorsOf, makeOrder, ownRows, send } from './orders'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
@@ -15,7 +16,7 @@ import { admin, creator } from './users'
 ownRows()
 
 const NOT_SET_UP = 'Email is not set up on this machine.'
-const emailAct = (page: Page, baseURL: string | undefined, input: unknown) => callAction(page, baseURL, '/orders', 'orders/emailActions.ts', 'emailOrder', input)
+const emailAct = (page: Page, baseURL: string | undefined, input: unknown) => actionAnswer(page, baseURL, '/orders', 'orders/emailActions.ts', 'emailOrder', input)
 const mailOf = (orderId: string) => database()`select id, kind, to_email as to, status, error, shipment_id from order_emails where order_id = ${orderId} order by kind`
 
 /** A paid order with two lines, at a step, with an invented email address and its own receipt link. */
