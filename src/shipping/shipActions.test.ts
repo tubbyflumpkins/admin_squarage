@@ -844,6 +844,11 @@ describe('tracking', () => {
   test('delivered by hand: a voided shipment cannot be', async () => {
     live.rows = [[], row({ status: 'voided' })]
     expect(await markShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'A voided shipment cannot be marked delivered.' })
+    // nor one whose label is not confirmed, said in its own words (the card shows no Mark delivered there; the server refuses it too: review 2, m12)
+    live.rows = [[], row({ status: 'buying' })]
+    expect(await markShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This label is not confirmed yet. Check it first.' })
+    live.rows = [[], []]
+    expect(await markShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'That shipment is gone.' })
   })
 })
 

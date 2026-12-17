@@ -503,7 +503,9 @@ export async function markShipmentDelivered(input: unknown): Promise<ActionResul
     const rows = (await database().execute(deliverShipment(data.shipmentId))).rows
     revalidateOffice()
     if (rows.length > 0) return ok()
-    return (await readShipment(data.shipmentId)) ? fail('A voided shipment cannot be marked delivered.') : fail(SHIPMENT_GONE)
+    const shipment = await readShipment(data.shipmentId)
+    if (!shipment) return fail(SHIPMENT_GONE)
+    return fail(shipment.status === 'buying' ? 'This label is not confirmed yet. Check it first.' : 'A voided shipment cannot be marked delivered.')
   } catch (error) {
     return failureOf(error)
   }
