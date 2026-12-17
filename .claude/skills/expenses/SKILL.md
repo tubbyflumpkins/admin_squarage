@@ -58,8 +58,10 @@ tests/e2e/add-expenses.spec.ts no browser: the script's own --apply on the copy,
 `/expenses/breakdown` (a tab of Expenses, not in the bar; section `expenses`). Dylan asked for "a mild analysis page" (2026-12-17). The period is `?period=this-month|last-month|this-year|last-year|all`, this year by default (the bare page). The page reads every expense (`listExpenses` with no filter) and `breakdown` works it out:
 
 - **Money out only** in the splits (`directionOf`): Spent, the count, by category, by who paid, largest first then by name. Money in is a second Stat beside it, never in the bars.
-- Over time: month by month for a year (this year up to the current month, last year all twelve), **year by year for All** (from the first year with an expense: months across years would be too many bars at phone width), and **nothing for a single month** (one bar says nothing the total does not).
+- Over time: month by month for a year (this year up to the current month, or on to a later month an expense is already dated in, so the bars add up to Spent; last year all twelve), **year by year for All** (from the first year with an expense: months across years would be too many bars at phone width), and **nothing for a single month** (one bar says nothing the total does not).
 - A row with no day counts only toward All, in no month or year.
+- A $0.00 row moves no money: it is in no count and no bar.
+- **By category is gross spend.** A refund is money in, which is one figure beside Spent and never in the splits, so a refunded purchase still counts in its category's bar.
 - Bars write whole dollars (`ShareBars`, `BarChart`); the List under each writes the cent, with each row's share of the total ("<1%" for a sliver).
 - It reads whatever rows are stored: typed, imported, or one day fed from a bank. Nothing in it assumes an expense was typed by hand.
 

@@ -65,6 +65,18 @@ test('this year: month by month up to the current month, empty months at zero', 
   })
 })
 
+test('this year runs on to a later month an expense is already dated in, so Spent and the bars agree', () => {
+  const b = breakdown([...rows, row('2026-05-20', -600, 'Tools')], 'this-year', today)
+  expect(b.timeline?.points.map((p) => p.label)).toEqual(['Jan', 'Feb', 'Mar', 'Apr', 'May'])
+  expect(b.timeline?.points.reduce((sum, p) => sum + p.cents, 0)).toBe(b.spentCents)
+})
+
+test('a $0.00 row is in no count and no split', () => {
+  const b = breakdown([row('2026-03-02', 0, 'Odd'), row('2026-03-02', -100, 'Tools')], 'this-month', today)
+  expect(b.outCount).toBe(1)
+  expect(b.byCategory.map((s) => s.name)).toEqual(['Tools'])
+})
+
 test('last year: all twelve months', () => {
   const b = breakdown(rows, 'last-year', today)
   expect(b.spentCents).toBe(10000)

@@ -53,7 +53,7 @@ export type Breakdown = {
   byCategory: Share[]
   byPaidBy: Share[]
   /**
-   * Money out over time: month by month for a year (this year up to the current month), year by year for All
+   * Money out over time: month by month for a year (this year up to the current month, or a later one an expense is dated in), year by year for All
    * (from the first year with an expense), none for a single month.
    */
   timeline: { unit: 'month' | 'year'; points: { label: string; cents: number }[] } | null
@@ -82,6 +82,8 @@ export function breakdown(rows: readonly ExpenseRow[], period: Period, today: Da
   const byPaidBy = new Map<string, number>()
   const byTime = new Map<string, number>()
   for (const row of inPeriod) {
+    // A $0.00 row moves no money: in no count and no bar
+    if (row.costCents === 0) continue
     if (directionOf(row.costCents) === 'in') {
       inCents += row.costCents
       continue
@@ -100,7 +102,9 @@ function timelineOf(period: Period, today: Day, byTime: Map<string, number>): Br
   const year = Number(today.slice(0, 4))
   if (period === 'this-year' || period === 'last-year') {
     const shown = period === 'this-year' ? year : year - 1
-    const last = period === 'this-year' ? Number(today.slice(5, 7)) : 12
+    // This year runs to the current month, or to a later month an expense is already dated in (one paid ahead)
+    const dated = [...byTime.keys()].map((key) => Number(key.slice(5, 7)))
+    const last = period === 'this-year' ? Math.max(Number(today.slice(5, 7)), ...dated) : 12
     const points = Array.from({ length: last }, (_, i) => {
       const key = `${shown}-${String(i + 1).padStart(2, '0')}`
       return { label: shortMonth(i + 1), cents: byTime.get(key) ?? 0 }
