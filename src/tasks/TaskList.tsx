@@ -12,10 +12,10 @@ import { useToast } from '@/kit/Toast'
 import { callAction } from '@/lib/useAction'
 import { completeTask, reopenTask } from './actions'
 import { groupTasks, type TaskRow } from './groups'
-import TaskDialog, { NewTaskDialog, type AddedTask } from './TaskDialog'
+import TaskDialog, { NewTaskDialog, type AddedTask, type NewTaskDefaults } from './TaskDialog'
 
 type Option = { id: string; name: string }
-type AddDefaults = { ownerId?: string; projectId?: string }
+type AddDefaults = NewTaskDefaults
 
 /** How long a task just added stays marked in the list. */
 const MARK_MS = 4000

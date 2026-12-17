@@ -19,8 +19,11 @@ export default function ProjectTasks({
   people,
   projects,
   canOpenOrders,
+  projectName,
 }: {
   projectId: string
+  /** The project's name, for the Add task dialog's Project field (a done project is on no open list). */
+  projectName?: string
   rows: TaskRow[]
   doneCount: number
   today: Day
@@ -42,7 +45,7 @@ export default function ProjectTasks({
           grouped={false}
           dense
           empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }}
-          addDefaults={{ projectId }}
+          addDefaults={{ projectId, projectName }}
         />
         {doneCount > 0 && (
           <Text size="sm">
