@@ -2,7 +2,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
 import { linesOf, orderWrite, payOrder } from '@/orders/statements'
 import type { DisputeResult, PaidSession } from './events'
-import { MIN_CHARGE_CENTS, PERSON_TASKS, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, refundAheadId, refundAheadTitle, type Outcome } from './payment'
+import { MIN_CHARGE_CENTS, PERSON_TASKS, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, refundAheadId, refundAheadNotes, refundAheadTitle, type Outcome } from './payment'
 import { LINK_MAX_CENTS } from './rules'
 import { STRIPE_LINES_MAX } from './session'
 
@@ -178,6 +178,14 @@ export const lockPayment = (paymentIntentId: string): SQL => sql`select pg_advis
 /** The waiting row of the refund kept ahead for this payment, as the row `m`. */
 const aheadRow = (paymentIntentId: string): SQL => sql`m.id = ${refundAheadId(paymentIntentId)} and m.type = 'refund_ahead' and m.outcome = 'refund_ahead'`
 
+/**
+ * The open task in no project of the refund kept ahead for this payment, as the row `t`: by its title and by its
+ * notes, which hold the payment's whole id. Never by the title alone: it carries only the id's last six characters,
+ * and two payments ending alike must not share a task, nor one finish the other's.
+ */
+const looseAheadTask = (paymentIntentId: string): SQL =>
+  sql`t.title = ${refundAheadTitle(paymentIntentId)} and t.notes = ${refundAheadNotes(paymentIntentId)} and t.project_id is null and t.completed_at is null`
+
 /** The cents refunded ahead of this payment's order (an int, as `refunded_cents` is), or null when none waits. Digits only are read: anything else is none. */
 export function refundAheadCents(paymentIntentId: string): SQL {
   return sql`(select case when m.object_id ~ '^[0-9]{1,15}$' then least(m.object_id::bigint, 2147483647)::int end from stripe_events m where ${aheadRow(paymentIntentId)})`
@@ -203,7 +211,7 @@ export function refundAheadApplied(eventId: string, orderId: string, paymentInte
     sql`
       update tasks t set completed_at = now(), updated_at = now()
       from orders o
-      where t.title = ${refundAheadTitle(paymentIntentId)} and t.project_id is null and t.completed_at is null and ${landed}`,
+      where ${looseAheadTask(paymentIntentId)} and ${landed}`,
     sql`
       update stripe_events m set outcome = 'refunded', order_id = o.id
       from orders o
@@ -425,7 +433,8 @@ export function expiredBatch(event: EventRow, found: { sessionId: string; orderI
  * No order holds the payment: `refund_ahead` when the charge names (`orderId`, its metadata) an order of ours that
  * holds no payment yet, or a website checkout that has no order yet and is not completed: the payment has not been
  * recorded (chargeOrderRead's `named` and `checkout_waiting`: what a young refund waits for). The amount is then kept
- * for that payment (never lowered), and a task raised in no project, once while one is open: the paid batch applies
+ * for that payment (never lowered), and a task raised in no project, once while one is open for that very payment
+ * (its notes hold the payment's whole id, looseAheadTask): the paid batch applies
  * it ("A refund ahead of its order"). Anything else is `no_order`, as before, with nothing written: the charge
  * names nothing of ours, an order holding another payment (a refund of a second or a replaced payment), a completed
  * checkout (a link's second payment), or something gone.
@@ -453,12 +462,11 @@ export function refundBatch(event: EventRow, found: { paymentIntentId: string; r
     on conflict (id) do update set object_id = excluded.object_id
       where stripe_events.outcome = 'refund_ahead' and stripe_events.type = 'refund_ahead'
         and case when stripe_events.object_id ~ '^[0-9]{1,15}$' then stripe_events.object_id::bigint < excluded.object_id::bigint else true end`
-  const title = refundAheadTitle(found.paymentIntentId)
   const task = sql`
-    insert into tasks (id, title, owner_id, due_day, project_id)
-    select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
+    insert into tasks (id, title, notes, owner_id, due_day, project_id)
+    select gen_random_uuid()::text, ${refundAheadTitle(found.paymentIntentId)}, ${refundAheadNotes(found.paymentIntentId)}::text, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
     where ${ahead}
-      and not exists (select 1 from tasks t where t.title = ${title} and t.completed_at is null)`
+      and not exists (select 1 from tasks t where ${looseAheadTask(found.paymentIntentId)})`
   // No lock on the title: every batch that raises or finishes this task holds this payment's lock already
   return { statements: [lockPayment(found.paymentIntentId), lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), write, keep, task], recordAt: 2 }
 }

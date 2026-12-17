@@ -8,7 +8,7 @@ import { fulfilCheckoutEvent } from '@/store/paidFulfil'
 import { linesHash } from '@/store/linesHash'
 import type { EventBatch } from '@/payments/statements'
 import { unreadablePaymentTitle, unusableCheckoutTitle } from '@/store/paidCheckout'
-import { REFUND_AHEAD_PREFIX, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadTitle } from '@/payments/payment'
+import { REFUND_AHEAD_PREFIX, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from '@/payments/payment'
 import { taskTitle, unknownCheckoutTitle, type Flag } from '@/store/paidCheckout'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { deliver, eventBody as eventBodyOf, unique } from './stripeEvents'
@@ -43,7 +43,7 @@ test.afterEach(async () => {
   await sql`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX} or left(id, length(${AHEAD})) = ${AHEAD}`
   for (const intent of intents.splice(0)) {
     await sql`delete from tasks where title in (${unknownCheckoutTitle(intent)}, ${orphanDisputeTitle(intent)}, ${unusableCheckoutTitle(intent)}, ${unreadablePaymentTitle({ kind: 'Payment', id: intent })})`
-    await sql`delete from tasks where project_id is null and title = ${refundAheadTitle(intent)}`
+    await sql`delete from tasks where project_id is null and title = ${refundAheadTitle(intent)} and notes = ${refundAheadNotes(intent)}`
   }
   await sql`delete from catalog_products where left(title, length(${PREFIX})) = ${PREFIX}`
 })
@@ -352,7 +352,7 @@ test('a refund naming a checkout that was ended waits too, and one naming nothin
   expect(await eventRow(unknown.id)).toMatchObject({ outcome: 'no_order' })
 })
 
-const looseAhead = async (intent: string) => (await database()`select completed_at is not null as done, title from tasks where title = ${refundAheadTitle(intent)} and project_id is null`).map((row) => Boolean(row.done))
+const looseAhead = async (intent: string) => (await database()`select completed_at is not null as done, title from tasks where title = ${refundAheadTitle(intent)} and notes = ${refundAheadNotes(intent)} and project_id is null`).map((row) => Boolean(row.done))
 const keptAhead = async (intent: string) => (await database()`select type, object_id as cents, order_id as "order", outcome from stripe_events where id = ${refundAheadId(intent)}`)[0]
 const moneyOf = async (made: Made) => (await database()`select paid_day is not null as paid, paid_via as via, stripe_paid_cents as took, refunded_cents as refunded, cancelled_at is not null as cancelled from orders where id = ${made.orderId}`)[0]
 
@@ -367,8 +367,10 @@ test('a refund in full recorded more than an hour before the checkout\'s paid ev
   expect(await keptAhead(made.intent)).toEqual({ type: 'refund_ahead', cents: String(total), order: null, outcome: 'refund_ahead' })
   expect(await looseAhead(made.intent)).toEqual([false])
   expect(await count('orders', 'id', made.orderId)).toBe(0)
-  const [loose] = await database()`select title from tasks where title = ${refundAheadTitle(made.intent)}`
+  // The title names the payment by its last characters only; the notes hold its whole id, which the task is found by
+  const [loose] = await database()`select title, notes from tasks where title = ${refundAheadTitle(made.intent)} and notes = ${refundAheadNotes(made.intent)}`
   expect(String(loose.title)).not.toContain(made.intent)
+  expect(String(loose.notes)).toContain(made.intent)
 
   // The paid event's retry makes the order, twice at once with its sister event: one order, refunded from its first row
   const paid = completed(made)

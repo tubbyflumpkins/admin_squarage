@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
 import { cancelOrderRow, deleteOrderRows, orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
-import { REFUND_AHEAD_PREFIX, apiVersionTitle, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadTitle } from '@/payments/payment'
+import { REFUND_AHEAD_PREFIX, apiVersionTitle, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from '@/payments/payment'
 import { stopWaiting, storeSession } from '@/payments/statements'
 import { leadTimeDaysOf } from '@/settings/values'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
@@ -458,9 +458,9 @@ test('a refund of a second payment on an order paid by another: matching no orde
 })
 
 /** The task in no project a refund ahead of its order raises for a payment, and the row its amount is kept in. */
-const looseAhead = async (intent: string) => (await database()`select completed_at is not null as done from tasks where title = ${refundAheadTitle(intent)} and project_id is null`).map((row) => Boolean(row.done))
+const looseAhead = async (intent: string) => (await database()`select completed_at is not null as done from tasks where title = ${refundAheadTitle(intent)} and notes = ${refundAheadNotes(intent)} and project_id is null`).map((row) => Boolean(row.done))
 const keptAhead = async (intent: string) => (await database()`select type, object_id as cents, order_id as "order", outcome from stripe_events where id = ${refundAheadId(intent)}`)[0]
-const forgetAhead = async (intents: string[]) => database()`delete from tasks where project_id is null and title = any(${intents.map(refundAheadTitle)}::text[])`
+const forgetAhead = async (intents: string[]) => database()`delete from tasks where project_id is null and title = any(${intents.map(refundAheadTitle)}::text[]) and notes = any(${intents.map(refundAheadNotes)}::text[])`
 
 test('an early refund or dispute stops waiting after an hour: the dispute matches no order, the refund is kept ahead with a task; a refund naming an order that is gone never waits and keeps nothing', async ({ request }) => {
   const order = await orderToPay()
@@ -563,6 +563,35 @@ test('a stray payment refunded in full before it was recorded (the order was can
     expect(await looseAhead(intent)).toEqual([true])
   } finally {
     await forgetAhead([intent])
+  }
+})
+
+test('two payments whose ids end in the same six characters, both refunded ahead: each has its own task, and one landing on its order finishes only its own', async ({ request }) => {
+  const [first, second] = [await orderToPay(), await orderToPay()]
+  const end = unique().slice(-6)
+  // The same last six characters, so the same title; only the whole id (the task's notes) tells them apart
+  first.pay = { ...first.pay, intent: `pi_e2eWebhookOne${end}` }
+  second.pay = { ...second.pay, intent: `pi_e2eWebhookTwo${end}` }
+  expect(refundAheadTitle(first.pay.intent)).toBe(refundAheadTitle(second.pay.intent))
+  try {
+    for (const order of [first, second]) expect(await deliver(request, madeAgo(refundedNaming(order.pay.intent, TOTAL, order.id), 2 * 60 * 60).body)).toBe(200)
+    expect(await looseAhead(first.pay.intent)).toEqual([false])
+    expect(await looseAhead(second.pay.intent)).toEqual([false])
+    expect(Number((await database()`select count(*)::int as n from tasks where title = ${refundAheadTitle(first.pay.intent)} and project_id is null`)[0].n)).toBe(2)
+
+    expect(await deliver(request, completed(first.pay).body)).toBe(200)
+    expect(await orderRow(first.id)).toMatchObject({ took: TOTAL, refunded: TOTAL })
+    expect(await looseAhead(first.pay.intent)).toEqual([true])
+    // The other payment's refund still waits, and so does its task
+    expect(await looseAhead(second.pay.intent)).toEqual([false])
+    expect(await keptAhead(second.pay.intent)).toMatchObject({ outcome: 'refund_ahead', order: null })
+    expect(await orderRow(second.id)).toMatchObject({ paid: null, refunded: null })
+
+    expect(await deliver(request, completed(second.pay).body)).toBe(200)
+    expect(await orderRow(second.id)).toMatchObject({ took: TOTAL, refunded: TOTAL })
+    expect(await looseAhead(second.pay.intent)).toEqual([true])
+  } finally {
+    await forgetAhead([first.pay.intent, second.pay.intent])
   }
 })
 

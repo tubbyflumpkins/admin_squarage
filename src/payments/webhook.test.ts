@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { apiVersionTitle, personTaskTitle, refundAheadId, refundAheadTitle } from './payment'
+import { apiVersionTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from './payment'
 import { apiVersionTask, chargeOrderRead } from './statements'
 import { STRIPE_API_VERSION, eventReader, testSignatureHeader, type EventReader } from './stripe'
 import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, otherApiVersion, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
@@ -280,14 +280,39 @@ describe('a refund ahead of its order', () => {
     expect(keep.params.slice(0, 2)).toEqual(['refund-ahead:pi_unitInvented', '50000'])
     expect(keep.params).toContain('refund_ahead')
     // The task: in no project, once while one is open, only for refund_ahead (the payment's lock is the one every writer of it holds)
-    expect(task.sql).toContain('insert into tasks (id, title, owner_id, due_day, project_id)')
+    expect(task.sql).toContain('insert into tasks (id, title, notes, owner_id, due_day, project_id)')
     expect(task.sql).toContain('null::varchar')
-    expect(task.sql).toContain('and not exists (select 1 from tasks t where t.title = ')
-    expect(task.params).toEqual(expect.arrayContaining([LOOSE, 'user-builder', '2026-12-14', 'refund_ahead']))
+    // "Once while open" is by the title AND the notes, which hold the payment's whole id
+    expect(task.sql).toMatch(/and not exists \(select 1 from tasks t where t\.title = \$\d+ and t\.notes = \$\d+ and t\.project_id is null and t\.completed_at is null\)/)
+    expect(task.params).toEqual(expect.arrayContaining([LOOSE, 'The payment in Stripe: pi_unitInvented', 'user-builder', '2026-12-14', 'refund_ahead']))
     expect(task.params).not.toContain('no_order')
     // One division only, and nothing of a customer's anywhere
     expect(texts.filter((one) => one.sql.includes('1 /'))).toHaveLength(1)
     expect(stand.chargeOrder).not.toHaveBeenCalled()
+  })
+
+  test('two payments whose ids end in the same six characters: one title, and each has its own task, raised and finished by its whole id', async () => {
+    const [one, other] = ['pi_unitFirstSAMEND', 'pi_unitOtherSAMEND']
+    expect(refundAheadTitle(one)).toBe(refundAheadTitle(other))
+    expect(refundAheadNotes(one)).not.toBe(refundAheadNotes(other))
+    expect(refundAheadNotes(one)).toBe('The payment in Stripe: pi_unitFirstSAMEND')
+    // Raised: the "if absent" of each names its own payment, so the first one's open task does not stand in for the second's
+    const raised: { sql: string; params: unknown[] }[] = []
+    for (const intent of [one, other]) {
+      const { texts } = await refund('refund_ahead', charge({ payment_intent: intent }))
+      const task = texts[5]
+      expect(task.params).toContain(refundAheadNotes(intent))
+      expect(task.params.filter((value) => typeof value === 'string' && value.startsWith('The payment in Stripe: '))).toEqual([refundAheadNotes(intent), refundAheadNotes(intent)])
+      raised.push(task)
+    }
+    expect(raised[0].sql).toBe(raised[1].sql)
+    // Finished: the payment landing on its order finishes the task of that payment only
+    const { stand, sent } = deps()
+    const payload = body('checkout.session.completed', session({ payment_intent: one }))
+    expect((await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).status).toBe(200)
+    const finish = sent[0].map(flat).find((statement) => statement.sql.includes('update tasks t set completed_at'))!
+    expect(finish.params).toContain(refundAheadNotes(one))
+    expect(finish.params).not.toContain(refundAheadNotes(other))
   })
 
   test('a charge that names nothing is never ahead: no_order as before, and the kept row and the task are for refund_ahead alone', async () => {
@@ -329,9 +354,8 @@ describe('a refund ahead of its order', () => {
     expect(aheadTask.params).not.toContain('paid_twice')
     expect(aheadTask.params).not.toContain('already_paid')
     // The task in no project is finished: the order's says it now
-    expect(loose.sql).toContain('update tasks t set completed_at = now(), updated_at = now() from orders o where t.title = ')
-    expect(loose.sql).toContain('and t.project_id is null and t.completed_at is null')
-    expect(loose.params).toContain(LOOSE)
+    expect(loose.sql).toMatch(/update tasks t set completed_at = now\(\), updated_at = now\(\) from orders o where t\.title = \$\d+ and t\.notes = \$\d+ and t\.project_id is null and t\.completed_at is null/)
+    expect(loose.params).toEqual(expect.arrayContaining([LOOSE, 'The payment in Stripe: pi_unitInvented']))
     // The kept row is marked applied with the order's id, so it is never applied twice
     expect(applied.sql).toContain("update stripe_events m set outcome = 'refunded', order_id = o.id from orders o where m.id = ")
     expect(applied.sql).toContain("and m.type = 'refund_ahead' and m.outcome = 'refund_ahead'")

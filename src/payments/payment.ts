@@ -94,9 +94,18 @@ export function orphanDisputeTitle(paymentIntentId: string): string {
 /**
  * The task for a refund that came before its payment was recorded on any order (`refund_ahead`): in no project, by the
  * payment's last six characters, never a customer. Finished when the payment's order is made and takes the refund.
+ * Its notes hold the payment's whole id (refundAheadNotes), and that is what it is matched by.
  */
 export function refundAheadTitle(paymentIntentId: string): string {
   return `A Stripe refund came before its payment was recorded. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
+}
+
+/**
+ * The notes of that task: the payment's whole id in Stripe, which the owner can search for there. The task is found
+ * by its title AND these notes, never by the title alone: two payments can end in the same six characters.
+ */
+export function refundAheadNotes(paymentIntentId: string): string {
+  return `The payment in Stripe: ${paymentIntentId}`
 }
 
 /** The id a refund kept ahead of its order is held under in stripe_events: one row per payment (never a Stripe event's own id, which starts `evt_`). */
