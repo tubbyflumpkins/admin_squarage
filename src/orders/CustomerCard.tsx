@@ -11,6 +11,7 @@ import Select from '@/kit/Select'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
 import TextField from '@/kit/TextField'
+import { serviceInForce } from '@/shipping/labels'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { saveOrderDetails } from './actions'
@@ -25,7 +26,7 @@ const sameForm = (a: Form, b: Form) => (Object.keys(a) as (keyof Form)[]).every(
 const orNone = (text: string) => (text.trim() === '' ? <Text as="span" tone="muted">None</Text> : text)
 
 /** The customer's fields. While anything differs from what it opened with, closing asks first. */
-function CustomerForm({ customer, onClose, guard }: { customer: Customer; onClose: () => void; guard: CloseGuard }) {
+function CustomerForm({ customer, addressIsData, onClose, guard }: { customer: Customer; addressIsData: boolean; onClose: () => void; guard: CloseGuard }) {
   const [start] = useState<Form>(() => ({
     customerName: customer.customerName,
     customerEmail: customer.customerEmail,
@@ -55,7 +56,13 @@ function CustomerForm({ customer, onClose, guard }: { customer: Customer; onClos
         <TextField label="Name" name="customerName" value={form.customerName} onChange={set('customerName')} required error={fields.customerName} />
         <TextField label="Email" name="customerEmail" type="email" value={form.customerEmail} onChange={set('customerEmail')} error={fields.customerEmail} />
         <Segmented label="Delivery" options={DELIVERY_OPTIONS} value={form.delivery} onChange={set('delivery')} />
-        <TextField label="Address" name="address" value={form.address} onChange={set('address')} multiline rows={3} error={fields.address} />
+        {addressIsData ? (
+          <Text size="sm" tone="muted">
+            The address is changed on the Shipping card, with Change address.
+          </Text>
+        ) : (
+          <TextField label="Address" name="address" value={form.address} onChange={set('address')} multiline rows={3} error={fields.address} />
+        )}
         <Select
           label="Came from"
           name="channel"
@@ -84,7 +91,7 @@ function CustomerForm({ customer, onClose, guard }: { customer: Customer; onClos
 }
 
 /** The order's customer: who, how to reach them, how it gets to them, where it came from. Edit opens the fields. */
-export default function CustomerCard({ customer, confirmation = null }: { customer: Customer; /** "Confirmation sent 12/16" and the like, from the Emails tab's log; null when the order has none */ confirmation?: string | null }) {
+export default function CustomerCard({ customer, addressIsData = false, confirmation = null }: { customer: Customer; /** The order's address is data (what a label goes to): it is changed on the Shipping card, not here */ addressIsData?: boolean; /** "Confirmation sent 12/16" and the like, from the Emails tab's log; null when the order has none */ confirmation?: string | null }) {
   const [open, setOpen] = useState(false)
   const close = () => setOpen(false)
   const { guard, requestClose } = useGuardedClose(close)
@@ -95,7 +102,7 @@ export default function CustomerCard({ customer, confirmation = null }: { custom
           { label: 'Name', value: customer.customerName },
           { label: 'Email', value: orNone(customer.customerEmail) },
           ...(customer.customerPhone ? [{ label: 'Phone', value: customer.customerPhone }] : []),
-          { label: 'Delivery', value: customer.shippingService && customer.delivery !== 'pickup' ? customer.shippingService : DELIVERY_LABELS[customer.delivery] },
+          { label: 'Delivery', value: serviceInForce(customer.delivery, customer.shippingService ?? null) ?? DELIVERY_LABELS[customer.delivery] },
           { label: 'Address', value: orNone(customer.address) },
           { label: 'Came from', value: orNone(customer.channel) },
         ]}
@@ -108,7 +115,7 @@ export default function CustomerCard({ customer, confirmation = null }: { custom
         </div>
       )}
       <Dialog open={open} onClose={requestClose} title="Customer" width="w-[min(92vw,560px)]">
-        {open && <CustomerForm customer={customer} onClose={close} guard={guard} />}
+        {open && <CustomerForm customer={customer} addressIsData={addressIsData} onClose={close} guard={guard} />}
       </Dialog>
     </Card>
   )

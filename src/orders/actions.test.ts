@@ -244,6 +244,17 @@ test('details save in one statement that renames the project too; an empty email
   expect(fake.calls.map((c) => c.chain[0])).toEqual(['select', 'execute'])
 })
 
+test('an order whose address is data (what a label goes to) refuses a text edited alone; the same text saves, and one with no such address saves any text', async () => {
+  const withData = [{ customerEmail: '', delivery: 'shipping', shipTo: { name: 'Pat', address: { line1: '1 Test St' } }, address: '1 Test St\nLos Angeles, CA 90012' }]
+  fake.results = [withData]
+  expect(await saveOrderDetails({ ...details, address: '9 Other St' })).toEqual({ ok: false, message: 'Change the address with Change address on the Shipping card.', fields: { address: 'Change the address with Change address on the Shipping card.' } })
+  expect(executed()).toEqual([])
+  fake.results = [withData, { rows: [{ project_id: 'p1' }] }]
+  expect(await saveOrderDetails({ ...details, address: '1 Test St\nLos Angeles, CA 90012' })).toEqual({ ok: true, data: undefined })
+  fake.results = [[{ ...withData[0], shipTo: null }], { rows: [{ project_id: 'p1' }] }]
+  expect(await saveOrderDetails({ ...details, address: '9 Other St' })).toEqual({ ok: true, data: undefined })
+})
+
 test('details for an order that is gone say so, read first or gone by the write', async () => {
   fake.results = [[]]
   expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })

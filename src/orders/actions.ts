@@ -43,6 +43,7 @@ const ALREADY_PAID = 'This order is already paid.'
 const NO_ITEMS = 'Add an item first.'
 const LAST_ITEM = 'A paid order keeps at least one item.'
 const SAVE_FAILED = 'That did not save. Try again.'
+const ADDRESS_IS_DATA = 'Change the address with Change address on the Shipping card.'
 
 const id = z.string().min(1).max(255)
 const customerName = z
@@ -137,11 +138,14 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
     const data = detailsSchema.parse(input)
     const store = database()
     const [before] = await store
-      .select({ customerEmail: orders.customerEmail, delivery: orders.delivery })
+      .select({ customerEmail: orders.customerEmail, delivery: orders.delivery, shipTo: orders.shipTo, address: orders.address })
       .from(orders)
       .where(eq(orders.id, data.id))
       .limit(1)
     if (!before) return fromRead(fail(GONE))
+    // An order whose address is data (`ship_to`, what a label goes to) has its address changed in one place, the Shipping card, which writes the data and the text together:
+    // a text edited alone here would leave the label going to the old address
+    if (before.shipTo != null && (before.address ?? '').trim() !== data.address) return fromRead(fail(ADDRESS_IS_DATA, { address: ADDRESS_IS_DATA }))
     const save = sql`
       with saved as (
         update orders set customer_name = ${data.customerName}, customer_email = ${data.customerEmail}, delivery = ${data.delivery},
