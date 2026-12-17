@@ -405,6 +405,21 @@ export function orphanDisputeTask(eventId: string, paymentIntentId: string, at: 
       and not exists (select 1 from tasks t where t.title = ${title} and t.completed_at is null)`
 }
 
+/**
+ * The owner's task about the API version events come at (apiVersionTitle), in no project: at most one a day, and none
+ * while one is open. Its own small batch, apart from the event's (webhook.ts): the title's lock, then the insert, so
+ * events arriving together raise one.
+ */
+export function apiVersionTask(title: string, at: { ownerId: string | null; today: Day }): SQL[] {
+  return [
+    titleLock(title),
+    sql`
+      insert into tasks (id, title, owner_id, due_day, project_id)
+      select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
+      where not exists (select 1 from tasks t where t.title = ${title} and (t.completed_at is null or t.created_at > now() - interval '1 day'))`,
+  ]
+}
+
 /** A dispute: a task on the order paid with its payment, once. */
 export function disputeBatch(event: EventRow, found: { paymentIntentId: string }, at: { ownerId: string | null; today: Day }): EventBatch {
   const order = { paymentIntentId: found.paymentIntentId }

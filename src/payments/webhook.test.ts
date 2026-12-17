@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { chargeOrderRead } from './statements'
-import { eventReader, testSignatureHeader, type EventReader } from './stripe'
-import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
+import { apiVersionTitle } from './payment'
+import { apiVersionTask, chargeOrderRead } from './statements'
+import { STRIPE_API_VERSION, eventReader, testSignatureHeader, type EventReader } from './stripe'
+import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, otherApiVersion, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
 
 // The handler with every dependency stood in: a reader built on a signing secret this test owns (events signed by
 // the SDK's own test helper), and a `send` that records the batches and answers as the database would. The SQL
@@ -209,6 +210,91 @@ test("a reader's other failure (not a bad signature) is 500", async () => {
   }
   const { stand } = deps()
   expect(await handleWebhook('{}', 'x', broken, stand)).toEqual({ status: 500 })
+})
+
+describe('an event at another API version than the pinned one', () => {
+  const OLD = '2020-08-27'
+  const TEST_TITLE = `Stripe is sending test events at another version than admin expects. Set the sandbox endpoint or the listener to ${STRIPE_API_VERSION}.`
+  const LIVE_TITLE = `Stripe is sending events at another version than admin expects. Set the live endpoint to ${STRIPE_API_VERSION}.`
+
+  test('the words name the cause and the version to set, by mode', () => {
+    expect(apiVersionTitle(false, STRIPE_API_VERSION)).toBe(TEST_TITLE)
+    expect(apiVersionTitle(true, STRIPE_API_VERSION)).toBe(LIVE_TITLE)
+  })
+
+  test('the pinned version, or none named, is no other version; another is said, cut to what a version is written with', () => {
+    expect(otherApiVersion({ apiVersion: STRIPE_API_VERSION })).toBeNull()
+    expect(otherApiVersion({ apiVersion: null })).toBeNull()
+    expect(otherApiVersion({})).toBeNull()
+    expect(otherApiVersion({ apiVersion: OLD })).toBe(OLD)
+    expect(otherApiVersion({ apiVersion: `2020-08-27\n${EMAIL} <b>${'x'.repeat(80)}` })).toMatch(/^[A-Za-z0-9._-]{1,40}$/)
+    expect(otherApiVersion({ apiVersion: '\n' })).toBe('unknown')
+  })
+
+  test('one log line (the type and the two versions only), one task in its own batch, and the event is handled all the same', async () => {
+    const { stand, sent } = deps()
+    const payload = body('checkout.session.completed', session(), { api_version: OLD })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
+    expect(logs).toEqual([
+      `Stripe webhook: a checkout.session.completed event came at API version ${OLD}; admin expects ${STRIPE_API_VERSION}.`,
+      'Stripe event …654321 (checkout.session.completed): paid, order #12',
+    ])
+    // The task first, apart from the event's batch: a lock on its title, then the insert
+    expect(sent).toHaveLength(2)
+    const [lock, task] = sent[0].map(textOf)
+    expect(sent[0]).toHaveLength(2)
+    expect(lock.sql).toContain('pg_advisory_xact_lock')
+    expect(task.sql).toContain('insert into tasks')
+    expect(task.params).toEqual(expect.arrayContaining([TEST_TITLE, 'user-builder', '2026-12-14']))
+    // then the payment, whole
+    expect(sent[1].map((statement) => textOf(statement).sql).join('\n')).toContain('paid_via')
+  })
+
+  test('the task is at most one a day, and none while one is open', () => {
+    const [, task] = apiVersionTask(TEST_TITLE, { ownerId: null, today: '2026-12-14' }).map(textOf)
+    expect(task.sql.replace(/\s+/g, ' ')).toContain("where not exists (select 1 from tasks t where t.title = $4 and (t.completed_at is null or t.created_at > now() - interval '1 day'))")
+    expect(task.sql).toContain('null::varchar')
+  })
+
+  test('a live event in production names the live endpoint', async () => {
+    const { stand, sent } = deps(undefined, { production: true })
+    const payload = body('checkout.session.completed', session(), { api_version: OLD, livemode: true })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
+    expect(textOf(sent[0][1]).params).toContain(LIVE_TITLE)
+  })
+
+  test('the pinned version, and an event that names none: nothing said, nothing more sent', async () => {
+    for (const over of [{ api_version: STRIPE_API_VERSION }, { api_version: null }, {}]) {
+      logs = []
+      const { stand, sent } = deps()
+      const payload = body('checkout.session.completed', session(), over)
+      expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
+      expect(sent).toHaveLength(1)
+      expect(logs).toEqual(['Stripe event …654321 (checkout.session.completed): paid, order #12'])
+    }
+  })
+
+  test('the task failing to be written never stops the event: one more line, by the error\'s name, and the payment is recorded', async () => {
+    let batches = 0
+    const { stand, sent } = deps((statements) => {
+      batches += 1
+      if (batches === 1) throw Object.assign(new Error(`Failed query: params ${EMAIL}`), { name: 'NeonDbError' })
+      return statements.map((_, i) => (i === 1 ? [{ outcome: 'paid', number: 12 }] : []))
+    })
+    const payload = body('checkout.session.completed', session(), { api_version: OLD })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
+    expect(sent).toHaveLength(2)
+    expect(logs[1]).toBe('Stripe webhook: the task about the API version could not be written: NeonDbError')
+    expect(logs.join(' ')).not.toContain(EMAIL)
+  })
+
+  test('an event of the other mode is recorded as that and says nothing of its version', async () => {
+    const { stand, sent } = deps((statements) => [[{ outcome: 'live_outside_production', number: null }], ...statements.slice(1).map(() => [])])
+    const payload = body('checkout.session.completed', session(), { api_version: OLD, livemode: true })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    expect(sent).toHaveLength(1)
+    expect(logs.join(' ')).not.toContain('API version')
+  })
 })
 
 describe('readRawBody', () => {

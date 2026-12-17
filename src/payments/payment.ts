@@ -80,3 +80,14 @@ export function personTaskTitle(kind: keyof typeof PERSON_TASKS, orderNumber: nu
 export function orphanDisputeTitle(paymentIntentId: string): string {
   return `Stripe dispute with no order. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
 }
+
+/**
+ * The task for events that come at another API version than the app is pinned to (an endpoint made at the account's
+ * default, say): the handler reads fields where the pinned version puts them, so an order made from such an event can
+ * lack its address. Fixed words (no version but the one to set), so it is found again: at most one a day.
+ */
+export function apiVersionTitle(live: boolean, expected: string): string {
+  return live
+    ? `Stripe is sending events at another version than admin expects. Set the live endpoint to ${expected}.`
+    : `Stripe is sending test events at another version than admin expects. Set the sandbox endpoint or the listener to ${expected}.`
+}

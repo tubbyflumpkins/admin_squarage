@@ -2,13 +2,13 @@ import { expect, test } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
 import { cancelOrderRow, deleteOrderRows, orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
-import { personTaskTitle } from '@/payments/payment'
+import { apiVersionTitle, personTaskTitle } from '@/payments/payment'
 import { stopWaiting, storeSession } from '@/payments/statements'
 import { leadTimeDaysOf } from '@/settings/values'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { card, errorsOf, makeOrder, send } from './orders'
 import { sessionCookie } from './session'
-import { deliver, eventBody as eventBodyOf, sessionObject as sessionObjectOf, signed, unique, type Payment } from './stripeEvents'
+import { PINNED_API_VERSION, deliver, eventBody as eventBodyOf, sessionObject as sessionObjectOf, signed, unique, type Payment } from './stripeEvents'
 import { admin } from './users'
 
 // Stripe's webhook on the run's server, against the tests' database: every event is signed with the run's
@@ -36,7 +36,7 @@ test.afterEach(async () => {
 const eventId = () => `${EVENT_PREFIX}${unique()}`
 
 /** An event's body as Stripe sends it, with an id of this spec's own when none is given. */
-const eventBody = (type: string, object: Record<string, unknown>, over: { id?: string; livemode?: boolean } = {}) => eventBodyOf(type, object, { ...over, id: over.id ?? eventId() })
+const eventBody = (type: string, object: Record<string, unknown>, over: { id?: string; livemode?: boolean; apiVersion?: string | null } = {}) => eventBodyOf(type, object, { ...over, id: over.id ?? eventId() })
 
 /** A Checkout Session as its events carry it. */
 const sessionObject = (pay: Payment, paymentStatus: 'paid' | 'unpaid', status = 'complete') => sessionObjectOf(pay, paymentStatus, { email: EMAIL, street: STREET }, status)
@@ -408,6 +408,42 @@ test('a wrong-mode delivery first, then the same event in the right mode: the ri
   expect(await buildTasks(order.id)).toBe(2)
   expect(await eventRow(id)).toMatchObject({ outcome: 'paid', order: order.id })
   expect(await eventRow(`${WRONG_MODE}${id}`)).toMatchObject({ outcome: 'live_outside_production' })
+})
+
+test('events at another API version than the pinned one are handled all the same, and raise one owner task however many come', async ({ request }) => {
+  const title = apiVersionTitle(false, PINNED_API_VERSION)
+  const loose = async () => Number((await database()`select count(*)::int as n from tasks where title = ${title} and project_id is null`)[0].n)
+  const sql = database()
+  // Serial with nothing else that sends such events; a task left by an aborted run is cleared first
+  await sql`delete from tasks where title = ${title} and project_id is null`
+  try {
+    const [first, second] = [await orderToPay(), await orderToPay()]
+    const paid = [first, second].map((order) => eventBody('checkout.session.completed', sessionObject(order.pay, 'paid'), { apiVersion: '2020-08-27' }))
+    expect(await Promise.all(paid.map((event) => deliver(request, event.body)))).toEqual([200, 200])
+    for (const [at, order] of [first, second].entries()) {
+      expect(await orderRow(order.id)).toMatchObject({ via: 'stripe', took: TOTAL })
+      expect(await eventRow(paid[at].id)).toMatchObject({ outcome: 'paid' })
+    }
+    expect(await loose()).toBe(1)
+    // Ticked today: still none the same day
+    await sql`update tasks set completed_at = now() where title = ${title} and project_id is null`
+    const third = await orderToPay()
+    expect(await deliver(request, eventBody('checkout.session.completed', sessionObject(third.pay, 'paid'), { apiVersion: '2020-08-27' }).body)).toBe(200)
+    expect(await loose()).toBe(1)
+    // Ticked more than a day ago: the same trouble again is said again
+    await sql`update tasks set created_at = now() - interval '2 days' where title = ${title} and project_id is null`
+    const fourth = await orderToPay()
+    expect(await deliver(request, eventBody('checkout.session.completed', sessionObject(fourth.pay, 'paid'), { apiVersion: '2020-08-27' }).body)).toBe(200)
+    expect(await loose()).toBe(2)
+    // The pinned version, and an event naming none, say nothing
+    const fifth = await orderToPay()
+    await sql`delete from tasks where title = ${title} and project_id is null`
+    expect(await deliver(request, completed(fifth.pay).body)).toBe(200)
+    expect(await deliver(request, eventBody('checkout.session.async_payment_succeeded', sessionObject(fifth.pay, 'paid'), { apiVersion: null }).body)).toBe(200)
+    expect(await loose()).toBe(0)
+  } finally {
+    await sql`delete from tasks where title = ${title} and project_id is null`
+  }
 })
 
 test('a body over 64 KB is refused before it is read further, and nothing is written', async ({ request }) => {

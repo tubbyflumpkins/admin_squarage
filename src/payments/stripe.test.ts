@@ -385,8 +385,15 @@ describe('eventReader', () => {
   const reader = () => eventReader({ STRIPE_WEBHOOK_SECRET: SECRET })!
 
   test('a signed event is read, from the signing secret alone: no API key is needed', () => {
-    expect(reader().read(body, sign(body))).toEqual({ id: 'evt_123456', type: 'checkout.session.completed', created: 1_765_000_000, livemode: false, data: { object: { id: 'cs_test_abc123' } } })
+    expect(reader().read(body, sign(body))).toEqual({ id: 'evt_123456', type: 'checkout.session.completed', created: 1_765_000_000, livemode: false, apiVersion: null, data: { object: { id: 'cs_test_abc123' } } })
     expect(eventReader({ STRIPE_WEBHOOK_SECRET: SECRET, STRIPE_SECRET_KEY: 'sk_live_x' })!.read(body, sign(body)).id).toBe('evt_123456')
+  })
+
+  test('the API version an event was rendered at is handed on (api_version), or null when it names none', () => {
+    for (const [sent, read] of [['2026-11-18.endive', '2026-11-18.endive'], ['2020-08-27', '2020-08-27'], [null, null], ['', null], [7, null]] as const) {
+      const versioned = JSON.stringify({ ...event, api_version: sent })
+      expect(reader().read(versioned, sign(versioned)).apiVersion, JSON.stringify(sent)).toBe(read)
+    }
   })
 
   test('a live event says so', () => {

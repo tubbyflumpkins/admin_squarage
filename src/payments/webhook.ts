@@ -9,8 +9,9 @@ import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
 import { checkoutIdOf } from '@/store/paidCheckout'
 import { fulfilCheckoutEvent, liveReadCheckout, type CheckoutReader, type LinkWebhook } from '@/store/paidWebhook'
 import { effectOf, objectIdOf, type PaidSession } from './events'
-import { OUTCOMES, type Outcome } from './payment'
+import { OUTCOMES, apiVersionTitle, type Outcome } from './payment'
 import {
+  apiVersionTask,
   chargeOrderRead,
   disputeBatch,
   expiredBatch,
@@ -22,7 +23,7 @@ import {
   type EventBatch,
   type EventRow,
 } from './statements'
-import { BadSignature, type EventReader, type StripeEvent } from './stripe'
+import { BadSignature, STRIPE_API_VERSION, type EventReader, type StripeEvent } from './stripe'
 
 // Stripe's webhook (POST /api/stripe/webhook): the only thing that marks an order paid from Stripe. The
 // signature is checked over the raw body before anything is parsed or read; then the event's effect (events.ts)
@@ -242,6 +243,36 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
 }
 
 /**
+ * The API version an event was rendered at, when it is not the one the app is pinned to (STRIPE_API_VERSION): cut
+ * to what a version is written with, for a log line. Null when it is the pinned one, or the event names none.
+ */
+export function otherApiVersion(event: Pick<StripeEvent, 'apiVersion'>): string | null {
+  const got = event.apiVersion
+  if (got === null || got === undefined || got === STRIPE_API_VERSION) return null
+  return got.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40) || 'unknown'
+}
+
+/**
+ * An event at another API version than the pinned one: a snapshot event takes its endpoint's version, and the handler
+ * reads fields where the pinned version puts them (the shipping address above all), so a wrong endpoint would make
+ * orders with no address and nothing naming the cause. One log line (the type and the two versions, nothing else)
+ * and the owner's task, at most one a day (apiVersionTask). Never stops the event: it is handled all the same, and
+ * a task that cannot be written is one more line. Only for an event of this server's own mode (the other mode's
+ * events are recorded and change nothing).
+ */
+async function sayOtherVersion(event: StripeEvent, deps: WebhookDeps): Promise<void> {
+  const got = otherApiVersion(event)
+  if (got === null || event.livemode !== deps.production) return
+  console.error(`Stripe webhook: a ${event.type.slice(0, 60)} event came at API version ${got}; admin expects ${STRIPE_API_VERSION}.`)
+  try {
+    const at = { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }
+    await deps.send(apiVersionTask(apiVersionTitle(event.livemode, STRIPE_API_VERSION), at))
+  } catch (error) {
+    console.error(`Stripe webhook: the task about the API version could not be written: ${error instanceof Error ? error.name : 'unknown error'}`)
+  }
+}
+
+/**
  * Stripe's POST, from its raw body and Stripe-Signature header. No reader (no STRIPE_WEBHOOK_SECRET): 500 with
  * nothing read. A signature that does not verify (wrong, missing, changed body, older than the SDK's
  * tolerance): 400, nothing written. A verified event: 200, whatever it did (ignored, a duplicate, no order).
@@ -249,6 +280,7 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
  * (waitsForItsPayment): 503, nothing written, one fixed line, so Stripe sends it again. `paidOrderNumber` is set
  * when the event made an order: the route sends that order's confirmation after the answer (src/mail/orderMail.ts).
  * `later` is other work a payment hands over to run after the answer too (a link's other sessions expired), best effort.
+ * An event at another API version than the pinned one is handled as any other, with a log line and a task (sayOtherVersion).
  */
 export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 | 503; paidOrderNumber?: number; later?: (() => Promise<void>)[] }> {
   if (!reader) {
@@ -268,9 +300,12 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
     return { status: 500 }
   }
   const what = `Stripe event ${named(event.id)} (${event.type.slice(0, 60)})`
+  const live = deps ?? liveWebhookDeps()
+  // Said first, and apart from the event's own batch: whatever becomes of the event, the owner is told
+  await sayOtherVersion(event, live)
   try {
     const later: (() => Promise<void>)[] = []
-    const { handled, number } = await apply(event, { ...(deps ?? liveWebhookDeps()), defer: (work) => void later.push(work) })
+    const { handled, number } = await apply(event, { ...live, defer: (work) => void later.push(work) })
     if (handled === WAIT) {
       // A fixed line: the type and the order's number, nothing else (no event id: the retry would log it again)
       console.log(`Stripe webhook: a ${event.type} came before its payment was recorded${number === null ? '' : `, for order #${number}`}. Answered 503 so Stripe sends it again.`)

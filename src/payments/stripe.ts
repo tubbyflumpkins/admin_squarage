@@ -30,9 +30,11 @@ export class BadSignature extends Error {
 
 /**
  * An event, as the event reader hands it on: the handler checks `data.object` itself (with zod) before reading a
- * field. `livemode`: Stripe's own word on whether it is a live event (Event.livemode).
+ * field. `livemode`: Stripe's own word on whether it is a live event (Event.livemode). `apiVersion`: the API version
+ * its `data.object` was rendered at (Event.api_version: the endpoint's own, chosen when the endpoint was made), or
+ * null when the event names none; the webhook says so when it is not STRIPE_API_VERSION (webhook.ts).
  */
-export type StripeEvent = { id: string; type: string; created: number; livemode: boolean; data: { object: unknown } }
+export type StripeEvent = { id: string; type: string; created: number; livemode: boolean; apiVersion?: string | null; data: { object: unknown } }
 
 /** Reads a webhook body. Needs only the signing secret, never the API key. */
 export interface EventReader {
@@ -447,10 +449,10 @@ export function eventReader(env: Env = process.env): EventReader | null {
       } catch {
         throw new BadSignature()
       }
-      const { id, type, created, livemode, data } = (event ?? {}) as Partial<StripeEvent>
+      const { id, type, created, livemode, data, api_version: apiVersion } = (event ?? {}) as Partial<StripeEvent> & { api_version?: unknown }
       if (typeof id !== 'string' || typeof type !== 'string' || typeof created !== 'number' || typeof livemode !== 'boolean') throw new BadSignature()
       if (!data || typeof data !== 'object' || !('object' in data)) throw new BadSignature()
-      return { id, type, created, livemode, data: { object: data.object } }
+      return { id, type, created, livemode, apiVersion: typeof apiVersion === 'string' && apiVersion !== '' ? apiVersion : null, data: { object: data.object } }
     },
   }
 }
