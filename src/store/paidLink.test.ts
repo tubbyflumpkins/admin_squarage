@@ -156,6 +156,14 @@ describe('the batch of a paid link checkout', () => {
     expect(item.params).not.toContain('Warped Console, Console / Walnut')
   })
 
+  test('a row frozen before officeTitle existed (an older row) pays too: the order line falls back to the customer-facing title', async () => {
+    const older = row({ lines: [{ variantId: null, productId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null }] })
+    const { deps, sent } = stand({ row: older, projectId: 'project-link' })
+    await post(deps)
+    const item = sent[0].map(textOf).find((statement) => statement.sql.includes('insert into order_items'))!
+    expect(item.params).toContain('Warped Console, Console / Walnut')
+  })
+
   test('the checkout is completed for a payment or a second payment, the others of the link are ended only after a first, and the refund task is on the order that holds the link', async () => {
     const { deps, sent } = stand({ row: row(), projectId: 'project-link' })
     await post(deps)

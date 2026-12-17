@@ -401,6 +401,8 @@ export async function endCheckout(row: Pick<CheckoutRow, 'id' | 'sessionId' | 'm
 
 /** Bump when the held object's shape changes (a limit added): a process that predates it rebuilds what it holds instead of calling what it lacks. */
 export const HELD_VERSION = 2
+/** The names of the limits the code calls, read once (a held object is checked against these on every request, without building a new set of limits each time). */
+const LIMIT_NAMES = Object.keys(storeLimits())
 export type HeldState = { version: number; limits: ReturnType<typeof storeLimits>; turns: Turns }
 
 /**
@@ -410,7 +412,7 @@ export type HeldState = { version: number; limits: ReturnType<typeof storeLimits
  * meets a held object that lacks it.
  */
 export function currentHeld(held: unknown): HeldState {
-  const wanted = Object.keys(storeLimits())
+  const wanted = LIMIT_NAMES
   const state = held as Partial<HeldState> | null | undefined
   const limits = state?.limits as Record<string, unknown> | undefined
   const sound = state?.version === HELD_VERSION && typeof state.turns === 'function' && limits !== undefined && limits !== null && wanted.every((name) => typeof limits[name] === 'function')
