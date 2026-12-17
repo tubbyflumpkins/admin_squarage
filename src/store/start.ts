@@ -394,11 +394,9 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     }
     // An order that holds the link's token has paid it, whatever labs has marked yet
     if (plan.kind === 'closed' || order !== null) {
-      // Labs marked it paid by hand (no order): its open checkouts and their sessions are ended before it is said
-      if (order === null) {
-        const ended = await endOpenOfLink(token, start.checkoutId, deps)
-        if (ended !== null) return ended
-      }
+      // Labs marked it paid by hand, or an order made by hand holds it (no checkout): its open checkouts and their sessions are ended before it is said
+      const ended = await endOpenOfLink(token, start.checkoutId, deps)
+      if (ended !== null) return ended
       return closedAnswer(order !== null && order.checkoutId !== null && order.checkoutId === start.checkoutId ? order.statusToken : null)
     }
     if (plan.kind === 'not_found') {

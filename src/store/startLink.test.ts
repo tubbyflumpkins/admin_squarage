@@ -564,6 +564,18 @@ describe('ending another checkout of the link follows its session', () => {
   })
 })
 
+describe('a link held by an order made by hand', () => {
+  test('is closed, and its open checkouts and sessions are ended first', async () => {
+    const { ask } = setup()
+    const deps = withLink()
+    const first = body(await ask(deps, link()))
+    deps.labs.orders.set(TOKEN, { checkoutId: null, statusToken: null })
+    expect(await ask(deps, link(), { clientIp: '203.0.113.9' })).toEqual({ status: 409, body: { problem: 'closed' } })
+    expect(deps.db.held.get(first.checkoutId)?.status).toBe('expired')
+    expect(deps.stripe.open()).toEqual([])
+  })
+})
+
 describe('what is refused ends only what it makes unpayable', () => {
   test('a link labs marked paid by hand: its open checkouts and sessions are ended first, then closed', async () => {
     const { ask } = setup()
