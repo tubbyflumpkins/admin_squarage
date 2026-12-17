@@ -1,6 +1,7 @@
+import { customerPaymentOf, paymentWords } from '@/orders/customer'
 import { answerLines, orderStateOf } from '@/store/orderStatus'
 import type { MailMessage, MailResult } from './send'
-import { confirmationEmail, shippedEmail, type RenderedEmail } from './orderEmails.email'
+import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, receiptEmail, shippedEmail, type RenderedEmail } from './orderEmails.email'
 
 // The sender of order_emails rows. One row, one send: the row is CLAIMED in one statement that returns it (two
 // senders can never both take it), the template is built from the order as it is now, the message goes through
@@ -15,8 +16,21 @@ import { confirmationEmail, shippedEmail, type RenderedEmail } from './orderEmai
 export { SENDING_PREFIX, SENDING_STALE_MS } from './marks'
 export const NOT_SET_UP = 'Email is not set up on this machine.'
 
-/** `mark` is the `sending <time>` the claim wrote: the outcome is recorded only while the row still holds it. */
-export type EmailRow = { id: string; orderId: string; shipmentId: string | null; kind: 'confirmation' | 'shipped'; toEmail: string; mark: string }
+/**
+ * The emails an order can send (order_emails.kind; the schema's list, held equal by a test). `confirmation` is
+ * queued by a website payment and `shipped` by a shipment; the rest only by a press in the office (queueOrderEmail):
+ * the three a status offers, and the receipt.
+ */
+export const EMAIL_KINDS = ['confirmation', 'shipped', 'in_production', 'built', 'ready_for_pickup', 'receipt'] as const
+export type EmailKind = (typeof EMAIL_KINDS)[number]
+/** The kinds the office queues by hand, from an order's page. */
+export const OFFICE_KINDS = ['in_production', 'built', 'ready_for_pickup', 'receipt'] as const satisfies readonly EmailKind[]
+export type OfficeKind = (typeof OFFICE_KINDS)[number]
+/** A stored kind as one of the list, or null (a row written by newer code than this). */
+export const emailKindOf = (value: unknown): EmailKind | null => (typeof value === 'string' && (EMAIL_KINDS as readonly string[]).includes(value) ? (value as EmailKind) : null)
+
+/** `mark` is the `sending <time>` the claim wrote: the outcome is recorded only while the row still holds it. `kind` is null for a kind this code does not know: never sent. */
+export type EmailRow = { id: string; orderId: string; shipmentId: string | null; kind: EmailKind | null; toEmail: string; mark: string }
 
 /** The order as the sender reads it: the fields the status call shows, plus what the customer needs written. */
 export type OrderFacts = {
@@ -34,6 +48,9 @@ export type OrderFacts = {
   cancelled: boolean
   paidCents: number | null
   refundedCents: number | null
+  /** The day it was paid ('YYYY-MM-DD') and how (orders.paid_via), or null: the receipt says them */
+  paidDay?: string | null
+  paidVia?: string | null
   lines: { title: string; quantity: number; unitCents: number }[]
   /** The checkout's frozen lines (JSON text), or null: they carry the variant's title and the photo */
   frozen: string | null
@@ -62,6 +79,8 @@ export type MailDeps = {
   /** Whether a mail key is set on this machine (nothing is claimed without one) */
   configured: () => boolean
   now: () => Date
+  /** The studio's number for texts as an email shows it (textNumberOf of STUDIO_TEXT_NUMBER), or null: the ready-for-pickup email names it */
+  textNumber?: string | null
 }
 
 export type SendOutcome =
@@ -77,8 +96,9 @@ export const orderUrl = (siteUrl: string, token: string) => `${siteUrl}/order/${
 
 const short = (text: string) => text.slice(0, 200)
 
-/** The email for this order, or the reason it cannot be made. */
-export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteUrl: string | null): { email: RenderedEmail } | { problem: string } {
+/** The email for this order, or the reason it cannot be made. `textNumber` is the studio's number for texts as shown, or null. */
+export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteUrl: string | null, textNumber: string | null = null): { email: RenderedEmail } | { problem: string } {
+  if (kind === null) return { problem: 'Not sent: this kind of email is not known here.' }
   const state = orderStateOf({ cancelled: facts.cancelled, paidCents: facts.paidCents, refundedCents: facts.refundedCents, shipments: [] })
   if (state === 'refunded') return { problem: 'Not sent: the order was refunded in full.' }
   if (state === 'cancelled') return { problem: 'Not sent: the order was cancelled.' }
@@ -86,6 +106,14 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
   if (facts.statusToken === null) return { problem: 'Not sent: the order has no page to link to.' }
   const link = orderUrl(siteUrl, facts.statusToken)
   const lines = answerLines({ lines: facts.lines, frozen: facts.frozen })
+  const whose = { number: facts.number, customerName: facts.customerName, orderUrl: link }
+  if (kind === 'in_production') return { email: inProductionEmail(whose) }
+  if (kind === 'built') return { email: builtEmail({ ...whose, delivery: facts.delivery }) }
+  if (kind === 'ready_for_pickup') {
+    // The delivery changed after the press: a shipped order is never told to come and get it
+    if (facts.delivery !== 'pickup') return { problem: 'Not sent: the order is not a pickup.' }
+    return { email: readyForPickupEmail({ ...whose, textNumber }) }
+  }
   if (kind === 'shipped') {
     if (facts.shipment === null) return { problem: 'Not sent: the shipment is gone.' }
     if (facts.shipment.status === 'voided') return { problem: 'Not sent: the label was voided.' }
@@ -94,6 +122,26 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
     return { email: shippedEmail({ number: facts.number, customerName: facts.customerName, carrier, trackingNumber, trackingUrl, lines, orderUrl: link }) }
   }
   const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
+  if (kind === 'receipt') {
+    const payment = customerPaymentOf({ paidDay: facts.paidDay ?? null, paidVia: facts.paidVia ?? null, paidCents: facts.paidCents, refundedCents: facts.refundedCents })
+    return {
+      email: receiptEmail({
+        ...whose,
+        lines,
+        subtotalCents,
+        discountCents: facts.discountCents,
+        shippingCents: facts.shippingCents,
+        shippingLabel: facts.shippingService,
+        taxCents: facts.taxCents,
+        // What Stripe took when it paid the order, else the lines, shipping and tax less the discount: the status answer's own total
+        totalCents: facts.paidCents ?? Math.max(0, subtotalCents + facts.shippingCents + facts.taxCents - facts.discountCents),
+        delivery: facts.delivery,
+        paidWords: paymentWords(payment),
+        unpaid: payment.status === 'unpaid',
+        refundedCents: payment.refundedCents,
+      }),
+    }
+  }
   return {
     email: confirmationEmail({
       number: facts.number,
@@ -123,7 +171,7 @@ export async function sendOrderEmail(id: string, deps: MailDeps): Promise<SendOu
     row = await deps.store.claim(id, deps.now())
     if (row === null) return { kind: 'taken' }
     const facts = await deps.store.load(row)
-    const built = facts === null ? { problem: 'Not sent: the order is gone.' } : buildOrderEmail(row.kind, facts, deps.siteUrl)
+    const built = facts === null ? { problem: 'Not sent: the order is gone.' } : buildOrderEmail(row.kind, facts, deps.siteUrl, deps.textNumber ?? null)
     if ('problem' in built) {
       await deps.store.record(row.id, row.mark, { status: 'failed', error: built.problem })
       return { kind: 'not_sent', reason: built.problem }

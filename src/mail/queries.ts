@@ -89,6 +89,17 @@ export async function readSamplePhotos(): Promise<string[]> {
   return rows.map((row) => row.url)
 }
 
+/** A row of an order's own emails, as its page reads it. */
+export type OrderMailRow = { kind: string; status: string; error: string | null; sentAt: Date | null }
+
+/** The order's emails that are about the order itself (no shipment): its confirmation, its receipt, the ones a status sent. At most one of each kind. */
+export async function readOrderMail(orderId: string): Promise<OrderMailRow[]> {
+  return database()
+    .select({ kind: orderEmails.kind, status: orderEmails.status, error: orderEmails.error, sentAt: orderEmails.sentAt })
+    .from(orderEmails)
+    .where(and(eq(orderEmails.orderId, orderId), isNull(orderEmails.shipmentId)))
+}
+
 /** The order's confirmation row (the one with no shipment), or null. */
 export async function readConfirmation(orderId: string): Promise<{ status: string; error: string | null; sentAt: Date | null } | null> {
   const [row] = await database()

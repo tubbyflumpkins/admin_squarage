@@ -1,11 +1,13 @@
 import { welcomeEmailHtml, WELCOME_SUBJECT } from '@/email-capture/welcomeEmail'
-import { confirmationEmail, shippedEmail, type EmailLine, type RenderedEmail } from './orderEmails.email'
+import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, receiptEmail, shippedEmail, type EmailLine, type RenderedEmail } from './orderEmails.email'
 
 // The invented order the Emails tab shows and "Send me a test" sends. Pure: nothing here is a customer's.
 
-export const TEMPLATES = ['welcome', 'confirmation', 'shipped'] as const
+export const TEMPLATES = ['welcome', 'confirmation', 'in_production', 'built', 'shipped', 'ready_for_pickup', 'receipt'] as const
 export type TemplateName = (typeof TEMPLATES)[number]
-export const TEMPLATE_NAMES: Record<TemplateName, string> = { welcome: 'Welcome', confirmation: 'Order confirmation', shipped: 'Shipped' }
+export const TEMPLATE_NAMES: Record<TemplateName, string> = {
+  welcome: 'Welcome', confirmation: 'Order confirmation', in_production: 'In production', built: 'Built', shipped: 'Shipped', ready_for_pickup: 'Ready for pickup', receipt: 'Receipt',
+}
 
 /** The sample's two lines, with real product photos when the catalog has any. */
 export function sampleLines(photos: readonly string[]): EmailLine[] {
@@ -21,11 +23,35 @@ const LOCAL_PHOTO = '/images/email/wordmark.png'
 /**
  * `preview` is the Emails tab's own frame, which loads pictures from this app: with no catalog photos the first
  * line shows the wordmark file as its photo, so the photo column is seen. A test send passes neither.
+ * `textNumber` is the studio's number for texts as the server has it set (shown as it will be sent), or null:
+ * the ready-for-pickup sample then asks for a reply only, as the real one would.
  */
-export function sampleEmail(name: TemplateName, photos: readonly string[], wordmarkUrl?: string, preview = false): RenderedEmail {
+export function sampleEmail(name: TemplateName, photos: readonly string[], wordmarkUrl?: string, preview = false, textNumber: string | null = null): RenderedEmail {
   const lines = sampleLines(preview && photos.length === 0 ? [LOCAL_PHOTO] : photos)
   const orderUrl = 'https://www.squarage.com/order/sample'
+  const whose = { number: 1001, customerName: 'Sample Customer', orderUrl, wordmarkUrl, preview }
   switch (name) {
+    case 'in_production':
+      return inProductionEmail(whose)
+    case 'built':
+      return builtEmail({ ...whose, delivery: 'shipping' })
+    case 'ready_for_pickup':
+      return readyForPickupEmail({ ...whose, textNumber })
+    case 'receipt':
+      return receiptEmail({
+        ...whose,
+        lines,
+        subtotalCents: 190_000,
+        discountCents: 0,
+        shippingCents: 12_500,
+        shippingLabel: 'Standard',
+        taxCents: 18_700,
+        totalCents: 221_200,
+        delivery: 'shipping',
+        paidWords: 'Paid Dec 5, 2026 online',
+        unpaid: false,
+        refundedCents: 0,
+      })
     case 'welcome':
       return { subject: WELCOME_SUBJECT, html: welcomeEmailHtml('WELCOME10-SAMPLE'), text: '' }
     case 'confirmation':

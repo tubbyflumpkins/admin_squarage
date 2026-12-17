@@ -864,7 +864,8 @@ export const shipments = pgTable('shipments', {
 
 // One row per email the storefront sends: the order's confirmation, and a shipped notice per shipment.
 // kind and status have no check, so a new one needs no migration; these lists are today's known values.
-export const ORDER_EMAIL_KINDS = ['confirmation', 'shipped'] as const
+// The column has no check (migration 0005), so a new kind needs no migration. src/mail/orderMail.ts mirrors the list (a test holds them equal).
+export const ORDER_EMAIL_KINDS = ['confirmation', 'shipped', 'in_production', 'built', 'ready_for_pickup', 'receipt'] as const
 export const ORDER_EMAIL_STATUSES = ['queued', 'sent', 'failed'] as const
 export const orderEmails = pgTable('order_emails', {
   id: varchar('id', { length: 255 }).primaryKey(),

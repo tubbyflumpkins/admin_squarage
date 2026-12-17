@@ -5,6 +5,7 @@ import Pager from '@/kit/Pager'
 import Pill from '@/kit/Pill'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
+import { orderNumber } from '@/orders/order'
 import { PAGE_SIZE, type SentRow } from './queries'
 import SendButton from './SendButton'
 import { actionOf, errorWords, heldWords, KIND_WORDS, STATE_TONES, STATE_WORDS, stateOf } from './states'
@@ -22,7 +23,7 @@ export default function SentCard({ rows, total, page, today, now, hrefFor }: { r
         <div className="min-w-[760px]">
           <List
             columns={[
-              { key: 'order', width: 'max-content', render: (row) => <TextLink href={`/orders/${row.orderId}`} tone="default">Order {row.orderNumber}</TextLink> },
+              { key: 'order', width: 'max-content', render: (row) => <TextLink href={`/orders/${row.orderId}`} tone="default">Order {orderNumber(row.orderNumber)}</TextLink> },
               { key: 'kind', width: '1fr', render: (row) => KIND_WORDS[row.kind] ?? row.kind },
               { key: 'state', width: 'max-content', render: (row) => <Pill tone={STATE_TONES[stateOf(row, now)]}>{STATE_WORDS[stateOf(row, now)]}</Pill> },
               {
@@ -54,7 +55,7 @@ export default function SentCard({ rows, total, page, today, now, hrefFor }: { r
               const action = actionOf(stateOf(row, now))
               return action === null ? null : <SendButton id={row.id} label={action} />
             }}
-            empty={{ title: 'Nothing sent yet.', hint: 'A paid order from the website queues its confirmation here.' }}
+            empty={{ title: 'Nothing sent yet.', hint: 'A paid order from the website queues its confirmation here. An email sent from an order shows here too.' }}
           />
         </div>
       </div>

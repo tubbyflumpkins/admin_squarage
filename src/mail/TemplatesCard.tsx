@@ -34,8 +34,9 @@ export default function TemplatesCard({ templates }: { templates: Template[] }) 
       }
     >
       <div className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="w-full max-w-md">
+        {/* Seven emails: the picker takes the card's width, the frame's width sits under it */}
+        <div className="flex flex-col items-start gap-3">
+          <div className="w-full">
             <Segmented
               label="Email"
               options={templates.map((template) => ({ value: template.name, label: template.label }))}

@@ -4,9 +4,11 @@ import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
+import { textNumberOf } from '@/orders/customer'
 import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP } from './orderMail'
 import { sendRow } from './orderMailLive'
+import { sendAnswer } from './outcome'
 import { readSamplePhotos } from './queries'
 import { sampleEmail, TEMPLATES } from './samples'
 import { sendMail } from './send'
@@ -25,20 +27,7 @@ export async function sendEmailRow(input: unknown): Promise<ActionResult<{ messa
     const { id } = sendSchema.parse(input)
     const outcome = await sendRow(id)
     revalidateOffice()
-    switch (outcome.kind) {
-      case 'off':
-        return fail(NOT_SET_UP)
-      case 'taken':
-        return fail('That email is sent or being sent already.')
-      case 'held':
-        return ok({ message: 'Held: this machine does not mail that address. It sends in production.' })
-      case 'not_sent':
-        return fail(outcome.reason)
-      case 'failed':
-        return fail(`It did not send. ${outcome.reason}`)
-      case 'sent':
-        return ok({ message: 'Sent.' })
-    }
+    return sendAnswer(outcome)
   } catch (error) {
     return failureOf(error)
   }
@@ -49,7 +38,7 @@ export async function sendTestEmail(input: unknown): Promise<ActionResult<{ mess
   try {
     const user = await requireSectionForAction('emails')
     const { template } = testSchema.parse(input)
-    const sample = sampleEmail(template, await readSamplePhotos().catch(() => []))
+    const sample = sampleEmail(template, await readSamplePhotos().catch(() => []), undefined, false, textNumberOf(process.env.STUDIO_TEXT_NUMBER))
     const result = await sendMail({
       to: user.email,
       subject: `[Test] ${sample.subject}`,

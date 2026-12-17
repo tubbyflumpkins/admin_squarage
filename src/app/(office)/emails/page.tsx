@@ -4,6 +4,7 @@ import { todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
 import { pageOf, readSamplePhotos, readSent, readSubscribers } from '@/mail/queries'
 import { sampleEmail, TEMPLATE_NAMES, TEMPLATES } from '@/mail/samples'
+import { textNumberOf } from '@/orders/customer'
 import SentCard from '@/mail/SentCard'
 import SubscribersCard from '@/mail/SubscribersCard'
 import TemplatesCard from '@/mail/TemplatesCard'
@@ -24,8 +25,10 @@ export default async function EmailsPage({ searchParams }: { searchParams: Promi
   const sentPage = pageOf(query.sent)
   const subscribersPage = pageOf(query.subscribers)
   const [photos, sent, subscribers] = await Promise.all([readSamplePhotos().catch(() => []), readSent(sentPage), readSubscribers(subscribersPage)])
+  // The studio's number for texts is the server's setting: the ready-for-pickup sample shows it as it will be sent
+  const textNumber = textNumberOf(process.env.STUDIO_TEXT_NUMBER)
   const templates = TEMPLATES.map((name) => {
-    const email = sampleEmail(name, photos, LOCAL_WORDMARK, true)
+    const email = sampleEmail(name, photos, LOCAL_WORDMARK, true, textNumber)
     return { name, label: TEMPLATE_NAMES[name], subject: email.subject, html: email.html }
   })
   const today = todayInStudio()

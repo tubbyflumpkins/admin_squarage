@@ -22,7 +22,7 @@ export const STATE_TONES: Record<EmailState, 'neutral' | 'green' | 'orange' | 'r
   failed: 'red',
 }
 
-export const KIND_WORDS: Record<string, string> = { confirmation: 'Order confirmation', shipped: 'Shipped' }
+export const KIND_WORDS: Record<string, string> = { confirmation: 'Order confirmation', shipped: 'Shipped', in_production: 'In production', built: 'Built', ready_for_pickup: 'Ready for pickup', receipt: 'Receipt' }
 
 /**
  * A `sending <time>` mark older than SENDING_STALE_MS is a sender that died: the claim statement takes such a row
@@ -54,17 +54,22 @@ export function errorWords(row: { status: string; error: string | null }): strin
   return row.error
 }
 
-/** An order's own page's line about its confirmation: "Confirmation sent 12/16", "Confirmation waiting", "Confirmation failed". */
-export function confirmationLine(row: { status: string; error: string | null; sentAt: Date | null } | null, now: Date): string | null {
+/** An order's own page's line about one of its emails, named by `what`: "Receipt sent 12/16", "Receipt waiting", "Receipt failed". Null when the order has no such row. */
+export function emailLine(what: string, row: { status: string; error: string | null; sentAt: Date | null } | null, now: Date): string | null {
   if (row === null) return null
   const state = stateOf(row, now)
   if (state === 'sent') {
-    if (row.sentAt === null) return 'Confirmation sent'
+    if (row.sentAt === null) return `${what} sent`
     const [, month, day] = dayOfInstant(row.sentAt).split('-')
-    return `Confirmation sent ${Number(month)}/${Number(day)}`
+    return `${what} sent ${Number(month)}/${Number(day)}`
   }
-  if (state === 'failed') return 'Confirmation failed'
-  return 'Confirmation waiting'
+  if (state === 'failed') return `${what} failed`
+  return `${what} waiting`
+}
+
+/** An order's own page's line about its confirmation: "Confirmation sent 12/16", "Confirmation waiting", "Confirmation failed". */
+export function confirmationLine(row: { status: string; error: string | null; sentAt: Date | null } | null, now: Date): string | null {
+  return emailLine('Confirmation', row, now)
 }
 
 /** Why a held row was held: not an error (the email is fine and sends in production), so the screen shows it quietly. */

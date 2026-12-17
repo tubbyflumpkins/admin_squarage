@@ -3,7 +3,8 @@ import { sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { revalidateOffice } from '@/lib/revalidate'
 import { storeOrigin } from '@/store/origin'
-import { sendOrderEmail, type EmailRow, type MailDeps, type MailStore, type OrderFacts, type SendOutcome, type WaitingReader } from './orderMail'
+import { textNumberOf } from '@/orders/customer'
+import { emailKindOf, sendOrderEmail, type EmailRow, type MailDeps, type MailStore, type OrderFacts, type SendOutcome, type WaitingReader } from './orderMail'
 import { claimStatement, recordStatement } from './orderMailStatements'
 import { sendMail } from './send'
 
@@ -21,14 +22,15 @@ export const liveStore: MailStore = {
   async claim(id, now) {
     const [row] = (await database().execute(claimStatement(id, now))).rows
     if (row === undefined) return null
-    return { id: String(row.id), orderId: String(row.order_id), shipmentId: text(row.shipment_id), kind: row.kind === 'shipped' ? 'shipped' : 'confirmation', toEmail: String(row.to_email), mark: String(row.error) } satisfies EmailRow
+    return { id: String(row.id), orderId: String(row.order_id), shipmentId: text(row.shipment_id), kind: emailKindOf(row.kind), toEmail: String(row.to_email), mark: String(row.error) } satisfies EmailRow
   },
   async load(row) {
     const store = database()
     const [order] = (
       await store.execute(sql`
         select o.number, o.customer_name, o.delivery, o.shipping_cents, o.tax_cents, o.discount_cents, o.shipping_service, o.address, o.status_token,
-          o.cancelled_at is not null as cancelled, o.stripe_paid_cents as paid_cents, o.refunded_cents, o.ship_to ->> 'name' as ship_to_name, o.checkout_id
+          o.cancelled_at is not null as cancelled, o.stripe_paid_cents as paid_cents, o.refunded_cents, o.ship_to ->> 'name' as ship_to_name, o.checkout_id,
+          o.paid_day::text as paid_day, o.paid_via
         from orders o where o.id = ${row.orderId} limit 1`)
     ).rows
     if (order === undefined) return null
@@ -52,6 +54,8 @@ export const liveStore: MailStore = {
       cancelled: order.cancelled === true,
       paidCents: whole(order.paid_cents),
       refundedCents: whole(order.refunded_cents),
+      paidDay: text(order.paid_day),
+      paidVia: text(order.paid_via),
       lines: lines.rows.map((line) => ({ title: String(line.title), quantity: Number(line.quantity), unitCents: Number(line.unit_cents) })),
       frozen: frozen === null ? null : text(frozen.rows[0]?.lines),
       shipment: found === undefined ? null : { carrier: text(found.carrier), trackingNumber: text(found.tracking_number), trackingUrl: text(found.tracking_url), status: String(found.status) },
@@ -68,7 +72,15 @@ export const liveStore: MailStore = {
 
 /** The dependencies as this server has them, read now (a changed variable needs no rebuild). */
 export function liveMailDeps(): MailDeps {
-  return { store: liveStore, sendMail, siteUrl: storeOrigin(process.env.STORE_SITE_URL), configured: () => Boolean(process.env.RESEND_API_KEY), now: () => new Date() }
+  return {
+    store: liveStore,
+    sendMail,
+    siteUrl: storeOrigin(process.env.STORE_SITE_URL),
+    configured: () => Boolean(process.env.RESEND_API_KEY),
+    now: () => new Date(),
+    // The studio's number for texts is a setting of the server, never written in the code
+    textNumber: textNumberOf(process.env.STUDIO_TEXT_NUMBER),
+  }
 }
 
 export const sendRow = (id: string): Promise<SendOutcome> => sendOrderEmail(id, liveMailDeps())
