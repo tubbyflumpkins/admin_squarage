@@ -20,7 +20,7 @@
  *   `error`: 500 and nothing made; `lostafter`: the transaction is made and the connection dropped; `lostbefore`: connection dropped, nothing made;
  *   `slowafter`: made, answered only after `delayMs`; `notjson`: made, a 200 that is not JSON; `queued`: made, WAITING until /__fake/finish; `results`:
  *   a multi-parcel answer as `{ results: [...] }`; `late`: the connection is dropped and nothing made until /__fake/land; `slowsecond`: a multi-parcel
- *   purchase whose first label is made and whose others are WAITING until /__fake/finish), /__fake/refund `{ mode: ok | refused | error | refunderror | refusesecond }` (refunderror: the transaction becomes REFUNDERROR; refusesecond: the second refund asked is refused), /__fake/land, /__fake/list `{ mode: ok | error | short | siblingserror }` (the
+ *   purchase whose first label is made and whose others are WAITING until /__fake/finish), /__fake/refund `{ mode: ok | refused | error | refunderror | refusesecond | lost }` (lost: the refund is answered QUEUED and the transaction stays SUCCESS; refunderror: the transaction becomes REFUNDERROR; refusesecond: the second refund asked is refused), /__fake/land, /__fake/list `{ mode: ok | error | short | siblingserror }` (the
  *   transactions list. `error`: every list is a 500. The next two touch only the list of a rate that HAS transactions, so the check before a purchase still
  *   passes and the read of the other labels after it does not: `short` answers with the rate's first transaction alone, as if the others were not listed
  *   yet; `siblingserror` answers 500), /__fake/track `{ status }` (the tracking word a transaction now carries: TRANSIT, DELIVERED, ...), /__fake/finish (waiting
@@ -68,7 +68,7 @@ type State = {
   transactions: FakeTransaction[]
   calls: { method: string; path: string; body: unknown }[]
   purchase: { mode: FakePurchaseMode; delayMs: number }
-  refund: 'ok' | 'refused' | 'error' | 'refunderror' | 'refusesecond'
+  refund: 'ok' | 'refused' | 'error' | 'refunderror' | 'refusesecond' | 'lost'
   refundCalls: number
   shipments: Map<string, FakeShipment>
   late: Record<string, unknown> | null
@@ -240,6 +240,8 @@ async function labelCalls(state: State, request: IncomingMessage, response: Serv
     }
     if (state.refund === 'refusesecond' && state.refundCalls === 2) return reply(response, 200, { object_id: 'refund_fake', status: 'ERROR', transaction: found.id })
     if (state.refund === 'refused') return reply(response, 200, { object_id: 'refund_fake', status: 'ERROR', transaction: found.id })
+    // The refund is taken and then never registers: the transaction stays SUCCESS
+    if (state.refund === 'lost') return reply(response, 200, { object_id: 'refund_fake', status: 'QUEUED', transaction: found.id })
     found.status = 'REFUNDPENDING'
     return reply(response, 200, { object_id: 'refund_fake', status: 'QUEUED', transaction: found.id })
   }

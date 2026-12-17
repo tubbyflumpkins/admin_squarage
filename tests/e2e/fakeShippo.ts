@@ -21,7 +21,7 @@ export const fakeShippo = {
   /** How the next label purchases are answered (see scripts/fakeShippo.ts), until reset. */
   purchase: (mode: FakePurchaseMode, delayMs?: number) => control('purchase', { mode, delayMs }),
   /** How a refund is answered: ok, refused (the label was used), error. */
-  refund: (mode: 'ok' | 'refused' | 'error' | 'refunderror' | 'refusesecond') => control('refund', { mode }),
+  refund: (mode: 'ok' | 'refused' | 'error' | 'refunderror' | 'refusesecond' | 'lost') => control('refund', { mode }),
   /** A purchase dropped in 'late' mode reaches Shippo's books now. */
   land: () => control('land', {}),
   /** How the list of transactions is answered: ok, error (every list), short or siblingserror (only the list of a rate that has labels: see scripts/fakeShippo.ts). */

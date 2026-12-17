@@ -333,7 +333,9 @@ describe('what Shippo\'s words for a refund mean (S-N1)', () => {
     expect(refundMeaning('REFUNDED')).toBe('refunded')
     for (const word of ['REFUNDPENDING', 'QUEUED', 'PENDING']) expect(refundMeaning(word)).toBe('asked')
     for (const word of ['REFUNDREJECTED', 'REFUNDERROR', 'ERROR']) expect(refundMeaning(word)).toBe('rejected')
-    for (const word of ['SUCCESS', 'WHATEVER', '']) expect(refundMeaning(word)).toBe('other')
+    for (const word of ['WHATEVER', '']) expect(refundMeaning(word)).toBe('other')
+    // a plain SUCCESS on a voided shipment is a label that still stands (the refund never registered): never shown as a word for a refund (review 2, m11)
+    expect(refundMeaning('SUCCESS')).toBe('standing')
   })
 
   test('the view: settled is refunded; a rejection never becomes asked or refunded; 14 days on is overdue', () => {
@@ -341,6 +343,7 @@ describe('what Shippo\'s words for a refund mean (S-N1)', () => {
     const now = new Date('2026-12-16T00:00:00Z')
     expect(refundViewOf({ ...base, settled: true }, now).kind).toBe('refunded')
     expect(refundViewOf({ ...base, refundWord: 'REFUNDREJECTED', askedAt: '2026-12-15T00:00:00Z' }, now).kind).toBe('rejected')
+    expect(refundViewOf({ ...base, refundWord: 'SUCCESS', askedAt: '2026-12-15T00:00:00Z' }, now).kind).toBe('standing')
     expect(refundViewOf({ ...base, askedAt: '2026-12-15T00:00:00Z' }, now).kind).toBe('asked')
     expect(refundViewOf({ ...base, askedAt: '2026-11-30T00:00:00Z' }, now).kind).toBe('overdue')
     expect(refundViewOf({ ...base, refundWord: 'ODD' }, now)).toMatchObject({ kind: 'other', word: 'ODD' })

@@ -20,7 +20,7 @@ import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
 import { DELIVERY_LABELS } from '@/orders/order'
 import { dayOfInstant, formatDay, type Day } from '@/kit/days'
-import { HANDOFF, MAX_LABEL_BOXES, RELEASE_AFTER_MS, statusWord } from './labels'
+import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, statusWord } from './labels'
 import {
   addTrackingByHand,
   buyShippingLabel,
@@ -376,6 +376,8 @@ function refundWords(shipment: ShipmentView, today: Day): string {
       return ''
     case 'rejected':
       return ''
+    case 'standing':
+      return ''
     case 'other':
       return `, Shippo's word for the refund: ${refund.word ?? 'unknown'}`
   }
@@ -434,11 +436,13 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
       )}
       {isVoided && shipment.refund?.kind === 'rejected' && <Notice tone="danger">Shippo did not refund this label. Look at it in Shippo.</Notice>}
       {isVoided && shipment.refund?.kind === 'overdue' && <Notice tone="danger">Not refunded after 14 days. Ask Shippo.</Notice>}
+      {isVoided && !shipment.released && shipment.refund?.kind === 'standing' && <Notice tone="danger">{LABEL_STANDS}</Notice>}
       {isVoided && !shipment.released && shipment.throughShippo && shipment.refund !== null && shipment.refund.kind !== 'refunded' && (
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>
             Check refund
           </Button>
+          {shipment.refund.kind === 'standing' && <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />}
         </div>
       )}
       {!isVoided && shipment.labelNotice && <Notice tone="neutral">{shipment.labelNotice}</Notice>}

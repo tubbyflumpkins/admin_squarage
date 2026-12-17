@@ -9,7 +9,7 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { HANDOFF, MAX_LABEL_BOXES, reencode, refundMeaning, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
+import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, reencode, refundMeaning, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
@@ -300,7 +300,9 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     const recorded = decodeLabels(shipment.labelUrl, shipment.transactionId)
     // A released attempt is voided already; only one whose label turned up in Shippo has anything to give back
     const releasedFound = shipment.status === 'voided' && recorded.released !== null && recorded.found
-    if (shipment.status === 'voided' && !releasedFound) return ok()
+    // A voided shipment whose label Check refund found still good (a plain SUCCESS: the refund never registered) is asked again, each label by its own state
+    const standing = shipment.status === 'voided' && recorded.released === null && recorded.refundWord !== null && refundMeaning(recorded.refundWord) === 'standing'
+    if (shipment.status === 'voided' && !releasedFound && !standing) return ok()
     if (recorded.transactionIds.length === 0) return fail('This shipment has no label to void. Use Remove tracking.')
     // The card hides Void label on a delivered row; the server refuses it too (a wrong Mark delivered is undone first)
     if (shipment.status === 'delivered') return fail('This shipment is marked delivered. Undo delivered first.')
@@ -318,7 +320,7 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     // A label Shippo is still making cannot be given back yet, and the shipment is not voided while one is
     const unfinished = listed.filter((one) => one.state === 'waiting').length
     const total = ids.length + unfinished
-    const done = new Set(stored.refunded)
+    const done = new Set(standing ? [] : stored.refunded)
     const trouble: string[] = []
     // The file of each label read this press, for the record of a partial void: only the labels that still stand are left to print
     const files = new Map<string, string | null>()
@@ -344,7 +346,7 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     }
     if (unfinished > 0) trouble.push(`Shippo has not finished making ${unfinished === 1 ? 'a label' : `${unfinished} labels`} of this shipment. Void again in a minute.`)
     if (done.size < total) {
-      if (done.size > stored.refunded.length) {
+      if (!standing && done.size > stored.refunded.length) {
         // A label whose state could not be read this press: every file stays (nothing is dropped on a guess)
         const left = ids.filter((id) => !done.has(id))
         const urls = left.every((id) => files.has(id)) ? left.flatMap((id) => files.get(id) ?? []) : stored.urls
@@ -355,8 +357,9 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
       const said = total > 1 ? `${done.size} of ${total} labels refunded. Void again to finish. ` : ''
       return fail(`${said}${trouble.join(' ')}`.trim())
     }
-    if (releasedFound) {
-      const remembered = reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString() })
+    if (releasedFound || standing) {
+      // The row is voided already: its record alone changes (asked again today, the word that said the label stood is gone)
+      const remembered = reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString(), refundWord: null, settled: false })
       if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered, true))
     } else {
       // The day the refund was asked goes in the same statement as the void, so it is never missing: the card says "Refund asked <day>", and after 14 days that it is overdue
@@ -395,25 +398,27 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
     if (!shipment) return fail(SHIPMENT_GONE)
     if (shipment.status === 'voided') {
       // "Check refund": Shippo's own word says whether every refund is final; remembered in the stored labels, no column
-      const stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
+      let stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
       if (stored.transactionIds.length === 0) return fail('This shipment has no label to check.')
       if (stored.settled) return ok({ message: 'The refund is final.' })
       let words: string[]
       try {
+        // A shipment voided with fewer labels on record than boxes: Shippo's list is read first, so a label nobody asked a refund for is found and said
+        if (labelsShort(stored) !== null) stored = (await readLabels(shipment, stored)).stored
         words = (await Promise.all(stored.transactionIds.map((one) => getTransaction(one)))).map((one) => one.word)
       } catch (error) {
         logFailure('refund', error)
         return fail(SHIPPO_DOWN)
       }
       const meanings = words.map(refundMeaning)
-      // Shippo's own words, read for what they mean: only REFUNDED on every label is final; a rejection or a word we do not know is never shown as success
-      const problem = words.find((word, at) => meanings[at] === 'rejected' || meanings[at] === 'other') ?? null
+      // Shippo's own words, read for what they mean: only REFUNDED on every label is final; a rejection, a label still good or a word we do not know is never shown as success
+      const problem = words.find((word, at) => meanings[at] === 'rejected' || meanings[at] === 'standing' || meanings[at] === 'other') ?? null
       const final = meanings.every((one) => one === 'refunded')
       const next = reencode(stored, { settled: final, refundWord: final ? null : problem })
       if (next !== null && (final || problem !== stored.refundWord)) await database().execute(rememberSettled(shipment.id, next))
       revalidateOffice()
       if (final) return ok({ message: 'The refund is final.' })
-      if (problem !== null) return ok({ message: refundMeaning(problem) === 'rejected' ? 'Shippo did not refund this label. Look at it in Shippo.' : `Shippo's word for the refund: ${problem}.` })
+      if (problem !== null) return ok({ message: refundMeaning(problem) === 'rejected' ? 'Shippo did not refund this label. Look at it in Shippo.' : refundMeaning(problem) === 'standing' ? LABEL_STANDS : `Shippo's word for the refund: ${problem}.` })
       return ok({ message: 'Refund asked. Shippo has not settled it yet.' })
     }
     if (shipment.status === 'buying') return fail('This shipment has no tracking to refresh.')

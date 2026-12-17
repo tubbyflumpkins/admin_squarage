@@ -754,6 +754,32 @@ test.describe('giving a label back, tracking, by hand', () => {
     await shot(page, 'card-refund-rejected')
   })
 
+  test('a refund that never registered: Check refund says the label is still good (never "Shippo\'s word for the refund: SUCCESS"), and Void label asks again (review 2, m11)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    await fakeShippo.refund('lost')
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+    await expect(shipping.getByText('Voided').first()).toBeVisible()
+    await shipping.getByRole('button', { name: 'Check refund' }).click()
+    const stands = 'Shippo shows this label as still good. The refund did not register. Void it again, or look at it in Shippo.'
+    await expect(shipping.getByRole('group', { name: 'UPS Ground' }).getByText(stands)).toBeVisible()
+    await expect(shipping.getByText(/word for the refund/)).toHaveCount(0)
+    await expect(shipping.getByText(/refund asked/)).toHaveCount(0)
+    await shot(page, 'card-refund-not-registered')
+    // asked again, and this time Shippo keeps it
+    await fakeShippo.refund('ok')
+    const refunds = async () => (await fakeShippo.calls()).filter((call) => call.path === '/refunds/').length
+    const before = await refunds()
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+    await expect(shipping.getByText(/refund asked/)).toBeVisible()
+    await expect(shipping.getByText(stands)).toHaveCount(0)
+    expect(await refunds()).toBe(before + 1)
+    expect((await shipmentsOf(order.id))[0].status).toBe('voided')
+  })
+
   test('a refund Shippo rejects: a refused refund is not a void', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()

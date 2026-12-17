@@ -222,25 +222,34 @@ export function reencode(stored: StoredLabels, patch: Partial<Pick<StoredLabels,
   return encodeLabels(now.urls, now.transactionIds, now.boxes, now.refunded, now.settled, now.released, now.found, { askedAt: now.askedAt, refundWord: now.refundWord })
 }
 
-/** What Shippo's word for a refunded label means: `refunded` (final), `asked` (queued or pending), `rejected` (it will not be refunded), `other` (a word we do not know, shown as Shippo's). */
-export function refundMeaning(word: string): 'refunded' | 'asked' | 'rejected' | 'other' {
+/**
+ * What Shippo's word for a refunded label means: `refunded` (final), `asked` (queued or pending), `rejected` (it will not be refunded), `standing` (a
+ * plain SUCCESS: the label is still good, so the refund that was asked never registered, and it is asked again), `other` (a word we do not know, shown
+ * as Shippo's).
+ */
+export function refundMeaning(word: string): 'refunded' | 'asked' | 'rejected' | 'standing' | 'other' {
   if (word === 'REFUNDED') return 'refunded'
   if (word === 'REFUNDPENDING' || word === 'QUEUED' || word === 'PENDING') return 'asked'
   if (word === 'REFUNDREJECTED' || word === 'REFUNDERROR' || word === 'ERROR') return 'rejected'
+  if (word === 'SUCCESS') return 'standing'
   return 'other'
 }
+
+/** Said of a voided shipment whose label Shippo still shows as good, on the card and by Check refund. */
+export const LABEL_STANDS = 'Shippo shows this label as still good. The refund did not register. Void it again, or look at it in Shippo.'
 
 /** How long a refund may stay pending before the office is told to ask Shippo (Shippo's own words: up to 14 days). */
 export const REFUND_OVERDUE_DAYS = 14
 
 /** What a card says of a voided label's refund. */
-export type RefundView = { kind: 'refunded' | 'asked' | 'rejected' | 'other' | 'overdue'; day: string | null; word: string | null }
+export type RefundView = { kind: 'refunded' | 'asked' | 'rejected' | 'standing' | 'other' | 'overdue'; day: string | null; word: string | null }
 /** `since`: a voided row made before the ask day was kept counts from its shipped day (an ISO day), the earliest the refund can have been asked. */
 export function refundViewOf(stored: StoredLabels, now: Date, since: string | null = null): RefundView {
   const day = stored.askedAt
   if (stored.settled) return { kind: 'refunded', day, word: null }
   const meaning = stored.refundWord === null ? 'asked' : refundMeaning(stored.refundWord)
   if (meaning === 'rejected') return { kind: 'rejected', day, word: stored.refundWord }
+  if (meaning === 'standing') return { kind: 'standing', day, word: stored.refundWord }
   if (meaning === 'other') return { kind: 'other', day, word: stored.refundWord }
   if (meaning === 'refunded') return { kind: 'refunded', day, word: null }
   const from = day ?? (since === null ? null : `${since}T00:00:00Z`)

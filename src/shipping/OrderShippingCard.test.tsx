@@ -427,6 +427,19 @@ describe('a voided label\'s refund, by Shippo\'s words (S-N1)', () => {
   const voidedWith = (refund: ShipmentView['refund']) => draw(view({ shipments: [shipment({ status: 'voided', refund })] }))
   const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
 
+  test('a label Shippo shows as still good (the refund never registered) is a warning, never a "word for the refund", and Void label asks again (review 2, m11)', async () => {
+    vi.mocked(voidLabel).mockResolvedValue({ ok: true, data: undefined })
+    voidedWith({ kind: 'standing', day: ago(2), word: 'SUCCESS' })
+    expect(screen.getByText('Shippo shows this label as still good. The refund did not register. Void it again, or look at it in Shippo.')).toBeInTheDocument()
+    expect(screen.queryByText(/word for the refund/)).toBeNull()
+    expect(screen.queryByText(/refund asked|, refunded/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check refund' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Void label' }))
+    expect(voidLabel).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Void this label?' }))
+    expect(voidLabel).toHaveBeenCalledWith({ shipmentId: 's1' })
+  })
+
   test('REFUNDED: refunded, and no Check refund', () => {
     voidedWith({ kind: 'refunded', day: ago(2), word: null })
     expect(screen.getByText(/Label \$12\.10, refunded/)).toBeInTheDocument()
