@@ -9,6 +9,7 @@ import {
   getShipment,
   getTransactionWithSiblings,
   labelStands,
+  listLabelsOf,
   listRateTransactions,
   getTransaction,
   httpsAddress,
@@ -316,6 +317,54 @@ describe('what the real list looks like: a row\'s rate is a string id (S-N1)', (
     // a string rate carries no amount: the cost is read from the rate by the rule (buy.ts), not guessed here
     expect(found.transactions.every((t) => t.rateId === rate.rateId && t.amountCents === null)).toBe(true)
     expect((await listRateTransactions(rate.rateId, opts())).map((t) => t.id).sort()).toEqual(found.transactions.map((t) => t.id).sort())
+  })
+})
+
+describe('several boxes when the read of the other labels fails or comes back short (review 2, I2)', () => {
+  test.each(['short', 'siblingserror'] as const)('the list %s: the purchase keeps the one label in hand, and listLabelsOf later reads every label of the rate from Shippo', async (mode) => {
+    const rate = await priced(two)
+    await control('list', { mode })
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's-short', parcelCount: 2 }, opts())
+    expect(bought.kind).toBe('bought')
+    if (bought.kind !== 'bought') return
+    // two labels were made and paid for; this answer holds one
+    expect(((await control('transactions')) as unknown[]).length).toBe(2)
+    expect(bought.transactions).toHaveLength(1)
+    await control('list', { mode: 'ok' })
+    const all = await listLabelsOf(bought.transactions[0].id, opts())
+    expect(all).toHaveLength(2)
+    expect(all[0].id).toBe(bought.transactions[0].id)
+    expect(all.every((one) => one.state === 'success' && one.rateId === rate.rateId)).toBe(true)
+    expect(new Set(all.map((one) => one.labelUrl)).size).toBe(2)
+  })
+
+  test('listLabelsOf THROWS when the list cannot be read (never the one label in hand, on a guess), and when the transaction itself cannot be', async () => {
+    const rate = await priced(two)
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's-down', parcelCount: 2 }, opts())
+    if (bought.kind !== 'bought') throw new Error('not bought')
+    await control('list', { mode: 'siblingserror' })
+    await expect(listLabelsOf(bought.transactions[0].id, opts())).rejects.toMatchObject({ kind: 'server' })
+    await control('list', { mode: 'ok' })
+    await expect(listLabelsOf('txn_never', opts())).rejects.toMatchObject({ kind: 'rejected' })
+  })
+
+  test('a transaction that does not name its rate cannot have its other labels read: it throws', async () => {
+    const fake = (async () => new Response(JSON.stringify({ object_id: 'tx-1', status: 'SUCCESS' }), { status: 200 })) as unknown as typeof fetch
+    await expect(listLabelsOf('tx-1', { env: { SHIPPO_API_KEY: TEST }, fetch: fake })).rejects.toMatchObject({ kind: 'malformed' })
+  })
+
+  test('a label still being made is in the list as waiting, with no file yet; another rate\'s labels are never in it', async () => {
+    const other = await priced()
+    await purchaseLabel({ rateId: other.rateId, shipmentId: 's-other', parcelCount: 1 }, opts())
+    const rate = await priced(two)
+    await control('purchase', { mode: 'slowsecond' })
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's-slow', parcelCount: 2 }, opts())
+    if (bought.kind !== 'bought') throw new Error('not bought')
+    expect(bought.transactions).toHaveLength(1)
+    const all = await listLabelsOf(bought.transactions[0].id, opts())
+    expect(all.map((one) => [one.state, one.labelUrl === null])).toEqual([['success', false], ['waiting', true]])
+    await control('finish', {})
+    expect((await listLabelsOf(bought.transactions[0].id, opts())).map((one) => one.state)).toEqual(['success', 'success'])
   })
 })
 

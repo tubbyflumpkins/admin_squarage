@@ -9,13 +9,13 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { HANDOFF, MAX_LABEL_BOXES, reencode, refundMeaning, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
+import { HANDOFF, MAX_LABEL_BOXES, reencode, refundMeaning, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
-import { addByHandBatch, changeAddress, deliverShipment, handOff, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, voidShipment } from './shipStatements'
-import { ShippoError, failureClass, getTransaction, quoteLabel, refundLabel } from './shippo'
+import { addByHandBatch, changeAddress, deliverShipment, handOff, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, voidShipment } from './shipStatements'
+import { ShippoError, failureClass, getTransaction, listLabelsOf, quoteLabel, refundLabel, type Transaction } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
 // the rule is buy.ts (read its table), and these only hand it the real store and Shippo. Never a customer's name, address or email in a log:
@@ -75,6 +75,24 @@ async function readShipment(shipmentId: string) {
   ).rows
   return row === undefined ? null : { id: String(row.id), orderId: String(row.order_id), status: String(row.status), transactionId: row.shippo_transaction_id === null ? null : String(row.shippo_transaction_id), labelUrl: row.label_url === null ? null : String(row.label_url) }
 }
+
+/**
+ * THE LABELS OF A SHIPMENT, READ AGAIN FROM SHIPPO (review 2, I2): Shippo's own list of the rate the shipment was bought on, written into the stored
+ * labels at once (compare and set on what this press read), whatever the press goes on to do. A purchase whose one read of the other labels failed or
+ * came back short is saved with fewer labels than boxes, and each of them was paid for: so nothing that acts on "the labels of this shipment" trusts the
+ * record alone. THROWS ShippoError when the list cannot be read: the caller refuses, it never goes on with the shorter list.
+ */
+async function readLabels(shipment: { id: string; labelUrl: string | null }, stored: StoredLabels): Promise<{ stored: StoredLabels; listed: Transaction[] }> {
+  const listed = await listLabelsOf(stored.transactionIds[0])
+  const whole = withShippoList(stored, listed)
+  if (whole !== stored) {
+    const encoded = reencode(whole)
+    if (encoded !== null) await database().execute(rememberLabels(shipment.id, encoded, shipment.labelUrl))
+  }
+  return { stored: whole, listed }
+}
+
+const LIST_UNREAD = "Shippo could not list this shipment's labels."
 
 // ---------------------------------------------------------------------------------------------------------
 // Press one: label prices
@@ -253,9 +271,11 @@ export async function releaseLabelAttempt(input: unknown): Promise<ActionResult<
 // Void, track, deliver
 
 /**
- * The label given back: Shippo is asked for the refund of EVERY label of the shipment, each one's outcome kept. The shipment is voided only when every
- * label is refunded; until then the row remembers which were (in its stored labels), the customer still sees it, and the card says "1 of 3 labels
- * refunded. Void again to finish." A retry asks only for the rest. A shipment with no Shippo label (by hand, a delivery done) is not voided here: see removeShipment.
+ * The label given back: Shippo is asked for the refund of EVERY label of the shipment, each one's outcome kept. The labels are the ones SHIPPO holds for
+ * the shipment's rate, read now (readLabels), never the stored list alone: if that read fails the void is refused and nothing is asked or marked. The
+ * shipment is voided only when every label is refunded and none is still being made; until then the row remembers which were (in its stored labels),
+ * the customer still sees it, and the card says "1 of 3 labels refunded. Void again to finish." A retry asks only for the rest. A shipment with no
+ * Shippo label (by hand, a delivery done) is not voided here: see removeShipment.
  */
 export async function voidLabel(input: unknown): Promise<ActionResult> {
   try {
@@ -264,12 +284,25 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     const shipment = await readShipment(data.shipmentId)
     if (!shipment) return fail(SHIPMENT_GONE)
     if (shipment.status === 'buying') return fail('This label is not confirmed yet. Check it first.')
-    const stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
+    const recorded = decodeLabels(shipment.labelUrl, shipment.transactionId)
     // A released attempt is voided already; only one whose label turned up in Shippo has anything to give back
-    const releasedFound = shipment.status === 'voided' && stored.released !== null && stored.found
+    const releasedFound = shipment.status === 'voided' && recorded.released !== null && recorded.found
     if (shipment.status === 'voided' && !releasedFound) return ok()
+    if (recorded.transactionIds.length === 0) return fail('This shipment has no label to void. Use Remove tracking.')
+    // Shippo's own list of the shipment's labels first: a record saved short would give back one label and call the shipment voided
+    let stored: StoredLabels
+    let listed: Transaction[]
+    try {
+      ;({ stored, listed } = await readLabels(shipment, recorded))
+    } catch (error) {
+      if (!(error instanceof ShippoError)) throw error
+      logFailure('void list', error)
+      return fail(error.kind === 'refused' ? 'Shippo is not set up on this machine.' : `${LIST_UNREAD} Nothing was voided. Try again.`)
+    }
     const ids = stored.transactionIds
-    if (ids.length === 0) return fail('This shipment has no label to void. Use Remove tracking.')
+    // A label Shippo is still making cannot be given back yet, and the shipment is not voided while one is
+    const unfinished = listed.filter((one) => one.state === 'waiting').length
+    const total = ids.length + unfinished
     const done = new Set(stored.refunded)
     const trouble: string[] = []
     for (const [at, transactionId] of ids.entries()) {
@@ -282,22 +315,23 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
           continue
         }
         const asked = await refundLabel(transactionId)
-        if (asked.kind === 'refused') trouble.push(`${ids.length > 1 ? `Label ${at + 1}: ` : ''}${asked.messages.length > 0 ? asked.messages.join(' ') : 'Shippo refused the refund. The label may have been used.'}`)
+        if (asked.kind === 'refused') trouble.push(`${total > 1 ? `Label ${at + 1}: ` : ''}${asked.messages.length > 0 ? asked.messages.join(' ') : 'Shippo refused the refund. The label may have been used.'}`)
         else done.add(transactionId)
       } catch (error) {
         logFailure('void', error)
         const word = error instanceof ShippoError && error.kind === 'malformed' ? error.word : undefined
         const said = word ? `Shippo answered with a word we do not know (${word}). Nothing changed here. Look at it in Shippo.` : SHIPPO_DOWN
-        trouble.push(`${ids.length > 1 ? `Label ${at + 1}: ` : ''}${said}`)
+        trouble.push(`${total > 1 ? `Label ${at + 1}: ` : ''}${said}`)
       }
     }
-    if (done.size < ids.length) {
+    if (unfinished > 0) trouble.push(`Shippo has not finished making ${unfinished === 1 ? 'a label' : `${unfinished} labels`} of this shipment. Void again in a minute.`)
+    if (done.size < total) {
       if (done.size > stored.refunded.length) {
         const remembered = reencode(stored, { transactionIds: ids, refunded: [...done] })
         if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered))
       }
       revalidateOffice()
-      const said = ids.length > 1 ? `${done.size} of ${ids.length} labels refunded. Void again to finish. ` : ''
+      const said = total > 1 ? `${done.size} of ${total} labels refunded. Void again to finish. ` : ''
       return fail(`${said}${trouble.join(' ')}`.trim())
     }
     if (releasedFound) {
@@ -363,6 +397,20 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
     }
     if (shipment.status === 'buying') return fail('This shipment has no tracking to refresh.')
     if (shipment.transactionId === null) return fail('This one was added by hand. Mark it delivered when it arrives.')
+    // Fewer labels on record than boxes: the rest are read from Shippo's list first (and saved); a list that cannot be read is said, and the tracking still goes on
+    let labels = ''
+    const recorded = decodeLabels(shipment.labelUrl, shipment.transactionId)
+    const short = labelsShort(recorded)
+    if (short !== null) {
+      try {
+        labels = ` ${shortWords((await readLabels(shipment, recorded)).stored).words}`
+      } catch (error) {
+        if (!(error instanceof ShippoError)) throw error
+        logFailure('labels', error)
+        labels = ` Still ${short.read} of ${short.boxes} labels. Shippo could not list them.`
+      }
+      revalidateOffice()
+    }
     let word: string | null
     let at: Date | null
     try {
@@ -374,10 +422,46 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       return fail(SHIPPO_DOWN)
     }
     const status = trackedStatus(word)
-    if (status === null) return ok({ message: 'No news from the carrier yet.' })
+    if (status === null) return ok({ message: `No news from the carrier yet.${labels}` })
     await database().execute(trackShipment(shipment.id, status, at))
     revalidateOffice()
-    return ok({ message: status === 'delivered' ? 'Delivered.' : status === 'in_transit' ? 'On its way.' : 'Tracking updated.' })
+    return ok({ message: `${status === 'delivered' ? 'Delivered.' : status === 'in_transit' ? 'On its way.' : 'Tracking updated.'}${labels}` })
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** What a read of the labels came to, in words: every label here, or how many there still are. */
+function shortWords(stored: StoredLabels): { words: string } {
+  const still = labelsShort(stored)
+  return { words: still === null ? `All ${stored.transactionIds.length} labels are here now.` : `Still ${still.read} of ${still.boxes} labels.` }
+}
+
+/**
+ * "Read labels again", on a shipment saved with fewer labels than boxes: Shippo's own list of the shipment's rate is read and the labels it holds are
+ * written into the record, so each can be printed (and a void gives each back). Nothing is bought, refunded or sent.
+ */
+export async function readShipmentLabels(input: unknown): Promise<ActionResult<{ message: string }>> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byShipment.parse(input)
+    const shipment = await readShipment(data.shipmentId)
+    if (!shipment) return fail(SHIPMENT_GONE)
+    if (shipment.status === 'buying') return fail('This label is not confirmed yet. Check it first.')
+    const stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
+    if (stored.transactionIds.length === 0) return fail('This shipment has no Shippo label to read.')
+    let read: StoredLabels
+    try {
+      read = (await readLabels(shipment, stored)).stored
+    } catch (error) {
+      if (!(error instanceof ShippoError)) throw error
+      logFailure('labels', error)
+      return fail(error.kind === 'refused' ? 'Shippo is not set up on this machine.' : `${LIST_UNREAD} Nothing changed. Try again.`)
+    }
+    revalidateOffice()
+    const still = labelsShort(read)
+    if (still !== null) return fail(`Shippo lists ${still.read} of ${still.boxes} labels. Try again in a minute, or look in Shippo.`)
+    return ok({ message: read === stored ? 'Every label is here.' : shortWords(read).words })
   } catch (error) {
     return failureOf(error)
   }

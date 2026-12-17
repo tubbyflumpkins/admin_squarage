@@ -778,6 +778,110 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
   })
 
+  // Review 2, I2: a purchase of several boxes whose one read of the other labels fails or comes back short is saved with one label of two. Both were paid for.
+  const TWO = { kind: 'parcel', boxes: [BOX, BOX] }
+  const refundsAsked = async () => (await fakeShippo.calls()).filter((call) => call.path === '/refunds/').map((call) => String((call.body as { transaction?: unknown }).transaction))
+  const voidPress = async (shipping: ReturnType<typeof card>) => {
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+  }
+
+  test('two boxes, the read of the other label comes back short: the card says 1 of 2 until Read labels again finds the rest; then both print (review 2, I2)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: TWO })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    await fakeShippo.list('short')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByText('Label $24.20')).toBeVisible()
+    // Shippo made (and charged) two labels; the row holds one, and knows it is one of two
+    const made = await fakeShippo.transactions()
+    expect(made).toHaveLength(2)
+    const [row] = await shipmentsOf(order.id)
+    expect(row.status).toBe('shipped')
+    expect(JSON.parse(String(row.label_url))).toMatchObject({ transactions: [made[0].id], boxes: 2 })
+    await expect(shipping.getByText('1 of 2 labels read. The rest were paid for too. Read them again.')).toBeVisible()
+    await expect(shipping.getByRole('link', { name: /Print label/ })).toHaveCount(1)
+    await shot(page, 'card-labels-short')
+    // Shippo still lists one: said, and the row is as it was
+    await shipping.getByRole('button', { name: 'Read labels again' }).click()
+    await expect(shipping.getByText('Shippo lists 1 of 2 labels. Try again in a minute, or look in Shippo.')).toBeVisible()
+    // the list cannot be read: said
+    await fakeShippo.list('siblingserror')
+    await shipping.getByRole('button', { name: 'Read labels again' }).click()
+    await expect(shipping.getByText("Shippo could not list this shipment's labels. Nothing changed. Try again.")).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].label_url).toBe(row.label_url)
+    // the Shipping page says it in the shipment's row
+    await page.goto('/orders/shipping')
+    await expect(page.getByRole('region', { name: 'On their way' }).getByText('1 of 2 labels read')).toBeVisible()
+    // Shippo lists both: the second label is on record and can be printed, and the notice is gone
+    await fakeShippo.list('ok')
+    await page.goto(`/orders/${order.id}`)
+    await shipping.getByRole('button', { name: 'Read labels again' }).click()
+    await expect(shipping.getByRole('link', { name: /Print label 2/ })).toBeVisible()
+    await expect(shipping.getByText(/labels read/)).toHaveCount(0)
+    await expect(shipping.getByRole('button', { name: 'Read labels again' })).toHaveCount(0)
+    const stored = JSON.parse(String((await shipmentsOf(order.id))[0].label_url)) as { labels: string[]; transactions: string[]; boxes: number }
+    expect(stored.transactions).toEqual(made.map((one) => one.id))
+    expect(new Set(stored.labels).size).toBe(2)
+    // nothing was bought again and nothing refunded along the way
+    expect(await fakeShippo.transactions()).toHaveLength(2)
+    expect(await refundsAsked()).toEqual([])
+  })
+
+  test('two boxes saved with one label: Void is refused while Shippo\'s list cannot be read, nothing asked or marked; with the list back BOTH labels are given back and only then is it voided (review 2, I2)', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: TWO })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    // the read of the other label fails at the purchase
+    await fakeShippo.list('siblingserror')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByText('Label $24.20')).toBeVisible()
+    const made = await fakeShippo.transactions()
+    expect(made).toHaveLength(2)
+    expect(JSON.parse(String((await shipmentsOf(order.id))[0].label_url))).toMatchObject({ transactions: [made[0].id], boxes: 2 })
+    // Void while the list still cannot be read: refused with its reason; no refund asked, the shipment as it was, the customer still sees it
+    await voidPress(shipping)
+    await expect(shipping.getByText("Shippo could not list this shipment's labels. Nothing was voided. Try again.")).toBeVisible()
+    expect(await refundsAsked()).toEqual([])
+    expect((await shipmentsOf(order.id))[0].status).toBe('shipped')
+    expect((await statusOf(request, order.token)).shipments).toHaveLength(1)
+    // the list back: a refund for EVERY label Shippo holds for the rate, the one that was never on record too
+    await fakeShippo.list('ok')
+    await voidPress(shipping)
+    await expect(shipping.getByText('Voided')).toBeVisible()
+    expect((await refundsAsked()).sort()).toEqual(made.map((one) => one.id).sort())
+    expect((await fakeShippo.transactions()).map((one) => one.status)).toEqual(['REFUNDPENDING', 'REFUNDPENDING'])
+    const [row] = await shipmentsOf(order.id)
+    expect(row.status).toBe('voided')
+    const stored = JSON.parse(String(row.label_url)) as { transactions: string[]; refunded: string[] }
+    expect(stored.transactions).toEqual(made.map((one) => one.id))
+    expect([...stored.refunded].sort()).toEqual(made.map((one) => one.id).sort())
+    expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
+  })
+
+  test('two boxes, the second label still being made: a void gives back the first and is NOT voided; once Shippo has made it, the void finishes with both (review 2, I2)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: TWO })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    await fakeShippo.purchase('slowsecond')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByText('Label $24.20')).toBeVisible()
+    await expect(shipping.getByText('1 of 2 labels read. The rest were paid for too. Read them again.')).toBeVisible()
+    await voidPress(shipping)
+    await expect(shipping.getByText(/1 of 2 labels refunded\. Void again to finish\. Shippo has not finished making a label of this shipment\. Void again in a minute\./)).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].status).toBe('shipped')
+    expect(await refundsAsked()).toHaveLength(1)
+    await fakeShippo.finish()
+    await voidPress(shipping)
+    await expect(shipping.getByText('Voided')).toBeVisible()
+    expect(await refundsAsked()).toHaveLength(2)
+    expect((await fakeShippo.transactions()).map((one) => one.status)).toEqual(['REFUNDPENDING', 'REFUNDPENDING'])
+    expect((await shipmentsOf(order.id))[0].status).toBe('voided')
+  })
+
   test('Remove tracking and Undo delivered take a hand shipment off, with no Shippo call, and the order waits again', async ({ page, context, baseURL, request }) => {
     await signIn(context, baseURL)
     const order = await seed()
@@ -941,6 +1045,8 @@ test.describe('who may', () => {
       ['buyShippingLabel', { orderId: order.id, rateId: 'x', expectedCents: 1, boxes: [E2E_BOX], known: 0, emailCustomer: true }],
       ['addTrackingByHand', { orderId: order.id, carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false }],
       ['markHandedOff', { orderId: order.id }],
+      ['readShipmentLabels', { shipmentId: 'x' }],
+      ['voidLabel', { shipmentId: 'x' }],
       ['changeShipTo', { orderId: order.id, name: 'P', line1: '1', line2: '', city: 'X', state: 'TX', postalCode: '75201' }],
     ] as const) {
       const text = await callAction(page, baseURL, '/', 'shipping/shipActions.ts', name, input)

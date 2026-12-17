@@ -29,6 +29,7 @@ import {
   getLabelPrices,
   markHandedOff,
   markShipmentDelivered,
+  readShipmentLabels,
   refreshTracking,
   releaseLabelAttempt,
   removeShipment,
@@ -384,8 +385,9 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
   const removed = useAction(removeShipment)
   const send = useAction(sendShippedNow, { onDone: (data) => toast.show(data.message) })
   const recheck = useAction(checkLabelPurchase, { onDone: (data) => toast.show(data.message) })
+  const reread = useAction(readShipmentLabels, { onDone: (data) => toast.show(data.message) })
   const isVoided = shipment.status === 'voided'
-  const failure = refresh.message ?? deliver.message ?? voided.message ?? removed.message ?? send.message ?? recheck.message
+  const failure = refresh.message ?? deliver.message ?? voided.message ?? removed.message ?? send.message ?? recheck.message ?? reread.message
   const title = shipment.released ? 'Released attempt' : [shipment.carrier, shipment.service].filter(Boolean).join(' ') || 'Shipment'
   return (
     <div className="flex flex-col gap-2" role="group" aria-label={title}>
@@ -435,6 +437,26 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
         </div>
       )}
       {!isVoided && shipment.labelNotice && <Notice tone="neutral">{shipment.labelNotice}</Notice>}
+      {/* Fewer labels on record than boxes: each was paid for, so it is said until the list is whole, with the press that reads Shippo's list again */}
+      {!isVoided && shipment.short && (
+        <Notice tone="danger">
+          <span className="flex flex-col gap-2">
+            <span>
+              {shipment.short.read} of {shipment.short.boxes} labels read. The rest were paid for too. Read them again.
+            </span>
+            <span>
+              <Button size="sm" busy={reread.busy} onClick={() => void reread.run({ shipmentId: shipment.id })}>
+                Read labels again
+              </Button>
+            </span>
+          </span>
+        </Notice>
+      )}
+      {isVoided && !shipment.released && shipment.short && (
+        <Text size="sm" tone="muted">
+          Shippo listed {shipment.short.read} of {shipment.short.boxes} labels for this shipment. If another turns up in Shippo, void it there.
+        </Text>
+      )}
       {!isVoided && (
         <div className="flex flex-wrap items-center gap-3">
           {shipment.labelUrls.map((url, at) => (

@@ -45,6 +45,14 @@ test('on their way: the carrier, a tracking link, when it shipped and Print labe
   expect(within(way).getByText('Shipped Dec 14')).toBeInTheDocument()
 })
 
+test('on their way: a shipment saved with fewer labels than boxes says so in its row (review 2, I2)', () => {
+  const short = JSON.stringify({ labels: ['https://shippo.test/1.pdf'], transactions: ['tx1'], boxes: 2 })
+  render(<ShippingBoard board={{ ...board, onTheirWay: [{ ...board.onTheirWay[0], labelUrl: short }, board.onTheirWay[1]] }} today="2026-12-16" />)
+  const way = screen.getByRole('region', { name: 'On their way' })
+  expect(within(way).getByText('1 of 2 labels read')).toBeInTheDocument()
+  expect(within(way).getByRole('link', { name: /Print label/ })).toHaveAttribute('href', 'https://shippo.test/1.pdf')
+})
+
 test('delivered lately lists what arrived', () => {
   render(<ShippingBoard board={board} today="2026-12-16" />)
   const done = screen.getByRole('region', { name: 'Delivered lately' })

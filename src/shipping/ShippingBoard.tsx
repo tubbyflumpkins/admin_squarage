@@ -4,7 +4,7 @@ import SectionLabel from '@/kit/SectionLabel'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
 import { DELIVERY_LABELS } from '@/orders/order'
-import { LOCAL_DELIVERY_LABEL, STATUS_WORDS, waitedDays, waitedWords } from './labels'
+import { LOCAL_DELIVERY_LABEL, STATUS_WORDS, decodeLabels, labelsShort, waitedDays, waitedWords } from './labels'
 import type { DeliveredRow, OnTheirWayRow, ShippingBoard as Board, WaitingRow } from './shipQueries'
 
 const number = (row: { number: number }) => (
@@ -35,6 +35,11 @@ const inPhrase = (day: string) => (/^(Today|Tomorrow|Yesterday)$/.test(day) ? da
 /** How an order goes, once: the service when there is a carrier's, else the kind. */
 const goes = (delivery: WaitingRow['delivery'], service: string | null) => (delivery === 'local_delivery' ? LOCAL_DELIVERY_LABEL : (service ?? DELIVERY_LABELS[delivery]))
 const service = (row: { carrier: string | null; service: string | null }) => [row.carrier, row.service].filter(Boolean).join(' ') || 'By hand'
+/** Fewer labels on record than boxes, said in the row: its order's card reads the rest. */
+const fewerLabels = (labelUrl: string | null): string | null => {
+  const short = labelsShort(decodeLabels(labelUrl, null))
+  return short === null ? null : `${short.read} of ${short.boxes} labels read`
+}
 
 /**
  * The Shipping page's three lists: what is waiting to ship (oldest first), what is on its way, and what was delivered lately. Each row opens
@@ -67,7 +72,7 @@ export default function ShippingBoard({ board, today = todayInStudio() }: { boar
         <List<OnTheirWayRow>
           columns={[
             { key: 'number', width: 'max-content', render: number },
-            { key: 'customer', width: '1.4fr', render: (row) => stacked(row.customerName, [service(row), ['returned', 'failure'].includes(row.status) ? STATUS_WORDS[row.status as 'returned' | 'failure'] : null, row.cancelled ? 'Cancelled' : null]) },
+            { key: 'customer', width: '1.4fr', render: (row) => stacked(row.customerName, [service(row), ['returned', 'failure'].includes(row.status) ? STATUS_WORDS[row.status as 'returned' | 'failure'] : null, row.cancelled ? 'Cancelled' : null, fewerLabels(row.labelUrl)]) },
             {
               key: 'tracking',
               width: '1fr',

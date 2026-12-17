@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -108,6 +108,14 @@ describe('giving a label back, and the rest', () => {
 
   test('a partial void is remembered on any shipment but one being bought (a released attempt whose label turned up too)', () => {
     expect(q(rememberRefunded('s1', '{}')).sql).toContain("status <> 'buying'")
+  })
+
+  test('labels read again from Shippo are written only while the stored labels are still what was read (a void written in between is never undone), never on a row being bought', () => {
+    const { sql, params } = q(rememberLabels('s1', '{"labels":[]}', 'https://a.test/1.pdf'))
+    expect(sql).toContain("status <> 'buying'")
+    expect(sql).toContain('label_url is not distinct from $')
+    expect(params).toEqual(['{"labels":[]}', 's1', 'https://a.test/1.pdf'])
+    expect(q(rememberLabels('s1', '{}', null)).params).toContain(null)
   })
 
   test('removing a hand shipment keeps the row as voided (its email record would go with a delete) and ends a waiting email; never a row with a transaction or label', () => {

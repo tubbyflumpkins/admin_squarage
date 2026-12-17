@@ -16,6 +16,8 @@ import {
   refundViewOf,
   reencode,
   labelNotice,
+  labelsShort,
+  withShippoList,
   orderMark,
   shipmentDifference,
   shipmentMatches,
@@ -158,11 +160,72 @@ describe('a stored label', () => {
     expect(decodeLabels('https://a.test/1.pdf', 't1').released).toBeNull()
   })
 
-  test('a notice is said for fewer labels than boxes and for a partial refund, and for nothing else', () => {
-    expect(labelNotice(decodeLabels(encodeLabels(['a', 'b'].map((x) => `https://a.test/${x}`), ['t1', 't2'], 3), 't1'))).toBe('2 of 3 labels were made. Check Shippo.')
+  test('a notice is said for a partial refund, and for nothing else', () => {
     expect(labelNotice(decodeLabels(encodeLabels(['a', 'b', 'c'].map((x) => `https://a.test/${x}`), ['t1', 't2', 't3'], 3, ['t1']), 't1'))).toBe('1 of 3 labels refunded. Void again to finish.')
     expect(labelNotice(decodeLabels(encodeLabels(['a', 'b'].map((x) => `https://a.test/${x}`), ['t1', 't2'], 2), 't1'))).toBeNull()
     expect(labelNotice(decodeLabels('https://a.test/1.pdf', 't1'))).toBeNull()
+  })
+})
+
+describe('fewer labels on record than boxes, and what Shippo\'s own list adds (review 2, I2)', () => {
+  const url = (x: string) => `https://a.test/${x}.pdf`
+  const short = () => decodeLabels(encodeLabels([url('1')], ['t1'], 2), 't1')
+  const listed = (id: string, state = 'success') => ({ id, state, labelUrl: state === 'waiting' || state === 'failed' ? null : url(id.slice(1)) })
+
+  test('a purchase saved with one label of two boxes is short: 1 of 2; a whole list, one box, and an unknown number of boxes are not', () => {
+    // exactly what a purchase whose read of the other label failed stores
+    expect(encodeLabels([url('1')], ['t1'], 2)).toBe(JSON.stringify({ labels: [url('1')], transactions: ['t1'], boxes: 2 }))
+    expect(labelsShort(short())).toEqual({ read: 1, boxes: 2 })
+    expect(labelsShort(decodeLabels(encodeLabels([url('1'), url('2')], ['t1', 't2'], 2), 't1'))).toBeNull()
+    expect(labelsShort(decodeLabels(url('1'), 't1'))).toBeNull()
+    expect(labelsShort(decodeLabels(encodeLabels([url('1'), url('2')], ['t1', 't2']), 't1'))).toBeNull()
+  })
+
+  test('Shippo\'s list adds the labels not on record, the ones on record first; the list is whole then, and both files can be printed', () => {
+    const whole = withShippoList(short(), [listed('t2'), listed('t1')])
+    expect(whole).toMatchObject({ transactionIds: ['t1', 't2'], urls: [url('1'), url('2')], boxes: 2 })
+    expect(labelsShort(whole)).toBeNull()
+    // it survives the column: written and read again
+    expect(decodeLabels(reencode(whole, {}), 't1')).toMatchObject({ transactionIds: ['t1', 't2'], urls: [url('1'), url('2')], boxes: 2 })
+  })
+
+  test('a label still being made and a failed one (no label was made) are not added: the list stays short', () => {
+    for (const state of ['waiting', 'failed']) {
+      const still = withShippoList(short(), [listed('t1'), listed('t2', state)])
+      expect(still.transactionIds).toEqual(['t1'])
+      expect(labelsShort(still)).toEqual({ read: 1, boxes: 2 })
+    }
+  })
+
+  test('a label in a state we do not know was made: it is on record (a void asks for it), with no file to print', () => {
+    expect(withShippoList(short(), [listed('t1'), { id: 't2', state: 'unknown', labelUrl: url('2') }])).toMatchObject({ transactionIds: ['t1', 't2'], urls: [url('1')] })
+  })
+
+  test('a list that adds nothing gives back the very same record (nothing to save)', () => {
+    const stored = short()
+    expect(withShippoList(stored, [listed('t1')])).toBe(stored)
+    expect(withShippoList(stored, [])).toBe(stored)
+  })
+
+  test('a label given back already is on record (so a void can see it) and has no file to print; one whose refund was rejected still stands', () => {
+    const back = withShippoList(short(), [listed('t1'), listed('t2', 'refunded')])
+    expect(back).toMatchObject({ transactionIds: ['t1', 't2'], urls: [url('1')] })
+    const rejected = withShippoList(short(), [listed('t1'), listed('t2', 'refund_rejected')])
+    expect(rejected).toMatchObject({ transactionIds: ['t1', 't2'], urls: [url('1'), url('2')] })
+  })
+
+  test('what the record already remembered stays: refunds, the ask day, a release; a final refund is no longer final when another label turns up', () => {
+    const stored = decodeLabels(encodeLabels([url('1')], ['t1'], 2, ['t1'], true, null, false, { askedAt: '2026-12-16T10:00:00.000Z' }), 't1')
+    const more = withShippoList(stored, [listed('t1', 'refunded'), listed('t2')])
+    expect(more).toMatchObject({ transactionIds: ['t1', 't2'], refunded: ['t1'], askedAt: '2026-12-16T10:00:00.000Z', settled: false, urls: [url('2')] })
+  })
+
+  test('more labels than the boxes on record: the record says as many boxes as labels, never "3 of 2"', () => {
+    expect(withShippoList(short(), [listed('t1'), listed('t2'), listed('t3')])).toMatchObject({ transactionIds: ['t1', 't2', 't3'], boxes: 3 })
+  })
+
+  test('a label on record that Shippo\'s list does not hold keeps its file, and the new ones follow', () => {
+    expect(withShippoList(short(), [listed('t2')])).toMatchObject({ transactionIds: ['t1', 't2'], urls: [url('1'), url('2')] })
   })
 })
 

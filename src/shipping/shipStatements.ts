@@ -201,6 +201,14 @@ export function rememberRefunded(id: string, labelUrl: string): SQL {
 }
 
 /**
+ * What a fresh read of Shippo's own list added to a shipment's labels (a purchase saved with fewer labels than boxes). Compare and set: written only
+ * while the stored labels are still what this press read (`was`), so a void or a refund check written in between is never undone. Never a row still being bought.
+ */
+export function rememberLabels(id: string, labelUrl: string, was: string | null): SQL {
+  return sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status <> 'buying' and label_url is not distinct from ${was}::text returning id`
+}
+
+/**
  * "Remove tracking" / "Undo delivered": a shipment with no Shippo label is set to `voided` (a kept record, never deleted: its email record would go with it), and a
  * shipped email that still waits is ended as a void ends it. Never a row with a transaction or label, never one being bought.
  */

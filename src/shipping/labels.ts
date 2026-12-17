@@ -214,7 +214,7 @@ export function decodeLabels(labelUrl: string | null, primaryTransactionId: stri
 }
 
 /** The stored labels written again with some of their parts changed: everything not named stays (so no writer drops what another remembered). */
-export function reencode(stored: StoredLabels, patch: Partial<Pick<StoredLabels, 'refunded' | 'settled' | 'found' | 'askedAt' | 'refundWord' | 'urls' | 'transactionIds'>>): string | null {
+export function reencode(stored: StoredLabels, patch: Partial<Pick<StoredLabels, 'refunded' | 'settled' | 'found' | 'askedAt' | 'refundWord' | 'urls' | 'transactionIds'>> = {}): string | null {
   const now = { ...stored, ...patch }
   return encodeLabels(now.urls, now.transactionIds, now.boxes, now.refunded, now.settled, now.released, now.found, { askedAt: now.askedAt, refundWord: now.refundWord })
 }
@@ -245,12 +245,45 @@ export function refundViewOf(stored: StoredLabels, now: Date, since: string | nu
   return { kind: old ? 'overdue' : 'asked', day, word: null }
 }
 
-/** What a card says of a shipment's labels, in words, or null when there is nothing to say: fewer labels than boxes, or some given back and not all. */
+/** What a card says of a shipment's labels when some were given back and not all, or null. (Fewer labels than boxes is `labelsShort`.) */
 export function labelNotice(stored: StoredLabels): string | null {
   const made = stored.transactionIds.length
   if (stored.refunded.length > 0 && stored.refunded.length < made) return `${stored.refunded.length} of ${made} labels refunded. Void again to finish.`
-  if (stored.boxes !== null && made > 0 && made < stored.boxes) return `${made} of ${stored.boxes} labels were made. Check Shippo.`
   return null
+}
+
+/**
+ * FEWER LABELS ON RECORD THAN THE SHIPMENT HAS BOXES: how many were read and how many boxes there are; null when the list is whole (or the number of
+ * boxes is not known). A purchase whose one read of the other labels failed or came back short is saved this way, and every label of it was paid for. So
+ * whatever acts on "the labels of this shipment" (a void, Refresh tracking, the card's Read labels again) reads Shippo's own list of the rate first.
+ */
+export function labelsShort(stored: StoredLabels): { read: number; boxes: number } | null {
+  const read = stored.transactionIds.length
+  return stored.boxes !== null && read > 0 && read < stored.boxes ? { read, boxes: stored.boxes } : null
+}
+
+/** A label as Shippo's own list of a rate holds it (shippo.ts' Transaction, the parts the record needs). */
+export type ListedLabel = { id: string; state: string; labelUrl: string | null }
+
+const stands = (state: string) => state === 'success' || state === 'refund_rejected'
+
+/**
+ * The stored labels with Shippo's own list of the rate written in: every listed label that was made (standing, given back already, or in a state we do not know) and
+ * is not on record is added after the ones on record. One still being made and a failed one (Shippo made no label) are NOT added, so the record stays
+ * short and says so. The files to print are the standing labels not given back. Everything else the record remembered stays. A list that adds nothing
+ * gives back the same record.
+ */
+export function withShippoList(stored: StoredLabels, listed: readonly ListedLabel[]): StoredLabels {
+  const have = new Set(stored.transactionIds)
+  const more = listed.filter((one) => one.state !== 'waiting' && one.state !== 'failed' && !have.has(one.id))
+  if (more.length === 0) return stored
+  const ids = [...stored.transactionIds, ...more.map((one) => one.id)]
+  const byId = new Map(listed.map((one) => [one.id, one]))
+  const back = new Set(stored.refunded)
+  const file = (one: ListedLabel) => (stands(one.state) && !back.has(one.id) && one.labelUrl !== null ? [one.labelUrl] : [])
+  // Every label on record is in Shippo's list: the files are read from it, in the record's order. If not, the files on record stay and the new ones follow
+  const urls = ids.every((id) => byId.has(id)) ? ids.flatMap((id) => file(byId.get(id)!)) : [...stored.urls, ...more.flatMap(file).filter((url) => !stored.urls.includes(url))]
+  return { ...stored, transactionIds: ids, urls, boxes: stored.boxes === null ? null : Math.max(stored.boxes, ids.length), settled: false }
 }
 
 /**

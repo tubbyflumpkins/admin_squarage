@@ -10,15 +10,15 @@ The office ships a paid order from its page: buys the carrier's label through Sh
 ## Files
 
 ```
-src/shipping/shippo.ts          the only file that knows Shippo: quoteShipment (checkout prices) and the label calls: quoteLabel, getRate, purchaseLabel, findPurchase, getTransaction, refundLabel (same guard, timeouts, failure classes)
+src/shipping/shippo.ts          the only file that knows Shippo: quoteShipment (checkout prices) and the label calls: quoteLabel, getRate, purchaseLabel, findPurchase, getTransaction, listLabelsOf (every label of a shipment's rate, strict), refundLabel (same guard, timeouts, failure classes)
 src/shipping/buy.ts             THE BUY RULE (read its table): buyLabel, checkPurchase; pure of the database and Shippo
 src/shipping/shipStatements.ts  every write's SQL (pure): beginBuying, completeBought, releaseBuying, voidShipment, addByHand, handOff, changeAddress
 src/shipping/shipLive.ts        the real store and Shippo behind buy.ts; after() sends the shipped email
-src/shipping/shipActions.ts     the 'use server' actions (Orders section): getLabelPrices, buyShippingLabel, checkLabelPurchase, voidLabel, refreshTracking, markShipmentDelivered, addTrackingByHand, markHandedOff, sendShippedNow, changeShipTo
+src/shipping/shipActions.ts     the 'use server' actions (Orders section): getLabelPrices, buyShippingLabel, checkLabelPurchase, voidLabel, refreshTracking, readShipmentLabels, markShipmentDelivered, addTrackingByHand, markHandedOff, sendShippedNow, changeShipTo
 src/shipping/labels.ts          pure and client-safe: statuses, the stored address, the service in force, a stored label, by-hand rules, days waited
 src/shipping/shipQueries.ts     the card's read (getOrderShipping) and the page's (readShippingBoard); shipView.ts the plain data they hand over
 src/shipping/OrderShippingCard.tsx   the order page's card; ShippingBoard.tsx the page's three lists; the page is src/app/(office)/orders/shipping
-scripts/fakeShippo.ts           the fake: rates with ids, purchases (modes: declined, lostafter, lostbefore, slowafter, queued, results...), transactions, refunds, tracking
+scripts/fakeShippo.ts           the fake: rates with ids, purchases (modes: declined, lostafter, lostbefore, slowafter, queued, results, slowsecond...), transactions, the list (modes: error, short, siblingserror), refunds, tracking
 ```
 
 ## The money rule: a label paid for is never lost and never bought twice
@@ -40,6 +40,14 @@ A row left `buying` is never shown to a customer and is not a shipment anywhere;
 ## States
 
 `buying` (not confirmed), `shipped` (a label bought, or tracking added by hand), `in_transit`, `delivered`, `returned`, `failure` (from Shippo's tracking word), `voided`. `isLive` is "not buying and not voided": the order state (`orderStateOf`), the customer's status call and the Shipping page read live shipments only. Void asks Shippo for the refund of EVERY label of the shipment, each outcome kept; only when every label is refunded is the shipment `voided` (the order waiting again, its queued email ended). Until then the stored labels remember which were refunded, the card says "1 of 3 labels refunded. Void again to finish.", the customer still sees the shipment, and a retry asks only for the rest. A shipment with no Shippo label (by hand, a delivery done) is not voided: "Remove tracking" / "Undo delivered" deletes it, with no Shippo call. A local delivery or a pickup is one row: no carrier, no label, `delivered` at once (Mark delivered / Mark picked up; no email). By hand (freight, a label bought elsewhere): carrier, number, an `https:` address only.
+
+**The labels of a shipment are Shippo's list, not the record alone.** A purchase of several boxes is answered with the first label; the others are read once, by the rate (`GET /transactions/?rate=`). That read can fail or come back short (a label not listed yet, or still `WAITING`), and the row is then saved `shipped` with fewer labels than `boxes` (`labelsShort`). Every one of them was paid for. So:
+
+- `voidLabel` ALWAYS reads Shippo's own list of the shipment's rate first (`readLabels` over `listLabelsOf`: strict, it throws when the transaction or the list cannot be read), writes what it learned into the stored labels at once, and asks a refund for every label in that list. If the read fails the void is refused ("Shippo could not list this shipment's labels. Nothing was voided. Try again."): no refund is asked, nothing is marked. A label still being made keeps the shipment from being voided ("Void again in a minute.").
+- `refreshTracking` and the card's **Read labels again** (`readShipmentLabels`) read the same list when the record is short, and save the rest (`rememberLabels`, compare and set on the stored value, so a void written in between is never undone).
+- The card says "1 of 2 labels read. The rest were paid for too. Read them again." with the button until the list is whole; the Shipping page says "1 of 2 labels read" in the row; a voided shipment whose list was never whole keeps a quiet line saying so.
+- `withShippoList` (labels.ts) is the merge: listed labels that were made are added after the ones on record (not one `waiting`, not one `failed`); the files to print are the standing ones.
+- The fake answers the short read (`list: short`), the failed read (`list: siblingserror`) and a second label still being made (`purchase: slowsecond`). A fake kinder than Shippo hid the last real bug here: keep these modes when the fake changes.
 
 Several boxes: one transaction a box. `shipments.label_url` holds one address, or JSON `{ labels, transactions, boxes?, refunded? }` (no schema change); `decodeLabels` reads both. **Any future reader of this column, in this app or the other app that shares the database, must read it that way: a multi-box shipment's value is JSON, not an address.** The label link Shippo returns is signed and good for a year.
 

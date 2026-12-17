@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import OrderShippingCard from './OrderShippingCard'
-import { addTrackingByHand, buyShippingLabel, changeShipTo, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, voidLabel } from './shipActions'
+import { addTrackingByHand, buyShippingLabel, changeShipTo, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, voidLabel } from './shipActions'
 import type { OrderShippingView, ShipmentView } from './shipView'
 
 vi.mock('./shipActions', () => ({
@@ -13,6 +13,7 @@ vi.mock('./shipActions', () => ({
   getLabelPrices: vi.fn(),
   markHandedOff: vi.fn(),
   markShipmentDelivered: vi.fn(),
+  readShipmentLabels: vi.fn(),
   refreshTracking: vi.fn(),
   releaseLabelAttempt: vi.fn(),
   removeShipment: vi.fn(),
@@ -31,7 +32,7 @@ const view = (over: Partial<OrderShippingView> = {}): OrderShippingView => ({
 })
 const shipment = (over: Partial<ShipmentView> = {}): ShipmentView => ({
   id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: '1ZTRACK', trackingUrl: 'https://carrier.test/1ZTRACK', labelUrls: ['https://shippo.test/l.pdf'], status: 'shipped', costCents: 1210,
-  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, createdMs: Date.now(), refund: null, released: null, releasedFound: false, removed: false, removable: null, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
+  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, short: null, createdMs: Date.now(), refund: null, released: null, releasedFound: false, removed: false, removable: null, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
 })
 const rates = [
   { rateId: 'r-ground', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, estimatedDays: 5 },
@@ -292,10 +293,28 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
     expect(releaseLabelAttempt).toHaveBeenCalledWith({ shipmentId: 'b1' })
   })
 
-  test('fewer labels than boxes, and a partial refund, are said on the shipment', () => {
-    draw(view({ shipments: [shipment({ labelNotice: '2 of 3 labels were made. Check Shippo.' }), shipment({ id: 's2', labelNotice: '1 of 3 labels refunded. Void again to finish.' })] }))
-    expect(screen.getByText('2 of 3 labels were made. Check Shippo.')).toBeInTheDocument()
+  test('a partial refund is said on the shipment', () => {
+    draw(view({ shipments: [shipment({ labelNotice: '1 of 3 labels refunded. Void again to finish.' })] }))
     expect(screen.getByText('1 of 3 labels refunded. Void again to finish.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Read labels again' })).toBeNull()
+  })
+
+  test('fewer labels than boxes: the card says 1 of 2 and that the rest were paid for, with a button that reads them again; a whole list has neither (review 2, I2)', async () => {
+    vi.mocked(readShipmentLabels).mockResolvedValue({ ok: false, message: 'Shippo lists 1 of 2 labels. Try again in a minute, or look in Shippo.' })
+    draw(view({ shipments: [shipment({ short: { read: 1, boxes: 2 } })] }))
+    expect(screen.getByText('1 of 2 labels read. The rest were paid for too. Read them again.')).toBeInTheDocument()
+    // the one label on record can still be printed and voided meanwhile
+    expect(screen.getByRole('link', { name: /Print label/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Void label' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Read labels again' }))
+    expect(readShipmentLabels).toHaveBeenCalledWith({ shipmentId: 's1' })
+    expect(await screen.findByText('Shippo lists 1 of 2 labels. Try again in a minute, or look in Shippo.')).toBeInTheDocument()
+  })
+
+  test('a voided shipment whose list was never whole still says so: it is not hidden by the void', () => {
+    draw(view({ shipments: [shipment({ status: 'voided', short: { read: 1, boxes: 2 }, refund: { kind: 'asked', day: null, word: null } })] }))
+    expect(screen.getByText('Shippo listed 1 of 2 labels for this shipment. If another turns up in Shippo, void it there.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Read labels again' })).toBeNull()
   })
 
   test('a shipment with no Shippo label has Remove tracking or Undo delivered (two presses), never the word void', async () => {
