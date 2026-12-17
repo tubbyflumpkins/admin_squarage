@@ -8,7 +8,7 @@ const b = { id: 'b', name: 'Side' }
 const c = { id: 'c', name: 'Back' }
 const d = { id: 'd', name: 'Oak front' }
 
-function grid(boxes: SortBox<P>[], extra: { menu?: boolean } = {}) {
+function grid(boxes: SortBox<P>[], extra: { menu?: boolean; across?: 'place' | 'box' } = {}) {
   const onMove = vi.fn<(key: string, to: SortDrop) => void>()
   const onSelect = vi.fn<(item: P) => void>()
   const view = render(
@@ -22,6 +22,7 @@ function grid(boxes: SortBox<P>[], extra: { menu?: boolean } = {}) {
       menuOf={extra.menu ? (p) => ({ label: `Move ${p.name}`, items: [{ label: 'Move earlier', onSelect: () => onMove(p.id, { box: 'x', before: null }) }] }) : undefined}
       onSelect={onSelect}
       onMove={onMove}
+      across={extra.across}
     />,
   )
   const tile = (key: string) => view.container.querySelector(`[data-sort-tile="${key}"]`) as HTMLElement
@@ -154,6 +155,42 @@ test('into another box: before a tile of it, or last; an empty box takes it too,
   fireEvent.dragOver(box('walnut'), transfer())
   fireEvent.drop(box('walnut'), transfer())
   expect(onMove).toHaveBeenLastCalledWith('a', { box: 'walnut', before: null })
+})
+
+test('across="box": a tile from another box is dropped on the box as a whole: no line among its tiles, the box green, no place handed on; in its own box it is placed as ever', () => {
+  const { tile, box, onMove, container } = grid(
+    [
+      { key: 'birch', label: 'Birch', items: [a, b] },
+      { key: 'oak', label: 'Oak', items: [d, c] },
+      { key: 'walnut', label: 'Walnut', items: [] },
+    ],
+    { across: 'box' },
+  )
+  const lines = () => container.querySelectorAll('[data-sort-line]').length
+  fireEvent.dragStart(tile('a'), transfer())
+  // over the left half of a tile of another box, then the right half of its last: the box, never a place
+  expect(over(tile('d'), 10)).toBe(false)
+  expect(box('oak').className).toContain('border-squarage-green/60')
+  expect(lines()).toBe(0)
+  over(tile('c'), 90)
+  expect(lines()).toBe(0)
+  fireEvent.drop(box('oak'), transfer())
+  expect(onMove).toHaveBeenLastCalledWith('a', { box: 'oak', before: null })
+  // over the box's own empty part, and an empty box, the same
+  fireEvent.dragStart(tile('a'), transfer())
+  fireEvent.dragOver(box('walnut'), transfer())
+  expect(lines()).toBe(0)
+  fireEvent.drop(box('walnut'), transfer())
+  expect(onMove).toHaveBeenLastCalledWith('a', { box: 'walnut', before: null })
+  // back over its own box after passing over another: a place again, with its line
+  fireEvent.dragStart(tile('c'), transfer())
+  over(tile('a'), 10)
+  expect(lines()).toBe(0)
+  over(tile('d'), 10)
+  expect(lines()).toBe(1)
+  fireEvent.drop(box('oak'), transfer())
+  expect(onMove).toHaveBeenLastCalledWith('c', { box: 'oak', before: 'd' })
+  expect(onMove).toHaveBeenCalledTimes(3)
 })
 
 test('a drop in one box never uses the place pointed at in another', () => {

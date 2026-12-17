@@ -23,7 +23,7 @@ export type SortBox<T> = {
   fixed?: boolean
 }
 
-/** Where a tile was dropped: the box, and the key of the tile it goes just before (null: last in that box). */
+/** Where a tile was dropped: the box, and the key of the tile it goes just before (null: last in that box, or with `across="box"` from another box, no place at all). */
 export type SortDrop = { box: string; before: string | null }
 
 /** Whether dropping the tile there would leave it where it is: on itself, or just before the tile already after it (or last when it is last), in its own box. */
@@ -52,6 +52,10 @@ function boxWidth(tiles: number): string {
  * given. A tile dropped where it already is calls nothing. Boxes are as wide as their tiles and sit side by
  * side, wrapping to the next row.
  *
+ * `across="box"`: a tile dragged to ANOTHER box is dropped on that box as a whole. No line is drawn there, only
+ * the box turns green, and `onMove` is handed `before: null`: the page decides where it lands among that box's
+ * tiles (a product's photos keep their place in the product's order). Inside its own box a tile is placed as ever.
+ *
  * Dragging needs a mouse. The same moves are in each tile's small menu (`menuOf`: Move earlier, Move later, Move
  * to…), which works by keyboard and by touch: give every grid one. A tile itself is a button named by its title
  * and described by its meta; a press, Enter or Space hands it to `onSelect`. A `fixed` box takes no drop and its
@@ -69,6 +73,7 @@ export default function SortGrid<T>({
   menuOf,
   onSelect,
   onMove,
+  across = 'place',
 }: {
   /** The grid's accessible name, such as "Photos". */
   label: string
@@ -88,16 +93,22 @@ export default function SortGrid<T>({
   onSelect: (item: T) => void
   /** A tile was dropped somewhere new. */
   onMove: (key: string, to: SortDrop) => void
+  /** What a drag into another box points at: a place among its tiles (the default), or the box as a whole. */
+  across?: 'place' | 'box'
 }) {
   const id = useId()
   // What is being dragged, for the handlers (set as the drag starts); `dragging` only dims its tile, a moment
   // later, so the picture the browser takes of the tile as the drag starts is not the dimmed one
   const drag = useRef<{ key: string; box: string } | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
-  const [over, setOver] = useState<SortDrop | null>(null)
+  // Where the drag points now. `whole`: at a box as a whole (`across="box"`, from another box): no line is drawn
+  const [over, setOver] = useState<(SortDrop & { whole?: boolean }) | null>(null)
   const lone = boxes.length === 1 && boxes[0].label === undefined
 
-  const point = (drop: SortDrop) => setOver((now) => (now && now.box === drop.box && now.before === drop.before ? now : drop))
+  const point = (drop: SortDrop) => setOver((now) => (now && now.box === drop.box && now.before === drop.before && !now.whole ? now : drop))
+  /** Whether the tile being dragged is dropped on this box as a whole: it comes from another box, and `across` says so. */
+  const whole = (box: SortBox<T>) => across === 'box' && drag.current !== null && drag.current.box !== box.key
+  const pointAtBox = (box: SortBox<T>) => setOver((now) => (now && now.box === box.key && now.whole ? now : { box: box.key, before: null, whole: true }))
   function end() {
     drag.current = null
     setDragging(null)
@@ -127,6 +138,7 @@ export default function SortGrid<T>({
     // The box's own handler is for its empty part: it must not hear this one
     event.stopPropagation()
     event.dataTransfer.dropEffect = 'move'
+    if (whole(box)) return pointAtBox(box)
     const rect = event.currentTarget.getBoundingClientRect()
     const next = box.items[at + (event.clientX > rect.left + rect.width / 2 ? 1 : 0)]
     point({ box: box.key, before: next === undefined ? null : itemKey(next) })
@@ -135,6 +147,7 @@ export default function SortGrid<T>({
     if (!drag.current || box.fixed) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'move'
+    if (whole(box)) return pointAtBox(box)
     // Between two tiles the last place pointed at stays; coming in over the empty part is the box's end
     setOver((now) => (now && now.box === box.key ? now : { box: box.key, before: null }))
   }
@@ -142,7 +155,7 @@ export default function SortGrid<T>({
     const from = drag.current
     if (!from || box.fixed) return
     event.preventDefault()
-    const to = over && over.box === box.key ? over : { box: box.key, before: null }
+    const to: SortDrop = over && over.box === box.key && !whole(box) ? { box: over.box, before: over.before } : { box: box.key, before: null }
     end()
     if (!stays(box, from, to, itemKey)) onMove(from.key, to)
   }
@@ -165,8 +178,8 @@ export default function SortGrid<T>({
               const pill = pillOf?.(item)
               const menu = menuOf?.(item)
               const mark = markOf?.(item)
-              const lands = hot && over.before === key
-              const landsAfter = hot && over.before === null && at === box.items.length - 1
+              const lands = hot && !over.whole && over.before === key
+              const landsAfter = hot && !over.whole && over.before === null && at === box.items.length - 1
               return (
                 <li
                   key={key}
