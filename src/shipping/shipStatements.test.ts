@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -116,6 +116,16 @@ describe('giving a label back, and the rest', () => {
     expect(sql).toContain('label_url is not distinct from $')
     expect(params).toEqual(['{"labels":[]}', 's1', 'https://a.test/1.pdf'])
     expect(q(rememberLabels('s1', '{}', null)).params).toContain(null)
+  })
+
+  test('Undo delivered on a Shippo label: the order locked first; only a delivered row with a Shippo transaction goes back to shipped, its delivered day cleared (review 2, I3)', () => {
+    const [lock, undo] = undoDelivered('o1', 's1')
+    expect(undoDelivered('o1', 's1')).toHaveLength(2)
+    expect(q(lock).sql).toContain('for update')
+    expect(q(undo).sql).toContain("update shipments set status = 'shipped', delivered_at = null")
+    expect(q(undo).sql).toContain("status = 'delivered' and shippo_transaction_id is not null")
+    expect(q(undo).sql).toContain('returning id')
+    expect(q(undo).params).toEqual(['s1', 'o1'])
   })
 
   test('removing a hand shipment keeps the row as voided (its email record would go with a delete) and ends a waiting email; never a row with a transaction or label', () => {

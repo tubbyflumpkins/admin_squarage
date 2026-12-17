@@ -34,6 +34,7 @@ import {
   releaseLabelAttempt,
   removeShipment,
   sendShippedNow,
+  undoShipmentDelivered,
   voidLabel,
   type LabelPrices,
 } from './shipActions'
@@ -383,11 +384,12 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
   const deliver = useAction(markShipmentDelivered)
   const voided = useAction(voidLabel)
   const removed = useAction(removeShipment)
+  const undone = useAction(undoShipmentDelivered)
   const send = useAction(sendShippedNow, { onDone: (data) => toast.show(data.message) })
   const recheck = useAction(checkLabelPurchase, { onDone: (data) => toast.show(data.message) })
   const reread = useAction(readShipmentLabels, { onDone: (data) => toast.show(data.message) })
   const isVoided = shipment.status === 'voided'
-  const failure = refresh.message ?? deliver.message ?? voided.message ?? removed.message ?? send.message ?? recheck.message ?? reread.message
+  const failure = refresh.message ?? deliver.message ?? undone.message ?? voided.message ?? removed.message ?? send.message ?? recheck.message ?? reread.message
   const title = shipment.released ? 'Released attempt' : [shipment.carrier, shipment.service].filter(Boolean).join(' ') || 'Shipment'
   return (
     <div className="flex flex-col gap-2" role="group" aria-label={title}>
@@ -481,6 +483,10 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           )}
           {shipment.removable && (
             <ConfirmButton stayMs={CONFIRM_STAYS_MS} label={shipment.removable} confirmLabel={shipment.removable === 'Undo delivered' ? 'Undo it?' : 'Remove it?'} tone="plain" busy={removed.busy} onConfirm={() => void removed.run({ shipmentId: shipment.id })} />
+          )}
+          {/* A Shippo label marked delivered by a wrong press: back to shipped (then Void label shows again). Two presses, like its neighbours */}
+          {shipment.undoDelivered && (
+            <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Undo delivered" confirmLabel="Undo it?" tone="plain" busy={undone.busy} onConfirm={() => void undone.run({ shipmentId: shipment.id })} />
           )}
           {shipment.throughShippo && shipment.status !== 'delivered' && (
             <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />

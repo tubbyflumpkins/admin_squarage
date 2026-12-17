@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import OrderShippingCard from './OrderShippingCard'
-import { addTrackingByHand, buyShippingLabel, changeShipTo, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, voidLabel } from './shipActions'
+import { addTrackingByHand, buyShippingLabel, changeShipTo, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel } from './shipActions'
 import type { OrderShippingView, ShipmentView } from './shipView'
 
 vi.mock('./shipActions', () => ({
@@ -18,6 +18,7 @@ vi.mock('./shipActions', () => ({
   releaseLabelAttempt: vi.fn(),
   removeShipment: vi.fn(),
   sendShippedNow: vi.fn(),
+  undoShipmentDelivered: vi.fn(),
   voidLabel: vi.fn(),
 }))
 
@@ -32,7 +33,7 @@ const view = (over: Partial<OrderShippingView> = {}): OrderShippingView => ({
 })
 const shipment = (over: Partial<ShipmentView> = {}): ShipmentView => ({
   id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: '1ZTRACK', trackingUrl: 'https://carrier.test/1ZTRACK', labelUrls: ['https://shippo.test/l.pdf'], status: 'shipped', costCents: 1210,
-  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, short: null, createdMs: Date.now(), refund: null, released: null, releasedFound: false, removed: false, removable: null, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
+  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, short: null, createdMs: Date.now(), refund: null, released: null, releasedFound: false, removed: false, removable: null, undoDelivered: false, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
 })
 const rates = [
   { rateId: 'r-ground', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, estimatedDays: 5 },
@@ -513,6 +514,22 @@ describe('a shipment', () => {
     expect(voidLabel).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Void this label?' }))
     expect(voidLabel).toHaveBeenCalledWith({ shipmentId: 's1' })
+  })
+
+  test('a Shippo label marked delivered has Undo delivered (two presses) and no Void label or Mark delivered; one not delivered has no Undo (review 2, I3)', async () => {
+    vi.mocked(undoShipmentDelivered).mockResolvedValue({ ok: true, data: undefined })
+    const { unmount } = draw(view({ shipments: [shipment({ status: 'delivered', deliveredDay: '2026-12-16', undoDelivered: true })] }))
+    expect(screen.queryByRole('button', { name: 'Void label' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Mark delivered' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Undo delivered' }))
+    expect(undoShipmentDelivered).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Undo it?' }))
+    expect(undoShipmentDelivered).toHaveBeenCalledWith({ shipmentId: 's1' })
+    unmount()
+    // after the undo the row is shipped again: Void label is back, and there is nothing to undo
+    draw(view({ shipments: [shipment()] }))
+    expect(screen.getByRole('button', { name: 'Void label' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo delivered' })).toBeNull()
   })
 
   test('a voided shipment shows no tracking link, no label, no void and no email action; the order can buy again', () => {

@@ -140,6 +140,18 @@ export function deliverShipment(id: string): SQL {
     where id = ${id} and status not in ('voided', 'buying') returning id`
 }
 
+/**
+ * "Undo delivered" on a Shippo label marked delivered (a wrong press of Mark delivered): back to `shipped`, its delivered day cleared. Only a delivered row
+ * that has a Shippo transaction (a hand shipment has its own Undo: removeHandShipment). A carrier's later word may deliver it again (trackShipment). One
+ * transaction: the order's row locked first, as its neighbours do.
+ */
+export function undoDelivered(orderId: string, id: string): [SQL, SQL] {
+  return [
+    lockOrder(orderId),
+    sql`update shipments set status = 'shipped', delivered_at = null, updated_at = now() where id = ${id} and order_id = ${orderId} and status = 'delivered' and shippo_transaction_id is not null returning id`,
+  ]
+}
+
 /** The carrier's tracking said more: a live shipment that is not already delivered moves to the status (and the day, when delivered). */
 export function trackShipment(id: string, status: string, deliveredAt: Date | null): SQL {
   return sql`

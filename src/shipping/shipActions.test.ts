@@ -4,7 +4,7 @@ import { database, ensureShippedEmail } from './shipLive'
 import { getTransaction, listLabelsOf, refundLabel, quoteLabel, ShippoError, type Transaction } from './shippo'
 import { checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
 import {
-  addTrackingByHand, buyShippingLabel, changeShipTo, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, voidLabel,
+  addTrackingByHand, buyShippingLabel, changeShipTo, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel,
 } from './shipActions'
 
 vi.mock('@/auth/access', () => {
@@ -60,6 +60,7 @@ const everyAction: [string, (input: unknown) => Promise<unknown>, unknown][] = [
   ['refreshTracking', refreshTracking, { shipmentId: 's1' }],
   ['readShipmentLabels', readShipmentLabels, { shipmentId: 's1' }],
   ['markShipmentDelivered', markShipmentDelivered, { shipmentId: 's1' }],
+  ['undoShipmentDelivered', undoShipmentDelivered, { shipmentId: 's1' }],
   ['addTrackingByHand', addTrackingByHand, { orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false }],
   ['markHandedOff', markHandedOff, { orderId: 'o1' }],
   ['sendShippedNow', sendShippedNow, { shipmentId: 's1' }],
@@ -685,9 +686,60 @@ describe('tracking', () => {
     expect((await refreshTracking({ shipmentId: 's1' })).ok).toBe(false)
   })
 
+  test('a carrier\'s word on a row marked delivered by hand changes nothing, and the words say so, not "On its way" (review 2, I3)', async () => {
+    live.rows = [row({ status: 'delivered' }), []]
+    vi.mocked(getTransaction).mockResolvedValue(tx({ trackingStatus: 'TRANSIT' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'Marked delivered already.' } })
+    // the carrier saying delivered too is simply delivered
+    live.rows = [row({ status: 'delivered' }), []]
+    vi.mocked(getTransaction).mockResolvedValue(tx({ trackingStatus: 'DELIVERED' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'Delivered.' } })
+  })
+
   test('delivered by hand: a voided shipment cannot be', async () => {
     live.rows = [[], row({ status: 'voided' })]
     expect(await markShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'A voided shipment cannot be marked delivered.' })
+  })
+})
+
+describe('Undo delivered on a Shippo label (review 2, I3)', () => {
+  const row = (over: Record<string, unknown> = {}) => [{ id: 's1', order_id: 'o1', status: 'delivered', shippo_transaction_id: 'tx-1', label_url: null, ...over }]
+
+  test('a Shippo label marked delivered goes back to shipped: one batch behind the order lock, and Shippo is not asked', async () => {
+    live.rows = [row()]
+    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }]]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(live.batches).toHaveLength(1)
+    expect((live.batches[0] as unknown[]).length).toBe(2)
+    expect(JSON.stringify(live.batches[0])).toContain("status = 'shipped', delivered_at = null")
+    expect(getTransaction).not.toHaveBeenCalled()
+    expect(listLabelsOf).not.toHaveBeenCalled()
+    expect(refundLabel).not.toHaveBeenCalled()
+  })
+
+  test('refused in words, with nothing written: one that is not delivered, a hand shipment (it has its own Undo), a voided one, one gone', async () => {
+    live.rows = [row({ status: 'shipped' })]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This shipment is not marked delivered.' })
+    live.rows = [row({ status: 'voided' })]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This shipment is not marked delivered.' })
+    live.rows = [row({ shippo_transaction_id: null })]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This one has no Shippo label. Use its own Undo or Remove.' })
+    live.rows = [[]]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'That shipment is gone.' })
+    expect(live.batches).toEqual([])
+  })
+
+  test('a press whose statement changed no row (undone in another tab) says so', async () => {
+    live.rows = [row()]
+    live.batchAnswers = [[{ rows: [] }, { rows: [] }]]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Nothing changed. Look at the shipment again.' })
+  })
+
+  test('Void label is refused on a row marked delivered (the card hides it): undo first; Shippo is not asked', async () => {
+    live.rows = [row()]
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This shipment is marked delivered. Undo delivered first.' })
+    expect(listLabelsOf).not.toHaveBeenCalled()
+    expect(refundLabel).not.toHaveBeenCalled()
   })
 })
 

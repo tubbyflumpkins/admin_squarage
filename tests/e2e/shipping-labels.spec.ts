@@ -926,6 +926,38 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect((await statusOf(request, order.token)).state).toBe('delivered')
   })
 
+  test('Mark delivered on a Shippo label can be undone: back to shipped with no delivered day, Void label shows again, and the carrier\'s word may deliver it again (review 2, I3)', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    // the wrong press
+    await shipping.getByRole('button', { name: 'Mark delivered' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('delivered')
+    expect((await statusOf(request, order.token)).state).toBe('delivered')
+    await expect(shipping.getByRole('button', { name: 'Void label' })).toHaveCount(0)
+    // the server refuses the void the card hides
+    const [row] = await shipmentsOf(order.id)
+    expect(await callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'voidLabel', { shipmentId: row.id })).toContain('This shipment is marked delivered. Undo delivered first.')
+    // a carrier's word that is not "delivered" does not move it, and the words say why
+    await fakeShippo.track('TRANSIT')
+    await shipping.getByRole('button', { name: 'Refresh tracking' }).click()
+    await expect(page.getByText('Marked delivered already.')).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].status).toBe('delivered')
+    // Undo delivered, two presses
+    await shipping.getByRole('button', { name: 'Undo delivered' }).click()
+    expect((await shipmentsOf(order.id))[0].status).toBe('delivered')
+    await shipping.getByRole('button', { name: 'Undo it?' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'shipped', delivered: false })
+    expect((await statusOf(request, order.token)).state).toBe('shipped')
+    await expect(shipping.getByRole('button', { name: 'Void label' })).toBeVisible()
+    await expect(shipping.getByRole('button', { name: 'Undo delivered' })).toHaveCount(0)
+    expect((await fakeShippo.calls()).filter((call) => call.path === '/refunds/')).toHaveLength(0)
+    // the carrier may deliver it again
+    await fakeShippo.track('DELIVERED')
+    await shipping.getByRole('button', { name: 'Refresh tracking' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'delivered', delivered: true })
+  })
+
   test('by hand: an address that is not https is refused; https is taken, the order is shipped, and the email is queued for that shipment only when ticked', async ({ page, context, baseURL, request }) => {
     await signIn(context, baseURL)
     const order = await seed()
@@ -1047,6 +1079,7 @@ test.describe('who may', () => {
       ['markHandedOff', { orderId: order.id }],
       ['readShipmentLabels', { shipmentId: 'x' }],
       ['voidLabel', { shipmentId: 'x' }],
+      ['undoShipmentDelivered', { shipmentId: 'x' }],
       ['changeShipTo', { orderId: order.id, name: 'P', line1: '1', line2: '', city: 'X', state: 'TX', postalCode: '75201' }],
     ] as const) {
       const text = await callAction(page, baseURL, '/', 'shipping/shipActions.ts', name, input)

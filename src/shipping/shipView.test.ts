@@ -81,6 +81,14 @@ describe('a shipment as the card is given it', () => {
     expect(shipmentViewOf(row(), null, true, NOW).short).toBeNull()
   })
 
+  test('a Shippo label marked delivered can be undone; one not delivered, a voided one and a hand shipment (which has its own Undo) cannot (review 2, I3)', () => {
+    expect(shipmentViewOf(row({ status: 'delivered' }), null, true, NOW).undoDelivered).toBe(true)
+    expect(shipmentViewOf(row(), null, true, NOW).undoDelivered).toBe(false)
+    expect(shipmentViewOf(row({ status: 'voided' }), null, true, NOW).undoDelivered).toBe(false)
+    const hand = shipmentViewOf(row({ status: 'delivered', labelUrl: null, shippoTransactionId: null, carrier: null, service: 'Pickup' }), null, true, NOW)
+    expect(hand).toMatchObject({ undoDelivered: false, removable: 'Undo delivered' })
+  })
+
   test('it never carries a Shippo id: the transaction is read for whether there is one, and no more', () => {
     expect(JSON.stringify(shipmentViewOf(row(), null, true, NOW))).not.toContain('tx1')
   })

@@ -14,7 +14,7 @@ import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
-import { addByHandBatch, changeAddress, deliverShipment, handOff, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, voidShipment } from './shipStatements'
+import { addByHandBatch, changeAddress, deliverShipment, handOff, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, undoDelivered, voidShipment } from './shipStatements'
 import { ShippoError, failureClass, getTransaction, listLabelsOf, quoteLabel, refundLabel, type Transaction } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
@@ -289,6 +289,8 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     const releasedFound = shipment.status === 'voided' && recorded.released !== null && recorded.found
     if (shipment.status === 'voided' && !releasedFound) return ok()
     if (recorded.transactionIds.length === 0) return fail('This shipment has no label to void. Use Remove tracking.')
+    // The card hides Void label on a delivered row; the server refuses it too (a wrong Mark delivered is undone first)
+    if (shipment.status === 'delivered') return fail('This shipment is marked delivered. Undo delivered first.')
     // Shippo's own list of the shipment's labels first: a record saved short would give back one label and call the shipment voided
     let stored: StoredLabels
     let listed: Transaction[]
@@ -425,6 +427,8 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
     if (status === null) return ok({ message: `No news from the carrier yet.${labels}` })
     await database().execute(trackShipment(shipment.id, status, at))
     revalidateOffice()
+    // A row marked delivered is never moved back by a carrier's word (Undo delivered does that): say what is true, not "On its way."
+    if (shipment.status === 'delivered' && status !== 'delivered') return ok({ message: `Marked delivered already.${labels}` })
     return ok({ message: `${status === 'delivered' ? 'Delivered.' : status === 'in_transit' ? 'On its way.' : 'Tracking updated.'}${labels}` })
   } catch (error) {
     return failureOf(error)
@@ -476,6 +480,26 @@ export async function markShipmentDelivered(input: unknown): Promise<ActionResul
     revalidateOffice()
     if (rows.length > 0) return ok()
     return (await readShipment(data.shipmentId)) ? fail('A voided shipment cannot be marked delivered.') : fail(SHIPMENT_GONE)
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * "Undo delivered" on a Shippo label: a wrong press of Mark delivered is taken back (the row is `shipped` again, with no delivered day), behind the order's
+ * lock. Shippo is not asked; Refresh tracking then sets what the carrier says, and Void label shows again. A hand shipment has its own Undo (removeShipment).
+ */
+export async function undoShipmentDelivered(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byShipment.parse(input)
+    const shipment = await readShipment(data.shipmentId)
+    if (!shipment) return fail(SHIPMENT_GONE)
+    if (shipment.transactionId === null) return fail('This one has no Shippo label. Use its own Undo or Remove.')
+    if (shipment.status !== 'delivered') return fail('This shipment is not marked delivered.')
+    const answers = await batch(undoDelivered(shipment.orderId, shipment.id))
+    revalidateOffice()
+    return answers[1].rows.length > 0 ? ok() : fail('Nothing changed. Look at the shipment again.')
   } catch (error) {
     return failureOf(error)
   }
