@@ -13,7 +13,7 @@ import { useAction } from '@/lib/useAction'
 import { saveShipFrom } from './actions'
 import type { ShipFrom } from './shippingValues'
 
-const BLANK = { name: '', street1: '', street2: '', city: '', state: null as string | null, zip: '', phone: '' }
+const BLANK = { name: '', street1: '', street2: '', city: '', state: null as string | null, zip: '', phone: '', email: '' }
 
 /**
  * Where parcels are sent from: the studio's name, street, line 2, city, state, ZIP and phone. Nothing is
@@ -26,7 +26,7 @@ export default function ShipFromCard({ shipFrom }: { shipFrom: ShipFrom | null }
 
 function ShipFromForm({ shipFrom }: { shipFrom: ShipFrom | null }) {
   const toast = useToast()
-  const [form, setForm] = useState(shipFrom ?? BLANK)
+  const [form, setForm] = useState({ ...BLANK, ...(shipFrom ?? {}), email: shipFrom?.email ?? '' })
   const save = useAction(saveShipFrom, { onDone: () => toast.show('Ship-from saved.') })
   const set = <K extends keyof typeof BLANK>(key: K) => (value: (typeof BLANK)[K]) => setForm((f) => ({ ...f, [key]: value }))
 
@@ -56,11 +56,12 @@ function ShipFromForm({ shipFrom }: { shipFrom: ShipFrom | null }) {
             <TextField label="ZIP" name="zip" value={form.zip} onChange={set('zip')} required autoComplete="postal-code" error={fields.zip} />
           </div>
         </div>
-        <div className="max-w-xs">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <TextField label="Phone" name="phone" value={form.phone} onChange={set('phone')} required autoComplete="tel" error={fields.phone} />
+          <TextField label="Email" name="email" type="email" value={form.email} onChange={set('email')} autoComplete="email" error={fields.email} />
         </div>
         <Text size="sm" tone="muted">
-          Sent to the carrier with each rate request, so it should be a number they can call.
+          The phone is sent to the carrier with each rate request, so it should be a number they can call. The email goes on shipping labels only: USPS asks for one.
         </Text>
         {save.message && <Notice tone="danger">{save.message}</Notice>}
         <div>

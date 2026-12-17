@@ -95,6 +95,17 @@ describe('what leaves', () => {
     expect(sent.match(/555/g)).toHaveLength(1)
   })
 
+  test('the studio\'s own email goes on the from address of a label when it has one, and never the customer\'s', async () => {
+    await quoteLabel({ ...one, from: { ...from, email: 'studio@example.test' } }, undefined, opts())
+    const [asked] = await shipments()
+    const body = asked.body as { address_from: Record<string, unknown>; address_to: Record<string, unknown> }
+    expect(body.address_from.email).toBe('studio@example.test')
+    expect(Object.keys(body.address_to)).not.toContain('email')
+    await control('reset', {})
+    await quoteLabel(one, undefined, opts())
+    expect(Object.keys(((await shipments())[0].body as { address_from: Record<string, unknown> }).address_from)).not.toContain('email')
+  })
+
   test('a purchase carries the rate, a synchronous answer, the label type and the mark, nothing else', async () => {
     const rate = await priced()
     await purchaseLabel({ rateId: rate.rateId, shipmentId: 'ship-1', parcelCount: 1 }, opts())

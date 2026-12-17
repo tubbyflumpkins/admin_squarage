@@ -21,6 +21,13 @@ export const shipFromSchema = z.strictObject({
   state: z.string({ error: 'Enter the two-letter state.' }).trim().toUpperCase().regex(/^[A-Z]{2}$/, 'Enter the two-letter state.'),
   zip: z.string({ error: 'Enter a 5 digit ZIP.' }).trim().regex(/^\d{5}(?:-\d{4})?$/, 'Enter a 5 digit ZIP.'),
   phone: z.string({ error: 'Enter a phone number.' }).trim().regex(/^[0-9+()\-. ]{7,30}$/, 'Enter a phone number.'),
+  // The studio's own email, sent on a label's from address only: USPS refuses a label without one (A6, found with Shippo's test key). Optional, so a value stored before it stays valid.
+  email: z
+    .string({ error: 'Enter an email address like name@example.com.' })
+    .trim()
+    .max(200, 'Keep the email under 200 characters.')
+    .refine((text) => text === '' || z.email().safeParse(text).success, 'Enter an email address like name@example.com.')
+    .optional(),
 })
 export type ShipFrom = z.infer<typeof shipFromSchema>
 

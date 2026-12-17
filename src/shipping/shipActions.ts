@@ -9,7 +9,7 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, buyLabel, checkPurchase } from './buy'
-import { HANDOFF, MAX_LABEL_BOXES, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
+import { HANDOFF, MAX_LABEL_BOXES, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
@@ -100,7 +100,7 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
     try {
       quote = await quoteLabel(
         {
-          from: { name: shipFrom.name, street1: shipFrom.street1, ...(shipFrom.street2 ? { street2: shipFrom.street2 } : {}), city: shipFrom.city, state: shipFrom.state, zip: shipFrom.zip, phone: shipFrom.phone },
+          from: { name: shipFrom.name, street1: shipFrom.street1, ...(shipFrom.street2 ? { street2: shipFrom.street2 } : {}), city: shipFrom.city, state: shipFrom.state, zip: shipFrom.zip, phone: shipFrom.phone, ...(shipFrom.email ? { email: shipFrom.email } : {}) },
           to: { name: shipTo.name || order.customerName, street1: shipTo.address.line1, ...(shipTo.address.line2 ? { street2: shipTo.address.line2 } : {}), city: shipTo.address.city, state: shipTo.address.state.toUpperCase(), zip: shipTo.address.postal_code },
           parcels: data.boxes.map((box) => ({ lengthIn: Number(box.length), widthIn: Number(box.width), heightIn: Number(box.height), weightLb: Number(box.weight) })),
         },
@@ -118,7 +118,7 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
       const held = cheapest.get(key)
       if (held === undefined || rate.amountCents < held.amountCents) cheapest.set(key, rate)
     }
-    const rates: PriceRow[] = byPrice([...cheapest.values()]).map((rate) => ({ rateId: rate.rateId, carrier: rate.carrier, service: rate.service, serviceToken: rate.serviceToken, amountCents: rate.amountCents, estimatedDays: rate.estimatedDays }))
+    const rates: PriceRow[] = byPrice([...cheapest.values()]).map((rate) => ({ rateId: rate.rateId, carrier: rate.carrier, service: plainName(rate.service), serviceToken: rate.serviceToken, amountCents: rate.amountCents, estimatedDays: rate.estimatedDays }))
     if (rates.length === 0) return fail('Shippo has no service for that address and those boxes.')
     const offers = order.checkoutId === null ? null : (await database().execute(sql`select c.offers::text as offers from checkouts c where c.id = ${order.checkoutId}`)).rows[0]?.offers
     let stored: unknown = null

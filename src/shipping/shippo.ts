@@ -75,6 +75,8 @@ export type Parcel = { lengthIn: number; widthIn: number; heightIn: number; weig
 
 /** The studio's address, as it goes on the shipment. */
 export type QuoteFrom = { name: string; street1: string; street2?: string; city: string; state: string; zip: string; phone?: string }
+/** The studio's address on a LABEL: also its own email, which USPS asks for. Never the customer's. */
+export type LabelFrom = QuoteFrom & { email?: string }
 /** The customer's address, as it goes on the shipment: where, never who. */
 export type QuoteTo = { street1: string; street2?: string; city: string; state: string; zip: string }
 export type Shipment = { from: QuoteFrom; to: QuoteTo; parcels: readonly Parcel[] }
@@ -184,7 +186,7 @@ export const SHIPPO_READ_TIMEOUT_MS = 15_000
 
 /** The recipient on a label: a name is required, a phone and an email are never sent. */
 export type LabelTo = QuoteTo & { name: string }
-export type LabelShipment = { from: QuoteFrom; to: LabelTo; parcels: readonly Parcel[] }
+export type LabelShipment = { from: LabelFrom; to: LabelTo; parcels: readonly Parcel[] }
 
 /** A rate that can be bought: the rate's own id with it. */
 export type LabelRate = ShippoRate & { rateId: string }
@@ -261,7 +263,7 @@ export function messagesOf(json: unknown): string[] {
 function labelBody(shipment: LabelShipment) {
   const { to, from } = shipment
   return {
-    address_from: { name: from.name, street1: from.street1, ...(from.street2 ? { street2: from.street2 } : {}), city: from.city, state: from.state, zip: from.zip, country: 'US', ...(from.phone ? { phone: from.phone } : {}) },
+    address_from: { name: from.name, street1: from.street1, ...(from.street2 ? { street2: from.street2 } : {}), city: from.city, state: from.state, zip: from.zip, country: 'US', ...(from.phone ? { phone: from.phone } : {}), ...(from.email ? { email: from.email } : {}) },
     address_to: { name: to.name, street1: to.street1, ...(to.street2 ? { street2: to.street2 } : {}), city: to.city, state: to.state, zip: to.zip, country: 'US', is_residential: true },
     parcels: shipment.parcels.map((box) => ({ length: String(box.lengthIn), width: String(box.widthIn), height: String(box.heightIn), distance_unit: 'in', weight: String(box.weightLb), mass_unit: 'lb' })),
     async: false,

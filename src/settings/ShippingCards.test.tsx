@@ -33,7 +33,7 @@ describe('Ships from', () => {
     expect(options.map((o) => o.textContent)).toContain('District of Columbia (DC)')
   })
 
-  test('saving sends the seven fields as typed and says so', async () => {
+  test('saving sends the fields as typed (the email is optional: empty when not typed) and says so', async () => {
     wrap(<ShipFromCard shipFrom={null} />)
     await userEvent.type(screen.getByLabelText('Business name'), 'Test Studio')
     await userEvent.type(screen.getByLabelText('Street'), '1 Test St')
@@ -42,8 +42,16 @@ describe('Ships from', () => {
     await userEvent.type(screen.getByLabelText('ZIP'), '90012')
     await userEvent.type(screen.getByLabelText('Phone'), '555-0100')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(vi.mocked(saveShipFrom).mock.calls).toEqual([[studio]])
+    expect(vi.mocked(saveShipFrom).mock.calls).toEqual([[{ ...studio, email: '' }]])
     expect(await screen.findByText('Ship-from saved.')).toBeInTheDocument()
+  })
+
+  test('the studio\'s email is typed beside the phone and sent with the rest; one stored before it existed opens with it empty', async () => {
+    wrap(<ShipFromCard shipFrom={studio} />)
+    expect(screen.getByLabelText('Email')).toHaveValue('')
+    await userEvent.type(screen.getByLabelText('Email'), 'studio@example.test')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(vi.mocked(saveShipFrom).mock.calls).toEqual([[{ ...studio, email: 'studio@example.test' }]])
   })
 
   test('what is saved is shown, and no Not set line', () => {

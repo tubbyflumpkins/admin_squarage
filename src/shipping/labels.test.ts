@@ -14,6 +14,7 @@ import {
   isLive,
   labelAddressProblem,
   parseShipTo,
+  plainName,
   serviceInForce,
   statusWord,
   trackedStatus,
@@ -151,4 +152,10 @@ test('days waited are whole studio days, never negative, said plainly', () => {
   expect(waitedWords(0)).toBe('Paid today')
   expect(waitedWords(1)).toBe('Waiting 1 day')
   expect(waitedWords(3)).toBe('Waiting 3 days')
+})
+
+test('a service name is shown without the carrier\'s marks', () => {
+  expect(plainName('UPS 2nd Day Air®')).toBe('UPS 2nd Day Air')
+  expect(plainName('Next Day Air®  Early')).toBe('Next Day Air Early')
+  expect(plainName('Ground')).toBe('Ground')
 })

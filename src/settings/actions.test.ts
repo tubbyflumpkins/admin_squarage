@@ -331,6 +331,17 @@ describe('the shipping settings', () => {
     expect(JSON.parse(written(call).value as string)).toEqual(SHIP_FROM)
   })
 
+  test('the studio\'s own email is optional on ship-from, kept trimmed when given; a value that is not an email is refused (A6: USPS asks for one on a label)', async () => {
+    expect(await saveShipFrom({ ...SHIP_FROM, email: ' studio@example.test ' })).toEqual({ ok: true, data: undefined })
+    expect(JSON.parse(written().value as string)).toEqual({ ...SHIP_FROM, email: 'studio@example.test' })
+    fake.calls = []
+    expect(await saveShipFrom({ ...SHIP_FROM, email: '' })).toEqual({ ok: true, data: undefined })
+    expect(JSON.parse(written().value as string)).toEqual({ ...SHIP_FROM, email: '' })
+    fake.calls = []
+    expect(await saveShipFrom({ ...SHIP_FROM, email: 'not an email' })).toMatchObject({ ok: false, fields: { email: 'Enter an email address like name@example.com.' } })
+    expect(fake.calls).toEqual([])
+  })
+
   test('ship-from with a missing street, a bad state or ZIP, or an extra key is refused and nothing is written', async () => {
     for (const bad of [{ ...SHIP_FROM, street1: ' ' }, { ...SHIP_FROM, state: 'Calif' }, { ...SHIP_FROM, zip: '9001' }, { ...SHIP_FROM, extra: 1 }, null]) {
       expect((await saveShipFrom(bad)).ok).toBe(false)

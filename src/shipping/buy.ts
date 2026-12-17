@@ -1,5 +1,5 @@
 import { ShippoError, type Found, type LabelRate, type Purchase, type Transaction } from './shippo'
-import { UNSETTLED_MS, encodeLabels } from './labels'
+import { UNSETTLED_MS, encodeLabels, plainName } from './labels'
 
 // THE BUY RULE: a label that was paid for is never lost and never bought twice. Pure of the database and of Shippo
 // (both are handed in), so every test stands them in and the rule is read here, in one place.
@@ -82,8 +82,8 @@ export function completionOf(id: string, transactions: readonly Transaction[], f
   const urls = made.flatMap((one) => (one.labelUrl === null ? [] : [one.labelUrl]))
   return {
     id,
-    carrier: first.carrier,
-    service: first.service,
+    carrier: first.carrier === null ? null : plainName(first.carrier),
+    service: first.service === null ? null : plainName(first.service),
     trackingNumber: first.trackingNumber,
     trackingUrl: first.trackingUrl,
     labelUrl: encodeLabels(urls, made.map((one) => one.id)),
@@ -125,7 +125,7 @@ export async function buyLabel(input: { orderId: string; rateId: string; expecte
   const id = deps.newId()
   let began: 'began' | 'busy' | 'ineligible'
   try {
-    began = await deps.store.begin({ id, orderId: input.orderId, carrier: rate.carrier, service: rate.service })
+    began = await deps.store.begin({ id, orderId: input.orderId, carrier: plainName(rate.carrier), service: plainName(rate.service) })
   } catch {
     return { ok: false, message: 'That did not save. Nothing was bought. Try again.' }
   }

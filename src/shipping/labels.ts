@@ -55,6 +55,9 @@ export function trackedStatus(word: string | null): ShipmentStatus | null {
   }
 }
 
+/** A carrier's or service's name as a person reads it: UPS writes `2nd Day Air®`; the mark is dropped (the checkout's offers do the same). */
+export const plainName = (name: string): string => name.replace(/[®™℠]/g, '').replace(/\s+/g, ' ').trim()
+
 // ---------------------------------------------------------------------------------------------------------
 // The address a label goes to
 
