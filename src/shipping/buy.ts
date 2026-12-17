@@ -16,7 +16,8 @@ import { RELEASE_AFTER_MS, decodeLabels, encodeLabels, reencode, orderMark, plai
 //                       |  \--Shippo: failed (its words, 400 401 403 404 422 429 and an ERROR transaction)-> (row gone)
 //                       |  \--Shippo: still making it----> buying        (its transaction id kept)
 //                       |  \--no answer (time out, drop, 5xx, 408, 409, an answer that is not a transaction)-> buying
-//                       |       "Check again" asks Shippo for the transaction marked with this row's id (or by its id):
+//                       |       "Check again" asks Shippo for the transaction marked with this row's id (or by its id; an id Shippo answers 404 for
+//                       |       is looked for by the mark instead):
 //                       |         found, made ------------------> shipped (every label of the rate, the cost, the boxes)
 //                       |         found, given back already ----> voided  (a record that money went and came back)
 //                       |         found, failed ----------------> (row gone, Shippo's words)
@@ -44,6 +45,8 @@ export const USPS_NEEDS_EMAIL = "USPS needs the studio's email. Add it in Settin
 export const WRONG_ORDER = 'These prices were asked for another order. Get label prices again.'
 export const STALE = 'This order already has a label. Reload the page.'
 export const ALREADY_USED = 'This price was already used. Check again or get new prices.'
+/** The rate's only transactions are ones Shippo refused: nothing was made, so there is nothing to check. A rate is bought once, so new prices it is. */
+export const REFUSED_BEFORE = 'Shippo refused this price before. Get label prices again.'
 export const NOT_FOUND_YET = 'Shippo has no record of this label yet. Check again later.'
 export const NOT_FOUND_OLD = 'Shippo has no record of this label. You can release it.'
 export const TOO_YOUNG = 'This can be released only 30 minutes after it was tried.'
@@ -199,7 +202,8 @@ export async function buyLabel(input: BuyInput, deps: BuyDeps): Promise<BuyAnswe
   const difference = shipmentDifference(held, { mark: orderMark(input.orderId), to: input.expected.to, parcels: input.expected.parcels })
   if (difference !== null) return { ok: false, message: difference === 'order' ? WRONG_ORDER : difference === 'address' ? ADDRESS_CHANGED : BOXES_CHANGED }
   try {
-    if ((await deps.shippo.rateTransactions(input.rateId)).length > 0) return { ok: false, message: ALREADY_USED }
+    const used = await deps.shippo.rateTransactions(input.rateId)
+    if (used.length > 0) return { ok: false, message: used.every((one) => one.state === 'failed') ? REFUSED_BEFORE : ALREADY_USED }
   } catch {
     return { ok: false, message: asked }
   }
@@ -246,7 +250,15 @@ export async function buyLabel(input: BuyInput, deps: BuyDeps): Promise<BuyAnswe
 type Seen = { kind: 'absent' } | { kind: 'found'; transactions: Transaction[] }
 
 async function look(row: Row, deps: BuyDeps): Promise<Seen> {
-  if (row.shippoTransactionId !== null) return { kind: 'found', transactions: await deps.shippo.transaction(row.shippoTransactionId) }
+  if (row.shippoTransactionId !== null) {
+    try {
+      return { kind: 'found', transactions: await deps.shippo.transaction(row.shippoTransactionId) }
+    } catch (error) {
+      // Shippo says it has no such transaction (a 404: one it dropped unfinished, or an id kept under another key). The row must not be stuck on an
+      // id that can never be read: it is looked for by its mark, as a row with no id is. Any other failure is unclear, and stays a failure
+      if (!(error instanceof ShippoError && error.kind === 'rejected' && error.status === 404)) throw error
+    }
+  }
   const found = await deps.shippo.find(row.id, row.createdAt)
   return found.kind === 'absent' ? { kind: 'absent' } : { kind: 'found', transactions: found.transactions }
 }

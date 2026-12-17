@@ -258,6 +258,17 @@ test.describe('buying a label', () => {
     expect(await fakeShippo.requests()).toHaveLength(2)
   })
 
+  test('an answer with no prices and a carrier\'s passing reason (it timed out) is asked twice too, and is worded as "no prices this time" with Shippo\'s words (review 2, Part 1 m1)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    await fakeShippo.answer('noratesbusy')
+    await card(page, 'Shipping').getByRole('button', { name: 'Get label prices' }).click()
+    await expect(card(page, 'Shipping').getByText('Shippo sent no prices this time. Try again. Shippo said: UPS: The request timed out.')).toBeVisible()
+    expect(await fakeShippo.requests()).toHaveLength(2)
+    expect(await shipmentsOf(order.id)).toHaveLength(0)
+  })
+
   test('boxes edited for this shipment change the quote and are not saved to the product', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()
@@ -702,6 +713,19 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect((await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to })))[1]).toHaveLength(1)
   })
 
+  test('a stored address that ends in a tab, a line end or a non-breaking space is found equal by the insert: the database trims what JavaScript trims (review 2, m6)', async () => {
+    const order = await seed()
+    // as a value could be stored by another writer: the press reads it through zod's trim(), the insert must trim the same characters
+    await database()`update orders set ship_to = jsonb_set(jsonb_set(jsonb_set(ship_to, '{address,line1}', to_jsonb(${'\t12 Invented Street\u00a0\n'}::text)), '{address,city}', to_jsonb(${'Austin\u2003\ufeff'}::text)), '{name}', to_jsonb(${`\u00a0${order.name}\r\n`}::text)) where id = ${order.id}`
+    expect((await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to: toOf(order) })))[1]).toHaveLength(1)
+    // a name of white space only is no name: the customer's is the one compared, as the press does
+    const second = await seed({ who: 'Sam Invented' })
+    await database()`update orders set ship_to = jsonb_set(ship_to, '{name}', to_jsonb(${'\u00a0\t'}::text)) where id = ${second.id}`
+    // a real difference is still a difference
+    expect((await send(beginBuying({ id: crypto.randomUUID(), orderId: second.id, carrier: 'UPS', service: 'Ground', known: 0, to: { ...toOf(second), street1: '13 Invented Street' } })))[1]).toHaveLength(0)
+    expect((await send(beginBuying({ id: crypto.randomUUID(), orderId: second.id, carrier: 'UPS', service: 'Ground', known: 0, to: toOf(second) })))[1]).toHaveLength(1)
+  })
+
   test('a by-hand repeat is refused: the same number only', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()
@@ -728,6 +752,32 @@ test.describe('giving a label back, tracking, by hand', () => {
     await expect(shipping.getByText('Shippo did not refund this label. Look at it in Shippo.').first()).toBeVisible()
     await expect(shipping.getByText(/, refunded/)).toHaveCount(0)
     await shot(page, 'card-refund-rejected')
+  })
+
+  test('a refund that never registered: Check refund says the label is still good (never "Shippo\'s word for the refund: SUCCESS"), and Void label asks again (review 2, m11)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    await fakeShippo.refund('lost')
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+    await expect(shipping.getByText('Voided').first()).toBeVisible()
+    await shipping.getByRole('button', { name: 'Check refund' }).click()
+    const stands = 'Shippo shows this label as still good. The refund did not register. Void it again, or look at it in Shippo.'
+    await expect(shipping.getByRole('group', { name: 'UPS Ground' }).getByText(stands)).toBeVisible()
+    await expect(shipping.getByText(/word for the refund/)).toHaveCount(0)
+    await expect(shipping.getByText(/refund asked/)).toHaveCount(0)
+    await shot(page, 'card-refund-not-registered')
+    // asked again, and this time Shippo keeps it
+    await fakeShippo.refund('ok')
+    const refunds = async () => (await fakeShippo.calls()).filter((call) => call.path === '/refunds/').length
+    const before = await refunds()
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+    await expect(shipping.getByText(/refund asked/)).toBeVisible()
+    await expect(shipping.getByText(stands)).toHaveCount(0)
+    expect(await refunds()).toBe(before + 1)
+    expect((await shipmentsOf(order.id))[0].status).toBe('voided')
   })
 
   test('a refund Shippo rejects: a refused refund is not a void', async ({ page, context, baseURL }) => {
@@ -778,6 +828,110 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
   })
 
+  // Review 2, I2: a purchase of several boxes whose one read of the other labels fails or comes back short is saved with one label of two. Both were paid for.
+  const TWO = { kind: 'parcel', boxes: [BOX, BOX] }
+  const refundsAsked = async () => (await fakeShippo.calls()).filter((call) => call.path === '/refunds/').map((call) => String((call.body as { transaction?: unknown }).transaction))
+  const voidPress = async (shipping: ReturnType<typeof card>) => {
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+  }
+
+  test('two boxes, the read of the other label comes back short: the card says 1 of 2 until Read labels again finds the rest; then both print (review 2, I2)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: TWO })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    await fakeShippo.list('short')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByText('Label $24.20')).toBeVisible()
+    // Shippo made (and charged) two labels; the row holds one, and knows it is one of two
+    const made = await fakeShippo.transactions()
+    expect(made).toHaveLength(2)
+    const [row] = await shipmentsOf(order.id)
+    expect(row.status).toBe('shipped')
+    expect(JSON.parse(String(row.label_url))).toMatchObject({ transactions: [made[0].id], boxes: 2 })
+    await expect(shipping.getByText('1 of 2 labels read. The rest were paid for too. Read them again.')).toBeVisible()
+    await expect(shipping.getByRole('link', { name: /Print label/ })).toHaveCount(1)
+    await shot(page, 'card-labels-short')
+    // Shippo still lists one: said, and the row is as it was
+    await shipping.getByRole('button', { name: 'Read labels again' }).click()
+    await expect(shipping.getByText('Shippo lists 1 of 2 labels. Try again in a minute, or look in Shippo.')).toBeVisible()
+    // the list cannot be read: said
+    await fakeShippo.list('siblingserror')
+    await shipping.getByRole('button', { name: 'Read labels again' }).click()
+    await expect(shipping.getByText("Shippo could not list this shipment's labels. Nothing changed. Try again.")).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].label_url).toBe(row.label_url)
+    // the Shipping page says it in the shipment's row
+    await page.goto('/orders/shipping')
+    await expect(page.getByRole('region', { name: 'On their way' }).getByText('1 of 2 labels read')).toBeVisible()
+    // Shippo lists both: the second label is on record and can be printed, and the notice is gone
+    await fakeShippo.list('ok')
+    await page.goto(`/orders/${order.id}`)
+    await shipping.getByRole('button', { name: 'Read labels again' }).click()
+    await expect(shipping.getByRole('link', { name: /Print label 2/ })).toBeVisible()
+    await expect(shipping.getByText(/labels read/)).toHaveCount(0)
+    await expect(shipping.getByRole('button', { name: 'Read labels again' })).toHaveCount(0)
+    const stored = JSON.parse(String((await shipmentsOf(order.id))[0].label_url)) as { labels: string[]; transactions: string[]; boxes: number }
+    expect(stored.transactions).toEqual(made.map((one) => one.id))
+    expect(new Set(stored.labels).size).toBe(2)
+    // nothing was bought again and nothing refunded along the way
+    expect(await fakeShippo.transactions()).toHaveLength(2)
+    expect(await refundsAsked()).toEqual([])
+  })
+
+  test('two boxes saved with one label: Void is refused while Shippo\'s list cannot be read, nothing asked or marked; with the list back BOTH labels are given back and only then is it voided (review 2, I2)', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: TWO })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    // the read of the other label fails at the purchase
+    await fakeShippo.list('siblingserror')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByText('Label $24.20')).toBeVisible()
+    const made = await fakeShippo.transactions()
+    expect(made).toHaveLength(2)
+    expect(JSON.parse(String((await shipmentsOf(order.id))[0].label_url))).toMatchObject({ transactions: [made[0].id], boxes: 2 })
+    // Void while the list still cannot be read: refused with its reason; no refund asked, the shipment as it was, the customer still sees it
+    await voidPress(shipping)
+    await expect(shipping.getByText("Shippo could not list this shipment's labels. Nothing was voided. Try again.")).toBeVisible()
+    expect(await refundsAsked()).toEqual([])
+    expect((await shipmentsOf(order.id))[0].status).toBe('shipped')
+    expect((await statusOf(request, order.token)).shipments).toHaveLength(1)
+    // the list back: a refund for EVERY label Shippo holds for the rate, the one that was never on record too
+    await fakeShippo.list('ok')
+    await voidPress(shipping)
+    await expect(shipping.getByText('Voided')).toBeVisible()
+    expect((await refundsAsked()).sort()).toEqual(made.map((one) => one.id).sort())
+    expect((await fakeShippo.transactions()).map((one) => one.status)).toEqual(['REFUNDPENDING', 'REFUNDPENDING'])
+    const [row] = await shipmentsOf(order.id)
+    expect(row.status).toBe('voided')
+    const stored = JSON.parse(String(row.label_url)) as { transactions: string[]; refunded: string[] }
+    expect(stored.transactions).toEqual(made.map((one) => one.id))
+    expect([...stored.refunded].sort()).toEqual(made.map((one) => one.id).sort())
+    expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
+  })
+
+  test('two boxes, the second label still being made: a void gives back the first and is NOT voided; once Shippo has made it, the void finishes with both (review 2, I2)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: TWO })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    await fakeShippo.purchase('slowsecond')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByText('Label $24.20')).toBeVisible()
+    await expect(shipping.getByText('1 of 2 labels read. The rest were paid for too. Read them again.')).toBeVisible()
+    await voidPress(shipping)
+    await expect(shipping.getByText(/1 of 2 labels refunded\. Void again to finish\. Shippo has not finished making a label of this shipment\. Void again in a minute\./)).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].status).toBe('shipped')
+    expect(await refundsAsked()).toHaveLength(1)
+    await fakeShippo.finish()
+    await voidPress(shipping)
+    await expect(shipping.getByText('Voided')).toBeVisible()
+    expect(await refundsAsked()).toHaveLength(2)
+    expect((await fakeShippo.transactions()).map((one) => one.status)).toEqual(['REFUNDPENDING', 'REFUNDPENDING'])
+    expect((await shipmentsOf(order.id))[0].status).toBe('voided')
+  })
+
   test('Remove tracking and Undo delivered take a hand shipment off, with no Shippo call, and the order waits again', async ({ page, context, baseURL, request }) => {
     await signIn(context, baseURL)
     const order = await seed()
@@ -820,6 +974,38 @@ test.describe('giving a label back, tracking, by hand', () => {
     await shipping.getByRole('button', { name: 'Mark delivered' }).click()
     await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('delivered')
     expect((await statusOf(request, order.token)).state).toBe('delivered')
+  })
+
+  test('Mark delivered on a Shippo label can be undone: back to shipped with no delivered day, Void label shows again, and the carrier\'s word may deliver it again (review 2, I3)', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    // the wrong press
+    await shipping.getByRole('button', { name: 'Mark delivered' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('delivered')
+    expect((await statusOf(request, order.token)).state).toBe('delivered')
+    await expect(shipping.getByRole('button', { name: 'Void label' })).toHaveCount(0)
+    // the server refuses the void the card hides
+    const [row] = await shipmentsOf(order.id)
+    expect(await callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'voidLabel', { shipmentId: row.id })).toContain('This shipment is marked delivered. Undo delivered first.')
+    // a carrier's word that is not "delivered" does not move it, and the words say why
+    await fakeShippo.track('TRANSIT')
+    await shipping.getByRole('button', { name: 'Refresh tracking' }).click()
+    await expect(page.getByText('Marked delivered already.')).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].status).toBe('delivered')
+    // Undo delivered, two presses
+    await shipping.getByRole('button', { name: 'Undo delivered' }).click()
+    expect((await shipmentsOf(order.id))[0].status).toBe('delivered')
+    await shipping.getByRole('button', { name: 'Undo it?' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'shipped', delivered: false })
+    expect((await statusOf(request, order.token)).state).toBe('shipped')
+    await expect(shipping.getByRole('button', { name: 'Void label' })).toBeVisible()
+    await expect(shipping.getByRole('button', { name: 'Undo delivered' })).toHaveCount(0)
+    expect((await fakeShippo.calls()).filter((call) => call.path === '/refunds/')).toHaveLength(0)
+    // the carrier may deliver it again
+    await fakeShippo.track('DELIVERED')
+    await shipping.getByRole('button', { name: 'Refresh tracking' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'delivered', delivered: true })
   })
 
   test('by hand: an address that is not https is refused; https is taken, the order is shipped, and the email is queued for that shipment only when ticked', async ({ page, context, baseURL, request }) => {
@@ -941,6 +1127,9 @@ test.describe('who may', () => {
       ['buyShippingLabel', { orderId: order.id, rateId: 'x', expectedCents: 1, boxes: [E2E_BOX], known: 0, emailCustomer: true }],
       ['addTrackingByHand', { orderId: order.id, carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false }],
       ['markHandedOff', { orderId: order.id }],
+      ['readShipmentLabels', { shipmentId: 'x' }],
+      ['voidLabel', { shipmentId: 'x' }],
+      ['undoShipmentDelivered', { shipmentId: 'x' }],
       ['changeShipTo', { orderId: order.id, name: 'P', line1: '1', line2: '', city: 'X', state: 'TX', postalCode: '75201' }],
     ] as const) {
       const text = await callAction(page, baseURL, '/', 'shipping/shipActions.ts', name, input)

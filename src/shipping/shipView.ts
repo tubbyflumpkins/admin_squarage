@@ -2,7 +2,7 @@ import { dayOfInstant, type Day } from '@/kit/days'
 import type { Delivery } from '@/orders/order'
 import { HELD_PREFIX } from '@/mail/marks'
 import { stateOf } from '@/mail/states'
-import { decodeLabels, isLive, labelNotice, refundViewOf, shipStateOf, type RefundView, type ChosenService, type ShipState, type StoredShipTo } from './labels'
+import { decodeLabels, isLive, labelNotice, labelsShort, refundViewOf, shipStateOf, type RefundView, type ChosenService, type ShipState, type StoredShipTo } from './labels'
 
 // What the order page's Shipping card and the Shipping page are given: plain data, built from rows here (pure, so a
 // test builds it from invented rows). Never a status token, a payment, a Shippo id or a key.
@@ -23,8 +23,10 @@ export type ShipmentView = {
   deliveredDay: Day | null
   /** Bought through Shippo (so it can be refreshed and given back) */
   throughShippo: boolean
-  /** Said when the labels are not all there (fewer than boxes) or only some were refunded; null otherwise */
+  /** Said when only some of the labels were refunded; null otherwise */
   labelNotice: string | null
+  /** Fewer labels on record than the shipment has boxes (each was paid for): how many were read, of how many; null when the list is whole */
+  short: { read: number; boxes: number } | null
   /** When the row was made (ms): a `buying` row can be released 30 minutes on */
   createdMs: number
   /** For a voided shipment: the refund was asked (Shippo may take days to settle it) or Shippo's word says it is final; null otherwise */
@@ -37,6 +39,8 @@ export type ShipmentView = {
   removed: boolean
   /** A shipment with no Shippo label can be taken off: its button's words, or null */
   removable: 'Remove tracking' | 'Undo delivered' | null
+  /** A Shippo label marked delivered: the mark can be taken back (to shipped); a hand shipment's own Undo is `removable` */
+  undoDelivered: boolean
   email: EmailLine
 }
 
@@ -131,12 +135,14 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     deliveredDay: row.deliveredDay,
     throughShippo: stored.transactionIds.length > 0 && stored.released === null || (stored.released !== null && stored.found),
     labelNotice: labelNotice(stored),
+    short: labelsShort(stored),
     createdMs: row.createdAt.getTime(),
     released: stored.released === null ? null : { day: dayOfInstant(new Date(stored.released.at)), word: stored.released.word ?? null },
     releasedFound: row.status === 'voided' && stored.released !== null && stored.found && stored.refunded.length < stored.transactionIds.length,
     removed: row.status === 'voided' && stored.released === null && stored.transactionIds.length === 0,
     refund: row.status !== 'voided' || stored.transactionIds.length === 0 ? null : refundViewOf(stored, now, row.shippedDay),
     removable: stored.transactionIds.length > 0 || stored.urls.length > 0 || row.status === 'buying' ? null : row.carrier === null && (row.service === 'Local delivery' || row.service === 'Pickup') ? 'Undo delivered' : 'Remove tracking',
+    undoDelivered: row.status === 'delivered' && row.shippoTransactionId !== null && stored.released === null,
     email: emailLineOf(email, hasAddress, row.status, now),
   }
 }

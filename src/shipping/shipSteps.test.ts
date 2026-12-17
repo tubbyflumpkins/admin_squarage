@@ -5,9 +5,9 @@ import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, ste
 import { addTrackingByHand, markHandedOff, markShipmentDelivered, refreshTracking, removeShipment, voidLabel } from './shipActions'
 import {
   addByHand, addByHandBatch, completeBought, deliverShipment, handOff, handOffBatch, keepPending, keepReleased, recordFound, releaseBuying, rememberRefunded, rememberSettled,
-  notSentYet, removeHandShipment, trackShipment, voidShipment, withOrderStep,
+  notSentYet, rememberLabels, removeHandShipment, trackShipment, voidShipment, withOrderStep,
 } from './shipStatements'
-import { getTransaction, refundLabel, type Transaction } from './shippo'
+import { getTransaction, listLabelsOf, refundLabel, type Transaction } from './shippo'
 
 // THE ORDER'S STEP FOLLOWS ITS SHIPMENTS: every shipping batch that makes a shipment live, moves one or takes one
 // back ends with the orders' own step statement, behind the order's lock and LAST, so no answer an action reads by
@@ -26,7 +26,7 @@ vi.mock('./shipLive', () => ({
   liveBuyDeps: vi.fn(() => ({})),
   sendAfterResponse: vi.fn(),
 }))
-vi.mock('./shippo', async (actual) => ({ ...(await actual<typeof import('./shippo')>()), getTransaction: vi.fn(), refundLabel: vi.fn() }))
+vi.mock('./shippo', async (actual) => ({ ...(await actual<typeof import('./shippo')>()), getTransaction: vi.fn(), refundLabel: vi.fn(), listLabelsOf: vi.fn() }))
 
 const dialect = new PgDialect()
 const said = (statement: unknown) => dialect.sqlToQuery(statement as SQL)
@@ -42,6 +42,8 @@ beforeEach(() => {
   live.executed = []
   live.batches = []
   live.batchAnswers = []
+  // Shippo's own list of a shipment's labels (a void reads it first): the one label asked for
+  vi.mocked(listLabelsOf).mockImplementation(async (id) => [tx({ id })])
 })
 
 const order = (over: Record<string, unknown> = {}) => [{ delivery: 'shipping', paid: true, cancelled: false, refunded: false, customer_name: 'P', ship_to: null, shipping_service: null, checkout_id: null, ...over }]
@@ -219,10 +221,13 @@ describe('the carrier\'s word (Refresh tracking)', () => {
   })
 })
 
-test('what moves nothing: an attempt released or dropped, a purchase still pending, a label found for a released attempt, a part of a void, a refund settled: none writes the order', () => {
+test('what moves nothing: an attempt released or dropped, a purchase still pending, a label found for a released attempt, a part of a void, a refund settled, labels read again: none writes the order, and none changes whether a shipment is live or arrived', () => {
   const facts = { costCents: null, carrier: null, service: null, trackingNumber: null, trackingUrl: null }
-  for (const statement of [releaseBuying('s1'), keepPending('s1', 'tx-1'), keepReleased('s1', null, '{}'), recordFound('s1', '{}', 'tx-1', facts), rememberRefunded('s1', '{}'), rememberSettled('s1', '{}')]) {
-    expect(said(statement).sql).not.toMatch(/update orders|orders o set/)
+  const all = [releaseBuying('s1'), keepPending('s1', 'tx-1'), keepReleased('s1', null, '{}'), recordFound('s1', '{}', 'tx-1', facts), rememberRefunded('s1', '{}'), rememberRefunded('s1', '{}', true), rememberSettled('s1', '{}'), rememberLabels('s1', '{}', null)]
+  for (const statement of all) expect(said(statement).sql).not.toMatch(/update orders|orders o set/)
+  // the single statements with no batch: they write the stored labels only, never a status or a delivered day
+  for (const statement of [rememberRefunded('s1', '{}'), rememberRefunded('s1', '{}', true), rememberSettled('s1', '{}'), rememberLabels('s1', '{}', null), recordFound('s1', '{}', 'tx-1', facts)]) {
+    expect(said(statement).sql).not.toMatch(/set status|, status =|delivered_at =/)
   }
 })
 

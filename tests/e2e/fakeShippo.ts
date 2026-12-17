@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import { E2E_FAKE_SHIPPO } from '../../scripts/e2eEnv'
-import type { FakePurchaseMode, FakeShippoMode, FakeShippoRequest } from '../../scripts/fakeShippo'
+import type { FakeListMode, FakePurchaseMode, FakeShippoMode, FakeShippoRequest } from '../../scripts/fakeShippo'
 
 // The fake Shippo the run's servers talk to (scripts/fakeShippo.ts, started by scripts/e2e-server.ts). A spec reads
 // what it was asked and sets how it answers next. One worker: the specs take it one at a time.
@@ -21,11 +21,13 @@ export const fakeShippo = {
   /** How the next label purchases are answered (see scripts/fakeShippo.ts), until reset. */
   purchase: (mode: FakePurchaseMode, delayMs?: number) => control('purchase', { mode, delayMs }),
   /** How a refund is answered: ok, refused (the label was used), error. */
-  refund: (mode: 'ok' | 'refused' | 'error' | 'refunderror' | 'refusesecond') => control('refund', { mode }),
+  refund: (mode: 'ok' | 'refused' | 'error' | 'refunderror' | 'refusesecond' | 'lost') => control('refund', { mode }),
   /** A purchase dropped in 'late' mode reaches Shippo's books now. */
   land: () => control('land', {}),
-  /** How the list of transactions is answered: ok or error. */
-  list: (mode: 'ok' | 'error') => control('list', { mode }),
+  /** How the list of transactions is answered: ok, error (every list), short or siblingserror (only the list of a rate that has labels: see scripts/fakeShippo.ts). */
+  list: (mode: FakeListMode) => control('list', { mode }),
+  /** Labels still being made (WAITING) are made now. */
+  finish: () => control('finish', {}),
   /** The tracking word the labels carry now: TRANSIT, DELIVERED, ... */
   track: (status: string) => control('track', { status }),
   /** Every label call so far: `{ method, path, body }`. */

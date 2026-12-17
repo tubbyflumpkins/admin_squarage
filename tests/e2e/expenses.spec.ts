@@ -109,3 +109,54 @@ test('a creator opening /expenses lands on Home', async ({ page, context, baseUR
   await expect(page).toHaveURL(`${baseURL}/`)
   await expect(page.getByRole('heading', { level: 1, name: 'Home' })).toBeVisible()
 })
+
+test('a creator opening Where the money goes lands on Home', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(creator, baseURL)])
+  await page.goto('/expenses/breakdown')
+  await expect(page).toHaveURL(`${baseURL}/`)
+})
+
+test('Where the money goes: a tab of Expenses, its period in the address, an expense this month counted in its category, and it reads at phone width', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  await page.goto('/expenses')
+  await page.getByRole('link', { name: 'Where the money goes' }).click()
+  await expect(page).toHaveURL(/\/expenses\/breakdown$/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1)
+  await page.getByRole('link', { name: 'This month', exact: true }).click()
+  await expect(page).toHaveURL(/\/expenses\/breakdown\?period=this-month$/)
+  await expect(page.getByRole('link', { name: 'This month', exact: true })).toHaveAttribute('aria-current', 'page')
+  const spent = await stat(page, 'Spent')
+
+  // One expense today, money out, in the first category: Spent this month grows by it
+  await page.goto('/expenses')
+  await page.getByRole('button', { name: 'Add expense' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New expense' })
+  await dialog.getByLabel('Name').fill(NAME)
+  await dialog.getByLabel('Category').selectOption({ index: 1 })
+  const category = await dialog.getByLabel('Category').locator('option:checked').innerText()
+  await dialog.getByLabel('Paid by').selectOption({ index: 1 })
+  await dialog.getByLabel('Amount').fill('12.50')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toBeHidden()
+
+  await page.goto('/expenses/breakdown?period=this-month')
+  await expect.poll(() => stat(page, 'Spent')).toBe(spent + 1250)
+  const bars = page.getByRole('list', { name: /^Money out by category, / })
+  await expect(bars.getByRole('listitem', { name: new RegExp(`^${category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: \\$`) })).toHaveCount(1)
+  await expect(page.getByRole('heading', { level: 3, name: 'By who paid' })).toBeVisible()
+
+  // This year: month by month
+  await page.goto('/expenses/breakdown')
+  await expect(page.getByRole('heading', { level: 3, name: 'Month by month' })).toBeVisible()
+
+  // At phone width the cards fit the screen (the office's bar is the shell's, desktop first, and not checked here)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/expenses/breakdown?period=all')
+  for (const title of ['By category', 'By who paid', 'Year by year']) {
+    const box = (await page.locator('section').filter({ has: page.getByRole('heading', { level: 3, name: title }) }).boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(390)
+  }
+  expect(errors).toEqual([])
+})

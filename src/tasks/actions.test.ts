@@ -175,6 +175,27 @@ test('a task is added with a new id, its title trimmed', async () => {
   expect(values.id).toMatch(/^[0-9a-f-]{36}$/)
 })
 
+test('a task added from the dialog keeps its notes and repeat, and the repeat aims at its due day', async () => {
+  const result = await addTask({ title: 'File the taxes', dueDay: '2026-01-31', notes: 'Ask Thomas', repeat: 'monthly' })
+  expect(result.ok).toBe(true)
+  const insert = fake.calls.find((c) => c.chain[0] === 'insert')!
+  const values = insert.args[insert.chain.indexOf('values')][0] as Record<string, unknown>
+  expect(values).toMatchObject({ title: 'File the taxes', dueDay: '2026-01-31', notes: 'Ask Thomas', repeat: 'monthly', repeatAnchorDay: 31 })
+})
+
+test('a task added with no repeat stores no anchor and empty notes', async () => {
+  expect((await addTask({ title: 'Call the printer', dueDay: '2026-12-09', repeat: null })).ok).toBe(true)
+  const insert = fake.calls.find((c) => c.chain[0] === 'insert')!
+  const values = insert.args[insert.chain.indexOf('values')][0] as Record<string, unknown>
+  expect(values).toMatchObject({ notes: '', repeat: null, repeatAnchorDay: null })
+})
+
+test('a task added with a repeat and no due day returns fields.dueDay and writes nothing', async () => {
+  const result = await addTask({ title: 'File the taxes', repeat: 'monthly' })
+  expect(!result.ok && result.fields?.dueDay).toBe('A repeat needs a due day.')
+  expect(writes()).toEqual([])
+})
+
 /** Saves `task` with these changes over a stored row, and hands back what the update set. */
 async function saved(stored: Record<string, unknown> | undefined, changes: Record<string, unknown>) {
   fake.results = [stored ? [{ projectId: null, ...stored }] : [], [{ id: 't1' }]]

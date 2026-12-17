@@ -414,7 +414,9 @@ export async function purchaseLabel(input: { rateId: string; shipmentId: string;
   if (first.state === 'waiting' || (first.state !== 'success' && first.state !== 'failed')) return { kind: 'pending', transactionId: first.id }
   let transactions = all.filter((one) => one.state === 'success')
   if (input.parcelCount > 1 && transactions.length < input.parcelCount && first.rateId !== null) {
-    // The other parcels' labels are the other transactions of the rate; a read that fails leaves the one in hand (a later "Check again" finds the rest)
+    // The other parcels' labels are the other transactions of the rate. This one read may fail or come back short (a label not listed yet, or still being
+    // made): the purchase is then saved with the labels in hand and the number of boxes, so the row itself says it is short. Nothing here reads the rest
+    // later: every act on the shipment's labels (void, refresh tracking, the card's "Read labels again") reads the rate's list again first (listLabelsOf).
     transactions = await siblings(first.rateId, transactions, options).catch(() => transactions)
   }
   return { kind: 'bought', transactions }
@@ -529,6 +531,19 @@ export async function listRateTransactions(rateId: string, options: QuoteOptions
   if (!Array.isArray(record(json)?.results)) throw new ShippoError('malformed', status)
   // Only this rate's own transactions, whatever the list returns: a filter that were ignored must not pull another order's labels in
   return transactionsOf(json).filter((one) => one.rateId === rateId)
+}
+
+/**
+ * THE LABELS OF A SHIPMENT, AS SHIPPO HOLDS THEM NOW: the transaction asked for first, then every other transaction of its rate, in any state (a label
+ * still being made is in the list as `waiting`). One rate is one shipment, so this is every label the purchase made. THROWS ShippoError when the
+ * transaction cannot be read, when it does not name its rate, or when the rate's list cannot be read: never a shorter list on a guess. A void works from
+ * this list, not from what one read at purchase time happened to return.
+ */
+export async function listLabelsOf(transactionId: string, options: QuoteOptions = {}): Promise<Transaction[]> {
+  const held = await getTransaction(transactionId, options)
+  if (held.rateId === null) throw new ShippoError('malformed')
+  const others = (await listRateTransactions(held.rateId, options)).filter((one) => one.id !== held.id)
+  return [held, ...others]
 }
 
 /** One transaction by its id, and with it every other made label of its rate (a shipment of several boxes). Throws ShippoError. */

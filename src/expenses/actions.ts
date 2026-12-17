@@ -101,7 +101,7 @@ export async function deleteExpense(input: unknown): Promise<ActionResult> {
 
 const TAKEN = 'That name is there already.'
 
-/** A new category. Add-only: categories are never renamed or removed here (expenses store the name). */
+/** A new category, with no expenses yet. */
 export async function addExpenseCategory(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('expenses')
@@ -120,7 +120,7 @@ export async function addExpenseCategory(input: unknown): Promise<ActionResult> 
   }
 }
 
-/** A new name for who paid. Add-only, as categories. */
+/** A new name for who paid, as a category. */
 export async function addPaidBy(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('expenses')
@@ -133,6 +133,94 @@ export async function addPaidBy(input: unknown): Promise<ActionResult> {
     if (result.rows.length === 0) return fail('Check the marked fields.', { name: TAKEN })
     revalidateOffice()
     return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+// Renaming and removing a category or paid-by. Expenses store the lookup's name, not its id, so each is one
+// statement that changes the lookup row and the expenses that store its name together (one statement is
+// atomic, and the Neon HTTP driver has no interactive transactions). The table and column come from this map,
+// never from the caller.
+const LOOKUP_TABLES = {
+  category: { table: sql.raw('expense_categories'), column: sql.raw('category') },
+  paidBy: { table: sql.raw('expense_paid_by'), column: sql.raw('paid_by') },
+} as const
+const kind = z.enum(['category', 'paidBy'])
+const renameSchema = lookupSchema.extend({ kind, id })
+const removeSchema = z.object({ kind, id, moveToId: id.optional() })
+
+const LOOKUP_GONE = 'That name is gone.'
+
+/**
+ * A category or paid-by renamed, and every expense that stores its old name with it. A name another one has
+ * already (compared without case) is refused. The expenses' `updated_at` is left as it was: a rename is not an
+ * edit of the expense.
+ */
+export async function renameExpenseLookup(input: unknown): Promise<ActionResult<{ moved: number }>> {
+  try {
+    await requireSectionForAction('expenses')
+    const data = renameSchema.parse(input)
+    const { table, column } = LOOKUP_TABLES[data.kind]
+    const result = await database().execute(sql`
+      with old as (select id, name from ${table} where id = ${data.id}),
+      renamed as (
+        update ${table} l set name = ${data.name} from old
+        where l.id = old.id and not exists (select 1 from ${table} o where lower(o.name) = lower(${data.name}) and o.id <> ${data.id})
+        returning l.id
+      ),
+      moved as (
+        update expenses e set ${column} = ${data.name} from old
+        where e.${column} = old.name and old.name <> ${data.name} and exists (select 1 from renamed)
+        returning e.id
+      )
+      select (select count(*) from old)::int as found, (select count(*) from renamed)::int as renamed, (select count(*) from moved)::int as moved`)
+    const row = result.rows[0] as { found: number; renamed: number; moved: number } | undefined
+    if (!row || Number(row.found) === 0) return fail(LOOKUP_GONE)
+    if (Number(row.renamed) === 0) return fail('Check the marked fields.', { name: TAKEN })
+    revalidateOffice()
+    return ok({ moved: Number(row.moved) })
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * A category or paid-by removed. One no expense stores goes at once. One that expenses store goes only with
+ * `moveToId`, another of the same kind: its expenses take that name in the same statement. Without it nothing
+ * is written and the answer says how many would need moving. One already gone is ok.
+ */
+export async function removeExpenseLookup(input: unknown): Promise<ActionResult<{ moved: number }>> {
+  try {
+    await requireSectionForAction('expenses')
+    const data = removeSchema.parse(input)
+    const { table, column } = LOOKUP_TABLES[data.kind]
+    const moveToId = data.moveToId ?? null
+    const result = await database().execute(sql`
+      with old as (select id, name from ${table} where id = ${data.id}),
+      target as (select name from ${table} where id = ${moveToId} and id <> ${data.id}),
+      used as (select count(*)::int as n from expenses e join old on e.${column} = old.name),
+      gone as (
+        delete from ${table} l using old
+        where l.id = old.id and ((select n from used) = 0 or exists (select 1 from target))
+        returning l.id
+      ),
+      moved as (
+        update expenses e set ${column} = (select name from target) from old
+        where e.${column} = old.name and exists (select 1 from gone) and exists (select 1 from target)
+        returning e.id
+      )
+      select (select count(*) from old)::int as found, (select n from used) as used, (select count(*) from target)::int as target,
+        (select count(*) from gone)::int as gone, (select count(*) from moved)::int as moved`)
+    const row = result.rows[0] as { found: number; used: number; target: number; gone: number; moved: number } | undefined
+    if (!row || Number(row.found) === 0) return ok({ moved: 0 })
+    if (Number(row.gone) === 0) {
+      if (moveToId !== null) return fail('Check the marked fields.', { moveToId: 'Pick where its expenses go.' })
+      const used = Number(row.used)
+      return fail(`Move its ${used} ${used === 1 ? 'expense' : 'expenses'} first.`)
+    }
+    revalidateOffice()
+    return ok({ moved: Number(row.moved) })
   } catch (error) {
     return failureOf(error)
   }

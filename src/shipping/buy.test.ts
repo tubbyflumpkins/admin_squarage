@@ -14,6 +14,7 @@ import {
   NOT_SET_UP,
   NO_ANSWER,
   PRICE_CHANGED,
+  REFUSED_BEFORE,
   RELEASE_AFTER_MS,
   STALE,
   TOO_YOUNG,
@@ -195,6 +196,16 @@ describe('buying', () => {
       const { deps, log } = setup({ shippo: { rateTransactions: async () => [tx()] } })
       expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: ALREADY_USED })
       expect(log).toEqual([])
+    })
+
+    test('a rate whose only transactions are ones Shippo refused (a carrier\'s plain refusal) has nothing to check: the words say to get prices again (review 2, m12)', async () => {
+      const { deps, log } = setup({ shippo: { rateTransactions: async () => [tx({ state: 'failed', word: 'ERROR', labelUrl: null, trackingNumber: null })] } })
+      expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: REFUSED_BEFORE })
+      expect(REFUSED_BEFORE).toBe('Shippo refused this price before. Get label prices again.')
+      expect(log).toEqual([])
+      // one made (or being made) among the refused ones is still "already used": that one is checked
+      const mixed = setup({ shippo: { rateTransactions: async () => [tx({ state: 'failed', word: 'ERROR' }), tx({ id: 'tx-2', state: 'waiting', word: 'WAITING' })] } })
+      expect(await buyLabel(press(), mixed.deps)).toEqual({ ok: false, message: ALREADY_USED })
     })
 
     test('Shippo not answering on the way buys nothing', async () => {
@@ -423,6 +434,29 @@ describe('checking again', () => {
     const done = rows.get('id-1')!.done!
     expect(done.transactionId).toBe('tx-5')
     expect(JSON.parse(done.labelUrl!)).toMatchObject({ transactions: ['tx-5', 'tx-6'], boxes: 2 })
+  })
+
+  test('a kept transaction id that Shippo refuses to read (a 404) is looked for by the row\'s mark instead: the row is never stuck on it (review 2, m1)', async () => {
+    const gone = async () => { throw new ShippoError('rejected', 404) }
+    // found by its mark: completed
+    const found = await stuck({ shippo: { purchase: async () => ({ kind: 'pending', transactionId: 'tx-5' }), transaction: gone, find: async () => ({ kind: 'found', transactions: [tx({ id: 'tx-9' })] }) } })
+    expect(await checkPurchase('id-1', found.deps)).toMatchObject({ ok: true, outcome: 'saved' })
+    expect(found.rows.get('id-1')!.done).toMatchObject({ transactionId: 'tx-9' })
+    // not found by its mark either: the check never releases, and 30 minutes on the owner can (the id is kept on the record)
+    const absent = await stuck({ shippo: { purchase: async () => ({ kind: 'pending', transactionId: 'tx-5' }), transaction: gone } })
+    expect(await checkPurchase('id-1', absent.deps)).toEqual({ ok: false, message: NOT_FOUND_YET, shipmentId: 'id-1', unsettled: true })
+    expect(await releaseUnconfirmed('id-1', BY, { ...absent.deps, now: () => LATER })).toMatchObject({ ok: true, outcome: 'released' })
+    expect(absent.rows.get('id-1')!.kept).toMatchObject({ transactionId: 'tx-5' })
+  })
+
+  test('a kept transaction id that cannot be read for any other reason (a time out, a 5xx) is NOT searched for: the answer is unclear and the row stays', async () => {
+    const searched: string[] = []
+    for (const error of [new ShippoError('timeout'), new ShippoError('server', 500), new ShippoError('malformed', 200)]) {
+      const { deps, rows } = await stuck({ shippo: { purchase: async () => ({ kind: 'pending', transactionId: 'tx-5' }), transaction: async () => { throw error }, find: async (id) => (searched.push(id), { kind: 'absent' }) } })
+      expect(await checkPurchase('id-1', deps)).toEqual({ ok: false, message: NO_ANSWER, shipmentId: 'id-1', unsettled: true })
+      expect(rows.get('id-1')!.done).toBeUndefined()
+    }
+    expect(searched).toEqual([])
   })
 
   test('a recovered label keeps its cost even when the transaction carries no amount: the rate is read (I7)', async () => {

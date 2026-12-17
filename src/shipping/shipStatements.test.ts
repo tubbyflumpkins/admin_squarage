@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, JS_TRIM, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, handOffBatch, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -29,13 +29,28 @@ describe('the first step of a purchase', () => {
 
   test('the address the press compared is tested inside the same insert, after the lock: name, street, line 2, city, state, ZIP (N1)', () => {
     const { sql, params } = q(insert)
-    expect(sql).toContain("coalesce(nullif(btrim(o.ship_to ->> 'name'), ''), o.customer_name)")
+    expect(sql).toMatch(/coalesce\(nullif\(btrim\(coalesce\(o\.ship_to ->> 'name', ''\), \$\d+\), ''\), o\.customer_name\)/)
     for (const part of ["o.ship_to #>> '{address,line1}'", "'{address,line2}'", "'{address,city}'", "'{address,state}'", "'{address,postal_code}'"]) expect(sql).toContain(part)
     // compared exactly, trimmed: no case folding on either side (the database's lower() and JavaScript's can differ off ASCII); the state alone is upper-cased
     expect(params).toEqual(expect.arrayContaining(['Pat', '2 Test Ave', 'Austin', 'TX', '78701']))
     expect(sql).not.toContain('lower(')
     expect(q(addressIs({ ...TO, street1: ' 9 Moved ' })).params).toContain('9 Moved')
     for (const street of ['Rue Éloïse 12', 'ул. Ленина 5', '日本橋 1-2-3', 'Straße ẞ 9']) expect(q(addressIs({ ...TO, street1: street })).params).toContain(street)
+  })
+
+  test('the database trims what JavaScript trims: every character String.trim() strips, and no other, is handed to btrim (review 2, m6)', () => {
+    // the list is exactly trim()'s, over every UTF-16 unit
+    for (let code = 0; code <= 0xffff; code += 1) {
+      const one = String.fromCharCode(code)
+      expect(JS_TRIM.includes(one), `U+${code.toString(16).padStart(4, '0')}`).toBe(one.trim() === '')
+    }
+    // and every side of the compare is trimmed with it: no bare btrim (spaces only) is left
+    const { sql, params } = q(addressIs(TO))
+    expect(sql.match(/btrim\(/g)).toHaveLength(7)
+    expect(sql.match(/btrim\(coalesce\(/g)).toHaveLength(7)
+    expect(params.filter((one) => one === JS_TRIM)).toHaveLength(7)
+    // what the press read (a tab, a line end and a non-breaking space trimmed by zod) is what the statement compares with
+    expect(q(addressIs({ ...TO, street1: '\t9 Moved\u00a0\n' })).params).toContain('9 Moved')
   })
 
   test('only a paid order that is not cancelled, not refunded in full, and ships by carrier takes a label', () => {
@@ -106,8 +121,28 @@ describe('giving a label back, and the rest', () => {
     expect(params).toContain(false)
   })
 
-  test('a partial void is remembered on any shipment but one being bought (a released attempt whose label turned up too)', () => {
-    expect(q(rememberRefunded('s1', '{}')).sql).toContain("status <> 'buying'")
+  test('a partial void is remembered only on a live shipment: a late answer from a second void never writes over a voided row\'s record; a released attempt whose label turned up says so (review 2, m8)', () => {
+    expect(q(rememberRefunded('s1', '{}')).sql).toContain("status not in ('buying', 'voided')")
+    expect(q(rememberRefunded('s1', '{}', true)).sql).toContain("status = 'voided'")
+    expect(q(rememberRefunded('s1', '{}', true)).sql).not.toContain('not in')
+  })
+
+  test('labels read again from Shippo are written only while the stored labels are still what was read (a void written in between is never undone), never on a row being bought', () => {
+    const { sql, params } = q(rememberLabels('s1', '{"labels":[]}', 'https://a.test/1.pdf'))
+    expect(sql).toContain("status <> 'buying'")
+    expect(sql).toContain('label_url is not distinct from $')
+    expect(params).toEqual(['{"labels":[]}', 's1', 'https://a.test/1.pdf'])
+    expect(q(rememberLabels('s1', '{}', null)).params).toContain(null)
+  })
+
+  test('Undo delivered on a Shippo label: the order locked first; only a delivered row with a Shippo transaction goes back to shipped, its delivered day cleared (review 2, I3)', () => {
+    const [lock, undo] = undoDelivered('o1', 's1')
+    expect(undoDelivered('o1', 's1')).toHaveLength(2)
+    expect(q(lock).sql).toContain('for update')
+    expect(q(undo).sql).toContain("update shipments set status = 'shipped', delivered_at = null")
+    expect(q(undo).sql).toContain("status = 'delivered' and shippo_transaction_id is not null")
+    expect(q(undo).sql).toContain('returning id')
+    expect(q(undo).params).toEqual(['s1', 'o1'])
   })
 
   test('removing a hand shipment keeps the row as voided (its email record would go with a delete) and ends a waiting email; never a row with a transaction or label', () => {
@@ -183,6 +218,13 @@ describe('giving a label back, and the rest', () => {
     expect(sql).toContain("s.status not in ('voided', 'buying')")
     expect(sql).not.toContain('order_emails')
     expect(sql).not.toContain('label_url')
+    // behind the order's row lock, as a buy and tracking by hand are: the second of two presses at once finds the first's row (review 2, m12)
+    // the order's step follows in a third statement, last (shipSteps.test.ts)
+    const both = handOffBatch({ id: 's1', orderId: 'o1', delivery: 'pickup', service: 'Pickup' })
+    expect(both).toHaveLength(3)
+    expect(q(both[0]).sql).toBe('select id from orders where id = $1 for update')
+    expect(q(both[0]).params).toEqual(['o1'])
+    expect(q(both[1]).sql).toBe(sql)
   })
 
   test('the address is written as data and as text in ONE statement, and a paid order is marked changed', () => {

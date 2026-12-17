@@ -20,12 +20,20 @@ const title = z.string().trim().min(1, 'Write a title.').max(TASK_TITLE_MAX, `Ke
 const referenceId = z.string().min(1).max(255).nullable()
 const dueDay = z.string().refine(isDay, 'Pick a real day.').nullable()
 
-const addSchema = z.object({
-  title,
-  ownerId: referenceId.optional(),
-  dueDay: dueDay.optional(),
-  projectId: referenceId.optional(),
-})
+const notes = z.string().max(TASK_NOTES_MAX, `Keep the notes under ${TASK_NOTES_MAX.toLocaleString('en-US')} characters.`)
+
+const addSchema = z
+  .object({
+    title,
+    ownerId: referenceId.optional(),
+    dueDay: dueDay.optional(),
+    projectId: referenceId.optional(),
+    notes: notes.optional(),
+    repeat: z.enum(REPEATS).nullable().optional(),
+  })
+  .superRefine((task, ctx) => {
+    if (task.repeat != null && task.dueDay == null) ctx.addIssue({ code: 'custom', path: ['dueDay'], message: 'A repeat needs a due day.' })
+  })
 
 const updateSchema = z
   .object({
@@ -33,7 +41,7 @@ const updateSchema = z
     title,
     ownerId: referenceId,
     dueDay,
-    notes: z.string().max(TASK_NOTES_MAX, `Keep the notes under ${TASK_NOTES_MAX.toLocaleString('en-US')} characters.`),
+    notes,
     projectId: referenceId,
     repeat: z.enum(REPEATS).nullable(),
   })
@@ -65,7 +73,10 @@ async function unknownReference(ownerId: string | null | undefined, projectId: s
   return null
 }
 
-/** One line and Enter: a title, and the owner, day and project the place it was typed in gives it. */
+/**
+ * A new task from the Add task dialog: a title, and whatever else was set there (owner, due day, project,
+ * notes, a repeat). A repeat needs a due day and aims at that day of the month, as a save does.
+ */
 export async function addTask(input: unknown): Promise<ActionResult<{ id: string }>> {
   try {
     const user = await requireSectionForAction('home')
@@ -77,7 +88,16 @@ export async function addTask(input: unknown): Promise<ActionResult<{ id: string
     const newId = crypto.randomUUID()
     await database()
       .insert(tasks)
-      .values({ id: newId, title: data.title, ownerId: data.ownerId ?? null, dueDay: data.dueDay ?? null, projectId: data.projectId ?? null })
+      .values({
+        id: newId,
+        title: data.title,
+        ownerId: data.ownerId ?? null,
+        dueDay: data.dueDay ?? null,
+        projectId: data.projectId ?? null,
+        notes: data.notes ?? '',
+        repeat: data.repeat ?? null,
+        repeatAnchorDay: data.repeat != null && data.dueDay != null ? anchorDayOf(data.dueDay) : null,
+      })
     revalidateOffice()
     return ok({ id: newId })
   } catch (error) {
