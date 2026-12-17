@@ -1,6 +1,6 @@
 import type { ExpectedTo } from './shipStatements'
 import { ShippoError, labelStands, type Found, type LabelRate, type Purchase, type ShippoShipment, type Transaction } from './shippo'
-import { RELEASE_AFTER_MS, decodeLabels, encodeLabels, reencode, orderMark, plainName, shipmentMatches, type ExpectedShipment } from './labels'
+import { RELEASE_AFTER_MS, decodeLabels, encodeLabels, reencode, orderMark, plainName, shipmentDifference, type ExpectedShipment } from './labels'
 
 // THE BUY RULE: a label that was paid for is never lost and never bought twice. Pure of the database and of Shippo
 // (both are handed in), so every test stands them in and the rule is read here, in one place.
@@ -38,6 +38,10 @@ export const PRICE_CHANGED = 'The price changed. Get label prices again.'
 export const NOT_NOW = 'This order cannot get a label now. It must be paid, not cancelled, not refunded, and a carrier delivery.'
 export const NOT_SAVED = 'The label was bought but did not save here. Check again.'
 export const CHANGED = 'The address or boxes changed. Get label prices again.'
+export const ADDRESS_CHANGED = 'The address changed. Get label prices again.'
+export const BOXES_CHANGED = 'The boxes changed. Get label prices again.'
+export const USPS_NEEDS_EMAIL = "USPS needs the studio's email. Add it in Settings, Ships from."
+export const WRONG_ORDER = 'These prices were asked for another order. Get label prices again.'
 export const STALE = 'This order already has a label. Reload the page.'
 export const ALREADY_USED = 'This price was already used. Check again or get new prices.'
 export const NOT_FOUND_YET = 'Shippo has no record of this label yet. Check again later.'
@@ -106,6 +110,18 @@ export type BuyAnswer =
   | { ok: true; shipmentId: string; emailId: string | null; outcome: 'saved' | 'released' | 'found' | 'unchanged' }
   | { ok: false; message: string; shipmentId?: string; unsettled?: boolean }
 
+/** A carrier Shippo names USPS. */
+export const USPS = /usps/i
+
+/** What Shippo says when a carrier account is not switched on: matched on its own sentence ("not yet registered", "Activate Account"), for any carrier. */
+const NOT_SWITCHED_ON = /not (yet )?registered|activate account/i
+
+/** The studio's own line first when Shippo's refusal is a carrier that is not switched on, then Shippo's sentence. */
+export function refusalWords(carrier: string, messages: readonly string[]): string {
+  const theirs = wordsOf(messages, 'Shippo did not make the label.')
+  return NOT_SWITCHED_ON.test(messages.join(' ')) ? `${plainName(carrier)} is not switched on in Shippo yet. Switch it on in Shippo's carrier settings, or pick another service.\n${theirs}` : theirs
+}
+
 const wordsOf = (messages: readonly string[], fallback: string) => (messages.length > 0 ? messages.join(' ') : fallback)
 
 /**
@@ -154,6 +170,8 @@ export type BuyInput = {
   expected: Pick<ExpectedShipment, 'to' | 'parcels'>
   known: number
   emailCustomer: boolean
+  /** The studio's own email is set in Settings (USPS refuses a label without one): the server decides, not only the screen */
+  studioEmail: boolean
 }
 
 /**
@@ -171,13 +189,15 @@ export async function buyLabel(input: BuyInput, deps: BuyDeps): Promise<BuyAnswe
   try {
     rate = await deps.shippo.rate(input.rateId)
     if (rate.amountCents !== input.expectedCents) return { ok: false, message: PRICE_CHANGED }
+    if (!input.studioEmail && USPS.test(rate.carrier)) return { ok: false, message: USPS_NEEDS_EMAIL }
     if (rate.shipmentId === null) return { ok: false, message: CHANGED }
     held = await deps.shippo.shipment(rate.shipmentId)
   } catch (error) {
     const gone = error instanceof ShippoError && error.kind === 'rejected'
     return { ok: false, message: gone ? 'That price is no longer there. Get label prices again.' : asked }
   }
-  if (!shipmentMatches(held, { mark: orderMark(input.orderId), to: input.expected.to, parcels: input.expected.parcels })) return { ok: false, message: CHANGED }
+  const difference = shipmentDifference(held, { mark: orderMark(input.orderId), to: input.expected.to, parcels: input.expected.parcels })
+  if (difference !== null) return { ok: false, message: difference === 'order' ? WRONG_ORDER : difference === 'address' ? ADDRESS_CHANGED : BOXES_CHANGED }
   try {
     if ((await deps.shippo.rateTransactions(input.rateId)).length > 0) return { ok: false, message: ALREADY_USED }
   } catch {
@@ -194,7 +214,7 @@ export async function buyLabel(input: BuyInput, deps: BuyDeps): Promise<BuyAnswe
   if (began === 'busy') return { ok: false, message: BUSY }
   if (began === 'ineligible') return { ok: false, message: NOT_NOW }
   if (began === 'stale') return { ok: false, message: STALE }
-  if (began === 'changed') return { ok: false, message: CHANGED }
+  if (began === 'changed') return { ok: false, message: ADDRESS_CHANGED }
 
   const emailId = input.emailCustomer ? deps.newId() : null
   // The number of boxes is Shippo's, from the shipment it holds, never the browser's
@@ -215,7 +235,7 @@ export async function buyLabel(input: BuyInput, deps: BuyDeps): Promise<BuyAnswe
       } catch {
         return { ok: false, message: NO_ANSWER, shipmentId: id, unsettled: true }
       }
-      return { ok: false, message: wordsOf(purchase.messages, 'Shippo did not make the label.') }
+      return { ok: false, message: refusalWords(rate.carrier, purchase.messages) }
     case 'pending':
       if (purchase.transactionId !== null) await deps.store.keepPending(id, purchase.transactionId).catch(() => {})
       return { ok: false, message: NO_ANSWER, shipmentId: id, unsettled: true }

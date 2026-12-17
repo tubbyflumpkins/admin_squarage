@@ -2,7 +2,11 @@ import 'server-only'
 import { and, asc, count, desc, eq, isNull, like } from 'drizzle-orm'
 import { db } from '@/db'
 import { catalogPhotos, emailSubscribers, orderEmails, orders } from '@/db/schema'
+import manifest from '@/catalog/photoBackup.json'
+import { photoBackupOn } from '@/catalog/photoDisplay'
 import { dayOfInstant, type Day } from '@/kit/days'
+import { storeOrigin } from '@/store/origin'
+import { samplePhotoAddresses } from './samples'
 
 // What the Emails tab reads. Read only; the recipient is shown (the office needs it) and never logged.
 
@@ -78,15 +82,19 @@ export async function readAllSubscribers(): Promise<SubscriberRow[]> {
   return rows.map(asRow)
 }
 
-/** Two photo addresses from the catalog for the sample order, or fewer. */
+/**
+ * Two photo addresses for the sample order, or fewer, made the way a real order's lines make theirs (`photoAddress`: admin's own photo route when the
+ * backup holds the photo, else the stored address), so a stored address on a store that is gone does not give the preview broken pictures.
+ */
 export async function readSamplePhotos(): Promise<string[]> {
   const rows = await database()
-    .select({ url: catalogPhotos.url })
+    .select({ id: catalogPhotos.id, url: catalogPhotos.url, pathname: catalogPhotos.pathname, width: catalogPhotos.width, height: catalogPhotos.height })
     .from(catalogPhotos)
     .where(and(like(catalogPhotos.url, 'https://%'), eq(catalogPhotos.isDimensions, false)))
     .orderBy(asc(catalogPhotos.createdAt), asc(catalogPhotos.id))
-    .limit(2)
-  return rows.map((row) => row.url)
+    .limit(40)
+  const settings = { origin: storeOrigin(process.env.STORE_PHOTO_ORIGIN) ?? '', backup: photoBackupOn({ PHOTO_BACKUP: process.env.PHOTO_BACKUP }), manifest }
+  return samplePhotoAddresses(rows, settings)
 }
 
 /** The order's confirmation row (the one with no shipment), or null. */

@@ -18,7 +18,7 @@ import { admin, creator } from './users'
 
 const PREFIX = 'E2E ship: '
 const EMAIL = 'invented.ship.customer@example.com'
-const SHIP_FROM = { name: 'Test Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555-010-0100' }
+const SHIP_FROM = { name: 'Test Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555-010-0100', email: 'studio@example.test' }
 const SHOTS = '/private/tmp/claude-501/s/923777304347/scratchpad/admin-a6'
 const BOX = { lengthIn: 40, widthIn: 20, heightIn: 8, weightLb: 35 }
 const E2E_BOX = { length: '40', width: '20', height: '8', weight: '35' }
@@ -214,6 +214,48 @@ test.describe('buying a label', () => {
     await expect(shipping.getByRole('button', { name: 'Buy label' })).toBeDisabled()
     await shipping.getByLabel('Service').selectOption({ label: 'USPS Priority Mail, $26.55, 3 days' })
     await expect(shipping.getByRole('button', { name: 'Buy label · $26.55' })).toBeEnabled()
+  })
+
+  test('a tall box (18 x 18 x 34) is bought: Shippo gives its sides back longest first, as four-decimal text (F1)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: { kind: 'parcel', boxes: [{ lengthIn: 18, widthIn: 18, heightIn: 34, weightLb: 22 }] } })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page)
+    await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect(shipping.getByText('Label $12.10')).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].status).toBe('shipped')
+    // and a wide-first box too
+    const wide = await seed({ who: 'Wide', boxes: { kind: 'parcel', boxes: [{ lengthIn: 12, widthIn: 20, heightIn: 8, weightLb: 5 }] } })
+    await page.goto(`/orders/${wide.id}`)
+    await (await pricesAndBuy(page)).getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect.poll(async () => (await shipmentsOf(wide.id)).map((row) => row.status)).toEqual(['shipped'])
+  })
+
+  test('with no studio email a USPS service is listed with a note and cannot be bought, and the server refuses it before Shippo is called (F3)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    await setShipFrom({ ...SHIP_FROM, email: undefined })
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = card(page, 'Shipping')
+    await shipping.getByRole('button', { name: 'Get label prices' }).click()
+    await expect(shipping.getByText(/USPS needs the studio's email\. Add it in/)).toBeVisible()
+    await shipping.getByLabel('Service').selectOption({ label: 'USPS Priority Mail, $26.55, 3 days (needs the studio email)' })
+    await expect(shipping.getByRole('button', { name: 'Buy label · $26.55' })).toBeDisabled()
+    const rate = (await fakeShippo.rates()).find((one) => one.token === 'usps_priority')!
+    const text = await callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'buyShippingLabel', { orderId: order.id, rateId: rate.id, expectedCents: 2655, boxes: [E2E_BOX], known: 0, emailCustomer: false })
+    expect(text).toContain("USPS needs the studio's email. Add it in Settings, Ships from.")
+    expect((await fakeShippo.calls()).filter((call) => call.path === '/transactions/' && call.method === 'POST')).toHaveLength(0)
+    expect(await shipmentsOf(order.id)).toHaveLength(0)
+  })
+
+  test('an answer with no prices and no reason is asked twice and then says so in words, not "no service" (F4)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    await fakeShippo.answer('norates')
+    await card(page, 'Shipping').getByRole('button', { name: 'Get label prices' }).click()
+    await expect(card(page, 'Shipping').getByText('Shippo sent no prices this time. Try again. If it keeps happening, check the address and the boxes.')).toBeVisible()
+    expect(await fakeShippo.requests()).toHaveLength(2)
   })
 
   test('boxes edited for this shipment change the quote and are not saved to the product', async ({ page, context, baseURL }) => {
@@ -414,12 +456,12 @@ test.describe('buying a label', () => {
     const at = (id: string) => `/orders/${id}`
     const buy = (orderId: string, boxes = [E2E_BOX]) => callAction(page, baseURL, at(orderId), 'shipping/shipActions.ts', 'buyShippingLabel', { orderId, rateId: rate!.rateId, expectedCents: 1210, boxes, known: 0, emailCustomer: false })
     // another order presses with this order's rate
-    expect(await buy(other.id)).toContain('The address or boxes changed. Get label prices again.')
+    expect(await buy(other.id)).toContain('These prices were asked for another order. Get label prices again.')
     // other boxes than the rate was quoted for
-    expect(await buy(mine.id, [{ ...E2E_BOX, weight: '36' }])).toContain('The address or boxes changed. Get label prices again.')
+    expect(await buy(mine.id, [{ ...E2E_BOX, weight: '36' }])).toContain('The boxes changed. Get label prices again.')
     // the address changed after the prices
     await database()`update orders set ship_to = jsonb_set(ship_to, '{address,line1}', '"9 Moved Road"') where id = ${mine.id}`
-    expect(await buy(mine.id)).toContain('The address or boxes changed. Get label prices again.')
+    expect(await buy(mine.id)).toContain('The address changed. Get label prices again.')
     await database()`update orders set ship_to = jsonb_set(ship_to, '{address,line1}', '"12 Invented Street"') where id = ${mine.id}`
     expect(await shipmentsOf(mine.id)).toHaveLength(0)
     expect(await shipmentsOf(other.id)).toHaveLength(0)
@@ -454,6 +496,19 @@ test.describe('buying a label', () => {
     // on purpose (known 1) it is bought
     await card(page, 'Shipping').getByRole('button', { name: 'Buy another label · $12.10' }).click()
     await expect.poll(async () => (await shipmentsOf(order.id)).length).toBe(2)
+  })
+
+  test('a fully refunded order that was delivered: its card says refunded, keeps its delivered shipment, and offers no label or tracking (shot)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ who: 'Refunded Delivered' })
+    await database()`update orders set refunded_cents = 51500 where id = ${order.id}`
+    await database()`insert into shipments (id, order_id, carrier, service, tracking_number, status, shipped_at, delivered_at, created_at, updated_at) values (${crypto.randomUUID()}, ${order.id}, 'UPS', 'Ground', 'RFD1', 'delivered', now() - interval '3 days', now(), now() - interval '3 days', now())`
+    await page.goto(`/orders/${order.id}`)
+    const shipping = card(page, 'Shipping')
+    await expect(shipping.getByText('This order was refunded. No label can be bought.')).toBeVisible()
+    await expect(shipping.getByRole('group', { name: 'UPS Ground' })).toBeVisible()
+    await expect(shipping.getByRole('button', { name: /Get label prices|Buy another label|Add tracking by hand/ })).toHaveCount(0)
+    await shot(page, 'card-refunded-delivered')
   })
 
   test('a fully refunded order cannot reach Shippo; a part refund still ships', async ({ page, context, baseURL }) => {
@@ -914,6 +969,8 @@ test.describe('the Shipping page', () => {
       database()`insert into shipments (id, order_id, carrier, service, tracking_number, tracking_url, label_url, status, shipped_at, delivered_at, created_at, updated_at)
         values (${crypto.randomUUID()}, ${orderId}, 'UPS', 'Ground', ${extra.tracking ?? 'TRK'}, ${extra.tracking ? `https://carrier.invalid/${extra.tracking}` : null}, ${extra.label ?? null}, ${status}, ${extra.shipped ?? new Date().toISOString()}, ${extra.delivered ?? null}, now(), now())`
     await ship(away.id, 'in_transit', { tracking: 'ONTHEWAY1', label: 'https://labels.invalid/ontheway.pdf', shipped: '2026-12-14T12:00:00Z' })
+    const long = await seed({ who: 'Long Tracking Customer With A Rather Long Name' })
+    await ship(long.id, 'in_transit', { tracking: '9334620845500003244033', label: 'https://labels.invalid/long.pdf', shipped: '2026-12-15T12:00:00Z' })
     await ship(arrived.id, 'delivered', { tracking: 'ARRIVED1', delivered: new Date().toISOString() })
     await ship(voided.id, 'voided', { tracking: 'VOIDED1' })
     await database()`insert into shipments (id, order_id, carrier, service, status, created_at, updated_at) values (${crypto.randomUUID()}, ${rows_.unconfirmed.id}, 'UPS', 'Ground', 'buying', now(), now())`
@@ -973,6 +1030,18 @@ test.describe('the Shipping page', () => {
       await page.goto('/orders/shipping')
       await expect(page.getByRole('heading', { level: 1, name: 'Shipping' })).toBeVisible()
       // The office's top bar is wider than a phone (the app is for desktop); what the page itself draws must fit: every list's right edge is inside the window
+      // the document itself is no wider than the window (the header too), and a 22-digit tracking number is whole inside it
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      expect(wide, `the page is not wider than the window at ${width}`).toBeLessThanOrEqual(0)
+      const number = page.getByRole('link', { name: /9334620845500003244033/ })
+      await expect(number).toBeVisible()
+      expect((await number.textContent())?.replace(/\s/g, '')).toContain('9334620845500003244033')
+      const box = (await number.boundingBox())!
+      expect(box.x, 'the number starts inside the window').toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width, 'and ends inside it').toBeLessThanOrEqual(width + 1)
+      // whole: its text is not cut by its own cell (no part of it is hidden by overflow)
+      const cut = await number.evaluate((el) => { const cell = el.closest('[role="cell"]') as HTMLElement; return cell.scrollWidth > cell.clientWidth + 1 })
+      expect(cut, 'the tracking cell is not cut').toBe(false)
       const edges = await page.evaluate(() => [...document.querySelectorAll('main [role="table"], main section')].map((el) => el.getBoundingClientRect().right))
       await shot(page, name)
       expect(edges.length).toBeGreaterThan(0)

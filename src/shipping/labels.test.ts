@@ -17,6 +17,7 @@ import {
   reencode,
   labelNotice,
   orderMark,
+  shipmentDifference,
   shipmentMatches,
   labelAddressProblem,
   parseShipTo,
@@ -162,6 +163,24 @@ describe('a stored label', () => {
     expect(labelNotice(decodeLabels(encodeLabels(['a', 'b', 'c'].map((x) => `https://a.test/${x}`), ['t1', 't2', 't3'], 3, ['t1']), 't1'))).toBe('1 of 3 labels refunded. Void again to finish.')
     expect(labelNotice(decodeLabels(encodeLabels(['a', 'b'].map((x) => `https://a.test/${x}`), ['t1', 't2'], 2), 't1'))).toBeNull()
     expect(labelNotice(decodeLabels('https://a.test/1.pdf', 't1'))).toBeNull()
+  })
+})
+
+describe('parcels as Shippo returns them (F1)', () => {
+  const to = { name: 'Pat', street1: '2 Test Ave', street2: '', city: 'Austin', state: 'TX', zip: '78701' }
+  const want = (parcels: { lengthIn: number; widthIn: number; heightIn: number; weightLb: number }[]) => ({ mark: orderMark('o1'), to, parcels })
+  test('sides are compared as sorted numbers, parcels as a set: sent 18 x 18 x 34 and 12 x 20 x 8, read back longest first as four-decimal numbers', () => {
+    const sent = want([{ lengthIn: 18, widthIn: 18, heightIn: 34, weightLb: 22 }, { lengthIn: 12, widthIn: 20, heightIn: 8, weightLb: 5 }])
+    const back = want([{ lengthIn: 20.0, widthIn: 12.0, heightIn: 8.0, weightLb: 5.0 }, { lengthIn: 34.0, widthIn: 18.0, heightIn: 18.0, weightLb: 22.0 }])
+    expect(shipmentDifference(back, sent)).toBeNull()
+    expect(shipmentDifference(want([{ lengthIn: 34, widthIn: 18, heightIn: 19, weightLb: 22 }]), want([{ lengthIn: 18, widthIn: 18, heightIn: 34, weightLb: 22 }]))).toBe('boxes')
+    expect(shipmentDifference(want([{ lengthIn: 34, widthIn: 18, heightIn: 18, weightLb: 23 }]), want([{ lengthIn: 18, widthIn: 18, heightIn: 34, weightLb: 22 }]))).toBe('boxes')
+  })
+  test('the part that changed is named: the order, the address, the boxes (in that order of precedence)', () => {
+    const base = want([{ lengthIn: 1, widthIn: 1, heightIn: 1, weightLb: 1 }])
+    expect(shipmentDifference({ ...base, mark: 'x' }, base)).toBe('order')
+    expect(shipmentDifference({ ...base, to: { ...to, city: 'Dallas' } }, base)).toBe('address')
+    expect(shipmentDifference({ ...base, parcels: [] }, base)).toBe('boxes')
   })
 })
 
