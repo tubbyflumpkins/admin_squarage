@@ -18,6 +18,7 @@ export default function ConfirmButton({
   busy = false,
   disabled,
   tone = 'danger',
+  stayMs = BACK_AFTER_MS,
 }: {
   label: string
   confirmLabel: string
@@ -25,15 +26,17 @@ export default function ConfirmButton({
   busy?: boolean
   disabled?: boolean
   tone?: 'danger' | 'plain'
+  /** How long the question stays before the button puts itself back (4 seconds by default); Escape and moving to another control still put it back at once. */
+  stayMs?: number
 }) {
   const [armed, setArmed] = useState(false)
   const box = useRef<HTMLSpanElement>(null)
 
   useEffect(() => {
     if (!armed) return
-    const back = setTimeout(() => setArmed(false), BACK_AFTER_MS)
+    const back = setTimeout(() => setArmed(false), stayMs)
     return () => clearTimeout(back)
-  }, [armed])
+  }, [armed, stayMs])
 
   function press() {
     if (armed) {

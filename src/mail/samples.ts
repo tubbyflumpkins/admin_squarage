@@ -1,4 +1,5 @@
 import { welcomeEmailHtml, WELCOME_SUBJECT } from '@/email-capture/welcomeEmail'
+import { photoAddress, type FeedSettings } from '@/store/feed'
 import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, receiptEmail, shippedEmail, type EmailLine, type RenderedEmail } from './orderEmails.email'
 
 // The invented order the Emails tab shows and "Send me a test" sends. Pure: nothing here is a customer's.
@@ -7,6 +8,19 @@ export const TEMPLATES = ['welcome', 'confirmation', 'in_production', 'built', '
 export type TemplateName = (typeof TEMPLATES)[number]
 export const TEMPLATE_NAMES: Record<TemplateName, string> = {
   welcome: 'Welcome', confirmation: 'Order confirmation', in_production: 'In production', built: 'Built', shipped: 'Shipped', ready_for_pickup: 'Ready for pickup', receipt: 'Receipt',
+}
+
+/**
+ * Up to two addresses for the sample's pictures, from catalog photos, each made as a real order's line makes its own (`photoAddress`). Photos the backup holds
+ * come first (they load wherever admin is reachable); the rest keep their stored address. Only absolute http(s) addresses are used.
+ */
+export function samplePhotoAddresses(
+  rows: readonly { id: string; url: string; pathname: string; width: number; height: number }[],
+  settings: Pick<FeedSettings, 'origin' | 'backup' | 'manifest'>,
+): string[] {
+  const made = rows.map((row) => photoAddress(row, settings).src).filter((src) => /^https?:\/\//.test(src))
+  const ours = made.filter((src) => src.includes('/api/store/photo/'))
+  return [...ours, ...made.filter((src) => !ours.includes(src))].slice(0, 2)
 }
 
 /** The sample's two lines, with real product photos when the catalog has any. */

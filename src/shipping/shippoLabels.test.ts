@@ -319,6 +319,22 @@ describe('what the real list looks like: a row\'s rate is a string id (S-N1)', (
   })
 })
 
+describe('the parcels as the real Shippo gives them back (F1)', () => {
+  test('a tall box sent 18 x 18 x 34 reads back longest first, 34 x 18 x 18, as numbers from four-decimal text; 12 x 20 x 8 comes back 20 x 12 x 8', async () => {
+    const tall: LabelShipment = { from, to, parcels: [{ lengthIn: 18, widthIn: 18, heightIn: 34, weightLb: 22 }, { lengthIn: 12, widthIn: 20, heightIn: 8, weightLb: 5 }], mark: 'squarage-order:o1' }
+    const rate = await priced(tall)
+    const held = await getShipment(rate.shipmentId!, opts())
+    expect(held.parcels).toEqual([{ lengthIn: 34, widthIn: 18, heightIn: 18, weightLb: 22 }, { lengthIn: 20, widthIn: 12, heightIn: 8, weightLb: 5 }])
+    const raw = (await (await fetch(`${base}/shipments/${rate.shipmentId}`, { headers: { Authorization: `ShippoToken ${TEST}` } })).json()) as { parcels: { length: string }[] }
+    expect(raw.parcels[0].length).toBe('34.0000')
+  })
+
+  test('a quote carries Shippo\'s own messages, and an empty one has none', async () => {
+    await control('answer', { mode: 'norates' })
+    expect(await quoteLabel(one, undefined, opts())).toEqual({ rates: [], messages: [] })
+  })
+})
+
 describe('refund words (S-N1)', () => {
   test('a refund Shippo answers ERROR is refused, never accepted; QUEUED, PENDING and SUCCESS are accepted; any other word throws (never success)', async () => {
     for (const [word, want] of [['QUEUED', 'accepted'], ['PENDING', 'accepted'], ['SUCCESS', 'accepted'], ['ERROR', 'refused']] as const) {

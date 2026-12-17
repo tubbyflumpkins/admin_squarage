@@ -1,5 +1,10 @@
 import {
+  ADDRESS_CHANGED,
   ALREADY_USED,
+  BOXES_CHANGED,
+  WRONG_ORDER,
+  USPS_NEEDS_EMAIL,
+  refusalWords,
   BUSY,
   CHANGED,
   NOT_FOUND_OLD,
@@ -114,7 +119,7 @@ function setup(over: { shippo?: Partial<BuyShippo>; store?: Partial<BuyStore>; n
   return { deps, rows, log, found }
 }
 const BY = 'user-1'
-const press = (over: Partial<BuyInput> = {}): BuyInput => ({ orderId: 'o1', rateId: 'rate-1', expectedCents: 1210, expected: { to: TO, parcels: [BOX] }, known: 0, emailCustomer: true, ...over })
+const press = (over: Partial<BuyInput> = {}): BuyInput => ({ orderId: 'o1', rateId: 'rate-1', expectedCents: 1210, expected: { to: TO, parcels: [BOX] }, known: 0, emailCustomer: true, studioEmail: true, ...over })
 
 describe('buying', () => {
   test('the row is written BEFORE Shippo is called, the boxes are Shippo\'s count, and the label is saved with what Shippo charged', async () => {
@@ -145,20 +150,34 @@ describe('buying', () => {
 
   describe('the rate must be this order\'s, as it is now (C1)', () => {
     test.each([
-      ['another order\'s quote', held({ mark: orderMark('o2') })],
-      ['a quote with no mark', held({ mark: '' })],
-      ['an address changed since (street)', held({ to: { ...TO, street1: '1 Old St' } })],
-      ['an address changed since (zip)', held({ to: { ...TO, zip: '90012' } })],
-      ['an address changed since (name)', held({ to: { ...TO, name: 'Someone Else' } })],
-      ['a line 2 added', held({ to: { ...TO, street2: 'Apt 9' } })],
-      ['boxes that differ (a weight)', held({ parcels: [{ ...BOX, weightLb: 36 }] })],
-      ['boxes that differ (a size)', held({ parcels: [{ ...BOX, lengthIn: 41 }] })],
-      ['a box more', held({ parcels: [BOX, BOX] })],
-      ['a box fewer', held({ parcels: [] })],
-    ])('%s buys nothing, writes nothing', async (_name, shipment) => {
+      ['another order\'s quote', held({ mark: orderMark('o2') }), WRONG_ORDER],
+      ['a quote with no mark', held({ mark: '' }), WRONG_ORDER],
+      ['an address changed since (street)', held({ to: { ...TO, street1: '1 Old St' } }), ADDRESS_CHANGED],
+      ['an address changed since (zip)', held({ to: { ...TO, zip: '90012' } }), ADDRESS_CHANGED],
+      ['an address changed since (name)', held({ to: { ...TO, name: 'Someone Else' } }), ADDRESS_CHANGED],
+      ['a line 2 added', held({ to: { ...TO, street2: 'Apt 9' } }), ADDRESS_CHANGED],
+      ['boxes that differ (a weight)', held({ parcels: [{ ...BOX, weightLb: 36 }] }), BOXES_CHANGED],
+      ['boxes that differ (a size)', held({ parcels: [{ ...BOX, lengthIn: 41 }] }), BOXES_CHANGED],
+      ['a box more', held({ parcels: [BOX, BOX] }), BOXES_CHANGED],
+      ['a box fewer', held({ parcels: [] }), BOXES_CHANGED],
+    ])('%s buys nothing, writes nothing, and says which part changed', async (_name, shipment, message) => {
       const { deps, log } = setup({ shippo: { shipment: async () => shipment } })
-      expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: CHANGED })
+      expect(await buyLabel(press(), deps)).toEqual({ ok: false, message })
       expect(log).toEqual([])
+    })
+
+    test('a tall box (18 x 18 x 34) comes back from Shippo longest first (34 x 18 x 18, as numbers) and still matches; so do boxes in another order (F1)', async () => {
+      const tall = { lengthIn: 18, widthIn: 18, heightIn: 34, weightLb: 22 }
+      const back = { lengthIn: 34.0, widthIn: 18.0, heightIn: 18.0, weightLb: 22.0 }
+      const { deps } = setup({ shippo: { shipment: async () => held({ parcels: [back] }) } })
+      expect((await buyLabel(press({ expected: { to: TO, parcels: [tall] } }), deps)).ok).toBe(true)
+      const wide = { lengthIn: 12, widthIn: 20, heightIn: 8, weightLb: 5 }
+      const twoBack = [{ lengthIn: 20, widthIn: 12, heightIn: 8, weightLb: 5 }, back]
+      const two = setup({ shippo: { shipment: async () => held({ parcels: twoBack }) } })
+      expect((await buyLabel(press({ expected: { to: TO, parcels: [tall, wide] } }), two.deps)).ok).toBe(true)
+      // a different box is still refused
+      const other = setup({ shippo: { shipment: async () => held({ parcels: [{ ...back, lengthIn: 35 }] }) } })
+      expect(await buyLabel(press({ expected: { to: TO, parcels: [tall] } }), other.deps)).toEqual({ ok: false, message: BOXES_CHANGED })
     })
 
     test('the same address typed with other spacing and capitals still matches', async () => {
@@ -198,7 +217,7 @@ describe('buying', () => {
 
   test('the address is tested again inside the insert: one that changed in the window buys nothing and says so (N1)', async () => {
     const { deps, log } = setup({ store: { begin: async () => 'changed' } })
-    expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: CHANGED })
+    expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: ADDRESS_CHANGED })
     expect(log).toEqual([])
   })
 
@@ -207,6 +226,23 @@ describe('buying', () => {
     const { deps } = setup({ store: { begin: async (input) => (seen.push(input.to), 'busy') } })
     await buyLabel(press(), deps)
     expect(seen).toEqual([TO])
+  })
+
+  test('a USPS rate with no studio email is refused before Shippo is called (F3); another carrier is not', async () => {
+    const usps = { ...rate, carrier: 'USPS', service: 'Priority Mail' }
+    const refused = setup({ shippo: { rate: async () => usps } })
+    expect(await buyLabel(press({ studioEmail: false }), refused.deps)).toEqual({ ok: false, message: USPS_NEEDS_EMAIL })
+    expect(refused.log).toEqual([])
+    expect((await buyLabel(press({ studioEmail: false }), setup().deps)).ok).toBe(true)
+    expect((await buyLabel(press({ studioEmail: true }), setup({ shippo: { rate: async () => usps } }).deps)).ok).toBe(true)
+  })
+
+  test('a carrier that is not switched on is said in the studio\'s words first, Shippo\'s sentence under it (F2); any other refusal is Shippo\'s words alone', async () => {
+    const sentence = 'The UPS account is not yet registered. Please register via webapp at https://apps.goshippo.com/settings/carriers by clicking on "Activate Account" for UPS.'
+    const { deps } = setup({ shippo: { purchase: async () => ({ kind: 'failed', messages: [sentence] }) } })
+    expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: `UPS is not switched on in Shippo yet. Switch it on in Shippo's carrier settings, or pick another service.\n${sentence}` })
+    expect(refusalWords('FedEx', ['Account is not set up. Activate Account first.'])).toMatch(/^FedEx is not switched on in Shippo yet\./)
+    expect(refusalWords('UPS', ['Recipient address invalid: Address not found.'])).toBe('Recipient address invalid: Address not found.')
   })
 
   test('a second press while one is buying buys nothing', async () => {

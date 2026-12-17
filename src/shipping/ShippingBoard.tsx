@@ -13,7 +13,7 @@ const number = (row: { number: number }) => (
   </Text>
 )
 const quiet = (words: string | null) => (
-  <Text as="span" size="sm" tone="muted">
+  <Text as="span" size="sm" tone="muted" breakAnywhere>
     {words ?? ''}
   </Text>
 )
@@ -23,7 +23,7 @@ const stacked = (name: string, details: (string | null)[]) => (
     <span className="min-w-0 truncate">{name}</span>
     <span className="flex flex-wrap gap-x-3">
       {details.filter((one): one is string => one !== null && one !== '').map((one) => (
-        <Text as="span" size="sm" tone="muted" key={one}>
+        <Text as="span" size="sm" tone="muted" breakAnywhere key={one}>
           {one}
         </Text>
       ))}
@@ -72,12 +72,13 @@ export default function ShippingBoard({ board, today = todayInStudio() }: { boar
               key: 'tracking',
               width: '1fr',
               align: 'right',
+              wrap: true,
               render: (row) => (
-                <span className="flex flex-col items-end">
+                <span className="flex min-w-0 flex-col items-end">
                   {row.trackingNumber === null ? (
                     quiet('No tracking')
                   ) : row.trackingUrl ? (
-                    <Text as="span" size="sm">
+                    <Text as="span" size="sm" breakAnywhere>
                       <TextLink href={row.trackingUrl} external tone="default">
                         {row.trackingNumber}
                       </TextLink>

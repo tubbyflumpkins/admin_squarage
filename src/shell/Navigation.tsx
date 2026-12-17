@@ -12,7 +12,7 @@ import { isActive, navFor } from './nav'
 export default function Navigation({ user }: { user: SessionUser }) {
   const pathname = usePathname()
   return (
-    <header className="h-14 shrink-0 border-b border-gray-200 bg-cream">
+    <header className="h-14 shrink-0 overflow-x-clip border-b border-gray-200 bg-cream">
       <div className="mx-auto flex h-full max-w-[1400px] items-center justify-between px-6">
         <Link href="/" className={`flex rounded-md ${focusRing}`}>
           <Logo instanceId="nav" />

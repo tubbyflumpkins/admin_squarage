@@ -46,6 +46,8 @@ const FIELD_UNIT_NAME: Record<BoxField, string> = { lengthIn: 'inches', widthIn:
 
 /** A day inside a phrase: "asked today", not "asked Today". */
 const inPhrase = (day: string) => (/^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day)
+/** A two-press confirm stays 30 seconds, not the kit's 4: a slow second press must not start over silently. */
+const CONFIRM_STAYS_MS = 30_000
 const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 
 /**
@@ -258,10 +260,15 @@ function Buying({ view }: { view: OrderShippingView }) {
           <Select
             label="Service"
             value={rateId}
-            options={fresh.rates.map((rate) => ({ value: rate.rateId, label: `${rate.carrier} ${rate.service}, ${money(rate.amountCents)}${rate.estimatedDays ? `, ${rate.estimatedDays} ${rate.estimatedDays === 1 ? 'day' : 'days'}` : ''}` }))}
+            options={fresh.rates.map((rate) => ({ value: rate.rateId, label: `${rate.carrier} ${rate.service}, ${money(rate.amountCents)}${rate.estimatedDays ? `, ${rate.estimatedDays} ${rate.estimatedDays === 1 ? 'day' : 'days'}` : ''}${rate.needsEmail ? ' (needs the studio email)' : ''}` }))}
             onChange={setRateId}
             hideEmpty
           />
+          {fresh.rates.some((rate) => rate.needsEmail) && (
+            <Text size="sm" tone="muted">
+              USPS needs the studio&apos;s email. Add it in <TextLink href="/settings">Settings, Ships from</TextLink>.
+            </Text>
+          )}
           {picked && (
             <Facts
               rows={[
@@ -271,18 +278,29 @@ function Buying({ view }: { view: OrderShippingView }) {
               ]}
             />
           )}
+          {picked && picked.amountCents !== view.shippingCents && (
+            <Text size="sm" tone={picked.amountCents > view.shippingCents ? 'danger' : 'muted'}>
+              {money(Math.abs(picked.amountCents - view.shippingCents))} {picked.amountCents > view.shippingCents ? 'more' : 'less'} than the customer paid.
+            </Text>
+          )}
           <Toggle checked={email} onChange={setEmail} label="Email the customer the tracking" disabled={!view.hasEmail} />
           {!view.hasEmail && (
             <Text size="sm" tone="muted">
               This order has no email address, so nothing can be sent.
             </Text>
           )}
-          {buy.message && <Notice tone="danger">{buy.message}</Notice>}
+          {buy.message && (
+            <Notice tone="danger">
+              <span className="flex flex-col gap-1">
+                {buy.message.split('\n').map((line, at) => (at === 0 ? <span key={at}>{line}</span> : <Text as="span" size="sm" key={at}>{line}</Text>))}
+              </span>
+            </Notice>
+          )}
           <div>
             <Button
               variant="primary"
               busy={buy.busy}
-              disabled={picked === null}
+              disabled={picked === null || picked.needsEmail === true}
               onClick={() => picked && void buy.run({ orderId: view.orderId, rateId: picked.rateId, expectedCents: picked.amountCents, boxes, known: view.liveCount, emailCustomer: email && view.hasEmail })}
             >
               {picked ? `${another ? 'Buy another label' : 'Buy label'} · ${money(picked.amountCents)}` : another ? 'Buy another label' : 'Buy label'}
@@ -314,7 +332,7 @@ function Unsettled({ shipment }: { shipment: ShipmentView }) {
           <Button size="sm" busy={check.busy} onClick={() => void check.run({ shipmentId: shipment.id })}>
             Check again
           </Button>
-          {old && <ConfirmButton label="Release this attempt" confirmLabel="Release it for good?" busy={release.busy} onConfirm={() => void release.run({ shipmentId: shipment.id })} />}
+          {old && <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Release this attempt" confirmLabel="Release it for good?" busy={release.busy} onConfirm={() => void release.run({ shipmentId: shipment.id })} />}
         </span>
         {old && <span>Only do this if no label arrived. If one shows up later in Shippo, void it there.</span>}
         {(check.message ?? release.message) && <span>{check.message ?? release.message}</span>}
@@ -403,7 +421,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
             <Button size="sm" busy={recheck.busy} onClick={() => void recheck.run({ shipmentId: shipment.id })}>
               Check again
             </Button>
-            {shipment.releasedFound && <ConfirmButton label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />}
+            {shipment.releasedFound && <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />}
           </div>
         </div>
       )}
@@ -440,10 +458,10 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
             </Button>
           )}
           {shipment.removable && (
-            <ConfirmButton label={shipment.removable} confirmLabel={shipment.removable === 'Undo delivered' ? 'Undo it?' : 'Remove it?'} tone="plain" busy={removed.busy} onConfirm={() => void removed.run({ shipmentId: shipment.id })} />
+            <ConfirmButton stayMs={CONFIRM_STAYS_MS} label={shipment.removable} confirmLabel={shipment.removable === 'Undo delivered' ? 'Undo it?' : 'Remove it?'} tone="plain" busy={removed.busy} onConfirm={() => void removed.run({ shipmentId: shipment.id })} />
           )}
           {shipment.throughShippo && shipment.status !== 'delivered' && (
-            <ConfirmButton label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />
+            <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />
           )}
         </div>
       )}

@@ -166,7 +166,7 @@ export function chosenService(offers: unknown, shippingService: string | null): 
 }
 
 /** A rate as the screen shows it. */
-export type PriceRow = { rateId: string; carrier: string; service: string; serviceToken: string; amountCents: number; estimatedDays: number | null }
+export type PriceRow = { rateId: string; carrier: string; service: string; serviceToken: string; amountCents: number; estimatedDays: number | null; /** A USPS service while the studio has no email in Settings: shown, but cannot be chosen */ needsEmail?: boolean }
 
 /** The row among today's rates that is the customer's service (same carrier and service token), or null. */
 export function defaultRate<T extends { carrier: string; serviceToken: string }>(rates: readonly T[], chosen: ChosenService | null): T | null {
@@ -279,14 +279,26 @@ export type ExpectedShipment = {
  * line 2, city, state, ZIP, compared trimmed and case-insensitively), with the parcels the press says (same number, each one's sizes and weight).
  */
 export function shipmentMatches(held: ExpectedShipment, expected: ExpectedShipment): boolean {
-  if (held.mark !== expected.mark) return false
+  return shipmentDifference(held, expected) === null
+}
+
+/** What a parcel is, for comparing: its three sides as numbers, longest first (Shippo stores and returns them in that order whatever was sent), and its weight. */
+const parcelKey = (one: { lengthIn: number; widthIn: number; heightIn: number; weightLb: number }): string =>
+  `${[one.lengthIn, one.widthIn, one.heightIn].map(measure).sort((a, b) => b - a).join('x')}@${measure(one.weightLb)}`
+
+/**
+ * Which part of what a rate was quoted for is no longer what the order holds: `order` (another order's quote), `address`, or `boxes`; null when it all
+ * matches. The boxes are compared as a set: each parcel's three sides as numbers in any order (a box sent 18 x 18 x 34 comes back 34 x 18 x 18, as four-decimal
+ * text), and the parcels in any order.
+ */
+export function shipmentDifference(held: ExpectedShipment, expected: ExpectedShipment): 'order' | 'address' | 'boxes' | null {
+  if (held.mark !== expected.mark) return 'order'
   const keys = ['name', 'street1', 'street2', 'city', 'state', 'zip'] as const
-  if (keys.some((key) => norm(held.to[key]) !== norm(expected.to[key]))) return false
-  if (held.parcels.length !== expected.parcels.length) return false
-  return held.parcels.every((one, at) => {
-    const want = expected.parcels[at]
-    return measure(one.lengthIn) === measure(want.lengthIn) && measure(one.widthIn) === measure(want.widthIn) && measure(one.heightIn) === measure(want.heightIn) && measure(one.weightLb) === measure(want.weightLb)
-  })
+  if (keys.some((key) => norm(held.to[key]) !== norm(expected.to[key]))) return 'address'
+  if (held.parcels.length !== expected.parcels.length) return 'boxes'
+  const heldKeys = held.parcels.map(parcelKey).sort()
+  const wantKeys = expected.parcels.map(parcelKey).sort()
+  return heldKeys.every((key, at) => key === wantKeys[at]) ? null : 'boxes'
 }
 
 // ---------------------------------------------------------------------------------------------------------
