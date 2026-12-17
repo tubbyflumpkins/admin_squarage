@@ -210,3 +210,18 @@ test('an option that does not exist on a live link ends nothing; a link labs mar
   expect(await rowOf(first.body.checkoutId)).toMatchObject({ status: 'expired' })
   expect((await fakeStripe.sessions()).filter((one) => one.status === 'open')).toEqual([])
 })
+
+test('the price moves while the customer types the address: the shipping call says expired, and the start that follows says the price moved', async ({ request }) => {
+  const token = await link({ shippingCents: 1_850 })
+  const first = await start(request, token)
+  await database()`update shared_designs set price_cents = 130000 where token = ${token}`
+  expect(await address(request, first.body.checkoutId)).toMatchObject({ status: 409, body: { problem: 'expired' } })
+  const next = await start(request, token, { checkoutId: first.body.checkoutId })
+  expect(next.body).toMatchObject({ subtotalCents: 130_000, changes: [{ variantId: null, reason: 'price' }] })
+  expect(next.body.checkoutId).not.toBe(first.body.checkoutId)
+  // a checkout id of another link learns nothing
+  const other = await link({ priceCents: 70_000 })
+  const theirs = await start(request, other)
+  await database()`update checkouts set status = 'expired' where id = ${theirs.body.checkoutId}`
+  expect((await start(request, token, { checkoutId: theirs.body.checkoutId })).body.changes).toEqual([])
+})

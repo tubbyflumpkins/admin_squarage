@@ -650,3 +650,51 @@ describe('an invoice too long for the website', () => {
     expectCleanLogs(deps)
   })
 })
+
+describe('the price notice on the address path', () => {
+  const address = async (shipping: ReturnType<typeof setup>['shipping'], deps: FakeDeps, checkoutId: string) =>
+    shipping({ authorization: BEARER, callerIp: '10.0.0.1', clientIp: '203.0.113.7', checkoutId, body: { name: CUSTOMER.name, address: { line1: CUSTOMER.line1, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' } } }, deps)
+
+  test('the price moves, the shipping call answers expired and ends the checkout, and the start that follows with that id says the price moved', async () => {
+    const { ask, shipping } = setup()
+    const deps = withLink([shelfRow({ shippingCents: 5_000 })])
+    const first = body(await ask(deps, link()))
+    deps.labs.set([shelfRow({ shippingCents: 5_000, priceCents: 130_000 })])
+    expect(await address(shipping, deps, first.checkoutId)).toEqual({ status: 409, body: { problem: 'expired' } })
+    expect(deps.db.held.get(first.checkoutId)?.status).toBe('expired')
+    const next = body(await ask(deps, link({ checkoutId: first.checkoutId })))
+    expect(next.checkoutId).not.toBe(first.checkoutId)
+    expect(next.subtotalCents).toBe(130_000)
+    expect(next.changes).toEqual([{ variantId: null, reason: 'price' }])
+    // and once it is said, asking again with the new checkout says nothing more
+    expect(body(await ask(deps, link({ checkoutId: next.checkoutId }))).changes).toEqual([])
+  })
+
+  test('an ended checkout of the same price says nothing (a session that ran out, the clock)', async () => {
+    const { ask } = setup()
+    const deps = withLink()
+    const first = body(await ask(deps, link()))
+    deps.at.now = new Date(deps.at.now.getTime() + CHECKOUT_SECONDS * 1000)
+    const next = body(await ask(deps, link({ checkoutId: first.checkoutId })))
+    expect(next.checkoutId).not.toBe(first.checkoutId)
+    expect(next.changes).toEqual([])
+  })
+
+  test('a checkoutId of another link, another option, a cart or none that exists learns nothing: no changes, and the row is not touched', async () => {
+    const { ask } = setup()
+    const other = shelfRow({ token: 'ZyXwVuTsRqPoNmLkJiHgFe', priceCents: 50_000 })
+    const deps = withLink([shelfRow({ optionNumber: 1, priceCents: 120_000 }), shelfRow({ optionNumber: 2, priceCents: 90_000 })])
+    deps.labs.set([other])
+    const theirs = body(await ask(deps, { source: { kind: 'link', token: other.token, option: 1 }, delivery: 'ship' }))
+    const option2 = body(await ask(deps, link({}, 2)))
+    const cart = body(await ask(deps, { source: { kind: 'cart', lines: [{ variantId: 'v-oak', quantity: 1 }] }, delivery: 'ship' }))
+    // end each, so none is "open and reused": the only thing left to learn from is the row's price
+    for (const id of [theirs.checkoutId, option2.checkoutId, cart.checkoutId]) deps.db.touch(id, { status: 'expired' })
+    deps.labs.set([shelfRow({ optionNumber: 1, priceCents: 120_000 }), shelfRow({ optionNumber: 2, priceCents: 90_000 })])
+    for (const named of [theirs.checkoutId, cart.checkoutId, '99999999-9999-4999-8999-999999999999']) {
+      expect(body(await ask(deps, link({ checkoutId: named }, 1))).changes, named).toEqual([])
+    }
+    // another option of this link: nothing either, whatever it cost
+    expect(body(await ask(deps, link({ checkoutId: option2.checkoutId }, 1))).changes).toEqual([])
+  })
+})
