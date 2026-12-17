@@ -136,8 +136,9 @@ describe('giving a label back, and the rest', () => {
   })
 
   test('Undo delivered on a Shippo label: the order locked first; only a delivered row with a Shippo transaction goes back to shipped, its delivered day cleared (review 2, I3)', () => {
+    // the order's step goes back with it, in a third statement, last (shipSteps.test.ts)
     const [lock, undo] = undoDelivered('o1', 's1')
-    expect(undoDelivered('o1', 's1')).toHaveLength(2)
+    expect(undoDelivered('o1', 's1')).toHaveLength(3)
     expect(q(lock).sql).toContain('for update')
     expect(q(undo).sql).toContain("update shipments set status = 'shipped', delivered_at = null")
     expect(q(undo).sql).toContain("status = 'delivered' and shippo_transaction_id is not null")

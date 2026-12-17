@@ -229,6 +229,20 @@ export function stepAfterUnshipment(orderId: string | SQL): SQL {
 }
 
 /**
+ * After "Undo delivered" on a label (a shipment marked delivered by a wrong press is `shipped` again): an order
+ * that was handed over (delivered, picked up) and now has a live shipment that has not arrived is out again:
+ * shipped (a pickup's is ready for pickup; a local delivery has no such step and is built). Its lines go back to
+ * ready with it. Every live shipment still arrived (one of two undone and undone back, another tab), or an order
+ * not handed over: it stays. Only this press sends it: a label voided or tracking removed never takes a
+ * delivered order back while a shipment is left (stepAfterUnshipment). One statement, for a batch that holds the
+ * order's lock.
+ */
+export function stepAfterUndelivered(orderId: string | SQL): SQL {
+  const out = sql`exists (select 1 from shipments s where s.order_id = o.id and s.status not in ('buying', 'voided') and s.delivered_at is null and s.status <> 'delivered')`
+  return moveStep(orderId, sql`case o.delivery when 'shipping' then 'shipped' when 'pickup' then 'ready_for_pickup' else 'built' end`, { when: sql`${stepRankOf(sql`o.step`)} = 4 and ${out}` })
+}
+
+/**
  * stepAfterLines, in SQL: while a paid order that is not cancelled has not shipped, its lines decide the step
  * (stepOfLines): handed over (delivered, or picked up) once EVERY line, from stock included, is delivered; else
  * its lines to make say placed while none is started, built once every one is ready, in production between. An

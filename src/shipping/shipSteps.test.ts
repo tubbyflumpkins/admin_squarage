@@ -1,11 +1,11 @@
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { requireSectionForAction } from '@/auth/access'
-import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, stepAfterUnshipment } from '@/orders/statements'
-import { addTrackingByHand, markHandedOff, markShipmentDelivered, refreshTracking, removeShipment, voidLabel } from './shipActions'
+import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, stepAfterUndelivered, stepAfterUnshipment } from '@/orders/statements'
+import { addTrackingByHand, markHandedOff, markShipmentDelivered, refreshTracking, removeShipment, undoShipmentDelivered, voidLabel } from './shipActions'
 import {
   addByHand, addByHandBatch, completeBought, deliverShipment, handOff, handOffBatch, keepPending, keepReleased, recordFound, releaseBuying, rememberRefunded, rememberSettled,
-  notSentYet, rememberLabels, removeHandShipment, trackShipment, voidShipment, withOrderStep,
+  notSentYet, rememberLabels, removeHandShipment, trackShipment, undoDelivered, voidShipment, withOrderStep,
 } from './shipStatements'
 import { getTransaction, listLabelsOf, refundLabel, type Transaction } from './shippo'
 
@@ -33,6 +33,7 @@ const said = (statement: unknown) => dialect.sqlToQuery(statement as SQL)
 const same = (got: unknown, want: SQL) => expect(said(got)).toEqual(said(want))
 const forward = stepAfterShipment('o1')
 const back = stepAfterUnshipment('o1')
+const undelivered = stepAfterUndelivered('o1')
 const forwardOf = (shipmentId: string) => stepAfterShipment(orderOfShipment(shipmentId))
 
 beforeEach(() => {
@@ -141,6 +142,37 @@ describe('a label voided', () => {
     expect((await voidLabel({ shipmentId: 's1' })).ok).toBe(false)
     expect(live.batches).toEqual([])
     for (const statement of live.executed) expect(said(statement).sql).not.toContain('update orders')
+  })
+})
+
+describe('Undo delivered on a Shippo label', () => {
+  test('the batch: the order locked, the shipment back to shipped (index 1), the step back with it, last', () => {
+    const batch = undoDelivered('o1', 's1')
+    expect(batch).toHaveLength(3)
+    same(batch[0], lockOrder('o1'))
+    expect(said(batch[1]).sql).toContain("update shipments set status = 'shipped', delivered_at = null")
+    same(batch[2], undelivered)
+  })
+
+  test('the action sends it, and reads the shipment\'s answer at index 1 whatever the step answered', async () => {
+    live.rows = [shipment({ status: 'delivered' })]
+    live.batchAnswers = [[{ rows: [{ id: 'o1' }] }, { rows: [{ id: 's1' }] }, { rows: [{ step: 'shipped' }] }]]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(live.batches).toHaveLength(1)
+    same(live.batches[0].at(-1), undelivered)
+    // the shipment did not change (undone in another tab): refused, even if the step statement answered
+    live.rows = [shipment({ status: 'delivered' })]
+    live.batchAnswers = [[{ rows: [{ id: 'o1' }] }, { rows: [] }, { rows: [{ step: 'shipped' }] }]]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Nothing changed. Look at the shipment again.' })
+  })
+
+  test('its own statement: only an order handed over, with a live shipment that has not arrived, goes back out; a void or a removal never sends it', () => {
+    const { sql } = said(undelivered)
+    expect(sql).toContain("case o.delivery when 'shipping' then 'shipped' when 'pickup' then 'ready_for_pickup' else 'built' end")
+    expect(sql).toContain("s.status not in ('buying', 'voided') and s.delivered_at is null and s.status <> 'delivered'")
+    expect(sql).not.toBe(said(back).sql)
+    expect(sql).not.toBe(said(forward).sql)
+    for (const batch of [voidShipment('o1', 's1'), removeHandShipment('o1', 's1')]) same(batch.at(-1), back)
   })
 })
 

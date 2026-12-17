@@ -2,8 +2,9 @@ import { expect, test, type Page } from '@playwright/test'
 import { addDays, formatDay, todayInStudio } from '@/kit/days'
 import { planBuildTasks } from '@/orders/buildTasks'
 import { DELIVERIES, ITEM_STATES, ORDER_STEPS, orderNumber, type Delivery, type ItemState, type OrderStep } from '@/orders/order'
-import { deleteOrderRows, lockOrder, orderWrite, payOrder, setStep, stepAfterShipment, stepAfterUnshipment, stepFollowsLines, unpayOrder } from '@/orders/statements'
+import { deleteOrderRows, lockOrder, orderWrite, payOrder, setStep, stepAfterShipment, stepAfterUndelivered, stepAfterUnshipment, stepFollowsLines, unpayOrder } from '@/orders/statements'
 import { SHIPMENT_STATUSES } from '@/shipping/labels'
+import { undoDelivered } from '@/shipping/shipStatements'
 import { STEPS_FOR, lineStateFor, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
 import { e2eDatabase as database } from './database'
 import { PREFIX, addTwoLines, callAction, card, errorsOf, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
@@ -173,6 +174,20 @@ test('a shipment moves the step forward only: made it is shipped, arrived it is 
   expect(await made()).toEqual([{ step: 'delivered' }])
   expect((await linesOf(order.id)).map((line) => line.state)).toEqual(['delivered'])
   expect((await stepOfOrder(order.id)).days).toEqual({ shipped: today, delivered: today })
+
+  // Undo delivered on the label (the shipping's own batch: the lock, the shipment at index 1, the order's step last): out again, so Shipped again
+  await sql`update shipments set shippo_transaction_id = ${`e2e-${first}`} where id = ${first}`
+  const undone = await send(undoDelivered(order.id, first))
+  expect(undone[1]).toEqual([{ id: first }])
+  expect(undone[2]).toEqual([{ step: 'shipped' }])
+  expect((await linesOf(order.id)).map((line) => line.state)).toEqual(['ready'])
+  expect((await stepOfOrder(order.id)).days).toEqual({ shipped: today })
+  // pressed again there is nothing to undo, and nothing moves
+  expect((await send(undoDelivered(order.id, first))).slice(1)).toEqual([[], []])
+  // a void or a removal never sends an order back out: only that press does
+  expect((await send([lockOrder(order.id), stepAfterUndelivered(order.id)]))[1]).toEqual([])
+  await sql`update shipments set status = 'delivered', delivered_at = now() where id = ${first}`
+  expect(await made()).toEqual([{ step: 'delivered' }])
 
   // a second label on a delivered order does not take it back; voided while the first stands, nothing moves
   await sql`insert into shipments (id, order_id, status) values (${second}, ${order.id}, 'shipped')`

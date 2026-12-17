@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { HELD_PREFIX } from '@/mail/marks'
-import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, stepAfterUnshipment, stepRankFor } from '@/orders/statements'
+import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, stepAfterUndelivered, stepAfterUnshipment, stepRankFor } from '@/orders/statements'
 import type { StoredShipTo } from './labels'
 
 // The SQL of shipping an order, one function for each write. Pure (no database, no Shippo): the Neon HTTP driver has
@@ -165,12 +165,14 @@ export function deliverShipment(id: string): SQL {
 /**
  * "Undo delivered" on a Shippo label marked delivered (a wrong press of Mark delivered): back to `shipped`, its delivered day cleared. Only a delivered row
  * that has a Shippo transaction (a hand shipment has its own Undo: removeHandShipment). A carrier's later word may deliver it again (trackShipment). One
- * transaction: the order's row locked first, as its neighbours do.
+ * transaction: the order's row locked first, as its neighbours do; the row's answer at index 1; then, last, the order's step goes back with it
+ * (stepAfterUndelivered: a delivered order whose shipment is out again is Shipped again).
  */
-export function undoDelivered(orderId: string, id: string): [SQL, SQL] {
+export function undoDelivered(orderId: string, id: string): [SQL, SQL, SQL] {
   return [
     lockOrder(orderId),
     sql`update shipments set status = 'shipped', delivered_at = null, updated_at = now() where id = ${id} and order_id = ${orderId} and status = 'delivered' and shippo_transaction_id is not null returning id`,
+    stepAfterUndelivered(orderId),
   ]
 }
 

@@ -868,10 +868,11 @@ describe('Undo delivered on a Shippo label (review 2, I3)', () => {
 
   test('a Shippo label marked delivered goes back to shipped: one batch behind the order lock, and Shippo is not asked', async () => {
     live.rows = [row()]
-    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }]]
+    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }, { rows: [{ step: 'shipped' }] }]]
     expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
     expect(live.batches).toHaveLength(1)
-    expect((live.batches[0] as unknown[]).length).toBe(2)
+    // the lock, the shipment (its answer decides, at index 1), then the order's step going back with it, last
+    expect((live.batches[0] as unknown[]).length).toBe(3)
     expect(JSON.stringify(live.batches[0])).toContain("status = 'shipped', delivered_at = null")
     expect(getTransaction).not.toHaveBeenCalled()
     expect(listLabelsOf).not.toHaveBeenCalled()
@@ -892,7 +893,7 @@ describe('Undo delivered on a Shippo label (review 2, I3)', () => {
 
   test('a press whose statement changed no row (undone in another tab) says so', async () => {
     live.rows = [row()]
-    live.batchAnswers = [[{ rows: [] }, { rows: [] }]]
+    live.batchAnswers = [[{ rows: [] }, { rows: [] }, { rows: [] }]]
     expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Nothing changed. Look at the shipment again.' })
   })
 
