@@ -20,7 +20,7 @@ import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
 import { DELIVERY_LABELS } from '@/orders/order'
 import { dayOfInstant, formatDay, type Day } from '@/kit/days'
-import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, statusWord } from './labels'
+import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, restFailedWords, statusWord } from './labels'
 import {
   addTrackingByHand,
   buyShippingLabel,
@@ -439,12 +439,18 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
       {isVoided && !shipment.released && shipment.refund?.kind === 'standing' && <Notice tone="danger">{LABEL_STANDS}</Notice>}
       {/* Voided while Shippo's list held fewer labels than boxes: no refund was asked for a label that was not listed, so it is said loudly and Check refund
           (which reads the list again) stays for as long as the record is short, also once the refund that was asked is final */}
-      {isVoided && !shipment.released && shipment.short && (
+      {isVoided && !shipment.released && shipment.short && shipment.short.missing > 0 && (
         <Notice tone="danger">
           Shippo listed {shipment.short.read} of {shipment.short.boxes} labels for this shipment. No refund was asked for the rest. Check refund reads Shippo&apos;s list again.
         </Notice>
       )}
-      {isVoided && !shipment.released && shipment.throughShippo && shipment.refund !== null && (shipment.refund.kind !== 'refunded' || shipment.short !== null) && (
+      {/* The rest failed at Shippo: no label was made for them, so nothing is left to give back */}
+      {isVoided && !shipment.released && shipment.short && shipment.short.missing === 0 && (
+        <Text size="sm" tone="muted">
+          {restFailedWords(shipment.short)}
+        </Text>
+      )}
+      {isVoided && !shipment.released && shipment.throughShippo && shipment.refund !== null && (shipment.refund.kind !== 'refunded' || (shipment.short !== null && shipment.short.missing > 0)) && (
         <div className="flex flex-wrap items-center gap-3">
           <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>
             Check refund
@@ -458,7 +464,9 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
         <Notice tone="danger">
           <span className="flex flex-col gap-2">
             <span>
-              {shipment.short.read} of {shipment.short.boxes} labels read. The rest were paid for too. Read them again.
+              {shipment.short.missing === 0
+                ? `${restFailedWords(shipment.short)} ${shipment.short.boxes - shipment.short.read === 1 ? 'That box has' : 'Those boxes have'} no label. Look at it in Shippo.`
+                : `${shipment.short.read} of ${shipment.short.boxes} labels read.${shipment.short.failed > 0 ? ` Shippo lists ${shipment.short.failed} as failed.` : ''} The rest were paid for too. Read them again.`}
             </span>
             <span>
               <Button size="sm" busy={reread.busy} onClick={() => void reread.run({ shipmentId: shipment.id })}>

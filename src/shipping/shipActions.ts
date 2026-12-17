@@ -9,7 +9,7 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, reencode, refundMeaning, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
+import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, reencode, refundMeaning, restFailedWords, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
@@ -403,7 +403,7 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       let stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
       if (stored.transactionIds.length === 0) return fail('This shipment has no label to check.')
       // A shipment voided with fewer labels on record than boxes is never done being checked: its refund being final says nothing of a label Shippo listed late
-      const wasShort = labelsShort(stored) !== null
+      const wasShort = (labelsShort(stored)?.missing ?? 0) > 0
       if (stored.settled && !wasShort) return ok({ message: 'The refund is final.' })
       let words: string[]
       try {
@@ -422,7 +422,7 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       if (next !== null && (final ? !stored.settled : problem !== stored.refundWord)) await database().execute(rememberSettled(shipment.id, next))
       revalidateOffice()
       const still = labelsShort(stored)
-      if (final) return ok({ message: still === null ? 'The refund is final.' : `The refund is final. Shippo still lists ${still.read} of ${still.boxes} labels.` })
+      if (final) return ok({ message: still === null || still.missing === 0 ? 'The refund is final.' : `The refund is final. Shippo still lists ${still.read} of ${still.boxes} labels.` })
       if (problem !== null) return ok({ message: refundMeaning(problem) === 'rejected' ? 'Shippo did not refund this label. Look at it in Shippo.' : refundMeaning(problem) === 'standing' ? LABEL_STANDS : `Shippo's word for the refund: ${problem}.` })
       return ok({ message: 'Refund asked. Shippo has not settled it yet.' })
     }
@@ -432,7 +432,7 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
     let labels = ''
     const recorded = decodeLabels(shipment.labelUrl, shipment.transactionId)
     const short = labelsShort(recorded)
-    if (short !== null) {
+    if (short !== null && short.missing > 0) {
       try {
         labels = ` ${shortWords((await readLabels(shipment, recorded)).stored).words}`
       } catch (error) {
@@ -467,7 +467,7 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
 /** What a read of the labels came to, in words: every label here, or how many there still are. */
 function shortWords(stored: StoredLabels): { words: string } {
   const still = labelsShort(stored)
-  return { words: still === null ? `All ${stored.transactionIds.length} labels are here now.` : `Still ${still.read} of ${still.boxes} labels.` }
+  return { words: still === null ? `All ${stored.transactionIds.length} labels are here now.` : still.missing === 0 ? restFailedWords(still) : `Still ${still.read} of ${still.boxes} labels.` }
 }
 
 /**
@@ -493,7 +493,7 @@ export async function readShipmentLabels(input: unknown): Promise<ActionResult<{
     }
     revalidateOffice()
     const still = labelsShort(read)
-    if (still !== null) return fail(`Shippo lists ${still.read} of ${still.boxes} labels. Try again in a minute, or look in Shippo.`)
+    if (still !== null) return fail(still.missing === 0 ? `${restFailedWords(still)} Look at it in Shippo.` : `Shippo lists ${still.read} of ${still.boxes} labels. Try again in a minute, or look in Shippo.`)
     return ok({ message: read === stored ? 'Every label is here.' : shortWords(read).words })
   } catch (error) {
     return failureOf(error)

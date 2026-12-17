@@ -20,7 +20,7 @@
  *   `error`: 500 and nothing made; `lostafter`: the transaction is made and the connection dropped; `lostbefore`: connection dropped, nothing made;
  *   `slowafter`: made, answered only after `delayMs`; `notjson`: made, a 200 that is not JSON; `queued`: made, WAITING until /__fake/finish; `results`:
  *   a multi-parcel answer as `{ results: [...] }`; `late`: the connection is dropped and nothing made until /__fake/land; `slowsecond`: a multi-parcel
- *   purchase whose first label is made and whose others are WAITING until /__fake/finish), /__fake/refund `{ mode: ok | refused | error | refunderror | refusesecond | lost }` (lost: the refund is answered QUEUED and the transaction stays SUCCESS; refunderror: the transaction becomes REFUNDERROR; refusesecond: the second refund asked is refused), /__fake/land, /__fake/list `{ mode: ok | error | short | siblingserror }` (the
+ *   purchase whose first label is made and whose others are WAITING until /__fake/finish; `failsecond`: a multi-parcel purchase whose first label is made and whose others are in ERROR, no label made), /__fake/refund `{ mode: ok | refused | error | refunderror | refusesecond | lost }` (lost: the refund is answered QUEUED and the transaction stays SUCCESS; refunderror: the transaction becomes REFUNDERROR; refusesecond: the second refund asked is refused), /__fake/land, /__fake/list `{ mode: ok | error | short | siblingserror }` (the
  *   transactions list. `error`: every list is a 500. The next two touch only the list of a rate that HAS transactions, so the check before a purchase still
  *   passes and the read of the other labels after it does not: `short` answers with the rate's first transaction alone, as if the others were not listed
  *   yet; `siblingserror` answers 500. Two answers of a Shippo that did not do as asked, which must never read as a whole list: `nofilter` gives every transaction of the account whatever `rate` says; `smallpages` gives a rate's list one row a page, with a `next`), /__fake/track `{ status }` (the tracking word a transaction now carries: TRANSIT, DELIVERED, ...), /__fake/finish (waiting
@@ -40,7 +40,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 export type FakeShippoRequest = { auth: string | null; body: unknown }
 export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'noratesbusy' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
 
-export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results' | 'late' | 'slowsecond'
+export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results' | 'late' | 'slowsecond' | 'failsecond'
 export type FakeListMode = 'ok' | 'error' | 'short' | 'siblingserror' | 'nofilter' | 'smallpages'
 
 type FakeRate = { id: string; amount: string; provider: string; name: string; token: string; parcels: number; shipment: string }
@@ -201,7 +201,7 @@ async function labelCalls(state: State, request: IncomingMessage, response: Serv
     const made: FakeTransaction[] = []
     for (let parcel = 0; parcel < rate.parcels; parcel += 1) {
       state.counter += 1
-      made.push({ id: `txn_fake_${state.counter}`, rate: rate.id, metadata: parcel === 0 ? String(body.metadata ?? '') : '', status: mode === 'queued' || (mode === 'slowsecond' && parcel > 0) ? 'WAITING' : 'SUCCESS', tracking: `FAKE${100_000 + state.counter}`, trackingStatus: 'UNKNOWN', amount: rate.amount, provider: rate.provider, name: rate.name, token: rate.token, createdAt: new Date().toISOString(), messages: [] })
+      made.push({ id: `txn_fake_${state.counter}`, rate: rate.id, metadata: parcel === 0 ? String(body.metadata ?? '') : '', status: mode === 'queued' || (mode === 'slowsecond' && parcel > 0) ? 'WAITING' : mode === 'failsecond' && parcel > 0 ? 'ERROR' : 'SUCCESS', tracking: `FAKE${100_000 + state.counter}`, trackingStatus: 'UNKNOWN', amount: rate.amount, provider: rate.provider, name: rate.name, token: rate.token, createdAt: new Date().toISOString(), messages: [] })
     }
     state.transactions.push(...made)
     if (mode === 'lostafter') return void request.socket.destroy()

@@ -633,6 +633,34 @@ describe('several boxes saved with fewer labels than boxes: every act reads Ship
     expect(listLabelsOf).not.toHaveBeenCalled()
   })
 
+  test('the rest of the labels failed at Shippo (no label was made): said as that, never "paid for", remembered, and not read again at every Refresh tracking (re-review R5)', async () => {
+    const failedList = [tx({ id: 'tx-1' }), tx({ id: 'tx-2', state: 'failed', word: 'ERROR' })]
+    live.rows = [short(), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue(failedList)
+    expect(await readShipmentLabels({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo made 1 of 2 labels. It lists the other as failed. Look at it in Shippo.' })
+    expect(text(live.executed[1])).toMatch(/failed[^,}]*1/)
+    // Refresh tracking on a record that knows it: the tracking goes on, and the list is not asked for again
+    const known = JSON.stringify({ labels: ['https://l.test/1.pdf'], transactions: ['tx-1'], boxes: 2, failed: 1 })
+    live.rows = [short({ label_url: known })]
+    vi.mocked(listLabelsOf).mockClear()
+    vi.mocked(getTransaction).mockResolvedValue(tx({ trackingStatus: 'UNKNOWN' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'No news from the carrier yet.' } })
+    expect(listLabelsOf).not.toHaveBeenCalled()
+    // on a record that does not know it yet, Refresh tracking learns it and says it
+    live.rows = [short(), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue(failedList)
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'No news from the carrier yet. Shippo made 1 of 2 labels. It lists the other as failed.' } })
+    // a void of it is whole: the one made label is given back and the shipment is voided; a voided one whose refund is final is done being checked
+    live.rows = [short({ label_url: known })]
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id }))
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'accepted' })
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    live.rows = [[{ id: 's1', order_id: 'o1', status: 'voided', shippo_transaction_id: 'tx-1', label_url: JSON.stringify({ labels: [], transactions: ['tx-1'], boxes: 2, failed: 1, refunded: ['tx-1'], settled: true }) }]]
+    vi.mocked(listLabelsOf).mockClear()
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'The refund is final.' } })
+    expect(listLabelsOf).not.toHaveBeenCalled()
+  })
+
   test('"Read labels again": the rest is read and saved; still short, unreadable and nothing to read are each said', async () => {
     live.rows = [short(), [{ id: 's1' }]]
     vi.mocked(listLabelsOf).mockResolvedValue(both())

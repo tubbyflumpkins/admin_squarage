@@ -17,6 +17,7 @@ import {
   reencode,
   labelNotice,
   labelsShort,
+  restFailedWords,
   withShippoList,
   orderMark,
   shipmentDifference,
@@ -137,10 +138,10 @@ describe('a stored label', () => {
     expect(encodeLabels(['https://a.test/1.pdf'], ['t1'])).toBe('https://a.test/1.pdf')
     const many = encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'], 2)!
     expect(JSON.parse(many)).toEqual({ labels: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactions: ['t1', 't2'], boxes: 2 })
-    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null })
-    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null })
-    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null })
-    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null })
+    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 })
+    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 })
+    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 })
+    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 })
     expect(encodeLabels([], [])).toBeNull()
     expect(encodeLabels([], ['t1'])).toBeNull()
   })
@@ -188,7 +189,7 @@ describe('fewer labels on record than boxes, and what Shippo\'s own list adds (r
   test('a purchase saved with one label of two boxes is short: 1 of 2; a whole list, one box, and an unknown number of boxes are not', () => {
     // exactly what a purchase whose read of the other label failed stores
     expect(encodeLabels([url('1')], ['t1'], 2)).toBe(JSON.stringify({ labels: [url('1')], transactions: ['t1'], boxes: 2 }))
-    expect(labelsShort(short())).toEqual({ read: 1, boxes: 2 })
+    expect(labelsShort(short())).toEqual({ read: 1, boxes: 2, failed: 0, missing: 1 })
     expect(labelsShort(decodeLabels(encodeLabels([url('1'), url('2')], ['t1', 't2'], 2), 't1'))).toBeNull()
     expect(labelsShort(decodeLabels(url('1'), 't1'))).toBeNull()
     expect(labelsShort(decodeLabels(encodeLabels([url('1'), url('2')], ['t1', 't2']), 't1'))).toBeNull()
@@ -206,8 +207,32 @@ describe('fewer labels on record than boxes, and what Shippo\'s own list adds (r
     for (const state of ['waiting', 'failed']) {
       const still = withShippoList(short(), [listed('t1'), listed('t2', state)])
       expect(still.transactionIds).toEqual(['t1'])
-      expect(labelsShort(still)).toEqual({ read: 1, boxes: 2 })
+      expect(labelsShort(still)).toMatchObject({ read: 1, boxes: 2 })
     }
+  })
+
+  test('a label Shippo lists as failed is remembered as that: the record stays short, but nothing is missing that was paid for (re-review R5)', () => {
+    const failed = withShippoList(short(), [listed('t1'), listed('t2', 'failed')])
+    expect(labelsShort(failed)).toEqual({ read: 1, boxes: 2, failed: 1, missing: 0 })
+    expect(restFailedWords(labelsShort(failed)!)).toBe('Shippo made 1 of 2 labels. It lists the other as failed.')
+    // it survives the column, and the bare address is never written for it
+    const text = reencode(failed)!
+    expect(JSON.parse(text)).toMatchObject({ transactions: ['t1'], boxes: 2, failed: 1 })
+    expect(labelsShort(decodeLabels(text, 't1'))).toEqual({ read: 1, boxes: 2, failed: 1, missing: 0 })
+    // reading the same list again changes nothing (nothing to save)
+    expect(withShippoList(failed, [listed('t1'), listed('t2', 'failed')])).toBe(failed)
+    // three boxes: one read, one failed, one not listed yet
+    const three = withShippoList(decodeLabels(encodeLabels([url('1')], ['t1'], 3), 't1'), [listed('t1'), listed('t2', 'failed')])
+    expect(labelsShort(three)).toEqual({ read: 1, boxes: 3, failed: 1, missing: 1 })
+    // the one not listed turns up: two failed of three would read "the others"
+    expect(restFailedWords({ read: 1, boxes: 3, failed: 2, missing: 0 })).toBe('Shippo made 1 of 3 labels. It lists the others as failed.')
+    // a failed one that was made after all (Shippo's list says so now) is no longer counted as failed
+    const healed = withShippoList(failed, [listed('t1'), listed('t2')])
+    expect(labelsShort(healed)).toBeNull()
+    expect(healed.failed).toBe(0)
+    // a refund's final mark is not undone by learning that a label failed
+    const settled = { ...short(), settled: true, refunded: ['t1'] }
+    expect(withShippoList(settled, [listed('t1'), listed('t2', 'failed')])).toMatchObject({ settled: true, failed: 1 })
   })
 
   test('a label in a state we do not know was made: it is on record (a void asks for it), with no file to print', () => {

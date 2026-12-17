@@ -948,6 +948,28 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect([...stored.refunded].sort()).toEqual(made.map((one) => one.id).sort())
   })
 
+  test('two boxes, Shippo made one label and lists the other as failed: the card says that box has no label, never that it was paid for; the void gives the one back and is whole (re-review R5)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: TWO })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    await fakeShippo.purchase('failsecond')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByText('Label $24.20')).toBeVisible()
+    // nothing has read the list yet: the record only knows it holds one of two
+    await expect(shipping.getByText('1 of 2 labels read. The rest were paid for too. Read them again.')).toBeVisible()
+    await shipping.getByRole('button', { name: 'Read labels again' }).click()
+    await expect(shipping.getByText('Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. Look at it in Shippo.')).toBeVisible()
+    await expect(shipping.getByText(/were paid for/)).toHaveCount(0)
+    expect(JSON.parse(String((await shipmentsOf(order.id))[0].label_url))).toMatchObject({ boxes: 2, failed: 1 })
+    await shot(page, 'card-label-failed')
+    await voidPress(shipping)
+    await expect(shipping.getByText('Voided')).toBeVisible()
+    expect(await refundsAsked()).toHaveLength(1)
+    await expect(shipping.getByText('Shippo made 1 of 2 labels. It lists the other as failed.', { exact: true })).toBeVisible()
+    await expect(shipping.getByText(/No refund was asked for the rest/)).toHaveCount(0)
+  })
+
   // Re-review R1: the list of a rate is what a void and the check before a buy stand on. A Shippo that did not apply the `rate` filter, or did not give the
   // page size asked for, must never read as a whole list.
   for (const mode of ['nofilter', 'smallpages'] as const) {

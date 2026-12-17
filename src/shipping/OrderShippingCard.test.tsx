@@ -318,7 +318,7 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
 
   test('fewer labels than boxes: the card says 1 of 2 and that the rest were paid for, with a button that reads them again; a whole list has neither (review 2, I2)', async () => {
     vi.mocked(readShipmentLabels).mockResolvedValue({ ok: false, message: 'Shippo lists 1 of 2 labels. Try again in a minute, or look in Shippo.' })
-    draw(view({ shipments: [shipment({ short: { read: 1, boxes: 2 } })] }))
+    draw(view({ shipments: [shipment({ short: { read: 1, boxes: 2, failed: 0, missing: 1 } })] }))
     expect(screen.getByText('1 of 2 labels read. The rest were paid for too. Read them again.')).toBeInTheDocument()
     // the one label on record can still be printed and voided meanwhile
     expect(screen.getByRole('link', { name: /Print label/ })).toBeInTheDocument()
@@ -328,14 +328,29 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
     expect(await screen.findByText('Shippo lists 1 of 2 labels. Try again in a minute, or look in Shippo.')).toBeInTheDocument()
   })
 
+  test('the other label failed at Shippo: the card says that box has no label, never that it was paid for; a voided one says it quietly and has no Check refund once refunded (re-review R5)', () => {
+    const { unmount } = draw(view({ shipments: [shipment({ short: { read: 1, boxes: 2, failed: 1, missing: 0 } })] }))
+    expect(screen.getByText('Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. Look at it in Shippo.')).toBeInTheDocument()
+    expect(screen.queryByText(/were paid for/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Read labels again' })).toBeInTheDocument()
+    unmount()
+    const three = draw(view({ shipments: [shipment({ short: { read: 1, boxes: 3, failed: 1, missing: 1 } })] }))
+    expect(screen.getByText('1 of 3 labels read. Shippo lists 1 as failed. The rest were paid for too. Read them again.')).toBeInTheDocument()
+    three.unmount()
+    draw(view({ shipments: [shipment({ status: 'voided', short: { read: 1, boxes: 2, failed: 1, missing: 0 }, refund: { kind: 'refunded', day: null, word: null } })] }))
+    expect(screen.getByText('Shippo made 1 of 2 labels. It lists the other as failed.')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Check refund' })).toBeNull()
+  })
+
   test('a voided shipment whose list was never whole says so loudly, and Check refund stays, also once the refund is final: it reads Shippo\'s list again (re-review R2)', async () => {
     vi.mocked(refreshTracking).mockResolvedValue({ ok: true, data: { message: 'The refund is final. Shippo still lists 1 of 2 labels.' } })
     const words = "Shippo listed 1 of 2 labels for this shipment. No refund was asked for the rest. Check refund reads Shippo's list again."
-    const { unmount } = draw(view({ shipments: [shipment({ status: 'voided', short: { read: 1, boxes: 2 }, refund: { kind: 'asked', day: null, word: null } })] }))
+    const { unmount } = draw(view({ shipments: [shipment({ status: 'voided', short: { read: 1, boxes: 2, failed: 0, missing: 1 }, refund: { kind: 'asked', day: null, word: null } })] }))
     expect(screen.getByText(words).closest('[role="alert"]')).not.toBeNull()
     expect(screen.queryByRole('button', { name: 'Read labels again' })).toBeNull()
     unmount()
-    draw(view({ shipments: [shipment({ status: 'voided', short: { read: 1, boxes: 2 }, refund: { kind: 'refunded', day: null, word: null } })] }))
+    draw(view({ shipments: [shipment({ status: 'voided', short: { read: 1, boxes: 2, failed: 0, missing: 1 }, refund: { kind: 'refunded', day: null, word: null } })] }))
     expect(screen.getByText(words)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Check refund' }))
     expect(refreshTracking).toHaveBeenCalledWith({ shipmentId: 's1' })
