@@ -192,6 +192,32 @@ export function refundAheadCents(paymentIntentId: string): SQL {
 }
 
 /**
+ * For the "Refund a Stripe payment" task (personTask's `also`): not when the refund kept ahead for this payment
+ * covers what it took. That money has gone back already: a stray payment that lands refunded in full, or a second
+ * payment (`paid_twice`) refunded before it was recorded, leaves nothing to refund. Read while the kept row still
+ * waits, so this task's statement comes before the ones that close the row.
+ */
+export const notRefundedAhead = (paymentIntentId: string, tookCents: number): SQL => sql` and coalesce(${refundAheadCents(paymentIntentId)}, -1) < ${tookCents}::int`
+
+/**
+ * A second payment (`paid_twice`) whose refund was kept ahead: no order takes that payment, so nothing would ever
+ * apply the kept row. Its task in no project is finished (the order's refund task says what is left, or nothing is)
+ * and the row is closed: outcome `paid_twice`, with the order the event was recorded on. Two statements, no division.
+ */
+export function refundAheadOfSecond(eventId: string, paymentIntentId: string): SQL[] {
+  const twice = recordedAs(eventId, ['paid_twice'])
+  return [
+    sql`
+      update tasks t set completed_at = now(), updated_at = now()
+      where ${looseAheadTask(paymentIntentId)} and ${twice}
+        and exists (select 1 from stripe_events m where ${aheadRow(paymentIntentId)})`,
+    sql`
+      update stripe_events m set outcome = 'paid_twice', order_id = (select e.order_id from stripe_events e where e.id = ${eventId})
+      where ${aheadRow(paymentIntentId)} and ${twice}`,
+  ]
+}
+
+/**
  * After a paid batch has put the payment on the order `orderId` (only for an event recorded with one of `outcomes`,
  * and only while a refund waits for this payment): one task on the order saying it was refunded before its payment
  * was recorded, the payment's task in no project finished (the order's now says it), and the waiting row marked
@@ -340,13 +366,13 @@ export function recordOnly(event: EventRow, outcome: Outcome): EventBatch {
 export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt): EventBatch {
   if (paid.orderId === null) return recordOnly(event, 'no_order')
   const order = { id: paid.orderId }
-  // A stray payment that landed on the order already refunded in full (its refund came ahead of it) has nothing left to refund: no refund task
-  const stillHeld = sql` and (o.stripe_payment_intent_id is distinct from ${paid.paymentIntentId} or o.refunded_cents is null or o.stripe_paid_cents is null or o.refunded_cents < o.stripe_paid_cents)`
   const guard = [
     recordEvent(event, order, paidOutcome(paid)),
     setPaidSession(event.id, paid, at.created, paid.orderId),
-    personTask(event.id, order, 'refund', [...STRAY, 'paid_twice'], at, stillHeld),
+    // A stray or a second payment whose refund came ahead of it and covers it has nothing left to refund: no refund task
+    personTask(event.id, order, 'refund', [...STRAY, 'paid_twice'], at, notRefundedAhead(paid.paymentIntentId, paid.amountCents)),
     ...refundAheadApplied(event.id, paid.orderId, paid.paymentIntentId, [...PAYS, ...STRAY], at),
+    ...refundAheadOfSecond(event.id, paid.paymentIntentId),
   ]
   const pay = payOrder({ id: paid.orderId, paidDay: at.paidDay, paidVia: 'stripe', dueDay: at.dueDay }, recordedAs(event.id, PAYS))
   // The payment's lock first, then the order's (lockPayment): a refund of this payment recorded ahead of it is found

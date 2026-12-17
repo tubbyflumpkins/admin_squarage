@@ -566,6 +566,32 @@ test('a stray payment refunded in full before it was recorded (the order was can
   }
 })
 
+test('the customer pays again after the first payment was refunded ahead: the first one\'s event lands as a second payment with no task to refund it, its loose task finished and its kept refund closed; a part refund still leaves the refund task', async ({ request }) => {
+  const [whole, part] = [await orderToPay(), await orderToPay()]
+  try {
+    for (const [order, cents] of [[whole, TOTAL], [part, 25_000]] as const) {
+      // P1's paid event is stuck; the owner refunds P1 in Stripe (kept ahead: the order holds no payment yet)
+      expect(await deliver(request, madeAgo(refundedNaming(order.pay.intent, cents, order.id), 2 * 60 * 60).body)).toBe(200)
+      expect(await looseAhead(order.pay.intent)).toEqual([false])
+      // The customer pays again, with P2: the order is paid by it, and holds none of P1's refund
+      const again: Payment = { ...order.pay, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}` }
+      expect(await deliver(request, completed(again).body)).toBe(200)
+      expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', intent: again.intent, took: TOTAL, refunded: null })
+      // P1's event arrives at last: a second payment
+      const late = completed(order.pay)
+      expect(await deliver(request, late.body)).toBe(200)
+      expect(await eventRow(late.id)).toMatchObject({ outcome: 'paid_twice', order: order.id })
+      expect(await orderRow(order.id)).toMatchObject({ intent: again.intent, took: TOTAL, refunded: null })
+      // Refunded in full already: nothing to refund. Part refunded: the rest is still Stripe's to give back
+      expect(await personTasks(order.projectId)).toEqual(cents >= TOTAL ? [] : [personTaskTitle('refund', order.number)])
+      expect(await looseAhead(order.pay.intent)).toEqual([true])
+      expect(await keptAhead(order.pay.intent)).toEqual({ type: 'refund_ahead', cents: String(cents), order: order.id, outcome: 'paid_twice' })
+    }
+  } finally {
+    await forgetAhead([whole.pay.intent, part.pay.intent])
+  }
+})
+
 test('two payments whose ids end in the same six characters, both refunded ahead: each has its own task, and one landing on its order finishes only its own', async ({ request }) => {
   const [first, second] = [await orderToPay(), await orderToPay()]
   const end = unique().slice(-6)

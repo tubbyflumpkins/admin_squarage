@@ -105,7 +105,7 @@ test('a paid session: one batch, through the order\'s lock, paid via stripe on t
   const payload = body()
   expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
   expect(sent).toHaveLength(1)
-  const [payment, lock, record, set, task, aheadTask, aheadLoose, aheadApplied, pay] = sent[0].map(textOf)
+  const [payment, lock, record, set, task, aheadTask, aheadLoose, aheadApplied, , , pay] = sent[0].map(textOf)
   // The payment's lock first (a refund of this payment recorded ahead of it is then found), then the order's
   expect(payment.sql).toContain('pg_advisory_xact_lock')
   expect(payment.params).toEqual(['payment:pi_unitInvented'])
@@ -344,8 +344,8 @@ describe('a refund ahead of its order', () => {
     expect(set.sql).toContain("and m.type = 'refund_ahead' and m.outcome = 'refund_ahead')")
     expect(set.params).toContain('refund-ahead:pi_unitInvented')
     // A stray payment already refunded in full has nothing left to refund: no refund task for it
-    expect(refundTask.sql).toContain('and (o.stripe_payment_intent_id is distinct from ')
-    expect(refundTask.sql).toContain('or o.refunded_cents is null or o.stripe_paid_cents is null or o.refunded_cents < o.stripe_paid_cents)')
+    expect(refundTask.sql).toMatch(/and coalesce\(\(select case when m\.object_id ~ '\^\[0-9\]\{1,15\}\$' then least\(m\.object_id::bigint, 2147483647\)::int end from stripe_events m where m\.id = \$\d+ and m\.type = 'refund_ahead' and m\.outcome = 'refund_ahead'\), -1\) < \$\d+::int/)
+    expect(refundTask.params).toEqual(expect.arrayContaining(['refund-ahead:pi_unitInvented', 50_000, 'paid_twice']))
     // The order is told, once, only when this event put the payment on it while a refund waited
     expect(aheadTask.sql).toContain('insert into tasks (id, title, owner_id, due_day, project_id)')
     expect(aheadTask.sql).toContain("and exists (select 1 from stripe_events m where m.id = ")
@@ -362,6 +362,29 @@ describe('a refund ahead of its order', () => {
     expect(applied.params).toEqual(expect.arrayContaining(['refund-ahead:pi_unitInvented', 'e2e-invented-order', 'pi_unitInvented']))
     // Still one division in the batch
     expect(sent[0].map(flat).filter((one) => one.sql.includes('1 /'))).toHaveLength(1)
+  })
+
+  test('a second payment (paid_twice) whose refund was kept ahead: no "Refund a Stripe payment" task when the refund covers it, its loose task finished and its kept row closed, after the task\'s statement', async () => {
+    const { stand, sent } = deps(answering({ outcome: 'paid_twice', number: 12 }))
+    const payload = body()
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    const texts = sent[0].map(flat)
+    const refundTask = texts.findIndex((one) => one.params.includes('Refund a Stripe payment: order #'))
+    const loose = texts.findIndex((one) => one.sql.includes('update tasks t set completed_at') && one.params.includes('paid_twice') && !one.sql.includes('from orders o'))
+    const closed = texts.findIndex((one) => one.sql.includes("update stripe_events m set outcome = 'paid_twice'"))
+    // The task reads the kept row while it still waits: its statement comes before the two that close the row
+    expect(refundTask).toBeGreaterThan(-1)
+    expect(loose).toBeGreaterThan(refundTask)
+    expect(closed).toBe(loose + 1)
+    // The loose task of this very payment (title and whole id), only for paid_twice, only while a refund waits for it
+    expect(texts[loose].sql).toMatch(/where t\.title = \$\d+ and t\.notes = \$\d+ and t\.project_id is null and t\.completed_at is null and exists \(select 1 from stripe_events e where e\.id = \$\d+ and e\.outcome in \(\$\d+\)\) and exists \(select 1 from stripe_events m where m\.id = /)
+    expect(texts[loose].params).toEqual(expect.arrayContaining([LOOSE, 'The payment in Stripe: pi_unitInvented', 'refund-ahead:pi_unitInvented']))
+    expect(texts[loose].params.filter((value) => ['paid', 'paid_differs', 'cancelled', 'no_items', 'paid_by_hand'].includes(String(value)))).toEqual([])
+    // The kept row is closed with the order the event was recorded on, never left waiting for a payment no order will take
+    expect(texts[closed].sql).toContain("order_id = (select e.order_id from stripe_events e where e.id = ")
+    expect(texts[closed].sql).toContain("and m.type = 'refund_ahead' and m.outcome = 'refund_ahead'")
+    expect(texts[closed].params).toEqual(expect.arrayContaining(['evt_unitInvented654321', 'refund-ahead:pi_unitInvented', 'paid_twice']))
+    expect(texts.filter((one) => one.sql.includes('1 /'))).toHaveLength(1)
   })
 })
 

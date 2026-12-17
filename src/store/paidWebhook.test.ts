@@ -138,6 +138,22 @@ test('a refund of this payment recorded before the order existed is on the order
   expect(texts.filter((one) => one.sql.includes('1 /'))).toHaveLength(1)
 })
 
+test('a second payment for a checkout\'s order whose refund was kept ahead: the refund task is skipped when the refund covers it, and the kept refund is closed after it', async () => {
+  const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+  await post(deps)
+  const texts = sent[0].map(textOf).map((one) => ({ sql: one.sql.replace(/\s+/g, ' '), params: one.params }))
+  const refundTask = texts.findIndex((one) => one.params.includes('Refund a Stripe payment: order #'))
+  const closed = texts.findIndex((one) => one.sql.includes("update stripe_events m set outcome = 'paid_twice'"))
+  expect(texts[refundTask].sql).toContain("and m.type = 'refund_ahead' and m.outcome = 'refund_ahead'), -1) < ")
+  // against what this payment took, Stripe's own total
+  expect(texts[refundTask].params).toEqual(expect.arrayContaining(['refund-ahead:pi_unitPaid', 51_500, 'paid_twice']))
+  expect(closed).toBe(refundTask + 2)
+  expect(texts[refundTask + 1].sql).toContain('update tasks t set completed_at = now(), updated_at = now() where t.title = ')
+  expect(texts[refundTask + 1].params).toEqual(expect.arrayContaining(['The payment in Stripe: pi_unitPaid', 'paid_twice']))
+  // the order's number is still the last statement
+  expect(texts[texts.length - 1].sql).toContain('select o.number from orders o')
+})
+
 test('nothing in the batch sends an email: no statement but an order_emails row mentions mail, and it is queued', async () => {
   const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
   await post(deps)
@@ -256,15 +272,15 @@ test('a session event with no checkout_id takes the old path: the checkout is ne
   const old = body('checkout.session.completed', session({ metadata: { order_id: 'order-unit' } }))
   expect(await post(deps, old)).toEqual({ status: 200, paidOrderNumber: 12 })
   expect(reads).toEqual([])
-  const [payment, lock, record, set, task, , , , pay] = sent[0].map(textOf)
+  const [payment, lock, record, set, task, , , , , , pay] = sent[0].map(textOf)
   expect(payment.params).toEqual(['payment:pi_unitPaid'])
   expect(lock.sql).toContain('select id from orders where id =')
   expect(record.sql).toContain('insert into stripe_events')
   expect(set.sql).toContain('stripe_payment_intent_id')
   expect(task.sql).toContain('insert into tasks')
   expect(pay.sql).toContain('paid_via')
-  // the payment's lock, the order's, the event, the session, the refund task, the three of a refund kept ahead, the pay, the two of the reconcile
-  expect(sent[0]).toHaveLength(11)
+  // the payment's lock, the order's, the event, the session, the refund task, the three of a refund kept ahead applied, the two of one kept for a second payment, the pay, the two of the reconcile
+  expect(sent[0]).toHaveLength(13)
 })
 
 test('an expiry names no read of the row: one batch that locks the checkout, records the event and closes it only for the current session', async () => {

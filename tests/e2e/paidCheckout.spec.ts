@@ -425,6 +425,28 @@ test('a part refund ahead of a checkout\'s order is on the order when it is made
   expect(await keptAhead(second)).toBeUndefined()
 })
 
+test('a second payment for a checkout\'s order that was refunded before it was recorded: paid_twice with no task to refund it, its loose task finished and its kept refund closed', async ({ request }) => {
+  const made = await checkout()
+  const total = made.subtotal + 1500
+  const second = { sessionId: `cs_test_e2eTwice${unique()}`, intent: `pi_e2ePaidTwice${unique()}` }
+  intents.push(second.intent)
+  // The second payment's refund comes first, while the checkout has no order yet: kept ahead
+  expect(await deliver(request, refund(second.intent, made.orderId, total, 2 * 60 * 60).body)).toBe(200)
+  expect(await looseAhead(second.intent)).toEqual([false])
+  // The checkout's own payment makes the order, untouched by another payment's refund
+  expect(await deliver(request, completed(made).body)).toBe(200)
+  expect(await moneyOf(made)).toMatchObject({ paid: true, took: total, refunded: null })
+  expect(await keptAhead(second.intent)).toMatchObject({ outcome: 'refund_ahead', order: null })
+  // The second payment's event: recorded, nothing to refund, the kept refund closed with the order
+  const again = completed(made, {}, second)
+  expect(await deliver(request, again.body)).toBe(200)
+  expect(await eventRow(again.id)).toMatchObject({ outcome: 'paid_twice', order: made.orderId })
+  expect(await tasksOf(made)).not.toContain(`Refund a Stripe payment: order #${await numberOf(made)}`)
+  expect(await looseAhead(second.intent)).toEqual([true])
+  expect(await keptAhead(second.intent)).toEqual({ type: 'refund_ahead', cents: String(total), order: made.orderId, outcome: 'paid_twice' })
+  expect(await moneyOf(made)).toMatchObject({ paid: true, took: total, refunded: null })
+})
+
 test('a checkout\'s refund and its paid event sent together after an outage, in either order: the order always ends refunded in full', async ({ request }) => {
   for (let round = 0; round < 4; round++) {
     const made = await checkout()
