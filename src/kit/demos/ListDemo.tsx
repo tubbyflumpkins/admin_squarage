@@ -274,6 +274,13 @@ export default function ListDemo() {
         </div>
       </Part>
 
+      <Part name="List, a row just added">
+        {/* A task just saved from the Add task dialog: its row tinted for a moment where its day puts it */}
+        <Card>
+          <List columns={taskColumns} rows={taskGroups[1].rows} rowKey={(t) => t.id} markedKey={taskGroups[1].rows[0]?.id} empty={{ title: 'Nothing to do' }} />
+        </Card>
+      </Part>
+
       <Part name="List, empty">
         <Card>
           <List columns={orderColumns} rows={[]} rowKey={(o) => o.id} showHeader empty={{ title: 'No orders yet', hint: 'New orders show up here.' }} />
