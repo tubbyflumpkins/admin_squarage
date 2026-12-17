@@ -111,7 +111,9 @@ export type ChargeOrder = {
 /**
  * How long a refund or dispute that finds no order holding its payment is sent back to Stripe to try again: an
  * hour from the event's `created`. Stripe retries a live endpoint at about 5 minutes, 30 minutes and 2 hours, so
- * after an hour the event is recorded `no_order`, as it always was.
+ * after an hour the event is recorded: a dispute `no_order` (with its task), a refund `refund_ahead` while what it
+ * names still waits for its payment (kept, with a task, and applied by the batch that records the payment:
+ * statements.ts, "A refund ahead of its order"), `no_order` otherwise.
  */
 export const EARLY_CHARGE_RETRY_SECONDS = 60 * 60
 
@@ -233,7 +235,7 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
     case 'expired':
       return run(expiredBatch(row, effect, { ownerId: await deps.buildOwnerId() }), deps)
     case 'refund':
-      return chargeEvent(effect, event, deps, async () => refundBatch(row, effect))
+      return chargeEvent(effect, event, deps, async () => refundBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }))
     case 'dispute':
       return chargeEvent(effect, event, deps, async () => disputeBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }))
     case 'dispute_closed':

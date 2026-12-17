@@ -8,7 +8,9 @@ import { fulfilCheckoutEvent } from '@/store/paidFulfil'
 import { linesHash } from '@/store/linesHash'
 import type { EventBatch } from '@/payments/statements'
 import { unreadablePaymentTitle, unusableCheckoutTitle } from '@/store/paidCheckout'
-import { orphanDisputeTitle } from '@/payments/payment'
+import { REFUND_AHEAD_PREFIX, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadTitle } from '@/payments/payment'
+import { buildOrderEmail } from '@/mail/orderMail'
+import { orderStateOf } from '@/store/orderStatus'
 import { taskTitle, unknownCheckoutTitle, type Flag } from '@/store/paidCheckout'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { deliver, eventBody as eventBodyOf, unique } from './stripeEvents'
@@ -32,14 +34,18 @@ const intents: string[] = []
 /** Every checkout row a test here made, deleted by id after each test (pass or fail): a malformed row must never outlive its test, the tests' database is shared. */
 const madeIds: string[] = []
 
+/** What the row of a refund kept ahead of its order starts with, for this spec's invented payments (payment.ts, refundAheadId). */
+const AHEAD = `${REFUND_AHEAD_PREFIX}pi_e2ePaid`
+
 test.afterEach(async () => {
   const sql = database()
   await sql`delete from checkouts where id = any(${madeIds.splice(0)}::text[])`
   await deleteOrdersNamed(PREFIX)
   await sql`delete from checkouts c where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(c.lines) = 'array' then c.lines else '[]'::jsonb end) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
-  await sql`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
+  await sql`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX} or left(id, length(${AHEAD})) = ${AHEAD}`
   for (const intent of intents.splice(0)) {
     await sql`delete from tasks where title in (${unknownCheckoutTitle(intent)}, ${orphanDisputeTitle(intent)}, ${unusableCheckoutTitle(intent)}, ${unreadablePaymentTitle({ kind: 'Payment', id: intent })})`
+    await sql`delete from tasks where project_id is null and title = ${refundAheadTitle(intent)}`
   }
   await sql`delete from catalog_products where left(title, length(${PREFIX})) = ${PREFIX}`
 })
@@ -346,6 +352,91 @@ test('a refund naming a checkout that was ended waits too, and one naming nothin
   const unknown = refund(`pi_e2ePaid${unique()}`, crypto.randomUUID(), 100)
   expect(await deliver(request, unknown.body)).toBe(200)
   expect(await eventRow(unknown.id)).toMatchObject({ outcome: 'no_order' })
+})
+
+const looseAhead = async (intent: string) => (await database()`select completed_at is not null as done, title from tasks where title = ${refundAheadTitle(intent)} and project_id is null`).map((row) => Boolean(row.done))
+const keptAhead = async (intent: string) => (await database()`select type, object_id as cents, order_id as "order", outcome from stripe_events where id = ${refundAheadId(intent)}`)[0]
+const moneyOf = async (made: Made) => (await database()`select paid_day is not null as paid, paid_via as via, stripe_paid_cents as took, refunded_cents as refunded, cancelled_at is not null as cancelled from orders where id = ${made.orderId}`)[0]
+
+test('a refund in full recorded more than an hour before the checkout\'s paid event: kept with one task; the order is then MADE refunded in full, never paid in full, and its confirmation is one the send refuses', async ({ request }) => {
+  const made = await checkout()
+  const total = made.subtotal + 1500
+  // After the hour nothing waits: the refund is recorded, kept for the payment, and the owner told once (sent twice at once, then again)
+  const early = refund(made.intent, made.orderId, total, 2 * 60 * 60)
+  expect(await Promise.all([deliver(request, early.body), deliver(request, early.body)])).toEqual([200, 200])
+  expect(await deliver(request, refund(made.intent, made.orderId, 5_000, 2 * 60 * 60).body)).toBe(200)
+  expect(await eventRow(early.id)).toMatchObject({ outcome: 'refund_ahead', order: null })
+  expect(await keptAhead(made.intent)).toEqual({ type: 'refund_ahead', cents: String(total), order: null, outcome: 'refund_ahead' })
+  expect(await looseAhead(made.intent)).toEqual([false])
+  expect(await count('orders', 'id', made.orderId)).toBe(0)
+  const [loose] = await database()`select title from tasks where title = ${refundAheadTitle(made.intent)}`
+  expect(String(loose.title)).not.toContain(made.intent)
+
+  // The paid event's retry makes the order, twice at once with its sister event: one order, refunded from its first row
+  const paid = completed(made)
+  expect(await Promise.all([deliver(request, paid.body), deliver(request, paid.body), deliver(request, succeeded(made).body)])).toEqual([200, 200, 200])
+  expect(await count('orders', 'checkout_id', made.id)).toBe(1)
+  const money = await moneyOf(made)
+  expect(money).toEqual({ paid: true, via: 'stripe', took: total, refunded: total, cancelled: false })
+  // The state the order page and the website's order page show
+  expect(orderStateOf({ cancelled: false, paidCents: Number(money.took), refundedCents: Number(money.refunded), shipments: [] })).toBe('refunded')
+  // Its build tasks as an order refunded in full after its payment keeps them, one task saying what happened, the loose one finished
+  const number = await numberOf(made)
+  expect(await tasksOf(made)).toEqual([`Build 2 × ${PREFIX}Shelf, Oak`, `Build ${PREFIX}Stool`, personTaskTitle('refunded_ahead', number)].sort())
+  expect(await looseAhead(made.intent)).toEqual([true])
+  expect(await keptAhead(made.intent)).toEqual({ type: 'refund_ahead', cents: String(total), order: made.orderId, outcome: 'refunded' })
+  // The confirmation row is queued as always (the batch sends nothing); the send refuses it for an order refunded in full
+  expect(await emailsOf(made)).toEqual([{ kind: 'confirmation', to: EMAIL, status: 'queued', sent: false }])
+  expect(buildOrderEmail('confirmation', { number, customerName: 'Invented', delivery: 'shipping', shippingCents: 1500, taxCents: 0, discountCents: 0, shippingService: STANDARD.label, address: '', shipToName: null, statusToken: made.token, cancelled: false, paidCents: Number(money.took), refundedCents: Number(money.refunded), lines: [], frozen: null, shipment: null }, 'https://www.squarage.invalid'))
+    .toEqual({ problem: 'Not sent: the order was refunded in full.' })
+
+  // The refund again, now that the order exists: stale, nothing more
+  const again = refund(made.intent, made.orderId, total)
+  expect(await deliver(request, again.body)).toBe(200)
+  expect(await eventRow(again.id)).toMatchObject({ outcome: 'stale', order: made.orderId })
+  expect(await moneyOf(made)).toEqual(money)
+  expect((await tasksOf(made)).filter((title) => title === personTaskTitle('refunded_ahead', number))).toHaveLength(1)
+})
+
+test('a part refund ahead of a checkout\'s order is on the order when it is made; a refund ahead naming a checkout that was ended is kept too; one naming nothing we know keeps nothing', async ({ request }) => {
+  const made = await checkout()
+  expect(await deliver(request, refund(made.intent, made.orderId, 5_000, 2 * 60 * 60).body)).toBe(200)
+  expect(await deliver(request, completed(made).body)).toBe(200)
+  expect(await moneyOf(made)).toMatchObject({ paid: true, took: made.subtotal + 1500, refunded: 5_000 })
+  expect(await looseAhead(made.intent)).toEqual([true])
+
+  const ended = await checkout({ status: 'expired' })
+  const late = refund(ended.intent, ended.orderId, 100, 2 * 60 * 60)
+  expect(await deliver(request, late.body)).toBe(200)
+  expect(await eventRow(late.id)).toMatchObject({ outcome: 'refund_ahead', order: null })
+  expect(await looseAhead(ended.intent)).toEqual([false])
+
+  const unknownIntent = `pi_e2ePaid${unique()}`
+  intents.push(unknownIntent)
+  const unknown = refund(unknownIntent, crypto.randomUUID(), 100, 2 * 60 * 60)
+  expect(await deliver(request, unknown.body)).toBe(200)
+  expect(await eventRow(unknown.id)).toMatchObject({ outcome: 'no_order', order: null })
+  expect(await keptAhead(unknownIntent)).toBeUndefined()
+  expect(await looseAhead(unknownIntent)).toEqual([])
+  // A refund of a second payment for an order that exists (its checkout completed): as before, matching no order, nothing kept
+  const second = `pi_e2ePaidTwice${unique()}`
+  intents.push(second)
+  const duplicate = refund(second, made.orderId, 100, 2 * 60 * 60)
+  expect(await deliver(request, duplicate.body)).toBe(200)
+  expect(await eventRow(duplicate.id)).toMatchObject({ outcome: 'no_order', order: null })
+  expect(await keptAhead(second)).toBeUndefined()
+})
+
+test('a checkout\'s refund and its paid event sent together after an outage, in either order: the order always ends refunded in full', async ({ request }) => {
+  for (let round = 0; round < 4; round++) {
+    const made = await checkout()
+    const total = made.subtotal + 1500
+    const sends = [refund(made.intent, made.orderId, total, 2 * 60 * 60), completed(made)]
+    if (round % 2 === 1) sends.reverse()
+    expect(await Promise.all(sends.map((one) => deliver(request, one.body)))).toEqual([200, 200])
+    expect(await moneyOf(made)).toMatchObject({ paid: true, took: total, refunded: total })
+    expect((await keptAhead(made.intent))?.outcome ?? 'refunded').toBe('refunded')
+  }
 })
 
 test('a dispute that finds no order: recorded, and one task for the owner naming the payment by its last characters', async ({ request }) => {

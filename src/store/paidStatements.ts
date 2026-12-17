@@ -1,7 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
 import { orderWrite, payOrder, projectNameOf } from '@/orders/statements'
-import { lockLink, personTask, recordedAs, titleLock, type EventBatch, type EventRow } from '@/payments/statements'
+import { lockLink, lockPayment, personTask, recordedAs, refundAheadApplied, refundAheadCents, titleLock, type EventBatch, type EventRow } from '@/payments/statements'
 import { CHECKOUT_FLAGS, differs, taskEnd, unknownCheckoutTitle, unreadablePaymentTitle, unusableCheckoutTitle, type Flag, type OrderRecord, type PaidFacts } from './paidCheckout'
 import type { CheckoutRow } from './checkoutRows'
 import { frozenOrderTitle } from './freeze'
@@ -110,7 +110,9 @@ function orderTask(event: EventRow, orderId: string, title: SQL, outcomes: reado
  * database's), its lines from the frozen ones (a line whose variant or product has been deleted since is
  * inserted with those ids null: the order is never lost to a missing catalog row), the order paid as `/pay`
  * pays one and its build tasks reconciled, the checkout completed, one queued confirmation email row (nothing is
- * sent here, ever), and a task per flag. A payment of another intent than the order's: the existing refund task.
+ * sent here, ever), and a task per flag. The payment's lock is taken first (lockPayment), and a refund of this
+ * payment recorded before the order existed is on the order from its insert (`refunded_cents`: refundAheadCents,
+ * refundAheadApplied), so an order is never made "paid in full" for money that went back. A payment of another intent than the order's: the existing refund task.
  * The answer's `number` is the order's, from the last statement.
  */
 export function paidCheckoutBatch(
@@ -130,24 +132,28 @@ export function paidCheckoutBatch(
   const payOutcomes = PAYS
   // Completed once paid, and, for a link, when its payment was a second one (it is paid, though it makes no order: the start call must say closed, and a refund of it must not wait for an order)
   const completes = link === null ? pays : recordedAs(event.id, [...PAYS, 'paid_twice'])
+  // What was refunded of this payment before its order existed (a refund ahead of its order, payments/statements.ts): on the order from its first row, null when none waits
+  const refundedAhead = refundAheadCents(facts.paymentIntentId)
   const orderInsert = link === null
     ? sql`
       insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, tax_cents, placed_day, project_id,
-        status_token, checkout_id, customer_phone, ship_to, shipping_service, stripe_payment_intent_id, stripe_paid_cents, stripe_paid_at)
+        status_token, checkout_id, customer_phone, ship_to, shipping_service, stripe_payment_intent_id, stripe_paid_cents, stripe_paid_at, refunded_cents)
       select ${orderId}, 'stripe', ${order.customerName}, ${order.customerEmail}, ${order.delivery}, ${order.address}, 'Website', ${order.shippingCents}::int, ${order.taxCents}::int,
         ${at.paidDay}::date, ${ids.projectId}, c.status_token, c.id, ${order.customerPhone}::text, ${order.shipTo === null ? null : JSON.stringify(order.shipTo)}::jsonb,
-        ${order.shippingService}::text, ${facts.paymentIntentId}, ${facts.totalCents}::int, ${instant(at.created)}
+        ${order.shippingService}::text, ${facts.paymentIntentId}, ${facts.totalCents}::int, ${instant(at.created)}, ${refundedAhead}
       from checkouts c
       where c.id = ${row.id} and ${pays} and not exists (select 1 from orders o where o.id = ${orderId})`
     : sql`
       insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, tax_cents, placed_day, project_id,
-        status_token, checkout_id, customer_phone, ship_to, shipping_service, stripe_payment_intent_id, stripe_paid_cents, stripe_paid_at, share_token, share_option)
+        status_token, checkout_id, customer_phone, ship_to, shipping_service, stripe_payment_intent_id, stripe_paid_cents, stripe_paid_at, refunded_cents, share_token, share_option)
       select ${orderId}, 'custom_link', ${order.customerName}, ${order.customerEmail}, ${order.delivery}, ${order.address}, 'Website', ${order.shippingCents}::int, ${order.taxCents}::int,
         ${at.paidDay}::date, ${ids.projectId}, c.status_token, c.id, ${order.customerPhone}::text, ${order.shipTo === null ? null : JSON.stringify(order.shipTo)}::jsonb,
-        ${order.shippingService}::text, ${facts.paymentIntentId}, ${facts.totalCents}::int, ${instant(at.created)}, c.share_token, c.share_option
+        ${order.shippingService}::text, ${facts.paymentIntentId}, ${facts.totalCents}::int, ${instant(at.created)}, ${refundedAhead}, c.share_token, c.share_option
       from checkouts c
       where c.id = ${row.id} and ${pays} and not exists (select 1 from orders o where o.id = ${orderId})`
   const statements: SQL[] = [
+    // The payment's lock first, before the link's and the row's: a refund of this payment that found no order is then either finished or not begun
+    lockPayment(facts.paymentIntentId),
     ...(link === null ? [] : [lockLink(link.token)]),
     lockCheckout(row.id),
     rowUnchanged(row.id, found.marker),
@@ -176,6 +182,9 @@ export function paidCheckoutBatch(
       : [sql`
           update checkouts c set status = 'expired', updated_at = greatest(clock_timestamp(), c.updated_at + interval '1 microsecond')
           where c.share_token = ${link.token} and c.kind = 'link' and c.id <> ${row.id} and c.status = 'open' and ${pays}`]),
+    // A refund kept ahead of this order is on it from its insert: the order is told, the loose task finished, the kept row marked applied
+    ...refundAheadApplied(event.id, orderId, facts.paymentIntentId, PAYS, at),
+    // Queued even for an order made already refunded in full: the send refuses it then, and the row says why (buildOrderEmail)
     sql`
       insert into order_emails (id, order_id, kind, to_email, status)
       select ${ids.emailId}, o.id, 'confirmation', ${order.customerEmail}, 'queued'
@@ -186,7 +195,7 @@ export function paidCheckoutBatch(
     // The refund task of a second payment: on the order that holds the payment's checkout, or, for a link, the one that holds the link
     personTask(event.id, link === null ? { id: orderId } : { shareToken: link.token }, 'refund', ['paid_twice'], at),
   ]
-  const recordAt = link === null ? 2 : 3
+  const recordAt = link === null ? 3 : 4
   statements.push(
     link === null
       ? sql`select o.number from orders o where o.id = ${orderId}`

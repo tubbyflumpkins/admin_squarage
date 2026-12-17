@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
 import { cancelOrderRow, deleteOrderRows, orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
-import { apiVersionTitle, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, personTaskTitle } from '@/payments/payment'
+import { REFUND_AHEAD_PREFIX, apiVersionTitle, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadTitle } from '@/payments/payment'
 import { stopWaiting, storeSession } from '@/payments/statements'
 import { leadTimeDaysOf } from '@/settings/values'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
@@ -27,10 +27,14 @@ const TOTAL = 125_000
 /** The id a wrong-mode event is recorded under (webhook.ts), so it never stands in for the right mode's delivery. */
 const WRONG_MODE = 'wrong-mode:'
 
+/** What the row of a refund kept ahead of its order starts with, for this spec's invented payments (payment.ts, refundAheadId). */
+const AHEAD = `${REFUND_AHEAD_PREFIX}pi_e2eWebhook`
+
 test.afterEach(async () => {
   await deleteOrdersNamed(PREFIX)
   await database()`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}
-    or left(id, length(${WRONG_MODE + EVENT_PREFIX})) = ${WRONG_MODE + EVENT_PREFIX}`
+    or left(id, length(${WRONG_MODE + EVENT_PREFIX})) = ${WRONG_MODE + EVENT_PREFIX}
+    or left(id, length(${AHEAD})) = ${AHEAD}`
 })
 
 const eventId = () => `${EVENT_PREFIX}${unique()}`
@@ -453,19 +457,133 @@ test('a refund of a second payment on an order paid by another: matching no orde
   expect(await orderRow(order.id)).toMatchObject({ refunded: null, intent: order.pay.intent, took: TOTAL })
 })
 
-test('an early refund or dispute stops waiting after an hour,and a refund naming an order that is gone never waits: matching no order, as before', async ({ request }) => {
-  const order = await orderToPay()
-  const oldRefund = madeAgo(refundedNaming(order.pay.intent, 25_000, order.id), 61 * 60)
-  const oldDispute = madeAgo(disputed(order.pay.intent), 61 * 60)
-  expect(await deliver(request, oldRefund.body)).toBe(200)
-  expect(await deliver(request, oldDispute.body)).toBe(200)
-  expect(await eventRow(oldRefund.id)).toMatchObject({ outcome: 'no_order', order: null })
-  expect(await eventRow(oldDispute.id)).toMatchObject({ outcome: 'no_order', order: null })
-  expect(await personTasks(order.projectId)).toEqual([])
+/** The task in no project a refund ahead of its order raises for a payment, and the row its amount is kept in. */
+const looseAhead = async (intent: string) => (await database()`select completed_at is not null as done from tasks where title = ${refundAheadTitle(intent)} and project_id is null`).map((row) => Boolean(row.done))
+const keptAhead = async (intent: string) => (await database()`select type, object_id as cents, order_id as "order", outcome from stripe_events where id = ${refundAheadId(intent)}`)[0]
+const forgetAhead = async (intents: string[]) => database()`delete from tasks where project_id is null and title = any(${intents.map(refundAheadTitle)}::text[])`
 
-  const gone = refundedNaming(`pi_e2eWebhook${unique()}`, 25_000, crypto.randomUUID())
-  expect(await deliver(request, gone.body)).toBe(200)
-  expect(await eventRow(gone.id)).toMatchObject({ outcome: 'no_order', order: null })
+test('an early refund or dispute stops waiting after an hour: the dispute matches no order, the refund is kept ahead with a task; a refund naming an order that is gone never waits and keeps nothing', async ({ request }) => {
+  const order = await orderToPay()
+  const goneIntent = `pi_e2eWebhook${unique()}`
+  try {
+    const oldRefund = madeAgo(refundedNaming(order.pay.intent, 25_000, order.id), 61 * 60)
+    const oldDispute = madeAgo(disputed(order.pay.intent), 61 * 60)
+    expect(await deliver(request, oldRefund.body)).toBe(200)
+    expect(await deliver(request, oldDispute.body)).toBe(200)
+    expect(await eventRow(oldRefund.id)).toMatchObject({ outcome: 'refund_ahead', order: null })
+    expect(await eventRow(oldDispute.id)).toMatchObject({ outcome: 'no_order', order: null })
+    expect(await keptAhead(order.pay.intent)).toEqual({ type: 'refund_ahead', cents: '25000', order: null, outcome: 'refund_ahead' })
+    expect(await looseAhead(order.pay.intent)).toEqual([false])
+    // Nothing on the order yet: it holds no payment
+    expect(await personTasks(order.projectId)).toEqual([])
+    expect(await orderRow(order.id)).toMatchObject({ paid: null, refunded: null, intent: null })
+
+    const gone = refundedNaming(goneIntent, 25_000, crypto.randomUUID())
+    expect(await deliver(request, gone.body)).toBe(200)
+    expect(await eventRow(gone.id)).toMatchObject({ outcome: 'no_order', order: null })
+    expect(await keptAhead(goneIntent)).toBeUndefined()
+    expect(await looseAhead(goneIntent)).toEqual([])
+  } finally {
+    await forgetAhead([order.pay.intent, goneIntent])
+  }
+})
+
+test('a refund in full recorded before its payment (after the hour): one task while it waits, the amount never lowered; the payment then lands on an order refunded in full, told once; any event again changes nothing', async ({ request }) => {
+  const order = await orderToPay()
+  const intent = order.pay.intent
+  try {
+    // A part, then all of it, each sent twice at once, then the older part again, late: one kept row at the most refunded, one task
+    const part = madeAgo(refundedNaming(intent, 25_000, order.id), 2 * 60 * 60)
+    const all = madeAgo(refundedNaming(intent, TOTAL, order.id), 2 * 60 * 60)
+    expect(await Promise.all([deliver(request, part.body), deliver(request, part.body)])).toEqual([200, 200])
+    expect(await keptAhead(intent)).toMatchObject({ cents: '25000', outcome: 'refund_ahead' })
+    expect(await Promise.all([deliver(request, all.body), deliver(request, all.body)])).toEqual([200, 200])
+    expect(await deliver(request, madeAgo(refundedNaming(intent, 25_000, order.id), 2 * 60 * 60).body)).toBe(200)
+    expect(await keptAhead(intent)).toEqual({ type: 'refund_ahead', cents: String(TOTAL), order: null, outcome: 'refund_ahead' })
+    expect(await looseAhead(intent)).toEqual([false])
+    expect(await orderRow(order.id)).toMatchObject({ paid: null, refunded: null, intent: null })
+    expect(await buildTasks(order.id)).toBe(0)
+
+    // The paid event's retry arrives at last, twice at once: paid by Stripe AND refunded in full from the same batch, never "paid in full"
+    const paid = completed(order.pay)
+    expect(await Promise.all([deliver(request, paid.body), deliver(request, paid.body)])).toEqual([200, 200])
+    expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid', order: order.id })
+    expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', intent, took: TOTAL, refunded: TOTAL })
+    // Its build tasks as any order refunded in full after its payment keeps them (a person decides), and one task saying what happened
+    expect(await buildTasks(order.id)).toBe(2)
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refunded_ahead', order.number)])
+    expect(await looseAhead(intent)).toEqual([true])
+    expect(await keptAhead(intent)).toEqual({ type: 'refund_ahead', cents: String(TOTAL), order: order.id, outcome: 'refunded' })
+
+    // The payment's other event, and the refund again: nothing changes, no second task
+    expect(await deliver(request, succeeded(order.pay).body)).toBe(200)
+    const again = refundedNaming(intent, TOTAL, order.id)
+    expect(await deliver(request, again.body)).toBe(200)
+    expect(await eventRow(again.id)).toMatchObject({ outcome: 'stale', order: order.id })
+    expect(await orderRow(order.id)).toMatchObject({ took: TOTAL, refunded: TOTAL })
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refunded_ahead', order.number)])
+    expect(await looseAhead(intent)).toEqual([true])
+  } finally {
+    await forgetAhead([intent])
+  }
+})
+
+test('a part refund recorded before its payment lands on the order with it: paid, part refunded; a later refund of more raises it as any refund does', async ({ request }) => {
+  const order = await orderToPay()
+  const intent = order.pay.intent
+  try {
+    expect(await deliver(request, madeAgo(refundedNaming(intent, 25_000, order.id), 2 * 60 * 60).body)).toBe(200)
+    expect(await deliver(request, completed(order.pay).body)).toBe(200)
+    expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', took: TOTAL, refunded: 25_000 })
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refunded_ahead', order.number)])
+    expect(await looseAhead(intent)).toEqual([true])
+    const more = refundedNaming(intent, 40_000, order.id)
+    expect(await deliver(request, more.body)).toBe(200)
+    expect(await eventRow(more.id)).toMatchObject({ outcome: 'refunded', order: order.id })
+    expect(await orderRow(order.id)).toMatchObject({ refunded: 40_000 })
+    // The kept row was applied once: it is not read again, whatever comes
+    expect(await keptAhead(intent)).toMatchObject({ cents: '25000', outcome: 'refunded', order: order.id })
+  } finally {
+    await forgetAhead([intent])
+  }
+})
+
+test('a stray payment refunded in full before it was recorded (the order was cancelled): it lands refunded, with no task to refund it again', async ({ request }) => {
+  const order = await orderToPay()
+  const intent = order.pay.intent
+  try {
+    await database()`update orders set cancelled_at = now() where id = ${order.id}`
+    expect(await deliver(request, madeAgo(refundedNaming(intent, TOTAL, order.id), 2 * 60 * 60).body)).toBe(200)
+    expect(await looseAhead(intent)).toEqual([false])
+    const paid = completed(order.pay)
+    expect(await deliver(request, paid.body)).toBe(200)
+    expect(await eventRow(paid.id)).toMatchObject({ outcome: 'cancelled', order: order.id })
+    expect(await orderRow(order.id)).toMatchObject({ paid: null, cancelled: true, intent, took: TOTAL, refunded: TOTAL })
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refunded_ahead', order.number)])
+    expect(await looseAhead(intent)).toEqual([true])
+  } finally {
+    await forgetAhead([intent])
+  }
+})
+
+test('a refund and its payment sent together after an outage, in either order: the order always ends refunded, never paid in full', async ({ request }) => {
+  const intents: string[] = []
+  try {
+    for (let round = 0; round < 4; round++) {
+      const order = await orderToPay()
+      intents.push(order.pay.intent)
+      const refund = madeAgo(refundedNaming(order.pay.intent, TOTAL, order.id), 2 * 60 * 60)
+      const paid = completed(order.pay)
+      const sends = round % 2 === 0 ? [refund, paid] : [paid, refund]
+      expect(await Promise.all(sends.map((one) => deliver(request, one.body)))).toEqual([200, 200])
+      // Whichever batch took the payment's lock first: the refund found the order, or the payment found the refund kept for it
+      expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', took: TOTAL, refunded: TOTAL })
+      expect(['refunded', 'refund_ahead']).toContain((await eventRow(refund.id))?.outcome)
+      expect((await keptAhead(order.pay.intent))?.outcome ?? 'refunded').toBe('refunded')
+    }
+  } finally {
+    await forgetAhead(intents)
+  }
 })
 
 test('an expired session is forgotten only if it is the one the order holds', async ({ request }) => {

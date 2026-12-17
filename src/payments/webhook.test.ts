@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { apiVersionTitle } from './payment'
+import { apiVersionTitle, personTaskTitle, refundAheadId, refundAheadTitle } from './payment'
 import { apiVersionTask, chargeOrderRead } from './statements'
 import { STRIPE_API_VERSION, eventReader, testSignatureHeader, type EventReader } from './stripe'
 import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, otherApiVersion, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
@@ -40,7 +40,12 @@ const body = (type = 'checkout.session.completed', object: unknown = session(), 
 
 const reader = () => eventReader({ STRIPE_WEBHOOK_SECRET: SECRET })!
 
-function deps(answer: (statements: SQL[]) => unknown[][] | Promise<unknown[][]> = (statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'paid', number: 12 }] : [])), over: Partial<WebhookDeps> = {}) {
+/** Where a batch records its event: the one statement that divides by the rows it inserted (recordEvent). */
+const recordAtOf = (statements: SQL[]) => statements.findIndex((one) => textOf(one).sql.includes('from recorded) as recorded'))
+/** The database's answers for a batch: `row` where the event is recorded (wherever that is in the batch), nothing elsewhere. */
+const answering = (row: { outcome: string; number: number | null }) => (statements: SQL[]) => { const at = recordAtOf(statements); return statements.map((_, i) => (i === at ? [row] : [])) }
+
+function deps(answer: (statements: SQL[]) => unknown[][] | Promise<unknown[][]> = answering({ outcome: 'paid', number: 12 }), over: Partial<WebhookDeps> = {}) {
   const sent: SQL[][] = []
   const stand: WebhookDeps = {
     send: vi.fn(async (statements: SQL[]) => {
@@ -100,8 +105,13 @@ test('a paid session: one batch, through the order\'s lock, paid via stripe on t
   const payload = body()
   expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
   expect(sent).toHaveLength(1)
-  const [lock, record, set, task, pay] = sent[0].map(textOf)
+  const [payment, lock, record, set, task, aheadTask, aheadLoose, aheadApplied, pay] = sent[0].map(textOf)
+  // The payment's lock first (a refund of this payment recorded ahead of it is then found), then the order's
+  expect(payment.sql).toContain('pg_advisory_xact_lock')
+  expect(payment.params).toEqual(['payment:pi_unitInvented'])
   expect(lock.sql).toContain('for update')
+  expect(recordAtOf(sent[0])).toBe(2)
+  expect([aheadTask, aheadLoose, aheadApplied].map((one) => one.sql.includes('refund-ahead') || one.params.includes('refund-ahead:pi_unitInvented'))).toEqual([true, true, true])
   expect(record.sql).toContain('insert into stripe_events')
   expect(record.sql).toContain('on conflict (id) do nothing')
   expect(record.params.slice(0, 3)).toEqual(['evt_unitInvented654321', 'checkout.session.completed', 'cs_test_unitInventedAbc123'])
@@ -168,7 +178,7 @@ test('an event the webhook does not act on: recorded as ignored, 200', async () 
   expect(textOf(sent[0][0]).params).toEqual(expect.arrayContaining(['evt_unitInvented654321', 'payment_intent.succeeded', 'pi_unitInvented', 'ignored']))
 })
 
-test('each effect is its own batch, its event row second, after the lock', async () => {
+test('each effect is its own batch, its event row right after its locks', async () => {
   const cases: [string, unknown, string][] = [
     ['checkout.session.completed', session({ payment_status: 'unpaid' }), 'payment_pending_at'],
     ['checkout.session.async_payment_failed', session({ payment_status: 'unpaid' }), 'A bank payment failed: order #'],
@@ -177,12 +187,16 @@ test('each effect is its own batch, its event row second, after the lock', async
     ['charge.dispute.created', { id: 'du_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented' }, 'Stripe dispute: order #'],
   ]
   for (const [type, object, marks] of cases) {
-    const { stand, sent } = deps((statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'ignored', number: null }] : [])))
+    const { stand, sent } = deps(answering({ outcome: 'ignored', number: null }))
     const payload = body(type, object)
     expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
     const texts = sent[0].map(textOf)
-    expect(texts[0].sql).toContain('for update')
-    expect(texts[1].sql).toContain('insert into stripe_events')
+    // Every statement before the event's row is a lock: the order's, and for a refund the payment's before it
+    const at = recordAtOf(sent[0])
+    expect(at).toBe(type === 'charge.refunded' ? 2 : 1)
+    for (const lock of texts.slice(0, at)) expect(lock.sql).toMatch(/for update|pg_advisory_xact_lock/)
+    expect(texts[at - 1].sql).toContain('for update')
+    expect(texts[at].sql).toContain('insert into stripe_events')
     expect(texts.map((one) => `${one.sql} ${one.params.join(' ')}`).join('\n')).toContain(marks)
   }
 })
@@ -212,12 +226,127 @@ test("a reader's other failure (not a bad signature) is 500", async () => {
   expect(await handleWebhook('{}', 'x', broken, stand)).toEqual({ status: 500 })
 })
 
+describe('a refund ahead of its order', () => {
+  const NOW_SECONDS = new Date('2026-12-14T15:00:00Z').getTime() / 1000
+  // Old enough never to wait (the hour is up): the batch runs
+  const OLD = NOW_SECONDS - 2 * EARLY_CHARGE_RETRY_SECONDS
+  const charge = (over: Record<string, unknown> = {}) => ({ id: 'ch_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented', amount_refunded: 50_000, metadata: { order_id: 'order-unit-1' }, ...over })
+  const flat = (statement: SQL) => { const { sql: text, params } = textOf(statement); return { sql: text.replace(/\s+/g, ' '), params } }
+  const LOOSE = 'A Stripe refund came before its payment was recorded. Look at it in Stripe. Payment …vented.'
+
+  const refund = async (outcome: string, object = charge()) => {
+    logs = []
+    const { stand, sent } = deps(answering({ outcome, number: outcome === 'refunded' || outcome === 'stale' ? 12 : null }))
+    const payload = body('charge.refunded', object, { created: OLD })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    expect(sent).toHaveLength(1)
+    return { stand, statements: sent[0], texts: sent[0].map(flat) }
+  }
+
+  test('the words: the task names the payment by its last six characters only; the kept row has one id per payment, never an event\'s', () => {
+    expect(refundAheadTitle('pi_unitInvented123456')).toBe('A Stripe refund came before its payment was recorded. Look at it in Stripe. Payment …123456.')
+    expect(personTaskTitle('refunded_ahead', 12)).toBe('Refunded in Stripe before its payment was recorded: order #12')
+    expect(refundAheadId('pi_unitInvented')).toBe('refund-ahead:pi_unitInvented')
+    expect(refundAheadId('pi_unitInvented')).not.toMatch(/^evt_/)
+    expect(refundAheadId('p'.repeat(255))).toHaveLength(255)
+  })
+
+  test('no order holds the payment, and the charge names an order or a checkout still waiting for it: recorded refund_ahead, the amount kept, one task in no project', async () => {
+    const { stand, statements, texts } = await refund('refund_ahead')
+    expect(logs).toEqual(['Stripe event …654321 (charge.refunded): refund_ahead'])
+    expect(texts).toHaveLength(6)
+    const [payment, lock, record, write, keep, task] = texts
+    // The payment's lock first, the same one both paid batches take first: the two never miss each other
+    expect(payment.sql).toContain('pg_advisory_xact_lock')
+    expect(payment.params).toEqual(['payment:pi_unitInvented'])
+    expect(lock.sql).toContain('where o.stripe_payment_intent_id = $1 for update')
+    expect(recordAtOf(statements)).toBe(2)
+    // Decided in SQL behind the locks: ahead only for what would have waited (an order of ours with no payment yet, a checkout with no order yet and not completed)
+    expect(record.sql).toContain("case when o.id is null and (exists (select 1 from orders n where n.id = ")
+    expect(record.sql).toContain('and n.stripe_payment_intent_id is null)')
+    expect(record.sql).toContain("or exists (select 1 from checkouts c where c.order_id = ")
+    expect(record.sql).toContain("and c.status <> 'completed' and not exists (select 1 from orders n where n.id = c.order_id))) then 'refund_ahead'")
+    expect(record.sql).toContain("when o.id is null then 'no_order'")
+    expect(record.sql).toContain("then 'stale' else 'refunded' end")
+    expect(record.params).toEqual(expect.arrayContaining(['evt_unitInvented654321', 'charge.refunded', 'ch_unitInvented', 'pi_unitInvented', 'order-unit-1', 50_000]))
+    // The order's own write is for `refunded` only, as before
+    expect(write.sql).toContain('update orders o set refunded_cents =')
+    expect(write.params).toContain('refunded')
+    expect(write.params).not.toContain('refund_ahead')
+    // The amount kept: one row per payment, its cents as text, raised and never lowered, only while it waits
+    expect(keep.sql).toContain("insert into stripe_events (id, type, object_id, order_id, outcome) select $1, 'refund_ahead', $2::text, null::varchar, 'refund_ahead' where exists")
+    expect(keep.sql).toContain("on conflict (id) do update set object_id = excluded.object_id where stripe_events.outcome = 'refund_ahead' and stripe_events.type = 'refund_ahead'")
+    expect(keep.sql).toContain('stripe_events.object_id::bigint < excluded.object_id::bigint')
+    expect(keep.params.slice(0, 2)).toEqual(['refund-ahead:pi_unitInvented', '50000'])
+    expect(keep.params).toContain('refund_ahead')
+    // The task: in no project, once while one is open, only for refund_ahead (the payment's lock is the one every writer of it holds)
+    expect(task.sql).toContain('insert into tasks (id, title, owner_id, due_day, project_id)')
+    expect(task.sql).toContain('null::varchar')
+    expect(task.sql).toContain('and not exists (select 1 from tasks t where t.title = ')
+    expect(task.params).toEqual(expect.arrayContaining([LOOSE, 'user-builder', '2026-12-14', 'refund_ahead']))
+    expect(task.params).not.toContain('no_order')
+    // One division only, and nothing of a customer's anywhere
+    expect(texts.filter((one) => one.sql.includes('1 /'))).toHaveLength(1)
+    expect(stand.chargeOrder).not.toHaveBeenCalled()
+  })
+
+  test('a charge that names nothing is never ahead: no_order as before, and the kept row and the task are for refund_ahead alone', async () => {
+    const { texts } = await refund('no_order', charge({ metadata: {} }))
+    expect(logs).toEqual(['Stripe event …654321 (charge.refunded): no_order'])
+    expect(texts[2].sql).toContain("case when o.id is null and false then 'refund_ahead' when o.id is null then 'no_order'")
+    expect(texts[4].params).toContain('refund_ahead')
+    expect(texts[4].params).not.toContain('no_order')
+    expect(texts[5].params).toContain('refund_ahead')
+    expect(texts[5].params).not.toContain('no_order')
+  })
+
+  test('an order holds the payment: refunded or stale as before, the same batch', async () => {
+    for (const outcome of ['refunded', 'stale']) {
+      const { texts } = await refund(outcome)
+      expect(logs).toEqual([`Stripe event …654321 (charge.refunded): ${outcome}, order #12`])
+      expect(texts).toHaveLength(6)
+    }
+  })
+
+  test('the payment landing on a /pay order takes the refund kept for it in the SAME statement that puts the payment there, then tells the order and marks it applied', async () => {
+    const { stand, sent } = deps()
+    const payload = body()
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
+    const [, , , set, refundTask, aheadTask, loose, applied] = sent[0].map(flat)
+    // What was refunded of this payment before it was recorded lands with it; with none waiting, greatest passes over the null
+    expect(set.sql).toContain('refunded_cents = greatest(case when o.stripe_payment_intent_id is distinct from ')
+    expect(set.sql).toContain("then null else o.refunded_cents end, (select case when m.object_id ~ '^[0-9]{1,15}$' then least(m.object_id::bigint, 2147483647)::int end from stripe_events m where m.id = ")
+    expect(set.sql).toContain("and m.type = 'refund_ahead' and m.outcome = 'refund_ahead')")
+    expect(set.params).toContain('refund-ahead:pi_unitInvented')
+    // A stray payment already refunded in full has nothing left to refund: no refund task for it
+    expect(refundTask.sql).toContain('and (o.stripe_payment_intent_id is distinct from ')
+    expect(refundTask.sql).toContain('or o.refunded_cents is null or o.stripe_paid_cents is null or o.refunded_cents < o.stripe_paid_cents)')
+    // The order is told, once, only when this event put the payment on it while a refund waited
+    expect(aheadTask.sql).toContain('insert into tasks (id, title, owner_id, due_day, project_id)')
+    expect(aheadTask.sql).toContain("and exists (select 1 from stripe_events m where m.id = ")
+    expect(aheadTask.sql).toContain('and o.stripe_payment_intent_id = ')
+    expect(aheadTask.params).toEqual(expect.arrayContaining(['Refunded in Stripe before its payment was recorded: order #', 'e2e-invented-order', 'pi_unitInvented', 'refund-ahead:pi_unitInvented', 'paid', 'paid_differs', 'cancelled', 'paid_by_hand', 'no_items']))
+    expect(aheadTask.params).not.toContain('paid_twice')
+    expect(aheadTask.params).not.toContain('already_paid')
+    // The task in no project is finished: the order's says it now
+    expect(loose.sql).toContain('update tasks t set completed_at = now(), updated_at = now() from orders o where t.title = ')
+    expect(loose.sql).toContain('and t.project_id is null and t.completed_at is null')
+    expect(loose.params).toContain(LOOSE)
+    // The kept row is marked applied with the order's id, so it is never applied twice
+    expect(applied.sql).toContain("update stripe_events m set outcome = 'refunded', order_id = o.id from orders o where m.id = ")
+    expect(applied.sql).toContain("and m.type = 'refund_ahead' and m.outcome = 'refund_ahead'")
+    expect(applied.params).toEqual(expect.arrayContaining(['refund-ahead:pi_unitInvented', 'e2e-invented-order', 'pi_unitInvented']))
+    // Still one division in the batch
+    expect(sent[0].map(flat).filter((one) => one.sql.includes('1 /'))).toHaveLength(1)
+  })
+})
+
 describe('a dispute closed (charge.dispute.closed)', () => {
   const closed = (status: string, over: Record<string, unknown> = {}) => ({ id: 'du_unitInvented', object: 'dispute', currency: 'usd', amount: 71_500, charge: 'ch_unitInvented', payment_intent: 'pi_unitInvented', status, ...over })
   const flat = (statement: SQL) => { const { sql: text, params } = textOf(statement); return { sql: text.replace(/\s+/g, ' '), params } }
   const sendClosed = async (status: string, outcome: string, over: Record<string, unknown> = {}) => {
     logs = []
-    const { stand, sent } = deps((statements) => statements.map((_, i) => (i === 1 ? [{ outcome, number: outcome === 'no_order' ? null : 12 }] : [])))
+    const { stand, sent } = deps(answering({ outcome, number: outcome === 'no_order' ? null : 12 }))
     const payload = body('charge.dispute.closed', closed(status, over))
     expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
     expect(sent).toHaveLength(1)
@@ -293,7 +422,7 @@ describe('a dispute closed (charge.dispute.closed)', () => {
   })
 
   test('its created event arriving after it: stale, so no dispute task is raised for a dispute already closed', async () => {
-    const { stand, sent } = deps((statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'stale', number: 12 }] : [])))
+    const { stand, sent } = deps(answering({ outcome: 'stale', number: 12 }))
     const payload = body('charge.dispute.created', closed('needs_response'), { created: Math.floor(Date.now() / 1000) - 2 * EARLY_CHARGE_RETRY_SECONDS })
     expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
     const [, record, task, , orphan] = sent[0].map(flat)
@@ -375,7 +504,7 @@ describe('an event at another API version than the pinned one', () => {
     const { stand, sent } = deps((statements) => {
       batches += 1
       if (batches === 1) throw Object.assign(new Error(`Failed query: params ${EMAIL}`), { name: 'NeonDbError' })
-      return statements.map((_, i) => (i === 1 ? [{ outcome: 'paid', number: 12 }] : []))
+      return answering({ outcome: 'paid', number: 12 })(statements)
     })
     const payload = body('checkout.session.completed', session(), { api_version: OLD })
     expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
@@ -476,7 +605,7 @@ describe('a refund or dispute that arrives before its payment', () => {
   })
 
   test('not waiting: the batch as today, 200; an old event does not even read', async () => {
-    const answer = (statements: SQL[]) => statements.map((_, i) => (i === 1 ? [{ outcome: 'no_order', number: null }] : []))
+    const answer = answering({ outcome: 'no_order', number: null })
     for (const created of [young, old]) {
       const { stand, sent } = deps(answer, { chargeOrder: vi.fn(async () => ({ held: false, named: null, paying: false })) })
       const payload = body('charge.refunded', charge, { created })
@@ -492,7 +621,7 @@ describe('a refund or dispute that arrives before its payment', () => {
   })
 
   test('a young dispute while no order is paying: read once, then its batch at once, 200, no wait', async () => {
-    const answer = (statements: SQL[]) => statements.map((_, i) => (i === 1 ? [{ outcome: 'no_order', number: null }] : []))
+    const answer = answering({ outcome: 'no_order', number: null })
     const { stand, sent } = deps(answer, { chargeOrder: vi.fn(async () => ({ held: false, named: null, paying: false })) })
     const payload = body('charge.dispute.created', disputed, { created: young })
     expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })

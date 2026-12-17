@@ -105,11 +105,13 @@ const cleanLogs = () => {
 const sqlOf = (statements: SQL[]) => statements.map((statement) => textOf(statement).sql)
 
 describe('the batch of a paid link checkout', () => {
-  test('the link\'s advisory lock is the FIRST statement, then the checkout row\'s lock, the guard, and the event recorded by link', async () => {
+  test('the payment\'s advisory lock is the FIRST statement, the link\'s the second, then the checkout row\'s lock, the guard, and the event recorded by link', async () => {
     const { deps, sent } = stand({ row: row(), projectId: 'project-link' })
     expect((await post(deps)).status).toBe(200)
     expect(sent).toHaveLength(1)
-    const [advisory, lock, guard, record] = sent[0].map(textOf)
+    const [payment, advisory, lock, guard, record] = sent[0].map(textOf)
+    expect(payment.sql).toContain('pg_advisory_xact_lock')
+    expect(payment.params).toEqual(['payment:pi_linkPaid'])
     expect(advisory.sql).toContain('pg_advisory_xact_lock')
     expect(advisory.params).toEqual(['link:' + LINK_TOKEN])
     expect(lock.sql).toContain('for update')
@@ -184,15 +186,18 @@ describe('the batch of a paid link checkout', () => {
     expect(text[text.length - 1]).toContain('o.share_token')
   })
 
-  test('a cart\'s batch is untouched: no advisory lock, the record at 2, source stripe, no share columns', async () => {
+  test('a cart\'s batch has no link lock: the payment\'s lock, the row\'s, the guard, the record at 3, source stripe, no share columns', async () => {
     const cart = row({ kind: 'cart', shareToken: null, shareOption: null, shareFingerprint: null })
     const { deps, sent } = stand({ row: cart, projectId: 'project-link' })
     await post(deps)
     const text = sqlOf(sent[0])
-    expect(text.join('')).not.toContain('pg_advisory_xact_lock')
+    // One advisory lock only, the payment's: never a link's
+    expect(text.filter((one) => one.includes('pg_advisory_xact_lock'))).toHaveLength(1)
+    expect(textOf(sent[0][0]).params).toEqual(['payment:pi_linkPaid'])
     expect(text.join('')).not.toContain('share_token')
     expect(text.find((one) => one.includes('insert into orders'))).toContain("'stripe'")
-    expect(text[0]).toContain('for update')
+    expect(text[1]).toContain('for update')
+    expect(text.findIndex((one) => one.includes('from recorded) as recorded'))).toBe(3)
   })
 })
 
@@ -293,7 +298,7 @@ describe('the glue', () => {
     deps.send = vi.fn(async (statements: SQL[]) => {
       sent.push(statements)
       if (++calls === 1) throw Object.assign(new Error(`failed query with params ${EMAIL}`), { code: CHANGED })
-      return statements.map((_, i) => (i === 3 ? [{ outcome: 'paid' }] : i === statements.length - 1 ? [{ number: 9 }] : [])) as never
+      return statements.map((_, i) => (i === 4 ? [{ outcome: 'paid' }] : i === statements.length - 1 ? [{ number: 9 }] : [])) as never
     })
     expect((await post(deps)).status).toBe(200)
     expect(sent).toHaveLength(2)
