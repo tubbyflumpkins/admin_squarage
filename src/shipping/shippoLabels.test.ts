@@ -279,6 +279,16 @@ describe('a rate tied to its order, and what Shippo holds for it (C1, I2)', () =
     expect(all.map((t) => t.id)).toEqual(['tx-first'])
   })
 
+  test('the read of the other labels at a purchase or a recovery never takes a label that carries ANOTHER shipment\'s mark; Shippo\'s siblings carry none and are taken (re-review R3)', async () => {
+    const rate = await priced()
+    const row = (id: string, metadata: string) => ({ object_id: id, status: 'SUCCESS', rate: rate.rateId, metadata, tracking_number: `T-${id}`, label_url: `https://l.test/${id}.pdf` })
+    const first = row('tx-first', 'squarage-shipment:s-mine')
+    const listed = [first, row('tx-sibling', ''), row('tx-theirs', 'squarage-shipment:s-other'), row('tx-mine-too', 'squarage-shipment:s-mine')]
+    const answering = (async (url: string) => (String(url).includes('?rate=') ? Response.json({ results: listed }) : Response.json(first))) as unknown as typeof fetch
+    const all = await getTransactionWithSiblings('tx-first', { env: { SHIPPO_API_KEY: TEST }, fetch: answering })
+    expect(all.map((t) => t.id)).toEqual(['tx-first', 'tx-sibling', 'tx-mine-too'])
+  })
+
   test.each(['nofilter', 'smallpages'] as const)('the fake answering as a Shippo that ignored %s: the check before a buy, the void\'s read and the read after a purchase all refuse or keep what is in hand (re-review R1)', async (mode) => {
     // another order's label is in the account
     const other = await priced()

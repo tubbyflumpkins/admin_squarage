@@ -424,7 +424,10 @@ export async function purchaseLabel(input: { rateId: string; shipmentId: string;
 
 /** Every standing transaction of a rate, the ones in hand first. THROWS when the rate's list cannot be read or cannot be trusted (listRateTransactions): its callers, for whom this read is best effort, keep what they have in hand. */
 async function siblings(rateId: string, have: Transaction[], options: QuoteOptions): Promise<Transaction[]> {
-  const found = (await listRateTransactions(rateId, options)).filter(labelStands)
+  // A listed label that carries ANOTHER shipment's mark is that shipment's, whatever rate it names: never taken into this one. Shippo's own siblings
+  // (the other parcels' labels) carry no mark, and are taken (re-review R3; the same rule as readLabels in shipActions.ts)
+  const own = new Set(have.map((one) => one.mark).filter((mark) => mark.startsWith(PURCHASE_MARK_PREFIX)))
+  const found = (await listRateTransactions(rateId, options)).filter(labelStands).filter((one) => !one.mark.startsWith(PURCHASE_MARK_PREFIX) || own.has(one.mark))
   const ids = new Set(have.map((one) => one.id))
   return [...have, ...found.filter((one) => !ids.has(one.id))]
 }
