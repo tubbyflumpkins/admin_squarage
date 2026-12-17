@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { addDays, formatDay, todayInStudio, type Day } from '@/kit/days'
 import { planBuildTasks } from '@/orders/buildTasks'
-import { ITEM_STATES } from '@/orders/order'
+import { ITEM_STATES, orderNumber } from '@/orders/order'
 import { stateAfterTask, stateProblem, taskAfterState } from '@/orders/rules'
 import { lockOrder, orderWrite, payOrder, reconcileBuildTasks, setLineState } from '@/orders/statements'
 import { e2eDatabase as database } from './database'
@@ -40,9 +40,10 @@ const taskAct = (page: Page, baseURL: string | undefined, name: string, input: u
 
 /** A group of the Schedule's list, and a line's row in it. */
 const group = (page: Page, label: 'To make' | 'Delivered') => page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: label, exact: true }) })
-const stateOf = (item: string, order: { number: number }) => `State of ${item}, order ${order.number}`
+const stateOf = (item: string, order: { number: number }) => `State of ${item}, order ${orderNumber(order.number)}`
+const stepOfOrder = async (orderId: string) => (await database()`select step from orders where id = ${orderId}`)[0].step as string | null
 
-test('a line and its build task follow each other: ticked on Home it is Ready on the Schedule, set back to Building its task is open again, Delivered finishes it, and the order reads Delivered once every line is', async ({ page, context, baseURL }) => {
+test('a line and its build task follow each other: ticked on Home it is Built on the Schedule, set back to Building its task is open again; the order is Built once every line is, and Delivered from the list delivers every line', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
   const today = todayInStudio()
@@ -67,7 +68,7 @@ test('a line and its build task follow each other: ticked on Home it is Ready on
   await expect.poll(async () => (await linesOf(order.id))[0].state).toBe('ready')
   await expect(toBuild.getByRole('row').filter({ hasText: CHUCK })).toHaveCount(0)
 
-  // The Schedule: the line reads Ready, with whose it is, bought on and due on. Past its day, only the line
+  // The Schedule: the line reads Built, with whose it is, bought on and its build-by day. Past its day, only the line
   // still to build is in the overdue colour
   await page.goto('/orders/schedule')
   await expect(page.getByRole('heading', { level: 1, name: 'Orders' })).toBeVisible()
@@ -88,27 +89,36 @@ test('a line and its build task follow each other: ticked on Home it is Ready on
   await expect(page.getByRole('checkbox', { name: CHUCK_TASK })).toBeVisible()
   await expect(toBuild.getByRole('row').filter({ hasText: CHUCK })).toHaveCount(1)
 
-  // Delivered: the task is finished again, and the line moves to Delivered
+  // Built on the Schedule: the task is finished again. Delivered is not picked here: it is the order's step
   await page.goto('/orders/schedule')
-  await chuckRow.getByLabel(stateOf(CHUCK, order), { exact: true }).selectOption('delivered')
-  const delivered = group(page, 'Delivered')
-  await expect(delivered.getByRole('row').filter({ hasText: CHUCK })).toHaveCount(1)
-  await expect(toMake.getByRole('row').filter({ hasText: CHUCK })).toHaveCount(0)
-  expect((await linesOf(order.id))[0]).toMatchObject({ state: 'delivered', task: chuckTask, done: true })
+  expect(await chuckRow.getByLabel(stateOf(CHUCK, order), { exact: true }).locator('option').allTextContents()).toEqual(['To build', 'Building', 'Built'])
+  await chuckRow.getByLabel(stateOf(CHUCK, order), { exact: true }).selectOption('ready')
+  await expect.poll(async () => (await linesOf(order.id))[0]).toMatchObject({ state: 'ready', task: chuckTask, done: true })
   // one build task for each line still: nothing was made twice
   expect(await tasksIn(order.projectId)).toHaveLength(2)
+  // one line of two built: the order is In production
+  expect(await stepOfOrder(order.id)).toBe('in_production')
 
-  // The other line delivered too: the order reads Delivered, on its page and on the list
-  await chairsRow.getByLabel(stateOf(`4 × ${CHAIRS}`, order), { exact: true }).selectOption('delivered')
-  await expect(delivered.getByRole('row').filter({ hasText: `4 × ${CHAIRS}` })).toHaveCount(1)
-  expect((await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['delivered', true], ['delivered', true]])
-  await delivered.getByRole('row').filter({ hasText: CHUCK }).getByRole('link', { name: customer, exact: true }).click()
-  await expect(page).toHaveURL(`${baseURL}/orders/${order.id}`)
-  // The order's own pill, in the page's header: each line in the Items card says Delivered too
-  await expect(page.locator('header', { has: page.getByRole('heading', { level: 1 }) }).getByText('Delivered', { exact: true })).toBeVisible()
-  await expect(card(page, 'Items').getByText('Delivered', { exact: true })).toHaveCount(2)
+  // The other line built too: the order is Built by itself, and the list has it under Built
+  await chairsRow.getByLabel(stateOf(`4 × ${CHAIRS}`, order), { exact: true }).selectOption('ready')
+  await expect.poll(() => stepOfOrder(order.id)).toBe('built')
   await page.goto('/orders')
-  await expect(page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: 'Delivered' }) }).getByRole('row').filter({ hasText: customer })).toHaveCount(1)
+  const listRow = (label: string) => page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: label, exact: true }) }).getByRole('row').filter({ hasText: customer })
+  await expect(listRow('Built')).toHaveCount(1)
+
+  // Delivered, picked in the list's own row: every line is delivered, and the order leaves Open for Done
+  await listRow('Built').getByLabel(`Status of order ${orderNumber(order.number)}`, { exact: true }).selectOption('delivered')
+  await expect.poll(async () => (await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['delivered', true], ['delivered', true]])
+  await expect(page.getByRole('row').filter({ hasText: customer })).toHaveCount(0)
+  await page.goto('/orders?tab=done')
+  await expect(page.getByRole('row').filter({ hasText: customer })).toHaveCount(1)
+
+  // The Schedule: both lines under Delivered, each saying so in words, with nothing to pick
+  await page.goto('/orders/schedule')
+  const delivered = group(page, 'Delivered')
+  await expect(delivered.getByRole('row').filter({ hasText: customer })).toHaveCount(2)
+  await expect(delivered.getByRole('row').filter({ hasText: customer }).getByRole('combobox')).toHaveCount(0)
+  await expect(toMake.getByRole('row').filter({ hasText: customer })).toHaveCount(0)
   expect(errors).toEqual([])
 })
 
@@ -133,7 +143,7 @@ test("a creator's Home has no To build card and the Schedule is not theirs; tick
   expect((await linesOf(order.id))[0]).toMatchObject({ state: 'building', task: chuckTask, done: false })
 })
 
-test('the Schedule lists the lines of paid orders by due day, then order number; never an unpaid or a cancelled order; a line from stock is there to deliver, ready or delivered only', async ({ page, context, baseURL }) => {
+test('the Schedule lists the lines of paid orders by due day, then order number; never an unpaid or a cancelled order; a line from stock is there to deliver, with nothing to pick', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const today = todayInStudio()
   // Made first and due later; made second and due sooner; made third and due with the first
@@ -155,14 +165,14 @@ test('the Schedule lists the lines of paid orders by due day, then order number;
   await expect(page.getByText(`${PREFIX}Schedule unpaid`)).toHaveCount(0)
   await expect(page.getByText(cancelled.customer)).toHaveCount(0)
 
-  // From stock: a quiet pill, and only Ready or Delivered to pick
+  // From stock: a quiet pill, the word Ready, and nothing to pick (there is nothing to build)
   const stockRow = toMake.getByRole('row').filter({ hasText: later.customer }).filter({ hasText: CHAIRS })
   await expect(stockRow.getByText('From stock', { exact: true })).toBeVisible()
-  await expect(stockRow.getByLabel(stateOf(`4 × ${CHAIRS}`, later.order), { exact: true })).toHaveValue('ready')
-  expect(await stockRow.getByLabel(stateOf(`4 × ${CHAIRS}`, later.order), { exact: true }).locator('option').allTextContents()).toEqual(['Ready', 'Delivered'])
+  await expect(stockRow.getByText('Ready', { exact: true })).toBeVisible()
+  await expect(stockRow.getByRole('combobox')).toHaveCount(0)
   const otherRow = toMake.getByRole('row').filter({ hasText: later.customer }).filter({ hasText: CHUCK })
   await expect(otherRow.getByText('From stock', { exact: true })).toHaveCount(0)
-  expect(await otherRow.getByLabel(stateOf(CHUCK, later.order), { exact: true }).locator('option').allTextContents()).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
+  expect(await otherRow.getByLabel(stateOf(CHUCK, later.order), { exact: true }).locator('option').allTextContents()).toEqual(['To build', 'Building', 'Built'])
   // The same item on several orders here: each select is named for its own order, so no two share a name
   for (const each of [sooner, later, tied]) await expect(page.getByLabel(stateOf(CHUCK, each.order), { exact: true })).toHaveCount(1)
 

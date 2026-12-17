@@ -1,11 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
 import { planBuildTasks } from '@/orders/buildTasks'
-import { DELIVERIES, ITEM_STATES, ORDER_STEPS, type Delivery, type ItemState, type OrderStep } from '@/orders/order'
+import { DELIVERIES, ITEM_STATES, ORDER_STEPS, orderNumber, type Delivery, type ItemState, type OrderStep } from '@/orders/order'
 import { lockOrder, orderWrite, payOrder, setStep, stepAfterShipment, stepAfterUnshipment, stepFollowsLines } from '@/orders/statements'
 import { STEPS_FOR, lineStateFor, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
 import { e2eDatabase as database } from './database'
-import { PREFIX, addTwoLines, callAction, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
+import { PREFIX, addTwoLines, callAction, errorsOf, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
 import { sessionCookie } from './session'
 import { admin } from './users'
 
@@ -234,4 +234,99 @@ test('an unpaid order can be set to any of its steps by hand: the step is stored
   expect(await orderAct(page, baseURL, 'setOrderStep', { id: order.id, step: 'built' })).toContain('"ok":true')
   expect((await stepOfOrder(order.id)).step).toBe('built')
   expect((await linesOf(order.id)).map((line) => [line.state, line.task])).toEqual([['to_build', null], ['to_build', null]])
+})
+
+// The list (/orders)
+
+test('the list: its tabs are in the address; a status picked in a row saves and the row moves to its group; Shipped... asks for the tracking first, and No tracking sets the step alone', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const sql = database()
+  const today = todayInStudio()
+  const paid = async (name: string) => {
+    const order = await makeOrder(`${PREFIX}${name}`)
+    await addTwoLines(order.id)
+    await send(orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null))
+    return order
+  }
+  const tracked = await paid('List tracked')
+  const untracked = await paid('List untracked')
+  const unpaid = await makeOrder(`${PREFIX}List unpaid`)
+  await addTwoLines(unpaid.id)
+  const cancelled = await makeOrder(`${PREFIX}List cancelled`)
+  await sql`update orders set cancelled_at = now() where id = ${cancelled.id}`
+
+  const tabs = page.getByRole('navigation', { name: 'Which orders' })
+  const group = (label: string) => page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: label, exact: true }) })
+  const rowIn = (label: string, order: { number: number }) => group(label).getByRole('row').filter({ has: page.getByRole('link', { name: `Order ${orderNumber(order.number)}`, exact: true }) })
+  const status = (order: { number: number }) => page.getByLabel(`Status of order ${orderNumber(order.number)}`, { exact: true })
+
+  // Open: grouped by step, the unpaid order among the paid ones with its mark; the cancelled one is not here
+  await page.goto('/orders')
+  await expect(tabs.getByRole('link', { name: /^Open \d+$/ })).toHaveAttribute('aria-current', 'page')
+  await expect(rowIn('Placed', tracked)).toContainText('Build by')
+  await expect(rowIn('Placed', unpaid).getByText('Unpaid', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: `Order ${orderNumber(cancelled.number)}`, exact: true })).toHaveCount(0)
+  expect(await status(tracked).locator('option').allTextContents()).toEqual(['Placed', 'In production', 'Built', 'Shipped...', 'Delivered'])
+
+  // One pick saves: the lines are being built, and the row is under In production
+  await status(tracked).selectOption('in_production')
+  await expect(rowIn('In production', tracked)).toHaveCount(1)
+  expect((await stepOfOrder(tracked.id)).step).toBe('in_production')
+  expect((await linesOf(tracked.id)).map((line) => line.state)).toEqual(['building', 'building'])
+
+  // Shipped...: nothing is saved until the dialog is answered; Cancel leaves it where it was
+  await status(tracked).selectOption('shipped')
+  const dialog = page.getByRole('dialog', { name: `Order ${orderNumber(tracked.number)} shipped` })
+  await expect(dialog).toBeVisible()
+  expect((await stepOfOrder(tracked.id)).step).toBe('in_production')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(status(tracked)).toHaveValue('in_production')
+
+  // With the tracking: one shipment, the step Shipped, both lines ready and their build tasks ticked. The order has no email address, so no email
+  await status(tracked).selectOption('shipped')
+  await dialog.getByLabel('Carrier').fill('UPS')
+  await dialog.getByLabel('Tracking number').fill(`E2E-${crypto.randomUUID().slice(0, 8)}`)
+  await expect(dialog.getByRole('switch', { name: 'Email the customer the tracking' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Add tracking' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(rowIn('Shipped', tracked)).toHaveCount(1)
+  expect(await stepOfOrder(tracked.id)).toMatchObject({ step: 'shipped', days: { shipped: today } })
+  expect(await sql`select status, carrier from shipments where order_id = ${tracked.id}`).toEqual([{ status: 'shipped', carrier: 'UPS' }])
+  expect((await linesOf(tracked.id)).map((line) => [line.state, line.done])).toEqual([['ready', true], ['ready', true]])
+  expect(await sql`select 1 from order_emails where order_id = ${tracked.id}`).toEqual([])
+
+  // No tracking: the step alone, no shipment
+  await status(untracked).selectOption('shipped')
+  const second = page.getByRole('dialog', { name: `Order ${orderNumber(untracked.number)} shipped` })
+  await second.getByRole('button', { name: 'No tracking' }).click()
+  await expect(second).toBeHidden()
+  await expect(rowIn('Shipped', untracked)).toHaveCount(1)
+  expect(await sql`select 1 from shipments where order_id = ${untracked.id}`).toEqual([])
+
+  // Delivered leaves Open for Done; set back from there, it returns
+  await status(untracked).selectOption('delivered')
+  await expect(page.getByRole('link', { name: `Order ${orderNumber(untracked.number)}`, exact: true })).toHaveCount(0)
+  await tabs.getByRole('link', { name: 'Done', exact: true }).click()
+  await expect(page).toHaveURL(/\/orders\?tab=done$/)
+  await expect(rowIn('Done', untracked)).toHaveCount(1)
+  await status(untracked).selectOption('built')
+  await expect(page.getByRole('link', { name: `Order ${orderNumber(untracked.number)}`, exact: true })).toHaveCount(0)
+  expect((await stepOfOrder(untracked.id)).step).toBe('built')
+
+  // Unpaid: the unpaid order, whatever its step. Cancelled: its own tab, with no status to set
+  await tabs.getByRole('link', { name: /^Unpaid \d+$/ }).click()
+  await expect(page).toHaveURL(/\/orders\?tab=unpaid$/)
+  await expect(rowIn('Placed', unpaid)).toHaveCount(1)
+  await expect(page.getByRole('link', { name: `Order ${orderNumber(tracked.number)}`, exact: true })).toHaveCount(0)
+  await tabs.getByRole('link', { name: 'Cancelled', exact: true }).click()
+  await expect(rowIn('Cancelled', cancelled)).toHaveCount(1)
+  await expect(rowIn('Cancelled', cancelled).getByRole('combobox')).toHaveCount(0)
+
+  // A tab that is not one is Open
+  await page.goto('/orders?tab=everything')
+  await expect(tabs.getByRole('link', { name: /^Open \d+$/ })).toHaveAttribute('aria-current', 'page')
+  await expect(rowIn('Shipped', tracked)).toHaveCount(1)
+  expect(errors).toEqual([])
 })

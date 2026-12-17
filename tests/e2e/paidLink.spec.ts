@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { E2E_STORE_API_SECRET } from '../../scripts/e2eEnv'
+import { orderLabel } from '@/orders/order'
 import { newStatusToken } from '@/store/checkout'
 import { taskTitle } from '@/store/paidCheckout'
 import { e2eDatabase as database } from './database'
@@ -127,7 +128,7 @@ test('a paid link checkout: one custom_link order with the token and the option,
   expect(await emailsOf(made.orderId)).toEqual([{ kind: 'confirmation', to: EMAIL, status: 'queued', sent: false }])
   expect(await eventRow(paid.id)).toEqual({ type: 'checkout.session.completed', object: made.session, order: made.orderId, outcome: 'paid' })
   const [project] = await database()`select name from projects where id = ${made.projectId}`
-  expect(project.name).toBe(`Order ${order.number} · ${PREFIX}Invented Customer`)
+  expect(project.name).toBe(orderLabel(order.number, `${PREFIX}Invented Customer`))
 })
 
 test('an invoice link paid as a pickup: from stock, no build task, no address, the link\'s customer as the name', async ({ request }) => {
@@ -418,7 +419,7 @@ test('a shelf link\'s order: the customer\'s pages say the product, the order li
   expect((await itemsOf(made.orderId)).map((item) => item.title)).toEqual([office])
   expect(await tasksOfProject(made.projectId)).toEqual([`Build ${office}`])
   const [project] = await database()`select name from projects where id = ${made.projectId}`
-  expect(project.name).toBe(`Order ${order.number} · ${PREFIX}Invented Customer`)
+  expect(project.name).toBe(orderLabel(order.number, `${PREFIX}Invented Customer`))
   const headers = { Authorization: `Bearer ${E2E_STORE_API_SECRET}`, 'x-forwarded-for': `e2e-${crypto.randomUUID()}` }
   const seen = (await (await request.get(`/api/store/order/${made.statusToken}`, { headers })).json()) as { lines: { title: string; variantTitle: string }[] }
   expect(seen.lines).toMatchObject([{ title: 'Warped Console', variantTitle: 'Console / Walnut' }])

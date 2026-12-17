@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
+import { orderLabel } from '@/orders/order'
 import { newStatusToken } from '@/store/checkout'
 import { CHANGED, rowUnchanged } from '@/store/paidStatements'
 import { checkoutRowOf, readStatement } from '@/store/checkoutRowParse'
@@ -145,7 +146,7 @@ test('a paid checkout: one order with its lines, build tasks, a queued confirmat
   expect(await emailsOf(made)).toEqual([{ kind: 'confirmation', to: EMAIL, status: 'queued', sent: false }])
   expect(await eventRow(paid.id)).toEqual({ type: 'checkout.session.completed', object: made.session, order: made.orderId, outcome: 'paid' })
   const [project] = await database()`select name from projects where id = ${made.projectId}`
-  expect(project.name).toBe(`Order ${order.number} · ${PREFIX}Invented Customer`)
+  expect(project.name).toBe(orderLabel(order.number, `${PREFIX}Invented Customer`))
 })
 
 test('the same event twice: 200 each time, nothing made twice, and its sister event is already_paid', async ({ request }) => {

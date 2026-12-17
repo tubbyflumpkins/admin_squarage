@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { sql, type SQL } from 'drizzle-orm'
 import { addDays, formatDay, todayInStudio } from '@/kit/days'
 import { planBuildTasks } from '@/orders/buildTasks'
-import { orderLabel } from '@/orders/order'
+import { orderLabel, orderNumber } from '@/orders/order'
 import { paidLine, stateAfterStock } from '@/orders/rules'
 import { addLine, cancelOrderRow, lockOrder, newOrderRows, orderWrite, payOrder, reconcileBuildTasks, saveLine, unpayOrder } from '@/orders/statements'
 import { newOrderPaid } from '@/payments/statements'
@@ -83,13 +83,17 @@ test('an order: made, two lines, shipping, the total on the page and the list, t
   await quick.press('Enter')
   await expect(page.getByRole('button', { name: taskTitle, exact: true })).toBeVisible()
 
-  // The list: under Unpaid, with its lines and total
+  // The list: on Open under Placed, marked Unpaid, with its lines and total; on the Unpaid tab too
   await page.goto('/orders')
-  const unpaid = page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: 'Unpaid' }) })
-  const row = unpaid.getByRole('row').filter({ hasText: name })
+  const placed = page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: 'Placed', exact: true }) })
+  const row = placed.getByRole('row').filter({ hasText: name })
   await expect(row).toContainText('$1,040.50')
   await expect(row).toContainText('Chuck, Green')
-  await row.getByRole('link', { name: `Order ${number}` }).click()
+  await expect(row.getByText('Unpaid', { exact: true })).toBeVisible()
+  await page.getByRole('navigation', { name: 'Which orders' }).getByRole('link', { name: /^Unpaid/ }).click()
+  await expect(page).toHaveURL(/\/orders\?tab=unpaid$/)
+  await expect(page.getByRole('row').filter({ hasText: name })).toBeVisible()
+  await page.getByRole('row').filter({ hasText: name }).getByRole('link', { name: `Order ${orderNumber(number)}` }).click()
   await expect(page).toHaveURL(new RegExp(`/orders/${orderId}$`))
 
   // The customer renamed: the title, the project's name and the to-do's label follow
@@ -755,13 +759,13 @@ test("Stripe's states, from rows written straight in: a clearing order in Unpaid
   await sql`update orders set paid_day = ${today}, paid_via = 'stripe', due_day = ${addDays(today, 30)},
     stripe_paid_cents = 45000, stripe_paid_at = now(), refunded_cents = 45000 where id = ${refunded.id}`
 
-  // The list: each in its group, with its badge
+  // The list: both under Placed (money is never a group), each with its mark
   await page.goto('/orders')
   const group = (label: string) => page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: label, exact: true }) })
-  const listRow = (label: string, number: number) => group(label).getByRole('row').filter({ has: page.getByRole('link', { name: `Order ${number}`, exact: true }) })
-  await expect(listRow('Unpaid', clearing.number).getByText('Payment clearing', { exact: true })).toBeVisible()
-  await expect(listRow('To make', refunded.number).getByText('Refunded', { exact: true })).toBeVisible()
-  await expect(page.getByRole('heading', { level: 4, name: 'Refunded' })).toHaveCount(0)
+  const listRow = (label: string, number: number) => group(label).getByRole('row').filter({ has: page.getByRole('link', { name: `Order ${orderNumber(number)}`, exact: true }) })
+  await expect(listRow('Placed', clearing.number).getByText('Payment clearing', { exact: true })).toBeVisible()
+  await expect(listRow('Placed', refunded.number).getByText('Refunded', { exact: true })).toBeVisible()
+  for (const label of ['Refunded', 'Unpaid', 'Payment clearing']) await expect(page.getByRole('heading', { level: 4, name: label })).toHaveCount(0)
 
   // The Schedule keeps the refunded order's line, marked
   await page.goto('/orders/schedule')
