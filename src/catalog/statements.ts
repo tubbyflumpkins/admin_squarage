@@ -358,6 +358,70 @@ export function placePhotoRow(place: PhotoPlacing): SQL {
       (select count(*)::int from written) as written`
 }
 
+/** A move to put back: `PhotoUndo` (photoOrder.ts). */
+export type PhotoRestoring = { id: string; rows: readonly { id: string; left: number; was: number }[]; left: { variantId: string | null; optionValues: readonly string[] }; was: { variantId: string | null; optionValues: readonly string[] } }
+
+/**
+ * Puts the photos back as they were before one move (Undo), in one statement behind the product's lock. A compare
+ * and set: it writes only while the product's photos are EXACTLY as the move left them (the same photos, each at
+ * the position sent as `left`, the moved one tied to and showing what the move gave it), so whatever happened
+ * since, it puts everything back or changes nothing. Then every photo takes the position it had (`was`, the
+ * stored numbers, gaps and all) and the moved one what it was tied to and showed.
+ *
+ * What it showed comes from the browser, so it is written only when it could have been there: the drawing is
+ * given nothing, a variant must be the product's own, there are no more values than the product has options,
+ * and each value is one of the product's own (trimmed, without case; the spelling sent is kept, as the row had
+ * it). That lets Undo give back what no screen can make (a finish alone on a product with sizes) and nothing else.
+ *
+ * Answers `asleft` (1: the photos were as the move left them), `allowed` (1: what it showed may be written) and
+ * `written` (rows changed).
+ */
+export function restorePhotoRows(undo: PhotoRestoring): SQL {
+  const wasValues = asJson(undo.was.optionValues)
+  const key = (text: SQL) => sql`lower(regexp_replace(${text}, ${TRIM_PATTERN}::text, '', 'g'))`
+  const sameTie = undo.left.variantId === undo.was.variantId && JSON.stringify(undo.left.optionValues) === JSON.stringify(undo.was.optionValues)
+  return sql`
+    with me as (
+      select ph.id, ph.product_id, ph.is_dimensions, ph.variant_id, ph.option_values from catalog_photos ph where ph.id = ${undo.id}
+    ), sent as (
+      select r.id, r."left", r.was from jsonb_to_recordset(${JSON.stringify(undo.rows)}::jsonb) as r(id text, "left" int, was int)
+    ), asleft as (
+      select me.id, me.product_id, me.is_dimensions from me
+      where me.variant_id is not distinct from ${undo.left.variantId}::text
+        and me.option_values = ${asJson(undo.left.optionValues)}
+        and (select count(*) from sent) = (select count(distinct s.id) from sent s)
+        and (select count(*) from sent) = (select count(*) from catalog_photos p where p.product_id = me.product_id)
+        and not exists (
+          select 1 from catalog_photos p left join sent s on s.id = p.id
+          where p.product_id = me.product_id and (s.id is null or p.position <> s."left")
+        )
+    ), allowed as (
+      select a.id, a.product_id from asleft a
+      where ${sameTie}::boolean
+        or (not a.is_dimensions
+          and (${undo.was.variantId}::text is null or exists (select 1 from catalog_variants v where v.id = ${undo.was.variantId} and v.product_id = a.product_id))
+          and jsonb_array_length(${wasValues}) <= (select jsonb_array_length(pr.option_names) from catalog_products pr where pr.id = a.product_id)
+          and not exists (
+            select 1 from jsonb_array_elements_text(${wasValues}) as e(value)
+            where not exists (
+              select 1 from catalog_variants v, jsonb_array_elements_text(v.option_values) as own(value)
+              where v.product_id = a.product_id and ${key(sql`own.value`)} = ${key(sql`e.value`)}
+            )
+          ))
+    ), written as (
+      update catalog_photos p set
+        position = s.was,
+        variant_id = case when p.id = a.id then ${undo.was.variantId}::text else p.variant_id end,
+        option_values = case when p.id = a.id then ${wasValues} else p.option_values end,
+        updated_at = now()
+      from allowed a, sent s
+      where p.id = s.id and p.product_id = a.product_id
+        and (p.position <> s.was or (p.id = a.id and (p.variant_id is distinct from ${undo.was.variantId}::text or p.option_values <> ${wasValues})))
+      returning p.id
+    )
+    select (select count(*)::int from asleft) as asleft, (select count(*)::int from allowed) as allowed, (select count(*)::int from written) as written`
+}
+
 /**
  * The one photo a variant has, for a product the website shows one photo a colour: `photoId` then belongs to the
  * variant and shows its values, and every other photo tied to that variant belongs to every option and shows
