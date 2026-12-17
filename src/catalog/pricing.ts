@@ -61,3 +61,23 @@ export function priceShape(optionNames: readonly string[], variants: readonly Pr
     rows: variants.map((variant) => ({ key: `variant:${variant.id}`, label: variantTitle(variant.optionValues), priceCents: variant.priceCents, scope: { kind: 'variant', variantId: variant.id } })),
   }
 }
+
+/**
+ * The price a new variant starts from, and why: `same` when the product is priced by an option and a variant
+ * already has the value typed for it (a new Maple / Small costs what Small costs), else `copied` from the last
+ * variant, named so the field can say so and ask for a look. Null `from` when there is nothing to say (one price).
+ */
+export type StartPrice = { priceCents: number | null; from: { kind: 'same'; value: string } | { kind: 'copied'; label: string } | null }
+
+/** What a new variant with these values (as typed so far) starts at: see `StartPrice`. */
+export function startPrice(shape: PriceShape, variants: readonly Priced[], values: readonly string[]): StartPrice {
+  const last = variants.at(-1)
+  if (last === undefined) return { priceCents: null, from: null }
+  if (shape.kind === 'one') return { priceCents: shape.priceCents, from: null }
+  const scope = shape.kind === 'by' ? shape.rows[0]?.scope : undefined
+  if (scope?.kind !== 'option') return { priceCents: last.priceCents, from: { kind: 'copied', label: variantTitle(last.optionValues) } }
+  const typed = keyOf(values[scope.at])
+  const row = typed === '' ? undefined : shape.rows.find((one) => one.scope.kind === 'option' && keyOf(one.scope.value) === typed)
+  if (row) return { priceCents: row.priceCents, from: { kind: 'same', value: row.label } }
+  return { priceCents: last.priceCents, from: { kind: 'copied', label: last.optionValues[scope.at] ?? variantTitle(last.optionValues) } }
+}

@@ -170,6 +170,47 @@ describe('the variant dialog', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     expect(addVariant).toHaveBeenCalledWith({ productId: 'p1', values: ['Pink'], priceCents: 200, forSale: true })
   })
+
+  test("a new one on a product priced by size takes the price of the size typed, not the last variant's; a size no variant has says the price was copied; a price typed stays", async () => {
+    vi.mocked(addVariant).mockResolvedValue({ ok: true, data: { id: 'new' } })
+    card({ optionNames: ['Color', 'Size'], variants: [v('bs', ['Birch', 'Small'], 35000), v('bl', ['Birch', 'Large'], 55000), v('os', ['Oak', 'Small'], 35000), v('ol', ['Oak', 'Large'], 55000)], page: 'shelf', photos: [] })
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    const dialog = screen.getByRole('dialog', { name: 'New variant' })
+    const price = () => within(dialog).getByLabelText('Price', { exact: true })
+    // nothing typed yet: the last variant's, and the field says so
+    expect(price()).toHaveValue('$550')
+    expect(within(dialog).getByText('Copied from Large. Check it.')).toBeInTheDocument()
+    await userEvent.type(within(dialog).getByLabelText('Color'), 'Maple')
+    expect(price()).toHaveValue('$550')
+    await userEvent.type(within(dialog).getByLabelText('Size'), 'small')
+    expect(price()).toHaveValue('$350')
+    expect(within(dialog).getByText('The price for Small.')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/Copied from/)).toBeNull()
+    // a size the product does not have yet
+    await userEvent.type(within(dialog).getByLabelText('Size'), 'ish')
+    expect(price()).toHaveValue('$550')
+    expect(within(dialog).getByText('Copied from Large. Check it.')).toBeInTheDocument()
+    // a price typed is the person's own: no line, and it no longer follows the size
+    await userEvent.clear(price())
+    await userEvent.type(price(), '400')
+    expect(within(dialog).queryByText(/Copied from|The price for/)).toBeNull()
+    await userEvent.clear(within(dialog).getByLabelText('Size'))
+    await userEvent.type(within(dialog).getByLabelText('Size'), 'Small')
+    expect(price()).toHaveValue('$400')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(addVariant).toHaveBeenCalledWith({ productId: 'p1', values: ['Maple', 'Small'], priceCents: 40000, forSale: true })
+  })
+
+  test('accepted as it stands, the price of the size typed is what is sent', async () => {
+    vi.mocked(addVariant).mockResolvedValue({ ok: true, data: { id: 'new' } })
+    card({ optionNames: ['Color', 'Size'], variants: [v('bs', ['Birch', 'Small'], 35000), v('bl', ['Birch', 'Large'], 55000)], page: 'shelf', photos: [] })
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    const dialog = screen.getByRole('dialog', { name: 'New variant' })
+    await userEvent.type(within(dialog).getByLabelText('Color'), 'Maple')
+    await userEvent.type(within(dialog).getByLabelText('Size'), 'Small')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(addVariant).toHaveBeenCalledWith({ productId: 'p1', values: ['Maple', 'Small'], priceCents: 35000, forSale: true })
+  })
 })
 
 describe('swatches', () => {

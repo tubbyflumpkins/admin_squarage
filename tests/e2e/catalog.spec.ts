@@ -336,7 +336,7 @@ test("an admin: a product's options and its one price, its variants added, price
   await expect(price).toBeHidden()
   await expect.poll(async () => (await variantsOf(id)).map((v) => v.price)).toEqual([47500, 50000, 47500])
   await expect(byOption.getByRole('row').filter({ hasText: 'Black' })).toContainText('$500')
-  // With prices that differ a new one asks its price, starting from the last one's
+  // With prices that differ a new one asks its price, starting from the last one's while no colour is typed
   await prices.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(variant('New variant').getByLabel('Price')).toHaveValue('$475')
   await variant('New variant').getByRole('button', { name: 'Cancel' }).click()
@@ -457,6 +457,31 @@ test("a product whose sizes differ in price: a price for each size, set on every
   await expect(one).toBeHidden()
   await expect.poll(async () => (await variantsOf(id)).map((v) => [v.price, v.weight])).toEqual([[45000, 12], [45000, 12], [45000, 12], [45000, 12]])
   await expect(prices.getByLabel('Price', { exact: true })).toHaveValue('$450')
+  expect(errors).toEqual([])
+})
+
+test("a new variant on a product priced by size starts at the price of the size typed, and the product stays priced by size; a size it does not have says the price was copied", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const { id } = await makeProduct('Rack new size', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small'], ['Oak', 'Large']])
+  await database()`update catalog_variants set price_cents = case when option_values ->> 1 = 'Small' then 35000 else 55000 end, weight_lb = 12 where product_id = ${id}`
+  await page.goto(`/products/${id}`)
+  const prices = card(page, 'Options and prices')
+  const byOption = prices.getByRole('group', { name: 'Prices' })
+  await prices.getByRole('button', { name: 'Add', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'New variant' })
+  // The last variant is Oak / Large: its price, said to be copied
+  await expect(dialog.getByLabel('Price', { exact: true })).toHaveValue('$550')
+  await expect(dialog.getByText('Copied from Large. Check it.')).toBeVisible()
+  await dialog.getByLabel('Color').fill('Maple')
+  await dialog.getByLabel('Size').fill('Small')
+  await expect(dialog.getByLabel('Price', { exact: true })).toHaveValue('$350')
+  await expect(dialog.getByText('The price for Small.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(async () => (await variantsOf(id)).map((v) => [v.values.join('/'), v.price, v.weight]).at(-1)).toEqual(['Maple/Small', 35000, 12])
+  // Still two prices by size, not a price for each of five
+  await expect(byOption.getByRole('row')).toHaveText(['Price by Size', 'Small$350', 'Large$550'])
   expect(errors).toEqual([])
 })
 

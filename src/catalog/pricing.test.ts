@@ -1,4 +1,4 @@
-import { pricesBy, priceShape } from './pricing'
+import { pricesBy, priceShape, startPrice } from './pricing'
 
 const v = (id: string, optionValues: string[], priceCents: number) => ({ id, optionValues, priceCents })
 
@@ -55,4 +55,39 @@ test('pricesBy: the rows for one option whatever the shape, so a product at one 
   ])
   expect(pricesBy([v('a', ['Birch', 'Small'], 100), v('b', ['Birch', 'Large'], 200)], 0)).toBeNull()
   expect(pricesBy(same, 2)).toBeNull()
+})
+
+describe("startPrice: what a new variant's price starts from", () => {
+  const rack = [v('1', ['Birch', 'Small'], 35000), v('2', ['Birch', 'Large'], 55000), v('3', ['Oak', 'Small'], 35000), v('4', ['Oak', 'Large'], 55000)]
+  const bySize = priceShape(['Color', 'Size'], rack)
+
+  test('priced by an option: the price of the value typed for that option, trimmed and without case, whatever the other values', () => {
+    expect(startPrice(bySize, rack, ['Maple', ' small '])).toEqual({ priceCents: 35000, from: { kind: 'same', value: 'Small' } })
+    expect(startPrice(bySize, rack, ['', 'LARGE'])).toEqual({ priceCents: 55000, from: { kind: 'same', value: 'Large' } })
+  })
+
+  test("a value no variant has yet, or none typed: the last variant's price, named by its value of that option so the field can say it was copied", () => {
+    expect(startPrice(bySize, rack, ['Maple', 'Medium'])).toEqual({ priceCents: 55000, from: { kind: 'copied', label: 'Large' } })
+    expect(startPrice(bySize, rack, ['', ''])).toEqual({ priceCents: 55000, from: { kind: 'copied', label: 'Large' } })
+    // a colour typed is not the option that sets the price
+    expect(startPrice(bySize, rack, ['Small', ''])).toEqual({ priceCents: 55000, from: { kind: 'copied', label: 'Large' } })
+  })
+
+  test("each variant its own price: the last variant's, named by all its values", () => {
+    const each = [v('1', ['Birch', 'Small'], 100), v('2', ['Birch', 'Large'], 200), v('3', ['Oak', 'Small'], 300), v('4', ['Oak', 'Large'], 200)]
+    expect(startPrice(priceShape(['Color', 'Size'], each), each, ['Maple', 'Small'])).toEqual({ priceCents: 200, from: { kind: 'copied', label: 'Oak / Large' } })
+  })
+
+  test('one price: that price and nothing to say; no variants: no price', () => {
+    const one = [v('a', ['Red'], 45000), v('b', ['Blue'], 45000)]
+    expect(startPrice(priceShape(['Color'], one), one, ['Green'])).toEqual({ priceCents: 45000, from: null })
+    expect(startPrice(priceShape([], []), [], [])).toEqual({ priceCents: null, from: null })
+  })
+
+  test('split by an option while every price is still the same: the value typed, or copied from the last', () => {
+    const one = [v('a', ['Red', 'Small'], 45000), v('b', ['Blue', 'Large'], 45000)]
+    const split = { kind: 'by' as const, name: 'Size', rows: pricesBy(one, 1)! }
+    expect(startPrice(split, one, ['Green', 'small'])).toEqual({ priceCents: 45000, from: { kind: 'same', value: 'Small' } })
+    expect(startPrice(split, one, ['Green', 'Huge'])).toEqual({ priceCents: 45000, from: { kind: 'copied', label: 'Large' } })
+  })
 })

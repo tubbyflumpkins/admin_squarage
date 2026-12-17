@@ -6,12 +6,14 @@ import ConfirmButton from '@/kit/ConfirmButton'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import MoneyField from '@/kit/MoneyField'
 import Notice from '@/kit/Notice'
+import Text from '@/kit/Text'
 import TextField from '@/kit/TextField'
 import Toggle from '@/kit/Toggle'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { addVariant, removeVariant, saveVariant } from './actions'
 import type { Variant } from './catalog'
+import type { StartPrice } from './pricing'
 import { variantTitle } from './rules'
 
 export type VariantForm = { values: string[]; priceCents: number | null; forSale: boolean }
@@ -28,11 +30,13 @@ const sameForm = (a: VariantForm, b: VariantForm) => a.priceCents === b.priceCen
 /**
  * One variant's fields: a value for each option name, and for sale or not. No price and no weight: the price is
  * set in the card's price (one for the product, or by option), the weight in the Shipping card, and saving one
- * that exists sends neither. A new one on a product whose prices differ asks its price. A real form (MoneyField
- * needs one). While anything differs from what it opened with, closing asks first. Remove, on one that exists,
+ * that exists sends neither. A new one on a product whose prices differ asks its price: until the price is typed it
+ * follows the values typed (`startPrice`: the price of the size typed, where the product is priced by size, else
+ * the last variant's), and a line under the field says which, so a copied price is never taken unseen. A real form
+ * (MoneyField needs one). While anything differs from what it opened with, closing asks first. Remove, on one that exists,
  * takes two presses; the product's last one is refused.
  */
-function VariantFields({ productId, optionNames, opening, onClose, guard }: { productId: string; optionNames: readonly string[]; opening: VariantOpening; onClose: () => void; guard: CloseGuard }) {
+function VariantFields({ productId, optionNames, opening, startPrice, onClose, guard }: { productId: string; optionNames: readonly string[]; opening: VariantOpening; startPrice?: (values: readonly string[]) => StartPrice; onClose: () => void; guard: CloseGuard }) {
   const { variant, start } = opening
   const [form, setForm] = useState(start)
   const add = useAction(addVariant, { onDone: onClose })
@@ -44,7 +48,15 @@ function VariantFields({ productId, optionNames, opening, onClose, guard }: { pr
     stopAsking()
     setForm((f) => ({ ...f, [key]: value }))
   }
-  const setValue = (at: number) => (text: string) => set('values')(form.values.map((value, i) => (i === at ? text : value)))
+  // A new one's price follows what is typed until someone types the price itself
+  const [priceTyped, setPriceTyped] = useState(false)
+  const following = !variant && opening.askPrice && startPrice && !priceTyped ? startPrice : null
+  const setValue = (at: number) => (text: string) => {
+    const values = form.values.map((value, i) => (i === at ? text : value))
+    stopAsking()
+    setForm((f) => ({ ...f, values, ...(following ? { priceCents: following(values).priceCents } : {}) }))
+  }
+  const from = following?.(form.values).from ?? null
 
   // One failure shows at a time: the latest press's
   function submit(e: FormEvent) {
@@ -70,8 +82,25 @@ function VariantFields({ productId, optionNames, opening, onClose, guard }: { pr
           <TextField key={name} label={name} name={`value-${at}`} value={form.values[at] ?? ''} onChange={setValue(at)} required autoFocus={at === 0} />
         ))}
         {!variant && opening.askPrice && (
-          <div className="w-40">
-            <MoneyField label="Price" name="priceCents" cents={form.priceCents} onChange={set('priceCents')} required error={fields.priceCents} />
+          <div className="flex flex-col gap-1.5">
+            <div className="w-40">
+              <MoneyField
+                label="Price"
+                name="priceCents"
+                cents={form.priceCents}
+                onChange={(cents) => {
+                  setPriceTyped(true)
+                  set('priceCents')(cents)
+                }}
+                required
+                error={fields.priceCents}
+              />
+            </div>
+            {from && (
+              <Text size="sm" tone="muted">
+                {from.kind === 'same' ? `The price for ${from.value}.` : `Copied from ${from.label}. Check it.`}
+              </Text>
+            )}
           </div>
         )}
         <Toggle label="For sale" checked={form.forSale} onChange={set('forSale')} />
@@ -101,13 +130,28 @@ function VariantFields({ productId, optionNames, opening, onClose, guard }: { pr
   )
 }
 
-/** The variant dialog: open while `opening` is set. Titled by the variant's values, or New variant. */
-export default function VariantDialog({ productId, optionNames, opening, onClose }: { productId: string; optionNames: readonly string[]; opening: VariantOpening | null; onClose: () => void }) {
+/**
+ * The variant dialog: open while `opening` is set. Titled by the variant's values, or New variant. `startPrice`
+ * says what a new one with the values typed so far starts at (pricing.ts).
+ */
+export default function VariantDialog({
+  productId,
+  optionNames,
+  opening,
+  startPrice,
+  onClose,
+}: {
+  productId: string
+  optionNames: readonly string[]
+  opening: VariantOpening | null
+  startPrice?: (values: readonly string[]) => StartPrice
+  onClose: () => void
+}) {
   const { guard, requestClose } = useGuardedClose(onClose)
   const title = opening?.variant ? variantTitle(opening.variant.optionValues) : 'New variant'
   return (
     <Dialog open={opening !== null} onClose={requestClose} title={title} width="w-[min(92vw,520px)]">
-      {opening && <VariantFields key={opening.variant?.id ?? 'new'} productId={productId} optionNames={optionNames} opening={opening} onClose={onClose} guard={guard} />}
+      {opening && <VariantFields key={opening.variant?.id ?? 'new'} productId={productId} optionNames={optionNames} opening={opening} startPrice={startPrice} onClose={onClose} guard={guard} />}
     </Dialog>
   )
 }
