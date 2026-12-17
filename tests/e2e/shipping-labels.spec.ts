@@ -131,6 +131,8 @@ async function pricesAndBuy(page: Page, buyName = 'Buy label · $12.10') {
   await expect(shipping.getByRole('button', { name: buyName })).toBeVisible()
   return shipping
 }
+/** The address a seeded order holds, as a press compares it. */
+const toOf = (order: { name: string }) => ({ name: order.name, street1: '12 Invented Street', street2: '', city: 'Austin', state: 'TX', zip: '78701' })
 const shot = async (page: Page, name: string) => {
   mkdirSync(SHOTS, { recursive: true })
   await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true })
@@ -311,8 +313,73 @@ test.describe('buying a label', () => {
     await fakeShippo.list('ok')
     await old.getByRole('button', { name: 'Shippo has no record of this label. Release it' }).click()
     await old.getByRole('button', { name: 'Release it for good?' }).click()
-    await expect.poll(async () => (await shipmentsOf(order.id)).length).toBe(0)
+    // the row is KEPT, as a voided record with its mark; the order is free
+    await expect.poll(async () => (await shipmentsOf(order.id)).map((row) => row.status)).toEqual(['voided'])
+    const [kept] = await database()`select label_url from shipments where order_id = ${order.id}`
+    expect(JSON.parse(String(kept.label_url)).released).toMatchObject({ by: admin.id })
+    await expect(card(page, 'Shipping').getByText(/Released attempt, Today\./)).toBeVisible()
     await expect(card(page, 'Shipping').getByRole('button', { name: 'Get label prices' })).toBeVisible()
+    await shot(page, 'card-released-attempt')
+  })
+
+  test('a label that turns up after the release is found from the released row, said loudly, and voiding it refunds it', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page)
+    await fakeShippo.purchase('late')
+    await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect(shipping.getByText('We could not confirm this label. Check again.').first()).toBeVisible()
+    await database()`update shipments set created_at = now() - ${`${Math.ceil(RELEASE_AFTER_MS / 1000) + 600} seconds`}::interval where order_id = ${order.id}`
+    await page.reload()
+    await card(page, 'Shipping').getByRole('button', { name: 'Shippo has no record of this label. Release it' }).click()
+    await card(page, 'Shipping').getByRole('button', { name: 'Release it for good?' }).click()
+    await expect(card(page, 'Shipping').getByText(/Released attempt, Today\./)).toBeVisible()
+    // never shown to the customer, and the order waits
+    expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
+    await fakeShippo.land()
+    await card(page, 'Shipping').getByRole('button', { name: 'Check again' }).click()
+    await expect(card(page, 'Shipping').getByText('Shippo now shows a label for this attempt. Void it to get it refunded.').first()).toBeVisible()
+    expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
+    await card(page, 'Shipping').getByRole('button', { name: 'Void label' }).click()
+    await card(page, 'Shipping').getByRole('button', { name: 'Void this label?' }).click()
+    await expect.poll(async () => (await fakeShippo.calls()).filter((call) => call.path === '/refunds/').length).toBe(1)
+    await expect(card(page, 'Shipping').getByText('Shippo now shows a label for this attempt. Void it to get it refunded.')).toHaveCount(0)
+    expect((await shipmentsOf(order.id)).map((row) => row.status)).toEqual(['voided'])
+  })
+
+  test('an address changed after the press compared it, before the insert, buys nothing: the insert tests it itself (N1)', async () => {
+    const order = await seed()
+    const old = toOf(order)
+    // the Change address lands (committed) after the action read the order and Shippo was asked, before the insert
+    await database()`update orders set ship_to = jsonb_set(ship_to, '{address,line1}', '"9 Moved Road"') where id = ${order.id}`
+    const answers = await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to: old }))
+    expect(answers[1]).toHaveLength(0)
+    expect(await shipmentsOf(order.id)).toHaveLength(0)
+    // the same press against the address as it is now writes the row
+    const now = await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to: { ...old, street1: '9 moved road' } }))
+    expect(now[1]).toHaveLength(1)
+  })
+
+  test('Remove tracking keeps the shipped email row (ended if it waited); one already sent is told to the office', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = card(page, 'Shipping')
+    await shipping.getByRole('button', { name: 'Add tracking by hand' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add tracking by hand' })
+    await dialog.getByLabel('Carrier').fill('Freight Co')
+    await dialog.getByLabel('Tracking number').fill('FRT-5')
+    await dialog.getByRole('button', { name: 'Add tracking' }).click()
+    await expect(shipping.getByText('FRT-5')).toBeVisible()
+    expect(await emailsOf(order.id)).toHaveLength(1)
+    await database()`update order_emails set status = 'sent', error = null, sent_at = now() where order_id = ${order.id} and kind = 'shipped'`
+    await page.reload()
+    await shipping.getByRole('button', { name: 'Remove tracking' }).click()
+    await shipping.getByRole('button', { name: 'Remove it?' }).click()
+    await expect(shipping.getByText('The customer was emailed this tracking before it was removed. Tell them.')).toBeVisible()
+    expect((await emailsOf(order.id)).map((row) => row.status)).toEqual(['sent'])
+    await shot(page, 'card-removed-emailed')
   })
 
   test('a purchase that lands at Shippo after a check said absent finds its row still there', async ({ page, context, baseURL }) => {
@@ -414,7 +481,7 @@ test.describe('buying a label', () => {
     const answers = await whileRowLocked(
       'orders',
       order.id,
-      () => Promise.all(ids.map((id) => send(beginBuying({ id, orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0 })))),
+      () => Promise.all(ids.map((id) => send(beginBuying({ id, orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to: toOf(order) })))),
       async (settled) => expect(settled()).toBe(false),
       2,
     )
@@ -423,7 +490,7 @@ test.describe('buying a label', () => {
     expect(await shipmentsOf(order.id)).toHaveLength(1)
     expect((await shipmentsOf(order.id))[0].status).toBe('buying')
     // a third press while it is buying is refused too
-    const third = await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0 }))
+    const third = await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to: toOf(order) }))
     expect(third[1]).toHaveLength(0)
   })
 
@@ -609,7 +676,9 @@ test.describe('giving a label back, tracking, by hand', () => {
     await expect(shipping.getByRole('button', { name: /void/i })).toHaveCount(0)
     await shipping.getByRole('button', { name: 'Remove tracking' }).click()
     await shipping.getByRole('button', { name: 'Remove it?' }).click()
-    await expect.poll(async () => (await shipmentsOf(order.id)).length).toBe(0)
+    // nothing is deleted: the row is kept as a voided record, and its email record with it
+    await expect.poll(async () => (await shipmentsOf(order.id)).map((row) => row.status)).toEqual(['voided'])
+    expect((await emailsOf(order.id)).map((row) => [row.status, row.error])).toEqual([['failed', 'Not sent: the tracking was removed.']])
     expect((await statusOf(request, order.token)).state).toBe('paid')
     expect(await fakeShippo.calls()).toEqual([])
   })

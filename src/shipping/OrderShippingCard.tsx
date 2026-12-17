@@ -344,14 +344,15 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
   const voided = useAction(voidLabel)
   const removed = useAction(removeShipment)
   const send = useAction(sendShippedNow, { onDone: (data) => toast.show(data.message) })
+  const recheck = useAction(checkLabelPurchase, { onDone: (data) => toast.show(data.message) })
   const isVoided = shipment.status === 'voided'
-  const failure = refresh.message ?? deliver.message ?? voided.message ?? removed.message ?? send.message
-  const title = [shipment.carrier, shipment.service].filter(Boolean).join(' ') || 'Shipment'
+  const failure = refresh.message ?? deliver.message ?? voided.message ?? removed.message ?? send.message ?? recheck.message
+  const title = shipment.released ? 'Released attempt' : [shipment.carrier, shipment.service].filter(Boolean).join(' ') || 'Shipment'
   return (
     <div className="flex flex-col gap-2" role="group" aria-label={title}>
       <div className="flex flex-wrap items-center gap-3">
         <Text weight="medium">{title}</Text>
-        <Pill tone={isVoided ? 'neutral' : shipment.status === 'delivered' ? 'green' : 'blue'}>{statusWord(shipment.status)}</Pill>
+        <Pill tone={isVoided ? 'neutral' : shipment.status === 'delivered' ? 'green' : 'blue'}>{shipment.released ? 'Released' : shipment.removed ? 'Removed' : statusWord(shipment.status)}</Pill>
         {shipment.costCents !== null && (
           <Text size="sm" tone="muted" numeric>
             Label {money(shipment.costCents)}
@@ -369,8 +370,23 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           ...(isVoided ? [] : [{ label: 'Email', value: shipment.email.words === '' ? 'None' : shipment.email.words }]),
         ]}
       />
-      {isVoided && shipment.email.state === 'sent' && <Notice tone="danger">The customer was emailed this tracking before the label was voided. Tell them.</Notice>}
-      {isVoided && shipment.throughShippo && shipment.refund === 'asked' && (
+      {isVoided && shipment.email.state === 'sent' && <Notice tone="danger">The customer was emailed this tracking before {shipment.removed ? 'it was removed' : 'the label was voided'}. Tell them.</Notice>}
+      {shipment.released && (
+        <div className="flex flex-col gap-2">
+          <Text size="sm" tone="muted">
+            Released attempt, {formatDay(shipment.released.day, today)}. If a label turns up in Shippo for this order, void it there.
+            {shipment.released.word ? ` Shippo's word: ${shipment.released.word}.` : ''}
+          </Text>
+          {shipment.releasedFound && <Notice tone="danger">Shippo now shows a label for this attempt. Void it to get it refunded.</Notice>}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button size="sm" busy={recheck.busy} onClick={() => void recheck.run({ shipmentId: shipment.id })}>
+              Check again
+            </Button>
+            {shipment.releasedFound && <ConfirmButton label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />}
+          </div>
+        </div>
+      )}
+      {isVoided && !shipment.released && shipment.throughShippo && shipment.refund === 'asked' && (
         <div>
           <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>
             Check refund

@@ -31,7 +31,7 @@ const view = (over: Partial<OrderShippingView> = {}): OrderShippingView => ({
 })
 const shipment = (over: Partial<ShipmentView> = {}): ShipmentView => ({
   id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: '1ZTRACK', trackingUrl: 'https://carrier.test/1ZTRACK', labelUrls: ['https://shippo.test/l.pdf'], status: 'shipped', costCents: 1210,
-  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, createdMs: Date.now(), refund: null, removable: null, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
+  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, createdMs: Date.now(), refund: null, released: null, releasedFound: false, removed: false, removable: null, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
 })
 const rates = [
   { rateId: 'r-ground', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, estimatedDays: 5 },
@@ -327,6 +327,42 @@ describe('what the card tells the office (screens review)', () => {
     const group = screen.getByRole('group', { name: 'UPS Ground' })
     const buy = screen.getByRole('button', { name: 'Buy another label' })
     expect(group.compareDocumentPosition(buy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
+
+describe('a kept record: a released attempt, and a removed tracking (N2, N3)', () => {
+  const released = (over: Partial<ShipmentView> = {}) => shipment({ status: 'voided', throughShippo: false, labelUrls: [], trackingNumber: null, costCents: null, released: { day: '2026-12-16', word: null }, email: { state: 'none', words: '', action: null }, ...over })
+
+  test('a released attempt is listed under the shipments with its day and the line to void a label there; the order can buy again', () => {
+    draw(view({ shipments: [released()] }))
+    expect(screen.getByRole('group', { name: 'Released attempt' })).toBeInTheDocument()
+    expect(screen.getByText(/Released attempt, Today\. If a label turns up in Shippo for this order, void it there\./)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Get label prices' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Void label' })).toBeNull()
+  })
+
+  test('Shippo\'s word is shown when a transaction was kept', () => {
+    draw(view({ shipments: [released({ released: { day: '2026-12-16', word: 'REFUNDERROR' } })] }))
+    expect(screen.getByText(/Shippo's word: REFUNDERROR\./)).toBeInTheDocument()
+  })
+
+  test('Check again on it asks; a label that turned up is said loudly and Void label is offered, with two presses', async () => {
+    vi.mocked(checkLabelPurchase).mockResolvedValue({ ok: true, data: { message: 'Shippo now shows a label for this attempt. Void it to get it refunded.' } })
+    vi.mocked(voidLabel).mockResolvedValue({ ok: true, data: undefined })
+    draw(view({ shipments: [released({ releasedFound: true })] }))
+    expect(screen.getByText('Shippo now shows a label for this attempt. Void it to get it refunded.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(checkLabelPurchase).toHaveBeenCalledWith({ shipmentId: 's1' })
+    await userEvent.click(screen.getByRole('button', { name: 'Void label' }))
+    expect(voidLabel).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Void this label?' }))
+    expect(voidLabel).toHaveBeenCalledWith({ shipmentId: 's1' })
+  })
+
+  test('a removed tracking whose email was sent says the customer holds it, in the words for a removal', () => {
+    draw(view({ shipments: [shipment({ status: 'voided', throughShippo: false, labelUrls: [], removed: true, email: { state: 'sent', words: 'Emailed', action: null } })] }))
+    expect(screen.getByText('The customer was emailed this tracking before it was removed. Tell them.')).toBeInTheDocument()
+    expect(screen.getByText('Removed')).toBeInTheDocument()
   })
 })
 

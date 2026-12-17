@@ -8,7 +8,7 @@ import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
-import { NOT_NOW, buyLabel, checkPurchase, releaseUnconfirmed } from './buy'
+import { NOT_NOW, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
 import { HANDOFF, MAX_LABEL_BOXES, encodeLabels, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
@@ -207,9 +207,13 @@ export async function checkLabelPurchase(input: unknown): Promise<ActionResult<{
   try {
     await requireSectionForAction('orders')
     const data = byShipment.parse(input)
-    const answer = await checkPurchase(data.shipmentId, liveBuyDeps())
+    const shipment = await readShipment(data.shipmentId)
+    // A released attempt (kept as a voided record) is looked for again too: a label that turned up is said loudly
+    const released = shipment?.status === 'voided' && decodeLabels(shipment.labelUrl, shipment.transactionId).released !== null
+    const answer = released ? await checkReleased(data.shipmentId, liveBuyDeps()) : await checkPurchase(data.shipmentId, liveBuyDeps())
     revalidateOffice()
-    return answer.ok ? ok({ message: 'The label is saved.' }) : fail(answer.message)
+    if (!answer.ok) return fail(answer.message)
+    return ok({ message: answer.outcome === 'found' ? 'Shippo now shows a label for this attempt. Void it to get it refunded.' : 'The label is saved.' })
   } catch (error) {
     revalidateOffice()
     return failureOf(error)
@@ -222,12 +226,12 @@ export async function checkLabelPurchase(input: unknown): Promise<ActionResult<{
  */
 export async function releaseLabelAttempt(input: unknown): Promise<ActionResult<{ message: string }>> {
   try {
-    await requireSectionForAction('orders')
+    const user = await requireSectionForAction('orders')
     const data = byShipment.parse(input)
-    const answer = await releaseUnconfirmed(data.shipmentId, liveBuyDeps())
+    const answer = await releaseUnconfirmed(data.shipmentId, user.id, liveBuyDeps())
     revalidateOffice()
     if (!answer.ok) return fail(answer.message)
-    return ok({ message: answer.outcome === 'released' ? 'Released. You can get label prices again.' : 'The label was there, and is saved.' })
+    return ok({ message: answer.outcome === 'released' ? 'Released, and kept as a record. You can get label prices again.' : 'The label was there, and is saved.' })
   } catch (error) {
     revalidateOffice()
     return failureOf(error)
@@ -248,9 +252,11 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     const data = byShipment.parse(input)
     const shipment = await readShipment(data.shipmentId)
     if (!shipment) return fail(SHIPMENT_GONE)
-    if (shipment.status === 'voided') return ok()
     if (shipment.status === 'buying') return fail('This label is not confirmed yet. Check it first.')
     const stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
+    // A released attempt is voided already; only one whose label turned up in Shippo has anything to give back
+    const releasedFound = shipment.status === 'voided' && stored.released !== null && stored.found
+    if (shipment.status === 'voided' && !releasedFound) return ok()
     const ids = stored.transactionIds
     if (ids.length === 0) return fail('This shipment has no label to void. Use Remove tracking.')
     const done = new Set(stored.refunded)
@@ -274,14 +280,19 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     }
     if (done.size < ids.length) {
       if (done.size > stored.refunded.length) {
-        const remembered = encodeLabels(stored.urls, ids, stored.boxes, [...done])
+        const remembered = encodeLabels(stored.urls, ids, stored.boxes, [...done], stored.settled, stored.released, stored.found)
         if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered))
       }
       revalidateOffice()
       const said = ids.length > 1 ? `${done.size} of ${ids.length} labels refunded. Void again to finish. ` : ''
       return fail(`${said}${trouble.join(' ')}`.trim())
     }
-    await batch(voidShipment(shipment.orderId, shipment.id))
+    if (releasedFound) {
+      const remembered = encodeLabels(stored.urls, ids, stored.boxes, [...done], stored.settled, stored.released, stored.found)
+      if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered))
+    } else {
+      await batch(voidShipment(shipment.orderId, shipment.id))
+    }
     revalidateOffice()
     return ok()
   } catch (error) {
@@ -289,7 +300,7 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
   }
 }
 
-/** "Remove tracking" / "Undo delivered": a shipment with no Shippo label (added by hand, or a local delivery or pickup marked done) goes, and the order is waiting again. No call to Shippo. */
+/** "Remove tracking" / "Undo delivered": a shipment with no Shippo label (added by hand, or a local delivery or pickup marked done) is set to `voided`, kept as a record (its email record with it), and the order is waiting again. No call to Shippo. */
 export async function removeShipment(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('orders')
@@ -325,7 +336,7 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
         logFailure('refund', error)
         return fail(SHIPPO_DOWN)
       }
-      const settled = encodeLabels(stored.urls, stored.transactionIds, stored.boxes, stored.refunded, true)
+      const settled = encodeLabels(stored.urls, stored.transactionIds, stored.boxes, stored.refunded, true, stored.released, stored.found)
       if (settled !== null) await database().execute(rememberSettled(shipment.id, settled))
       revalidateOffice()
       return ok({ message: 'The refund is final.' })

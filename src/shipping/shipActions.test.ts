@@ -2,6 +2,7 @@ import { requireSectionForAction, AccessError } from '@/auth/access'
 import { sendRow } from '@/mail/orderMailLive'
 import { database, ensureShippedEmail } from './shipLive'
 import { getTransaction, refundLabel, quoteLabel, ShippoError, type Transaction } from './shippo'
+import { checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
 import {
   addTrackingByHand, buyShippingLabel, changeShipTo, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, voidLabel,
 } from './shipActions'
@@ -29,7 +30,7 @@ vi.mock('./shipLive', () => ({
 }))
 vi.mock('./shippo', async (actual) => ({ ...(await actual<typeof import('./shippo')>()), quoteLabel: vi.fn(), getTransaction: vi.fn(), refundLabel: vi.fn() }))
 const buyDeps = vi.hoisted(() => ({ calls: [] as unknown[] }))
-vi.mock('./buy', async (actual) => ({ ...(await actual<typeof import('./buy')>()), buyLabel: vi.fn(async (input: unknown) => (buyDeps.calls.push(input), { ok: true, shipmentId: 's', emailId: null, outcome: 'saved' })) }))
+vi.mock('./buy', async (actual) => ({ ...(await actual<typeof import('./buy')>()), buyLabel: vi.fn(async (input: unknown) => (buyDeps.calls.push(input), { ok: true, shipmentId: 's', emailId: null, outcome: 'saved' })), releaseUnconfirmed: vi.fn(async () => ({ ok: true, shipmentId: 's1', emailId: null, outcome: 'released' })), checkReleased: vi.fn(async () => ({ ok: true, shipmentId: 's1', emailId: null, outcome: 'found' })), checkPurchase: vi.fn(async () => ({ ok: true, shipmentId: 's1', emailId: null, outcome: 'saved' })) }))
 
 const tx = (over: Partial<Transaction> = {}): Transaction => ({
   id: 'tx-1', state: 'success', trackingNumber: 'T1', trackingUrl: null, labelUrl: null, mark: '', rateId: null, amountCents: null, carrier: null, service: null, trackingStatus: null, trackingDate: null, messages: [], word: 'SUCCESS', ...over,
@@ -304,7 +305,7 @@ describe('a partial void, and a shipment with no label (I5, M1)', () => {
     expect(live.batches).toEqual([])
   })
 
-  test('Remove tracking / Undo delivered removes a shipment with no label, and refuses one that has one or is being bought', async () => {
+  test('Remove tracking / Undo delivered sets a shipment with no label to voided (one batch, nothing deleted), and refuses one that has one or is being bought', async () => {
     live.rows = [[{ id: 's1', order_id: 'o1', status: 'shipped', shippo_transaction_id: null, label_url: null }]]
     expect(await removeShipment({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
     expect(live.batches).toHaveLength(1)
@@ -313,6 +314,54 @@ describe('a partial void, and a shipment with no label (I5, M1)', () => {
     expect((await removeShipment({ shipmentId: 's1' })).ok).toBe(false)
     live.rows = [[{ id: 's1', order_id: 'o1', status: 'buying', shippo_transaction_id: null, label_url: null }]]
     expect((await removeShipment({ shipmentId: 's1' })).ok).toBe(false)
+    expect(live.batches).toHaveLength(1)
+  })
+})
+
+describe('a released attempt (N2)', () => {
+  const kept = (extra: Record<string, unknown> = {}) => JSON.stringify({ labels: [], transactions: [], released: { at: '2026-12-16T10:00:00.000Z', by: 'u1' }, ...extra })
+  const row = (label: string, status = 'voided', tx: string | null = null) => [{ id: 's1', order_id: 'o1', status, shippo_transaction_id: tx, label_url: label }]
+
+  test('the release is handed the signed-in user\'s id, and says it kept a record', async () => {
+    expect(await releaseLabelAttempt({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'Released, and kept as a record. You can get label prices again.' } })
+    expect(vi.mocked(releaseUnconfirmed).mock.calls[0][1]).toBe('u1')
+  })
+
+  test('Check again on a released attempt looks for the attempt\'s label and says it loudly when one is there; on a live row it is the ordinary check', async () => {
+    live.rows = [row(kept())]
+    expect(await checkLabelPurchase({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'Shippo now shows a label for this attempt. Void it to get it refunded.' } })
+    expect(checkReleased).toHaveBeenCalled()
+    expect(checkPurchase).not.toHaveBeenCalled()
+    live.rows = [row(null as unknown as string, 'buying')]
+    await checkLabelPurchase({ shipmentId: 's1' })
+    expect(checkPurchase).toHaveBeenCalled()
+  })
+
+  test('a label that turned up is refunded by Void label; the record stays voided, nothing is announced, and every refund is remembered', async () => {
+    live.rows = [row(kept({ transactions: ['tx-8', 'tx-9'], labels: ['https://l.test/8', 'https://l.test/9'], found: true }), 'voided', 'tx-8')]
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id }))
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'accepted' })
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(vi.mocked(refundLabel).mock.calls.map((call) => call[0])).toEqual(['tx-8', 'tx-9'])
+    expect(live.batches).toEqual([])
+    const saved = JSON.stringify(live.executed.at(-1))
+    expect(saved).toContain('refunded')
+    expect(saved).toContain('released')
+  })
+
+  test('a released attempt whose label never turned up has nothing to refund: Void label is a no-op', async () => {
+    live.rows = [row(kept({ transactions: ['tx-1'] }), 'voided', 'tx-1')]
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(refundLabel).not.toHaveBeenCalled()
+  })
+})
+
+describe('a refund still pending on a second void', () => {
+  test('Shippo\'s word REFUNDPENDING means asked already: it is not asked again, and the shipment is voided', async () => {
+    live.rows = [[{ id: 's1', order_id: 'o1', status: 'shipped', shippo_transaction_id: 'tx-1', label_url: null }]]
+    vi.mocked(getTransaction).mockResolvedValue(tx({ state: 'refunded', word: 'REFUNDPENDING' }))
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(refundLabel).not.toHaveBeenCalled()
     expect(live.batches).toHaveLength(1)
   })
 })

@@ -29,6 +29,22 @@ describe('the email line of a shipment', () => {
   })
 })
 
+describe('a released attempt and a removed tracking', () => {
+  const released = JSON.stringify({ labels: [], transactions: [], released: { at: '2026-12-16T10:00:00.000Z', by: 'u1', word: 'REFUNDERROR' } })
+  test('a released attempt shows its day and word, is not through Shippo, and no label is shown until one turns up', () => {
+    const view = shipmentViewOf(row({ status: 'voided', labelUrl: released, shippoTransactionId: null }), null, true, NOW)
+    expect(view).toMatchObject({ released: { word: 'REFUNDERROR' }, releasedFound: false, throughShippo: false, removed: false, labelUrls: [] })
+    const found = JSON.stringify({ labels: ['https://l.test/1.pdf'], transactions: ['tx1'], released: { at: '2026-12-16T10:00:00.000Z', by: 'u1' }, found: true })
+    expect(shipmentViewOf(row({ status: 'voided', labelUrl: found }), null, true, NOW)).toMatchObject({ releasedFound: true, throughShippo: true })
+    const done = JSON.stringify({ labels: ['https://l.test/1.pdf'], transactions: ['tx1'], released: { at: '2026-12-16T10:00:00.000Z', by: 'u1' }, found: true, refunded: ['tx1'] })
+    expect(shipmentViewOf(row({ status: 'voided', labelUrl: done }), null, true, NOW).releasedFound).toBe(false)
+  })
+  test('a voided hand shipment is a removed one', () => {
+    expect(shipmentViewOf(row({ status: 'voided', labelUrl: null, shippoTransactionId: null }), null, true, NOW).removed).toBe(true)
+    expect(shipmentViewOf(row({ status: 'voided' }), null, true, NOW).removed).toBe(false)
+  })
+})
+
 describe('the refund of a voided shipment', () => {
   test('asked until Shippo\'s word says final; nothing for a live shipment', () => {
     expect(shipmentViewOf(row({ status: 'voided' }), null, true, NOW).refund).toBe('asked')

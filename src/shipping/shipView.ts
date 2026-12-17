@@ -1,4 +1,4 @@
-import type { Day } from '@/kit/days'
+import { dayOfInstant, type Day } from '@/kit/days'
 import type { Delivery } from '@/orders/order'
 import { HELD_PREFIX } from '@/mail/marks'
 import { stateOf } from '@/mail/states'
@@ -29,6 +29,12 @@ export type ShipmentView = {
   createdMs: number
   /** For a voided shipment: the refund was asked (Shippo may take days to settle it) or Shippo's word says it is final; null otherwise */
   refund: 'asked' | 'done' | null
+  /** The owner released this attempt (a kept record): the day, and Shippo's word if a transaction was kept */
+  released: { day: Day; word: string | null } | null
+  /** After the release a label turned up in Shippo for this attempt, and not every label is refunded: say so loudly and offer Void label */
+  releasedFound: boolean
+  /** A voided shipment that was a hand shipment taken off (not a label, not a released attempt) */
+  removed: boolean
   /** A shipment with no Shippo label can be taken off: its button's words, or null */
   removable: 'Remove tracking' | 'Undo delivered' | null
   email: EmailLine
@@ -121,9 +127,12 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     costCents: row.costCents,
     shippedDay: row.shippedDay,
     deliveredDay: row.deliveredDay,
-    throughShippo: stored.transactionIds.length > 0,
+    throughShippo: stored.transactionIds.length > 0 && stored.released === null || (stored.released !== null && stored.found),
     labelNotice: labelNotice(stored),
     createdMs: row.createdAt.getTime(),
+    released: stored.released === null ? null : { day: dayOfInstant(new Date(stored.released.at)), word: stored.released.word ?? null },
+    releasedFound: row.status === 'voided' && stored.released !== null && stored.found && stored.refunded.length < stored.transactionIds.length,
+    removed: row.status === 'voided' && stored.released === null && stored.transactionIds.length === 0,
     refund: row.status !== 'voided' ? null : stored.settled ? 'done' : 'asked',
     removable: stored.transactionIds.length > 0 || stored.urls.length > 0 || row.status === 'buying' ? null : row.carrier === null && (row.service === 'Local delivery' || row.service === 'Pickup') ? 'Undo delivered' : 'Remove tracking',
     email: emailLineOf(email, hasAddress, row.status, now),

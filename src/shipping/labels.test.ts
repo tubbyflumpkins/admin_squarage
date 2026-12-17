@@ -124,10 +124,10 @@ describe('a stored label', () => {
     expect(encodeLabels(['https://a.test/1.pdf'], ['t1'])).toBe('https://a.test/1.pdf')
     const many = encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'], 2)!
     expect(JSON.parse(many)).toEqual({ labels: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactions: ['t1', 't2'], boxes: 2 })
-    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [], settled: false })
-    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [], settled: false })
-    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false })
-    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false })
+    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false })
+    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [], settled: false, released: null, found: false })
+    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false })
+    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false })
     expect(encodeLabels([], [])).toBeNull()
     expect(encodeLabels([], ['t1'])).toBeNull()
   })
@@ -144,6 +144,14 @@ describe('a stored label', () => {
     const settled = encodeLabels(['https://a.test/1.pdf'], ['t1'], null, ['t1'], true)!
     expect(decodeLabels(settled, 't1')).toMatchObject({ settled: true, refunded: ['t1'] })
     expect(decodeLabels('https://a.test/1.pdf', 't1').settled).toBe(false)
+  })
+
+  test('a released attempt is always JSON: who, when and Shippo\'s word, with the transaction kept, and whether a label turned up', () => {
+    const released = { at: '2026-12-16T10:00:00.000Z', by: 'u1', word: 'REFUNDERROR' }
+    expect(decodeLabels(encodeLabels([], [], null, [], false, released), null)).toMatchObject({ released, found: false, transactionIds: [] })
+    expect(decodeLabels(encodeLabels([], ['t1'], null, [], false, released), 't1')).toMatchObject({ released, transactionIds: ['t1'] })
+    expect(decodeLabels(encodeLabels(['https://a.test/1.pdf'], ['t1'], null, [], false, released, true), 't1')).toMatchObject({ found: true, urls: ['https://a.test/1.pdf'] })
+    expect(decodeLabels('https://a.test/1.pdf', 't1').released).toBeNull()
   })
 
   test('a notice is said for fewer labels than boxes and for a partial refund, and for nothing else', () => {

@@ -24,7 +24,18 @@ export const COOLDOWN_SECONDS = 60
  * order's row locked (so a second press, tab or user waits here and then reads what the first committed), then the
  * insert whose `not exists` is that read. `known` is the number of live shipments the page showed: if the order has another count now (a label bought in another tab, a void), nothing is written, so a second label is only ever a deliberate one. The answer of the second statement has a row only for the press that took the turn.
  */
-export function beginBuying(input: { id: string; orderId: string; carrier: string; service: string; known: number }): [SQL, SQL] {
+/** The address the press compared with Shippo's shipment, tested again inside the insert (after the lock), so a Change address that lands in between buys nothing. */
+export type ExpectedTo = { name: string; street1: string; street2: string; city: string; state: string; zip: string }
+
+/** SQL: the order's address as it is now equals `to` (trimmed, case-insensitive), the name being `ship_to.name` else the customer's. */
+export function addressIs(to: ExpectedTo): SQL {
+  const same = (column: SQL, want: string) => sql`lower(btrim(coalesce(${column}, ''))) = ${want.trim().toLowerCase()}`
+  return sql`${same(sql`coalesce(nullif(btrim(o.ship_to ->> 'name'), ''), o.customer_name)`, to.name)}
+    and ${same(sql`o.ship_to #>> '{address,line1}'`, to.street1)} and ${same(sql`o.ship_to #>> '{address,line2}'`, to.street2)}
+    and ${same(sql`o.ship_to #>> '{address,city}'`, to.city)} and ${same(sql`o.ship_to #>> '{address,state}'`, to.state)} and ${same(sql`o.ship_to #>> '{address,postal_code}'`, to.zip)}`
+}
+
+export function beginBuying(input: { id: string; orderId: string; carrier: string; service: string; known: number; to: ExpectedTo }): [SQL, SQL] {
   return [
     lockOrder(input.orderId),
     sql`
@@ -35,6 +46,7 @@ export function beginBuying(input: { id: string; orderId: string; carrier: strin
         and not exists (select 1 from shipments s where s.order_id = o.id and s.status = 'buying')
         and not exists (select 1 from shipments s where s.order_id = o.id and s.status <> 'voided' and s.created_at > now() - make_interval(secs => ${COOLDOWN_SECONDS}))
         and (select count(*) from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying')) = ${input.known}::int
+        and ${addressIs(input.to)}
       returning id`,
   ]
 }
@@ -184,15 +196,36 @@ export function changeAddress(input: { orderId: string; name: string; address: S
 
 /** Which labels of a shipment have been given back so far, remembered in the stored labels (a partial void). Only a live shipment. */
 export function rememberRefunded(id: string, labelUrl: string): SQL {
-  return sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status not in ('voided', 'buying') returning id`
+  return sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status <> 'buying' returning id`
 }
 
-/** "Remove this tracking" / "Undo delivered": a shipment with no Shippo label goes. Never one with a transaction or a label, never one being bought. */
-export function removeHandShipment(orderId: string, id: string): [SQL, SQL] {
+/**
+ * "Remove tracking" / "Undo delivered": a shipment with no Shippo label is set to `voided` (a kept record, never deleted: its email record would go with it), and a
+ * shipped email that still waits is ended as a void ends it. Never a row with a transaction or label, never one being bought.
+ */
+export function removeHandShipment(orderId: string, id: string): [SQL, SQL, SQL] {
   return [
     lockOrder(orderId),
-    sql`delete from shipments where id = ${id} and order_id = ${orderId} and shippo_transaction_id is null and label_url is null and status <> 'buying' returning id`,
+    sql`update shipments set status = 'voided', updated_at = now() where id = ${id} and order_id = ${orderId} and shippo_transaction_id is null and label_url is null and status not in ('voided', 'buying') returning id`,
+    sql`
+      update order_emails set status = 'failed', error = 'Not sent: the tracking was removed.'
+      where shipment_id = ${id} and kind = 'shipped' and status = 'queued' and (error is null or left(error, ${HELD_PREFIX.length}) = ${HELD_PREFIX})
+        and exists (select 1 from shipments s where s.id = ${id} and s.status = 'voided')`,
   ]
+}
+
+/**
+ * The OWNER's release of a `buying` row Shippo has no record of (or holds in a state we do not know): the row is KEPT, as `voided`, with the transaction id if
+ * there is one and a mark in its stored labels (who, when, Shippo's word). Never shown or announced to the customer; the order waits again. Only while `buying`;
+ * answers a row only when this statement changed it.
+ */
+export function keepReleased(id: string, transactionId: string | null, labelUrl: string): SQL {
+  return sql`update shipments set status = 'voided', shippo_transaction_id = coalesce(shippo_transaction_id, ${transactionId}::text), label_url = ${labelUrl}, updated_at = now() where id = ${id} and status = 'buying' returning id`
+}
+
+/** A label turned up in Shippo for a released attempt: its labels and ids are written into the stored labels; the row stays `voided`. */
+export function recordFound(id: string, labelUrl: string, transactionId: string): SQL {
+  return sql`update shipments set label_url = ${labelUrl}, shippo_transaction_id = coalesce(shippo_transaction_id, ${transactionId}), updated_at = now() where id = ${id} and status = 'voided' and label_url like '%"released"%' returning id`
 }
 
 /** Shippo says every refund of a voided shipment is final: remembered in the stored labels (a voided shipment only). */

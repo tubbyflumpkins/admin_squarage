@@ -1,9 +1,10 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, addByHand, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, addByHand, addressIs, keepReleased, recordFound, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
+const TO = { name: 'Pat', street1: '2 Test Ave', street2: '', city: 'Austin', state: 'TX', zip: '78701' }
 const dialect = new PgDialect()
 const q = (statement: SQL) => {
   const { sql, params } = dialect.sqlToQuery(statement)
@@ -11,7 +12,7 @@ const q = (statement: SQL) => {
 }
 
 describe('the first step of a purchase', () => {
-  const [lock, insert] = beginBuying({ id: 's1', orderId: 'o1', carrier: 'UPS', service: 'Ground', known: 1 })
+  const [lock, insert] = beginBuying({ id: 's1', orderId: 'o1', carrier: 'UPS', service: 'Ground', known: 1, to: TO })
 
   test('the order\'s row is locked first, then a `buying` row is written only if none is buying and no shipment was made a moment ago', () => {
     expect(q(lock).sql).toBe('select id from orders where id = $1 for update')
@@ -24,6 +25,14 @@ describe('the first step of a purchase', () => {
     expect(params).toContain('s1')
     expect(params).toContain('o1')
     expect(params).toContain(COOLDOWN_SECONDS)
+  })
+
+  test('the address the press compared is tested inside the same insert, after the lock: name, street, line 2, city, state, ZIP (N1)', () => {
+    const { sql, params } = q(insert)
+    expect(sql).toContain("coalesce(nullif(btrim(o.ship_to ->> 'name'), ''), o.customer_name)")
+    for (const part of ["o.ship_to #>> '{address,line1}'", "'{address,line2}'", "'{address,city}'", "'{address,state}'", "'{address,postal_code}'"]) expect(sql).toContain(part)
+    expect(params).toEqual(expect.arrayContaining(['pat', '2 test ave', 'austin', 'tx', '78701']))
+    expect(q(addressIs({ ...TO, street1: ' 9 MOVED ' })).params).toContain('9 moved')
   })
 
   test('only a paid order that is not cancelled, not refunded in full, and ships by carrier takes a label', () => {
@@ -94,15 +103,28 @@ describe('giving a label back, and the rest', () => {
     expect(params).toContain(false)
   })
 
-  test('a partial void is remembered only on a live shipment', () => {
-    expect(q(rememberRefunded('s1', '{}')).sql).toContain("status not in ('voided', 'buying')")
+  test('a partial void is remembered on any shipment but one being bought (a released attempt whose label turned up too)', () => {
+    expect(q(rememberRefunded('s1', '{}')).sql).toContain("status <> 'buying'")
   })
 
-  test('removing a hand shipment: the order locked, never a row with a transaction or label or one being bought', () => {
-    const [lock, remove] = removeHandShipment('o1', 's1')
+  test('removing a hand shipment keeps the row as voided (its email record would go with a delete) and ends a waiting email; never a row with a transaction or label', () => {
+    const [lock, remove, email] = removeHandShipment('o1', 's1')
     expect(q(lock).sql).toContain('for update')
+    expect(q(remove).sql).toContain("update shipments set status = 'voided'")
+    expect(q(remove).sql).not.toContain('delete')
     expect(q(remove).sql).toContain('shippo_transaction_id is null and label_url is null')
-    expect(q(remove).sql).toContain("status <> 'buying'")
+    expect(q(remove).sql).toContain("status not in ('voided', 'buying')")
+    expect(q(email).sql).toContain("error = 'Not sent: the tracking was removed.'")
+    expect(q(email).sql).toContain("status = 'queued'")
+  })
+
+  test('the owner\'s release KEEPS the row as voided with its mark and any transaction id, only while buying', () => {
+    const { sql, params } = q(keepReleased('s1', 'tx-1', '{"released":{}}'))
+    expect(sql).toContain("set status = 'voided'")
+    expect(sql).not.toContain('delete')
+    expect(sql).toContain("and status = 'buying'")
+    expect(params).toContain('tx-1')
+    expect(q(recordFound('s1', '{}', 'tx-2')).sql).toContain("status = 'voided' and label_url like '%\"released\"%'")
   })
 
   test('delivered by hand: a live shipment only; tracking never moves a delivered or given-back one', () => {

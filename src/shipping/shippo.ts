@@ -419,7 +419,7 @@ export async function purchaseLabel(input: { rateId: string; shipmentId: string;
 async function siblings(rateId: string, have: Transaction[], options: QuoteOptions): Promise<Transaction[]> {
   const { status, json } = await send({ method: 'GET', path: `/transactions/?rate=${encodeURIComponent(rateId)}&results=100`, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
   if (status < 200 || status >= 300) return have
-  const found = transactionsOf(json).filter((one) => one.state === 'success')
+  const found = transactionsOf(json).filter((one) => one.state === 'success' && one.rateId === rateId)
   const ids = new Set(have.map((one) => one.id))
   return [...have, ...found.filter((one) => !ids.has(one.id))]
 }
@@ -521,7 +521,8 @@ export async function listRateTransactions(rateId: string, options: QuoteOptions
   if (problem) throw problem
   if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
   if (!Array.isArray(record(json)?.results)) throw new ShippoError('malformed', status)
-  return transactionsOf(json)
+  // Only this rate's own transactions, whatever the list returns: a filter that were ignored must not pull another order's labels in
+  return transactionsOf(json).filter((one) => one.rateId === rateId)
 }
 
 /** One transaction by its id, and with it every other made label of its rate (a shipment of several boxes). Throws ShippoError. */

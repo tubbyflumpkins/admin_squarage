@@ -4,7 +4,7 @@ import { after } from 'next/server'
 import { db } from '@/db'
 import { sendRow } from '@/mail/orderMailLive'
 import type { BuyDeps, BuyShippo, BuyStore, Row } from './buy'
-import { beginBuying, buyable, completeBought, keepPending, queueShippedEmail, releaseBuying } from './shipStatements'
+import { addressIs, beginBuying, buyable, completeBought, keepPending, keepReleased, queueShippedEmail, recordFound, releaseBuying } from './shipStatements'
 import { findPurchase, getRate, getShipment, getTransactionWithSiblings, guardedKey, listRateTransactions, purchaseLabel } from './shippo'
 
 // The buy rule as this server runs it: the real database and Shippo behind buy.ts. The database writes are the
@@ -33,15 +33,27 @@ export const liveBuyStore: BuyStore = {
       await database().execute(sql`
         select (${buyable}) as eligible,
           exists (select 1 from shipments s where s.order_id = o.id and s.status = 'buying') as buying,
-          (select count(*) from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying'))::int as live
+          (select count(*) from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying'))::int as live,
+          (${addressIs(input.to)}) as same_address
         from orders o where o.id = ${input.orderId}`)
     ).rows
     if (facts === undefined || facts.eligible !== true) return 'ineligible'
     if (facts.buying === true) return 'busy'
+    if (facts.same_address !== true) return 'changed'
     return Number(facts.live) !== input.known ? 'stale' : 'busy'
   },
   async release(id) {
     await database().execute(releaseBuying(id))
+  },
+  async keepReleased(id, transactionId, labelUrl) {
+    return (await database().execute(keepReleased(id, transactionId, labelUrl))).rows.length > 0
+  },
+  async recordFound(id, labelUrl, transactionId) {
+    return (await database().execute(recordFound(id, labelUrl, transactionId))).rows.length > 0
+  },
+  async loadReleased(id) {
+    const [row] = (await database().execute(sql`select s.id, s.order_id, s.carrier, s.service, s.shippo_transaction_id, s.created_at, s.label_url from shipments s where s.id = ${id} and s.status = 'voided' and s.label_url like '%"released"%'`)).rows
+    return row === undefined ? null : rowOf(row)
   },
   async keepPending(id, transactionId) {
     await database().execute(keepPending(id, transactionId))
@@ -56,12 +68,16 @@ export const liveBuyStore: BuyStore = {
   },
   async load(id): Promise<Row | null> {
     const [row] = (
-      await database().execute(sql`select s.id, s.order_id, s.carrier, s.service, s.shippo_transaction_id, s.created_at from shipments s where s.id = ${id} and s.status = 'buying'`)
+      await database().execute(sql`select s.id, s.order_id, s.carrier, s.service, s.shippo_transaction_id, s.created_at, s.label_url from shipments s where s.id = ${id} and s.status = 'buying'`)
     ).rows
-    if (row === undefined) return null
-    const at = row.created_at instanceof Date ? row.created_at : new Date(String(row.created_at))
-    return { id: String(row.id), orderId: String(row.order_id), carrier: row.carrier === null ? null : String(row.carrier), service: row.service === null ? null : String(row.service), shippoTransactionId: row.shippo_transaction_id === null ? null : String(row.shippo_transaction_id), createdAt: at }
+    return row === undefined ? null : rowOf(row)
   },
+}
+
+function rowOf(row: Record<string, unknown>): Row {
+  const at = row.created_at instanceof Date ? row.created_at : new Date(String(row.created_at))
+  const text = (value: unknown) => (value === null || value === undefined ? null : String(value))
+  return { id: String(row.id), orderId: String(row.order_id), carrier: text(row.carrier), service: text(row.service), shippoTransactionId: text(row.shippo_transaction_id), createdAt: at, labelUrl: text(row.label_url) }
 }
 
 export const liveShippo: BuyShippo = {
