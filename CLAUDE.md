@@ -51,6 +51,7 @@ The routes, roles, guards and the shape of an action are in the `architecture` s
 - Days are `'YYYY-MM-DD'` strings in the studio's time zone (`src/kit/days.ts`). Money is integer cents (`src/kit/money.ts`).
 - Every page has exactly one h1, from `PageHeader`.
 - Copy a person reads: short sentences, plain words, no em dashes.
+- All mail leaves through one function, `sendMail` in `src/mail/send.ts` (nothing else imports `resend`). Outside production it mails only the one address in `MAIL_ALLOWED_TO`, and nobody if that is unset. See the `emails` skill.
 - Git: small commits, one change each, as the work goes. Never push unasked.
 - No secrets, connection strings, database ids or email addresses in docs or code comments.
 
@@ -68,5 +69,6 @@ The routes, roles, guards and the shape of an action are in the `architecture` s
 - `.claude/skills/storefront`: the website's checkout: the start and shipping calls, the checkouts row, shipping offers, the flat test rate
 - `.claude/skills/payments`: Stripe: the flow, an order's payment states, the traps, local and preview testing, the going-live runbook (test keys only until Dylan says)
 - `.claude/skills/settings`: users, roles, passwords, the lead time, who build tasks go to
+- `.claude/skills/emails`: the customer's emails, the one guarded sender, the Emails tab
 - `.claude/skills/email-capture`: the website's public endpoint
 - `.claude/skills/carry-over`: old to-dos, events and sales, copied at the swap (done 2026-12-15)
