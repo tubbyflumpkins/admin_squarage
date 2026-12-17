@@ -5,7 +5,8 @@ import { createTurns, storeLimits } from './checkoutCore'
 import { CUSTOMER, SECRET, expectCleanLogs, fakeDeps, stripeFailure, type FakeDeps } from './checkoutFakes'
 import type { CheckoutRow } from './checkoutRows'
 import { createShippingHandler } from './shipping'
-import { createStartHandler, type StartInput } from './start'
+import { linesHash } from './linesHash'
+import { createStartHandler, sessionVerdict, type StartInput } from './start'
 
 const BEARER = `Bearer ${SECRET}`
 const cart = (lines: { variantId: string; quantity: number; unitCents?: number }[], more: Record<string, unknown> = {}) => ({ source: { kind: 'cart', lines }, delivery: 'ship', ...more })
@@ -406,8 +407,11 @@ describe('the same checkout', () => {
     expect(body(answer)).toMatchObject({ checkoutId: id, statusToken: first.statusToken, clientSecret: first.clientSecret, subtotalCents: 64_500, shipTo: null, options: [], selectedId: null })
     expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update'])
     const [{ update }] = deps.stripe.of('update')
-    expect(Object.keys(update)).toEqual(['line_items'])
+    // The lines and their hash, and nothing else: the session then says which lines it holds
+    expect(Object.keys(update).sort()).toEqual(['line_items', 'metadata'])
     expect('line_items' in update && update.line_items.map((line) => [line.price_data.unit_amount, line.quantity])).toEqual([[20_000, 3], [4_500, 1]])
+    expect('metadata' in update && update.metadata).toEqual({ lines_hash: linesHash(row().lines) })
+    expect(deps.stripe.sessions.get(session)!.linesHash).toBe(linesHash(row().lines))
     expect(row()).toMatchObject({ sessionId: session, subtotalCents: 64_500, status: 'open' })
     expect(row().lines.map((line) => line.quantity)).toEqual([3, 1])
     // the row was written before Stripe was asked
@@ -423,7 +427,7 @@ describe('the same checkout', () => {
     const answer = await ask(deps, cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id }))
     expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update'])
     const [{ update }] = deps.stripe.of('update')
-    expect(Object.keys(update).sort()).toEqual(['collected_information', 'line_items', 'shipping_options'])
+    expect(Object.keys(update).sort()).toEqual(['collected_information', 'line_items', 'metadata', 'shipping_options'])
     expect(update).toMatchObject({
       line_items: [{ quantity: 2 }],
       collected_information: { shipping_details: { name: CUSTOMER.name, address: { line1: CUSTOMER.line1, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' } } },
@@ -572,6 +576,135 @@ describe('the session is checked against its row on every reuse', () => {
     expectCleanLogs(deps)
   })
 
+  // Two carts of one price: 9 in oak at $200 and 10 in birch at $180 are both $1,800. The subtotal cannot tell them apart
+  const NINE_OAK = [{ variantId: 'v-oak', quantity: 9 }]
+  const TEN_BIRCH = [{ variantId: 'v-birch', quantity: 10 }]
+
+  test('a new session carries the hash of its lines in its metadata, beside the order and the checkout, never in the payment\'s', async () => {
+    const { deps, row } = await begun(NINE_OAK)
+    // begun() clears the calls: the session itself is read
+    const session = deps.stripe.sessions.get(row().sessionId!)!
+    expect(session.request.metadata.lines_hash).toBe(linesHash(row().lines))
+    expect(session.request.payment_intent_data.metadata).toEqual({ order_id: row().orderId, checkout_id: row().id })
+  })
+
+  test('the row holds another cart of the SAME price than its session (Stripe did not take the change, and the put-back failed): the next call writes the row\'s lines to the session, never hands it back as it is', async () => {
+    const { ask, deps, first, id, row } = await begun(NINE_OAK)
+    const session = deps.stripe.sessions.get(row().sessionId!)!
+    const other = cart(TEN_BIRCH, { checkoutId: id })
+    // The claim takes (the row holds the birch), Stripe refuses the update, and the put-back is lost
+    deps.stripe.failNext = 'update'
+    deps.db.loseChange = deps.db.changes + 2
+    expect(await ask(deps, other)).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(row().lines.map((line) => [line.variantId, line.quantity])).toEqual([['v-birch', 10]])
+    expect(session.lines).toEqual([{ amount: 20_000, quantity: 9 }])
+    // ... and their subtotals are one: only the hash differs
+    expect(row().subtotalCents).toBe(180_000)
+    expect(session.linesHash).not.toBe(linesHash(row().lines))
+
+    deps.stripe.calls.length = 0
+    const again = await ask(deps, other)
+    expect(again.status).toBe(200)
+    expect(body(again).clientSecret).toBe(first.clientSecret)
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update'])
+    expect(session.lines).toEqual([{ amount: 18_000, quantity: 10 }])
+    expect(session.linesHash).toBe(linesHash(row().lines))
+    // and now it is quiet
+    deps.stripe.calls.length = 0
+    expect((await ask(deps, other)).status).toBe(200)
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+    expectCleanLogs(deps)
+  })
+
+  test('Stripe takes a line update and answers without the hash sent: the session is never kept or handed back, it is replaced by a new one that holds the lines and their hash', async () => {
+    const { ask, deps, first, id, row } = await begun(NINE_OAK)
+    const old = row().sessionId!
+    deps.stripe.dropHash = true
+    const answer = await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))
+    expect(answer.status).toBe(200)
+    // A new session, never the one whose lines and hash may disagree
+    expect(body(answer).clientSecret).not.toBe(first.clientSecret)
+    expect(deps.stripe.sessions.get(old)!.status).toBe('expired')
+    expect(deps.stripe.open()).toEqual([row().sessionId])
+    expect(row().sessionId).not.toBe(old)
+    const made = deps.stripe.sessions.get(row().sessionId!)!
+    expect(row().lines.map((line) => [line.variantId, line.quantity])).toEqual([['v-birch', 10]])
+    expect(made.lines).toEqual([{ amount: 18_000, quantity: 10 }])
+    expect(made.linesHash).toBe(linesHash(row().lines))
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update', 'expire', 'create'])
+    expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: Stripe updated session …${old.slice(-6)} without the lines' hash. The session is replaced.`])
+    // and the same call again is steady: the new session holds what the row holds
+    deps.stripe.calls.length = 0
+    expect((await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))).status).toBe(200)
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+  })
+
+  test('the hash not kept and the old session cannot be closed: retry, and the row keeps the NEW lines, so it never agrees with a session that may hold them under the old hash', async () => {
+    const { ask, deps, first, id, row } = await begun(NINE_OAK)
+    const old = row().sessionId!
+    const session = deps.stripe.sessions.get(old)!
+    deps.stripe.dropHash = true
+    deps.stripe.failNext = 'expire'
+    expect(await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(row().sessionId).toBe(old)
+    expect(row().lines.map((line) => [line.variantId, line.quantity])).toEqual([['v-birch', 10]])
+    // The fake applied the lines and not the hash: one subtotal, two hashes
+    expect(session.lines).toEqual([{ amount: 18_000, quantity: 10 }])
+    expect(session.linesHash).not.toBe(linesHash(row().lines))
+    // The next call does not hand it back: it writes again, and with Stripe keeping the hash this time the same session stands
+    deps.stripe.dropHash = false
+    const again = await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))
+    expect(again.status).toBe(200)
+    expect(body(again).clientSecret).toBe(first.clientSecret)
+    expect(session.linesHash).toBe(linesHash(row().lines))
+  })
+
+  test('a line update of the same price Stripe applied and never answered (the row put back): the next call with the OLD cart writes it back', async () => {
+    const { ask, deps, id, row } = await begun(NINE_OAK)
+    const session = deps.stripe.sessions.get(row().sessionId!)!
+    deps.stripe.failNext = 'update-after'
+    expect(await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))).toEqual({ status: 503, body: { problem: 'retry' } })
+    // Stripe holds the birch, the row (put back) the oak: one subtotal
+    expect(session.lines).toEqual([{ amount: 18_000, quantity: 10 }])
+    expect(row().lines.map((line) => line.variantId)).toEqual(['v-oak'])
+    deps.stripe.calls.length = 0
+    expect((await ask(deps, cart(NINE_OAK, { checkoutId: id }))).status).toBe(200)
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update'])
+    expect(session.lines).toEqual([{ amount: 20_000, quantity: 9 }])
+    expect(session.linesHash).toBe(linesHash(row().lines))
+  })
+
+  test('a session made before the hash was written has none: it is reused by its subtotal as before, and its next line update writes one', async () => {
+    const { ask, deps, first, id, row } = await begun(NINE_OAK)
+    const session = deps.stripe.sessions.get(row().sessionId!)!
+    session.linesHash = null
+    const same = await ask(deps, cart(NINE_OAK, { checkoutId: id }))
+    expect(body(same).clientSecret).toBe(first.clientSecret)
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+    expect(session.linesHash).toBeNull()
+    expect((await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))).status).toBe(200)
+    expect(session.linesHash).toBe(linesHash(row().lines))
+  })
+
+  test('the verdict: the lines agree only when the subtotal and the hash both do; no hash is judged by the subtotal alone', async () => {
+    const { deps, row } = await begun(NINE_OAK)
+    const held = row()
+    const session = { status: 'open' as const, clientSecret: 'x', fingerprint: 'f', linesHash: linesHash(held.lines), selectedRateId: null, subtotalCents: held.subtotalCents, hasShipTo: false, rateIds: [] }
+    expect(sessionVerdict(held, session)).toBe('same')
+    expect(sessionVerdict(held, { ...session, linesHash: null })).toBe('same')
+    expect(sessionVerdict(held, { ...session, linesHash: 'a'.repeat(64) })).toBe('resend')
+    expect(sessionVerdict(held, { ...session, subtotalCents: held.subtotalCents + 1 })).toBe('resend')
+    expect(sessionVerdict(held, { ...session, subtotalCents: held.subtotalCents + 1, linesHash: null })).toBe('resend')
+    // With an address on both: the hash is still asked
+    const offers = { options: [{ id: 'shr_1', kind: 'carrier' as const, label: 'Ground', amountCents: 6_200 }], selectedId: 'shr_1', totals: { subtotalCents: held.subtotalCents, shippingCents: 6_200, taxCents: 0, totalCents: held.subtotalCents + 6_200 } }
+    const addressed = { ...held, shipTo: { name: CUSTOMER.name, phone: CUSTOMER.phone, address: { line1: CUSTOMER.line1, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' as const } }, offers }
+    expect(sessionVerdict(addressed, { ...session, hasShipTo: true, rateIds: ['shr_1'] })).toBe('same')
+    expect(sessionVerdict(addressed, { ...session, hasShipTo: true, rateIds: ['shr_1'], linesHash: 'a'.repeat(64) })).toBe('resend')
+    // An address the row does not have is replaced, whatever the hash
+    expect(sessionVerdict(held, { ...session, hasShipTo: true, linesHash: 'a'.repeat(64) })).toBe('replace')
+    expect(deps.logs).toEqual([])
+  })
+
   test('new rate ids at Stripe whose offers were never stored: the next call, with the same cart, sends lines, address and offers again', async () => {
     const { ask, address, deps, id, row } = await begun()
     await address(deps, id)
@@ -587,7 +720,7 @@ describe('the session is checked against its row on every reuse', () => {
     deps.stripe.calls.length = 0
     const repaired = body(await ask(deps, changed))
     expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update'])
-    expect(Object.keys(deps.stripe.of('update')[0].update).sort()).toEqual(['collected_information', 'line_items', 'shipping_options'])
+    expect(Object.keys(deps.stripe.of('update')[0].update).sort()).toEqual(['collected_information', 'line_items', 'metadata', 'shipping_options'])
     // the ids answered, stored and held by Stripe are one and the same
     expect(repaired.options.map((offer) => offer.id)).toEqual(session.rates.map((rate) => rate.id))
     expect(row().offers!.options.map((offer) => offer.id)).toEqual(session.rates.map((rate) => rate.id))
@@ -622,7 +755,7 @@ describe('the session is checked against its row on every reuse', () => {
     const { ask, deps, id, row } = await begun()
     deps.db.touch(id, { shipTo: { name: CUSTOMER.name, address: { line1: CUSTOMER.line1, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' } } })
     const answer = body(await ask(deps, cart(ONE, { checkoutId: id })))
-    expect(Object.keys(deps.stripe.of('update')[0].update).sort()).toEqual(['collected_information', 'line_items', 'shipping_options'])
+    expect(Object.keys(deps.stripe.of('update')[0].update).sort()).toEqual(['collected_information', 'line_items', 'metadata', 'shipping_options'])
     expect(answer.options).toHaveLength(2)
     expect(row().offers).not.toBeNull()
   })

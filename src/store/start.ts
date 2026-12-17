@@ -1,8 +1,8 @@
 import { z } from 'zod'
 import { MIN_CHARGE_CENTS } from '@/payments/payment'
-import { elementsLineItems, shippingPart, type ElementsSessionRequest, type ElementsUpdate, type ShippingPart, type TaxSettings } from '@/payments/elementsSession'
+import { linesPart, shippingPart, type ElementsSessionRequest, type ElementsUpdate, type ShippingPart, type TaxSettings } from '@/payments/elementsSession'
 import { refusesAddress } from '@/payments/refusal'
-import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
+import { LinesHashNotKept, SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
 import type { OfferDraft } from '@/shipping/rates'
 import { bearerMatches } from './auth'
 import { CHECKOUT_ID, publicOption, type AnswerLine, type Delivery, type ShippingMode, type ShipTo, type StoredOffers } from './checkout'
@@ -11,7 +11,8 @@ import {
   type Answer, type CheckoutDeps, type ShipRule, type Turns, type storeLimits,
 } from './checkoutCore'
 import type { CheckoutRow } from './checkoutRows'
-import { MAX_CART_LINES, freezeCart, frozenLineCents, frozenLineName, withinOrderLimit, type Frozen, type FrozenLine } from './freeze'
+import { MAX_CART_LINES, freezeCart, frozenLineCents, withinOrderLimit, type Frozen, type FrozenLine } from './freeze'
+import { holdsLines, linesHash } from './linesHash'
 import { planLink, type LinkOffer, type LinkRow, type LinkShipping } from './link'
 
 // POST /api/store/checkout, the start call: price a cart, freeze its lines in a `checkouts` row, and make (or
@@ -22,8 +23,8 @@ import { planLink, type LinkOffer, type LinkRow, type LinkShipping } from './lin
 //   Nothing of the row that was named is said.
 // - An open one whose session is open and built as one is built now (its fingerprint): the same checkout.
 //   Unchanged lines: nothing is asked of Stripe that changes anything. Changed lines: the session's line_items
-//   are updated in place, and when an address is stored the offers are quoted again and sent with it in the SAME
-//   update. A changed delivery (or any other part that cannot be updated in place): the session is expired and
+//   are updated in place with their hash (linesHash.ts: the session's metadata says which lines it holds), and
+//   when an address is stored the offers are quoted again and sent with it in the SAME update. A changed delivery (or any other part that cannot be updated in place): the session is expired and
 //   one of the other shape is made on the same row, so the client secret differs from the last answer.
 // - Paid (the row completed, or Stripe says the session is complete): 409 `closed`, with the status token
 //   because the caller named that very checkout.
@@ -120,9 +121,12 @@ function started(view: View): Answer {
   }
 }
 
-/** Whether Stripe would show or charge the two carts differently: the names, prices and quantities, in order. */
+/**
+ * Whether a session written with one cart holds the other too: the same things, names, prices and quantities, in
+ * order (the lines' hash, which the session carries: a cart that differs here is sent to Stripe, lines and hash together).
+ */
 function sameAtStripe(a: readonly FrozenLine[], b: readonly FrozenLine[]): boolean {
-  return a.length === b.length && a.every((line, at) => frozenLineName(line) === frozenLineName(b[at]) && line.unitCents === b[at].unitCents && line.quantity === b[at].quantity)
+  return linesHash(a) === linesHash(b)
 }
 
 /** Whether the row would hold the same lines: every field of every line. */
@@ -137,9 +141,13 @@ function sameLines(a: readonly FrozenLine[], b: readonly FrozenLine[]): boolean 
  * offers differ, so they are written again (lines, and with an address on the row the offers quoted again, in one
  * update). `replace`: it holds an address or offers the row has none of, which cannot be taken off a session, so
  * it is expired and a new one made. A pickup's one $0 option is not an address.
+ *
+ * The lines agree when the subtotal does AND the session's hash of its lines is the row's (linesHash): two carts of
+ * one price (the same piece in another finish) differ only there. A session with no hash (made before the hash
+ * was written) is judged by its subtotal alone, never as a mismatch.
  */
 export function sessionVerdict(row: CheckoutRow, session: ElementsSession): 'same' | 'resend' | 'replace' {
-  const linesAgree = session.subtotalCents === row.subtotalCents
+  const linesAgree = session.subtotalCents === row.subtotalCents && holdsLines(session.linesHash, row.lines)
   if (row.shipTo === null) {
     const holdsAddress = session.hasShipTo || (row.delivery === 'ship' && session.rateIds.length > 0)
     if (holdsAddress) return 'replace'
@@ -338,8 +346,9 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       drafts = quote
       part = shippingPart({ name: row.shipTo.name, address: row.shipTo.address }, quote, settings)
     }
-    const lineItems = elementsLineItems(frozen.lines, start.delivery, settings)
-    const update: ElementsUpdate = part === null ? { line_items: lineItems } : { line_items: lineItems, ...part }
+    // The lines and their hash, together: the session then says which lines it holds
+    const lines = linesPart(frozen.lines, start.delivery, settings)
+    const update: ElementsUpdate = part === null ? lines : { ...lines, ...part }
 
     // The row first
     const claimed = await tryChange(deps.rows, id, row.marker, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, contact }, deps.log, 'the checkout could not be saved')
@@ -354,6 +363,17 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       // again. Never a retry that repeats until the row expires.
       if (part !== null && refusesAddress(error)) {
         const replaced = await replaceSession({ ...open, marker: claimed }, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact }, settings, deps, now)
+        if (!replaced.ok) return replaced.answer
+        return started({ ...view, clientSecret: replaced.clientSecret, expiresAt: replaced.expiresAt, shipTo: null, offers: null, selectedId: null })
+      }
+      // Stripe took the call and its answer does not carry the hash sent (LinesHashNotKept): the session may hold
+      // the new lines under the old hash, so it is never kept, and never handed back. It is replaced by a new one
+      // (its hash is written when it is made), as for a refused address. The row passed holds the NEW lines, so a
+      // replacement that fails leaves a row that disagrees with the session's hash, and the next call repairs it.
+      if (error instanceof LinesHashNotKept) {
+        deps.log(`Store checkout ${named(id)}: Stripe updated session ${named(sessionId)} without the lines' hash. The session is replaced.`)
+        const held = { ...open, marker: claimed, lines: frozen.lines, subtotalCents: frozen.subtotalCents }
+        const replaced = await replaceSession(held, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact }, settings, deps, now)
         if (!replaced.ok) return replaced.answer
         return started({ ...view, clientSecret: replaced.clientSecret, expiresAt: replaced.expiresAt, shipTo: null, offers: null, selectedId: null })
       }

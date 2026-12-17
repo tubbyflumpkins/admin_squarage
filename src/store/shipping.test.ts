@@ -3,6 +3,7 @@ import { TEST_FLAT_RATE_LABEL, testFlatRateSource } from '@/shipping/testFlatRat
 import { CHECKOUT_SECONDS } from './checkout'
 import { createTurns, storeLimits } from './checkoutCore'
 import { CUSTOMER, SECRET, expectCleanLogs, fakeDeps, type FakeDeps } from './checkoutFakes'
+import { linesHash } from './linesHash'
 import { US_STATES, checkAddress, createShippingHandler, type ShippingInput } from './shipping'
 import { createStartHandler } from './start'
 
@@ -325,6 +326,20 @@ describe('offers', () => {
       expect(again.clientSecret).not.toBe(first.clientSecret)
       expect((await ask()).status).toBe(200)
     }
+  })
+
+  test('the session holds other lines of the SAME price than the row (only their hash differs): 409 expired, nothing written; with no hash at all it is judged by the subtotal, as before', async () => {
+    const { ask, deps, row, session } = await begun()
+    expect(session().linesHash).toBe(linesHash(row().lines))
+    // Another cart at the row's own subtotal, as far as Stripe's amounts say
+    session().linesHash = 'a'.repeat(64)
+    const before = structuredClone(row())
+    expect(await ask()).toEqual({ status: 409, body: { problem: 'expired' } })
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+    expect(row()).toEqual(before)
+    // A session made before the hash was written: the address is taken
+    session().linesHash = null
+    expect((await ask()).status).toBe(200)
   })
 
   test('the session holds other lines than the row (an applied, unanswered line update): 409 expired, nothing written, and the start call repairs it', async () => {

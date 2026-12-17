@@ -2,8 +2,10 @@ import type { Offer } from '@/shipping/rates'
 import type { StripeEvent } from '@/payments/stripe'
 import {
   amountMatches, checkoutEffectOf, checkoutIdOf, checkPaid, deliveryMatches, differs, FALLBACK_NAME, linesMatch, matchedOffer, orderRecordOf, paidLate, paidThroughOldSession,
-  sameAddress, shippingAmountMatches, taskTitle, unknownCheckoutTitle, type PaidFacts, type PaidRow,
+  sameAddress, sameLinesPaid, shippingAmountMatches, taskTitle, unknownCheckoutTitle, type PaidFacts, type PaidRow,
 } from './paidCheckout'
+import type { FrozenLine } from './freeze'
+import { linesHash } from './linesHash'
 
 // The checks and the order's fields are pure functions over (the row, the paid session): every failing case
 // here is one the old rule would have let through silently. Names, emails and addresses are invented.
@@ -12,11 +14,17 @@ const STANDARD: Offer = { id: 'shr_standard', kind: 'carrier', label: 'Standard 
 const LOCAL: Offer = { id: 'shr_local', kind: 'local_delivery', label: 'Local delivery', amountCents: 500 }
 const ADDRESS = { line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' as const }
 
+const line = (over: Partial<FrozenLine> = {}): FrozenLine => ({ variantId: 'variant-oak', productId: 'product-shelf', title: 'Shelf', variantTitle: 'Oak', collection: 'Tiled', quantity: 2, unitCents: 25_000, fromStock: false, imageSrc: null, ...over })
+/** The row's lines, and the same cart in another finish: the same price, another thing. */
+const OAK = [line()]
+const WALNUT = [line({ variantId: 'variant-walnut', variantTitle: 'Walnut' })]
+
 const row = (over: Partial<PaidRow> = {}): PaidRow => ({
   id: 'checkout-1',
   status: 'open',
   orderId: 'order-1',
   sessionId: 'cs_test_current',
+  lines: OAK,
   subtotalCents: 50_000,
   delivery: 'ship',
   shipTo: { name: 'Pat Invented', phone: '512-555-0100', address: ADDRESS },
@@ -33,6 +41,7 @@ const facts = (over: Partial<PaidFacts> = {}): PaidFacts => ({
   currency: 'usd',
   totalCents: 51_500,
   subtotalCents: 50_000,
+  linesHash: linesHash(OAK),
   taxCents: 0,
   amountsReadable: true,
   shippingCents: 1500,
@@ -178,6 +187,35 @@ describe('the other checks', () => {
     expect(checkPaid(row(), facts({ hasShippingCost: false, rateId: null, shippingCents: 0, totalCents: 50_000 }))).toEqual(['amount', 'delivery'])
   })
 
+  test('the lines themselves: another cart of the same price (another finish) is caught by the hash, and only by it', () => {
+    const other = facts({ linesHash: linesHash(WALNUT) })
+    // Every amount agrees: the subtotal check, the amount check and the delivery check all pass
+    expect(linesMatch(row(), other)).toBe(true)
+    expect(amountMatches(row(), other)).toBe(true)
+    expect(deliveryMatches(row(), other)).toBe(true)
+    expect(sameLinesPaid(row(), other)).toBe(false)
+    expect(sameLinesPaid(row(), facts())).toBe(true)
+    expect(sameLinesPaid(row({ lines: WALNUT }), other)).toBe(true)
+  })
+
+  test('other lines at the same money: one flag, a task, and the order is still made as paid (not paid_differs: the money is the order\'s)', () => {
+    const flags = checkPaid(row(), facts({ linesHash: linesHash(WALNUT) }))
+    expect(flags).toEqual(['other_lines'])
+    expect(differs(flags)).toBe(false)
+    expect(taskTitle('other_lines', 12)).toBe("Order #12: the lines paid for in Stripe are not the order's lines. The amounts match. Check them in Stripe before building.")
+    expect(taskTitle('other_lines', 12)).not.toMatch(/—|–|@/)
+  })
+
+  test('a session made before the hash was written has none: judged by its subtotal alone, never a mismatch', () => {
+    expect(sameLinesPaid(row(), facts({ linesHash: null }))).toBe(true)
+    expect(checkPaid(row(), facts({ linesHash: null }))).toEqual([])
+    expect(checkPaid(row({ lines: WALNUT }), facts({ linesHash: null }))).toEqual([])
+  })
+
+  test('a subtotal that differs says so in its own words, once: the hash adds no second flag', () => {
+    expect(checkPaid(row(), facts({ subtotalCents: 49_000, totalCents: 50_500, linesHash: linesHash(WALNUT) }))).toEqual(['amount', 'lines'])
+  })
+
   test('a shipping amount that differs from the matched offer is the amount and the delivery choice', () => {
     expect(checkPaid(row(), facts({ shippingCents: 1400, totalCents: 51_400 }))).toEqual(['amount', 'delivery_choice'])
   })
@@ -296,7 +334,7 @@ describe('reading an event', () => {
     expect(effect).toEqual({
       kind: 'paid',
       facts: {
-        sessionId: 'cs_test_current', checkoutId: 'checkout-1', orderId: 'order-1', paymentIntentId: 'pi_invented', currency: 'usd', totalCents: 51_700, subtotalCents: 50_000, taxCents: 200, amountsReadable: true,
+        sessionId: 'cs_test_current', checkoutId: 'checkout-1', orderId: 'order-1', paymentIntentId: 'pi_invented', currency: 'usd', totalCents: 51_700, subtotalCents: 50_000, linesHash: null, taxCents: 200, amountsReadable: true,
         shippingCents: 1500, hasShippingCost: true, rateId: 'shr_standard', email: 'Buyer.Invented@Example.com',
         shipTo: { name: 'Pat Invented', address: { line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } },
       },
@@ -337,9 +375,23 @@ describe('reading an event', () => {
     expect(checkoutEffectOf(event('checkout.session.expired', session({ payment_status: undefined }))).kind).toBe('ignored')
   })
 
-  test('a session that is not paid and not readable, or paid for nothing (no_payment_required), is ignored', () => {
-    expect(checkoutEffectOf(event('checkout.session.completed', session({ payment_status: 'no_payment_required' }))).kind).toBe('ignored')
+  test('a session that is unpaid and not readable is ignored', () => {
     expect(checkoutEffectOf(event('checkout.session.completed', session({ id: '', payment_status: 'unpaid' }))).kind).toBe('ignored')
+  })
+
+  test('a completed session paid for nothing (no_payment_required), or with a status this code does not know, is unreadable_paid (a task), never ignored', () => {
+    for (const type of ['checkout.session.completed', 'checkout.session.async_payment_succeeded']) {
+      for (const status of ['no_payment_required', 'a_word_from_a_later_version']) {
+        // A $0 checkout has no payment intent: the task names the session
+        expect(checkoutEffectOf(event(type, session({ payment_status: status, payment_intent: null, amount_total: 0 }))), `${type} ${status}`).toEqual({ kind: 'unreadable_paid', reference: { kind: 'Checkout session', id: 'cs_test_current' } })
+        expect(checkoutEffectOf(event(type, session({ payment_status: status })))).toEqual({ kind: 'unreadable_paid', reference: { kind: 'Payment', id: 'pi_invented' } })
+        // and when the session's own id cannot be read either: the event
+        expect(checkoutEffectOf(event(type, session({ payment_status: status, id: 5, payment_intent: null })))).toEqual({ kind: 'unreadable_paid', reference: null })
+      }
+    }
+    // an expiry or a failed bank payment of such a session carries nothing to tell the owner
+    expect(checkoutEffectOf(event('checkout.session.expired', session({ payment_status: 'no_payment_required' }))).kind).toBe('expired')
+    expect(checkoutEffectOf(event('checkout.session.async_payment_failed', session({ payment_status: 'no_payment_required' }))).kind).toBe('not_paid')
   })
 
   describe('a part that cannot be read is absent to the checks, which fail closed: the order is still made', () => {
@@ -363,6 +415,16 @@ describe('reading an event', () => {
         expect(checkPaid(row(), { ...facts, email: 'x@example.com' })).toEqual(['amount'])
       }
       expect(paid({ ...clean, total_details: { amount_tax: 0, amount_shipping: 'x' } }).amountsReadable).toBe(true)
+    })
+
+    test('metadata.lines_hash: read when it is a hash; anything else is none, so the lines are judged by the subtotal alone', () => {
+      const hash = linesHash(OAK)
+      expect(paid({ ...clean, metadata: { order_id: 'order-1', checkout_id: 'checkout-1', lines_hash: hash } }).linesHash).toBe(hash)
+      expect(flagsOf({ ...clean, metadata: { order_id: 'order-1', checkout_id: 'checkout-1', lines_hash: linesHash(WALNUT) } })).toEqual(['other_lines'])
+      for (const none of [undefined, '', 'abc', 5, null]) {
+        expect(paid({ ...clean, metadata: { order_id: 'order-1', checkout_id: 'checkout-1', lines_hash: none } }).linesHash).toBeNull()
+        expect(flagsOf({ ...clean, metadata: { order_id: 'order-1', checkout_id: 'checkout-1', lines_hash: none } })).toEqual([])
+      }
     })
 
     test('amount_subtotal: malformed or absent: the lines flag', () => {

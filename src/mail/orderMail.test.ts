@@ -125,6 +125,19 @@ test('an order refunded in full, cancelled, or gone before sending is not sent, 
   expect((await sendOrderEmail('row1', part.made)).kind).toBe('sent')
 })
 
+test('an order made already refunded in full (its refund was recorded before it): the confirmation queued with it is never sent, after the payment or at any later try', async () => {
+  // As the paid batch leaves it: refunded_cents on the order from its first row, all that was paid
+  const { store, state } = fakeStore({ ...FACTS, refundedCents: FACTS.paidCents })
+  const { made, sent } = deps({ store })
+  const logged: string[] = []
+  await afterPayment(FACTS.number, async () => ['row1'], (id) => sendOrderEmail(id, made), (line) => void logged.push(line))()
+  expect(sent).toHaveLength(0)
+  expect(state.recorded).toEqual([{ status: 'failed', error: 'Not sent: the order was refunded in full.' }])
+  expect(logged).toEqual([])
+  // Refunded for more than was paid (never lowered, whatever Stripe says): the same
+  expect(buildOrderEmail('confirmation', { ...FACTS, refundedCents: FACTS.paidCents! + 1 }, 'https://www.squarage.test')).toEqual({ problem: 'Not sent: the order was refunded in full.' })
+})
+
 test('no site address or no order page: the row fails with the reason', async () => {
   const noSite = deps({ siteUrl: null })
   expect((await sendOrderEmail('row1', noSite.made)).kind).toBe('not_sent')

@@ -19,7 +19,9 @@ import type { StripeEvent } from './stripe'
 //   refunds, 2026-12-15).
 // - Dispute (Disputes.d.ts; docs.stripe.com/api/disputes/object): `id`, `currency`, `payment_intent`. A Dispute's
 //   own `metadata` is not its charge's (empty on a real one), and its `charge` is only an id in an event, so a
-//   dispute cannot name its order without asking Stripe: it names none.
+//   dispute cannot name its order without asking Stripe: it names none. `charge.dispute.closed` ("a dispute is
+//   closed and the dispute status changes to lost, warning_closed, or won": docs.stripe.com/api/events/types)
+//   also reads `status` and `amount` (the disputed amount, in cents).
 
 /** A paid Checkout Session, as the webhook pays an order from it. `orderId` null: the session named no order. */
 export type PaidSession = {
@@ -36,6 +38,10 @@ export type PaidSession = {
   address: string
 }
 
+/** How a dispute ended: Stripe's `lost`, `won` and `warning_closed`. */
+export type DisputeResult = 'lost' | 'won' | 'closed'
+const DISPUTE_RESULTS: Record<string, DisputeResult> = { lost: 'lost', won: 'won', warning_closed: 'closed' }
+
 export type Effect =
   | { kind: 'pay'; paid: PaidSession }
   | { kind: 'pending'; sessionId: string; paymentIntentId: string; orderId: string | null }
@@ -44,6 +50,8 @@ export type Effect =
   /** `orderId`: the order the charge's metadata.order_id names, or null. Only for an early refund (webhook.ts): refunds match by the payment. */
   | { kind: 'refund'; chargeId: string; paymentIntentId: string; refundedCents: number; orderId: string | null }
   | { kind: 'dispute'; disputeId: string; paymentIntentId: string }
+  /** A dispute closed. `result`: `lost` (the bank kept the money), `won`, or `closed` (an inquiry closed with no chargeback: Stripe's `warning_closed`). `amountCents`: the disputed amount, or null when the event carries none. */
+  | { kind: 'dispute_closed'; disputeId: string; paymentIntentId: string; result: DisputeResult; amountCents: number | null }
   /** A charge's event not in USD: no payment of ours. Recorded as matching no order, nothing changed. */
   | { kind: 'unmatched' }
   | { kind: 'ignore' }
@@ -83,6 +91,7 @@ const chargeOrderOf = (metadata: unknown): string | null => {
   return parsed.success ? parsed.data.order_id : null
 }
 const dispute = z.object({ id, currency: z.string(), payment_intent: id.nullable() })
+const closedDispute = dispute.extend({ status: z.string(), amount: z.unknown().optional() })
 
 /** Every session and charge the app makes is in US dollars. */
 const isUsd = (currency: string | null | undefined) => currency?.toLowerCase() === 'usd'
@@ -138,6 +147,8 @@ function paidOf(found: Session): PaidSession | null {
  * - `charge.refunded` → `refund`, with the charge's amount_refunded (its total refunded so far) and the order its
  *   metadata names;
  * - `charge.dispute.created` → `dispute`;
+ * - `charge.dispute.closed` → `dispute_closed`, with how it ended (lost, won, or an inquiry closed) and the
+ *   disputed amount; a status that is none of those is `ignore`;
  * - anything else, a session not in payment mode, or one missing a field needed → `ignore`.
  * A session names its order only when it is one the app made (orderNamed: client_reference_id equal to
  * metadata.order_id, in USD); any other is for no order, recorded as matching none. A charge's event not in USD
@@ -184,6 +195,15 @@ export function effectOf(event: StripeEvent): Effect {
       if (!isUsd(parsed.data.currency)) return { kind: 'unmatched' }
       return { kind: 'dispute', disputeId: parsed.data.id, paymentIntentId: parsed.data.payment_intent }
     }
+    case 'charge.dispute.closed': {
+      const parsed = closedDispute.safeParse(object)
+      if (!parsed.success || parsed.data.payment_intent === null) return IGNORE
+      if (!isUsd(parsed.data.currency)) return { kind: 'unmatched' }
+      const result = Object.hasOwn(DISPUTE_RESULTS, parsed.data.status) ? DISPUTE_RESULTS[parsed.data.status] : null
+      if (result === null) return IGNORE
+      const amount = cents.safeParse(parsed.data.amount)
+      return { kind: 'dispute_closed', disputeId: parsed.data.id, paymentIntentId: parsed.data.payment_intent, result, amountCents: amount.success ? amount.data : null }
+    }
     default:
       return IGNORE
   }
@@ -191,8 +211,8 @@ export function effectOf(event: StripeEvent): Effect {
 
 /**
  * The id of the object an event is about, as stripe_events.object_id records it: a checkout event's is the
- * session's id (cs_…), charge.refunded's the charge's (ch_…, py_…), charge.dispute.created's the dispute's
- * (du_…, dp_…). '' when it has none Stripe would write.
+ * session's id (cs_…), charge.refunded's the charge's (ch_…, py_…), charge.dispute.created's and charge.dispute.closed's the
+ * dispute's (du_…, dp_…). '' when it has none Stripe would write.
  */
 export function objectIdOf(event: StripeEvent): string {
   const parsed = z.object({ id }).safeParse(event.data.object)

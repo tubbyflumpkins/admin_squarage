@@ -9,6 +9,7 @@ import {
   type Answer, type CheckoutDeps, type ShipRule, type Turns, type storeLimits,
 } from './checkoutCore'
 import type { CheckoutRow } from './checkoutRows'
+import { holdsLines } from './linesHash'
 import { planLink } from './link'
 
 // POST /api/store/checkout/<checkoutId>/shipping: an address in, delivery offers out, written to the checkout's
@@ -158,7 +159,8 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
     if (session.fingerprint === null || session.fingerprint !== wanted) return EXPIRED
     // Its lines are not the row's (a line update Stripe applied and never answered): nothing is written, the page
     // starts again through the start call, which writes the row's lines back
-    if (session.subtotalCents !== row.subtotalCents) return EXPIRED
+    // (by the subtotal and by the lines' hash: two carts of one price differ only in the hash)
+    if (session.subtotalCents !== row.subtotalCents || !holdsLines(session.linesHash, row.lines)) return EXPIRED
 
     // The row first: its marker moves, so of two calls for one checkout only one goes on to Stripe. And it says
     // "an address is in flight, its offers unknown" (offers null): if Stripe applies the update and the answer is

@@ -1,9 +1,10 @@
 import type { ElementsSessionRequest, ElementsUpdate, TaxSettings } from '@/payments/elementsSession'
-import { SessionNotOpen, type CheckoutPayments, type ElementsSession } from '@/payments/stripe'
+import { LinesHashNotKept, SessionNotOpen, type CheckoutPayments, type ElementsSession } from '@/payments/stripe'
 import type { RateSource } from '@/shipping/rates'
 import type { CheckoutDeps } from './checkoutCore'
 import type { CheckoutChange, CheckoutRow, CheckoutRows, NewCheckout } from './checkoutRows'
 import type { CartRows } from './freeze'
+import { linesHashOf } from './linesHash'
 import type { LinkRow, LinkStore } from './link'
 
 // Stand-ins for the unit tests of the two checkout calls (start.test.ts, shipping.test.ts). Tests only: nothing
@@ -153,7 +154,7 @@ export type StripeCall =
   | { op: 'update'; id: string; update: ElementsUpdate }
   | { op: 'expire'; id: string }
 
-type HeldSession = { status: 'open' | 'complete' | 'expired'; clientSecret: string; request: ElementsSessionRequest; lines: { amount: number; quantity: number }[]; rates: { id: string; amountCents: number }[]; hasAddress: boolean }
+type HeldSession = { status: 'open' | 'complete' | 'expired'; clientSecret: string; request: ElementsSessionRequest; lines: { amount: number; quantity: number }[]; linesHash: string | null; rates: { id: string; amountCents: number }[]; hasAddress: boolean }
 
 /** Stripe refusing the address itself, as the SDK throws it: an invalid request naming the shipping details. Its message quotes the address. */
 export function addressRefusal(): Error {
@@ -183,6 +184,8 @@ export function fakeStripe() {
     taxRate: 0.1,
     /** Makes an update answer one rate fewer than it was sent. */
     dropRate: false,
+    /** Stripe applies an update's lines and not its metadata: the adapter then refuses the answer (LinesHashNotKept). */
+    dropHash: false,
     open: () => [...sessions].filter(([, session]) => session.status === 'open').map(([id]) => id),
     of: <Op extends StripeCall['op']>(op: Op) => calls.filter((call): call is Extract<StripeCall, { op: Op }> => call.op === op),
   }
@@ -198,16 +201,16 @@ export function fakeStripe() {
       failing('create')
       const id = `cs_test_fake${++made}`
       calls.push({ op: 'create', id, request })
-      sessions.set(id, { status: 'open', clientSecret: `${id}_secret_fake${made}`, request, lines: linesOf(request.line_items), rates: ratesOf(request.shipping_options ?? []), hasAddress: false })
+      sessions.set(id, { status: 'open', clientSecret: `${id}_secret_fake${made}`, request, lines: linesOf(request.line_items), linesHash: linesHashOf(request.metadata), rates: ratesOf(request.shipping_options ?? []), hasAddress: false })
       return { id, clientSecret: `${id}_secret_fake${made}` }
     },
     async readSession(id): Promise<ElementsSession> {
       calls.push({ op: 'read', id })
       failing('read')
       const session = sessions.get(id)
-      if (!session) return { status: 'gone', clientSecret: null, fingerprint: null, selectedRateId: null, subtotalCents: null, hasShipTo: false, rateIds: [] }
+      if (!session) return { status: 'gone', clientSecret: null, fingerprint: null, linesHash: null, selectedRateId: null, subtotalCents: null, hasShipTo: false, rateIds: [] }
       return {
-        status: session.status, clientSecret: session.clientSecret, fingerprint: session.request.metadata.request_fingerprint ?? null, selectedRateId: session.rates[0]?.id ?? null,
+        status: session.status, clientSecret: session.clientSecret, fingerprint: session.request.metadata.request_fingerprint ?? null, linesHash: session.linesHash, selectedRateId: session.rates[0]?.id ?? null,
         subtotalCents: session.lines.reduce((sum, line) => sum + line.amount * line.quantity, 0), hasShipTo: session.hasAddress, rateIds: session.rates.map((rate) => rate.id),
       }
     },
@@ -221,6 +224,9 @@ export function fakeStripe() {
       if (session.status !== 'open') throw new SessionNotOpen(session.status)
       if (state.refuseAddress && 'collected_information' in update) throw addressRefusal()
       if ('line_items' in update) session.lines = linesOf(update.line_items)
+      // As Stripe: an update's metadata is merged into the session's (dropHash: the lines above were taken, the hash is not, and the adapter refuses the answer)
+      if ('metadata' in update && state.dropHash) throw new LinesHashNotKept()
+      if ('metadata' in update) session.linesHash = linesHashOf(update.metadata) ?? session.linesHash
       if ('collected_information' in update) {
         session.hasAddress = true
         session.rates = ratesOf(update.shipping_options)
