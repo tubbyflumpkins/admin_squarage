@@ -33,7 +33,13 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   // Makes the E2E users the minted sessions name, and deletes them after the run
   globalSetup: './tests/e2e/users.ts',
-  use: { baseURL: E2E_URL },
+  use: {
+    baseURL: E2E_URL,
+    // The test browser never leaves this machine: every request to a host other than 127.0.0.1 or localhost goes
+    // to a proxy on a closed local port and fails at once (Chromium never proxies loopback). A spec that wants an
+    // outside answer gives its own with page.route, which comes before the network
+    proxy: { server: 'http://127.0.0.1:9', bypass: '127.0.0.1,localhost' },
+  },
   webServer: {
     // node itself, not tsx's wrapper: tsx's parent process gives the script about 60 ms to acknowledge a signal
     // and then kills it, before it can stop its server and remove its build folder
