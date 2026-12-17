@@ -25,9 +25,15 @@ const id = z.string().min(1).max(255)
 const GONE = 'That order is gone.'
 const SHIPMENT_GONE = 'That shipment is gone.'
 const REFUNDED = 'This order was refunded. No label can be bought.'
-/** How long to wait before asking Shippo once more when it answered with no rates and no reason. */
+/** How long to wait before asking Shippo once more when it answered with no rates and no reason, or a passing one. */
 const EMPTY_RETRY_MS = 1_500
 const NO_PRICES = 'Shippo sent no prices this time. Try again. If it keeps happening, check the address and the boxes.'
+/**
+ * A reason for an empty answer that passes by itself (a carrier that timed out, a service down for a moment, a throttle), matched on Shippo's own words.
+ * Nothing is wrong with the address or the boxes then, so the answer is asked for once more and never worded as "no service for that address".
+ */
+const PASSING = /tim(e|ed)[ -]?out|temporar|try again|unavailable|too many requests|rate limit/i
+const passing = (messages: readonly string[]) => messages.some((one) => PASSING.test(one))
 const SHIPPO_DOWN = 'Shippo could not be reached. Nothing changed. Try again.'
 const boxText = z.object({ length: z.string().max(12), width: z.string().max(12), height: z.string().max(12), weight: z.string().max(12) })
 
@@ -133,8 +139,8 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
         undefined,
       )
       quote = await ask()
-      // An answer with no rates and no reason is asked for once more, quietly, after a short wait (the same press worked a moment later on Shippo's test account)
-      if (quote.rates.length === 0 && quote.messages.length === 0) {
+      // An answer with no rates and no reason, or a reason that passes by itself, is asked for once more, quietly, after a short wait (the same press worked a moment later on Shippo's test account)
+      if (quote.rates.length === 0 && (quote.messages.length === 0 || passing(quote.messages))) {
         await new Promise((resolve) => setTimeout(resolve, EMPTY_RETRY_MS))
         quote = await ask()
       }
@@ -151,7 +157,10 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
       if (held === undefined || rate.amountCents < held.amountCents) cheapest.set(key, rate)
     }
     const rates: PriceRow[] = byPrice([...cheapest.values()]).map((rate) => ({ rateId: rate.rateId, carrier: rate.carrier, service: plainName(rate.service), serviceToken: rate.serviceToken, amountCents: rate.amountCents, estimatedDays: rate.estimatedDays, needsEmail: !hasEmail && USPS.test(rate.carrier) }))
-    if (rates.length === 0) return fail(quote.messages.length > 0 ? `Shippo has no service for that address and those boxes. ${quote.messages.join(' ')}` : NO_PRICES)
+    if (rates.length === 0) {
+      if (quote.messages.length === 0) return fail(NO_PRICES)
+      return fail(passing(quote.messages) ? `Shippo sent no prices this time. Try again. Shippo said: ${quote.messages.join(' ')}` : `Shippo has no service for that address and those boxes. ${quote.messages.join(' ')}`)
+    }
     const offers = order.checkoutId === null ? null : (await database().execute(sql`select c.offers::text as offers from checkouts c where c.id = ${order.checkoutId}`)).rows[0]?.offers
     let stored: unknown = null
     try {

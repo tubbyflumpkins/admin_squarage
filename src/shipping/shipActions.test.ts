@@ -224,6 +224,39 @@ describe('USPS without the studio\'s email, an empty answer, and a carrier not s
     }
   })
 
+  test.each([
+    'UPS: The request timed out.',
+    'Carrier timeout.',
+    'The service is temporarily unavailable. Please try again later.',
+    'Too many requests.',
+  ])('an empty answer whose reason is a passing one (%s) is asked once more too; the second answer\'s prices are shown (review 2, Part 1 m1)', async (reason) => {
+    vi.useFakeTimers()
+    try {
+      live.rows = [order()]
+      vi.mocked(quoteLabel).mockResolvedValueOnce({ messages: [reason], rates: [] }).mockResolvedValueOnce({ messages: [], rates: two })
+      const pending = getLabelPrices({ orderId: 'o1', boxes: [box] })
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect((await pending).ok).toBe(true)
+      expect(quoteLabel).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('still empty with a passing reason: "no prices this time" with Shippo\'s words after it, never "no service for that address"', async () => {
+    vi.useFakeTimers()
+    try {
+      live.rows = [order()]
+      vi.mocked(quoteLabel).mockResolvedValue({ messages: ['UPS: The request timed out.'], rates: [] })
+      const pending = getLabelPrices({ orderId: 'o1', boxes: [box] })
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await pending).toEqual({ ok: false, message: 'Shippo sent no prices this time. Try again. Shippo said: UPS: The request timed out.' })
+      expect(quoteLabel).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test('an empty answer WITH Shippo\'s reason is not asked again, and the reason is shown', async () => {
     live.rows = [order()]
     vi.mocked(quoteLabel).mockResolvedValue({ messages: ['Unknown destination.'], rates: [] })

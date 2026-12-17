@@ -258,6 +258,17 @@ test.describe('buying a label', () => {
     expect(await fakeShippo.requests()).toHaveLength(2)
   })
 
+  test('an answer with no prices and a carrier\'s passing reason (it timed out) is asked twice too, and is worded as "no prices this time" with Shippo\'s words (review 2, Part 1 m1)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    await fakeShippo.answer('noratesbusy')
+    await card(page, 'Shipping').getByRole('button', { name: 'Get label prices' }).click()
+    await expect(card(page, 'Shipping').getByText('Shippo sent no prices this time. Try again. Shippo said: UPS: The request timed out.')).toBeVisible()
+    expect(await fakeShippo.requests()).toHaveLength(2)
+    expect(await shipmentsOf(order.id)).toHaveLength(0)
+  })
+
   test('boxes edited for this shipment change the quote and are not saved to the product', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()

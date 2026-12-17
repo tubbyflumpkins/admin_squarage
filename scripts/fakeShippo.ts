@@ -30,7 +30,7 @@
  * - GET /__fake/requests: every shipment asked for so far, `{ auth, body }` (the JSON as sent)
  * - POST /__fake/reset: no requests, every answer back to normal
  * - POST /__fake/answer `{ mode, delayMs? }`: what comes next, until reset. `mode`: `ok`; `error` (500); `ratelimit` (429);
- *   `unauthorized` (401); `rejected` (400); `norates` (SUCCESS with an empty list); `nonusd` (the first rate in CAD);
+ *   `unauthorized` (401); `rejected` (400); `norates` (SUCCESS with an empty list); `noratesbusy` (the same, with a carrier's message that it timed out); `nonusd` (the first rate in CAD);
  *   `mixed` (the three good rates, a non-USD one, one with an amount that is not cents, one with no service level);
  *   `malformed` (an answer with no `rates` list); `notjson` (200 and not JSON); `slow` (the ok answer after `delayMs`, default 30000).
  *   `delayMs` delays any mode.
@@ -38,7 +38,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 export type FakeShippoRequest = { auth: string | null; body: unknown }
-export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
+export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'noratesbusy' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
 
 export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results' | 'late' | 'slowsecond'
 export type FakeListMode = 'ok' | 'error' | 'short' | 'siblingserror'
@@ -315,7 +315,7 @@ export function startFakeShippo(port: number): Promise<Server> {
         if (state.mode === 'malformed') return reply(response, 200, { status: 'SUCCESS', messages: [] })
         const parcels = body.parcels.length
         let rates: unknown[] = goodRates(parcels)
-        if (state.mode === 'norates') rates = []
+        if (state.mode === 'norates' || state.mode === 'noratesbusy') rates = []
         if (state.mode === 'nonusd') rates = [rate('UPS', 'Ground', 'ups_ground', '9.00', 5, 'CAD'), ...goodRates(parcels).slice(1)]
         if (state.mode === 'mixed') {
           rates = [
@@ -335,7 +335,7 @@ export function startFakeShippo(port: number): Promise<Server> {
           if (given.currency === 'USD' && given.servicelevel?.token) state.rates.set(id, { id, amount: given.amount, provider: given.provider, name: given.servicelevel.name ?? '', token: given.servicelevel.token, parcels, shipment: shipmentId })
           return { ...given, object_id: id, shipment: shipmentId }
         })
-        return reply(response, 200, { object_id: shipmentId, status: 'SUCCESS', rates: numbered, messages: [], test: true })
+        return reply(response, 200, { object_id: shipmentId, status: 'SUCCESS', rates: numbered, messages: state.mode === 'noratesbusy' ? [{ source: 'UPS', code: '', text: 'UPS: The request timed out.' }] : [], test: true })
       }
       return await labelCalls(state, request, response, path)
     } catch {
