@@ -16,6 +16,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { section: 'orders', label: 'Orders', href: '/orders' },
   { section: 'products', label: 'Products', href: '/products' },
   { section: 'expenses', label: 'Expenses', href: '/expenses' },
+  { section: 'emails', label: 'Emails', href: '/emails' },
 ]
 
 /** The items this role may open, in bar order. */
