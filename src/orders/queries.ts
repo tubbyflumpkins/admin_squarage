@@ -3,12 +3,14 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } fro
 import { db } from '@/db'
 import { orderItems, orders, shipments, tasks } from '@/db/schema'
 import { parseShipTo, shipStateOf } from '@/shipping/labels'
+import { storeOrigin } from '@/store/origin'
 import type { Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
 import { totalsOf } from './money'
 import { countedLines, type CountedOrder, type PaidLine } from './numbers'
 import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
 import { moneyMarkOf } from './list'
+import { receiptLinkFrom, type ReceiptLink } from './receiptLink'
 import { refundedInFull } from './rules'
 import { stripePaymentWaiting } from './statements'
 import { stepDaysOf, stepOf } from './steps'
@@ -285,6 +287,16 @@ export async function listPaidLines(): Promise<PaidLine[]> {
     byOrder.set(orderId, counted)
   }
   return [...byOrder.values()].flatMap(countedLines)
+}
+
+/**
+ * The address of the order's own page on the website, its receipt: read on its own, by the order's page alone
+ * (guarded by `orders`), and handed to the Receipt link card as its own prop. Never put the token on Order or
+ * any other type the pages share.
+ */
+export async function getReceiptLink(orderId: string): Promise<ReceiptLink> {
+  const [row] = await database().select({ token: orders.statusToken }).from(orders).where(eq(orders.id, orderId)).limit(1)
+  return receiptLinkFrom(row?.token, storeOrigin(process.env.STORE_SITE_URL))
 }
 
 /** Every year a paid order that is not cancelled was paid in, newest first. */
