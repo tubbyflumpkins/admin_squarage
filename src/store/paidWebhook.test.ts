@@ -22,7 +22,7 @@ const textOf = (statement: SQL) => dialect.sqlToQuery(statement)
 const STANDARD: Offer = { id: 'shr_unit', kind: 'carrier', label: 'Standard', amountCents: 1500 }
 
 const row = (over: Partial<CheckoutRow> = {}): CheckoutRow => ({
-  id: 'checkout-unit', kind: 'cart', status: 'open', orderId: 'order-unit', statusToken: TOKEN, sessionId: 'cs_test_unitPaid',
+  id: 'checkout-unit', kind: 'cart', status: 'open', orderId: 'order-unit', statusToken: TOKEN, sessionId: 'cs_test_unitPaid', shareToken: null, shareOption: null, shareFingerprint: null,
   lines: [{ variantId: 'v1', productId: 'p1', title: 'Shelf', variantTitle: 'Oak', collection: 'Tiled', quantity: 2, unitCents: 25_000, fromStock: false, imageSrc: null }],
   subtotalCents: 50_000, delivery: 'ship', contact: { name: null, email: null, phone: null },
   shipTo: { name: 'Pat Invented', address: { line1: STREET, city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } },

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { changeStatement, checkoutRowOf, insertStatement, readStatement } from './checkoutRows'
+import { openOfLinkStatement } from './checkoutRowParse'
 
 const query = (statement: Parameters<PgDialect['sqlToQuery']>[0]) => {
   const { sql, params } = new PgDialect().sqlToQuery(statement)
@@ -18,10 +19,14 @@ const FOUND = {
 describe('a stored row', () => {
   test('reads as a checkout: the lines, the address and the offers parsed, the marker as the database wrote it', () => {
     expect(checkoutRowOf(FOUND)).toEqual({
-      id: 'c1', kind: 'cart', status: 'open', orderId: 'o1', statusToken: 't1', sessionId: 'cs_1', lines: [LINE], subtotalCents: 40_000, delivery: 'ship',
+      id: 'c1', kind: 'cart', status: 'open', orderId: 'o1', statusToken: 't1', sessionId: 'cs_1', shareToken: null, shareOption: null, shareFingerprint: null, lines: [LINE], subtotalCents: 40_000, delivery: 'ship',
       contact: { name: null, email: null, phone: null }, shipTo: SHIP_TO, offers: OFFERS, expiresAt: new Date('2026-12-16T14:00:00Z'), marker: '2026-12-16 10:00:00.123456+00',
     })
     expect(checkoutRowOf({ ...FOUND, ship_to: null, offers: null })).toMatchObject({ shipTo: null, offers: null })
+  })
+
+  test('a link\'s row reads with its token, its option and its fingerprint', () => {
+    expect(checkoutRowOf({ ...FOUND, kind: 'link', share_token: 'tok', share_option: 2, share_fingerprint: 'print' })).toMatchObject({ kind: 'link', shareToken: 'tok', shareOption: 2, shareFingerprint: 'print' })
   })
 
   test('an offer keeps its carrier and service when read back', () => {
@@ -88,5 +93,23 @@ describe('the statements', () => {
     const whole = query(changeStatement('c1', 'm1', { lines: [LINE], subtotalCents: 40_000, delivery: 'ship', shipTo: SHIP_TO as never, offers: OFFERS as never, expiresAt: new Date('2026-12-16T14:00:00Z') }))
     expect(whole.sql).toContain('set lines = $1::jsonb, subtotal_cents = $2, delivery = $3, ship_to = $4::jsonb, offers = $5::jsonb, expires_at = $6::timestamptz, updated_at')
     expect(whole.params).toEqual([JSON.stringify([LINE]), 40_000, 'ship', JSON.stringify(SHIP_TO), JSON.stringify(OFFERS), '2026-12-16T14:00:00.000Z', 'c1', 'm1'])
+  })
+})
+
+describe('a link\'s checkout row', () => {
+  const NEW = { id: 'c1', orderId: 'o1', projectId: 'p1', statusToken: 't1', lines: [LINE], subtotalCents: 40_000, delivery: 'ship' as const, contact: {}, expiresAt: new Date('2026-12-16T14:00:00Z') }
+
+  test('the insert writes kind link with the token, the option and the fingerprint; a cart\'s insert is untouched', () => {
+    const made = query(insertStatement({ ...NEW, link: { token: 'tok', option: 2, fingerprint: 'print' } }))
+    expect(made.sql).toContain("values ($1, 'link', 'open',")
+    expect(made.sql).toContain('share_token, share_option, share_fingerprint')
+    expect(made.params).toEqual(expect.arrayContaining(['tok', 2, 'print']))
+    expect(query(insertStatement(NEW)).sql).not.toContain('share_')
+  })
+
+  test('the open ones of a link are found by its token, link rows only, open only', () => {
+    const found = query(openOfLinkStatement('tok'))
+    expect(found.sql).toContain("c.share_token = $1 and c.kind = 'link' and c.status = 'open'")
+    expect(found.params).toEqual(['tok'])
   })
 })

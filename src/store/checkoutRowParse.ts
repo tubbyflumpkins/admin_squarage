@@ -19,6 +19,10 @@ export type CheckoutRow = {
   /** Null only on a row this code did not make. Never logged. */
   statusToken: string | null
   sessionId: string | null
+  /** A link's checkout: the link's token (a bearer: never logged), the option's number and the link's fingerprint when the checkout was made. Null on a cart. */
+  shareToken: string | null
+  shareOption: number | null
+  shareFingerprint: string | null
   lines: FrozenLine[]
   subtotalCents: number
   delivery: Delivery
@@ -57,6 +61,9 @@ const stored = z.object({
   order_id: z.string().nullable(),
   status_token: z.string().nullable(),
   stripe_session_id: z.string().nullable(),
+  share_token: z.string().nullish(),
+  share_option: z.number().int().nullish(),
+  share_fingerprint: z.string().nullish(),
   lines: z.string(),
   subtotal_cents: z.number().int(),
   delivery: z.enum(['ship', 'pickup']),
@@ -96,6 +103,9 @@ export function checkoutRowOf(found: unknown): CheckoutRow | null {
       orderId: row.data.order_id,
       statusToken: row.data.status_token,
       sessionId: row.data.stripe_session_id,
+      shareToken: row.data.share_token ?? null,
+      shareOption: row.data.share_option ?? null,
+      shareFingerprint: row.data.share_fingerprint ?? null,
       lines: lines.data,
       subtotalCents: row.data.subtotal_cents,
       delivery: row.data.delivery,
@@ -113,10 +123,20 @@ export function checkoutRowOf(found: unknown): CheckoutRow | null {
 /** The row by its id, with its marker, in one statement. */
 export function readStatement(id: string): SQL {
   return sql`
-    select c.id, c.kind, c.status, c.order_id, c.status_token, c.stripe_session_id, c.lines::text as lines, c.subtotal_cents, c.delivery,
+    select c.id, c.kind, c.status, c.order_id, c.status_token, c.stripe_session_id, c.share_token, c.share_option, c.share_fingerprint, c.lines::text as lines, c.subtotal_cents, c.delivery,
       c.customer_name, c.customer_email, c.customer_phone, c.ship_to::text as ship_to, c.offers::text as offers,
       (extract(epoch from c.expires_at) * 1000)::float8 as expires_ms, c.updated_at::text as marker
     from checkouts c where c.id = ${id}
     limit 1`
 }
 
+
+/** The open checkouts of a link, by its token (the one-open-checkout rule), each as readStatement reads one. */
+export function openOfLinkStatement(token: string): SQL {
+  return sql`
+    select c.id, c.kind, c.status, c.order_id, c.status_token, c.stripe_session_id, c.share_token, c.share_option, c.share_fingerprint, c.lines::text as lines, c.subtotal_cents, c.delivery,
+      c.customer_name, c.customer_email, c.customer_phone, c.ship_to::text as ship_to, c.offers::text as offers,
+      (extract(epoch from c.expires_at) * 1000)::float8 as expires_ms, c.updated_at::text as marker
+    from checkouts c where c.share_token = ${token} and c.kind = 'link' and c.status = 'open'
+    order by c.created_at, c.id`
+}

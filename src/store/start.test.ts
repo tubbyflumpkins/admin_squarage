@@ -361,7 +361,7 @@ describe('an id that is not this cart\'s open checkout starts anew', () => {
   test('a foreign id (another kind of checkout) starts anew, and nothing of that checkout is in the answer or changed', async () => {
     const { ask } = setup()
     const foreign: CheckoutRow = {
-      id: '77777777-7777-4777-8777-777777777777', kind: 'link', status: 'open', orderId: 'foreign-order', statusToken: 'foreignStatusTokenAbCdEfGhIjKlMn', sessionId: 'cs_test_foreign',
+      id: '77777777-7777-4777-8777-777777777777', kind: 'link', status: 'open', orderId: 'foreign-order', statusToken: 'foreignStatusTokenAbCdEfGhIjKlMn', sessionId: 'cs_test_foreign', shareToken: 'foreignLinkTokenAbCdEf', shareOption: 1, shareFingerprint: 'foreign-print',
       lines: [{ variantId: null, productId: null, title: 'Foreign custom shelf', variantTitle: '', collection: 'Custom', quantity: 1, unitCents: 777_700, fromStock: false, imageSrc: null }],
       subtotalCents: 777_700, delivery: 'ship', contact: { name: 'Foreign Person', email: 'foreign@example.test', phone: null },
       shipTo: { name: 'Foreign Person', address: { line1: '7 Foreign Rd', city: 'Elsewhere', state: 'CA', postal_code: '90012', country: 'US' } }, offers: null,

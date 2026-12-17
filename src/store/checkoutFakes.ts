@@ -44,13 +44,19 @@ export function fakeRows(seed: CheckoutRow[] = []) {
       const row = held.get(id)
       return row ? structuredClone(row) : null
     },
+    async openOfLink(token: string) {
+      calls.push({ op: 'read', id: `link:${token.slice(-6)}` })
+      failing('read')
+      return [...held.values()].filter((row) => row.kind === 'link' && row.shareToken === token && row.status === 'open').map((row) => structuredClone(row))
+    },
     async insert(row: NewCheckout) {
       calls.push({ op: 'insert', id: row.id })
       failing('insert')
       if (held.has(row.id)) throw new Error('duplicate key')
       const marker = stamp()
       held.set(row.id, {
-        id: row.id, kind: 'cart', status: 'open', orderId: row.orderId, statusToken: row.statusToken, sessionId: null, lines: structuredClone(row.lines), subtotalCents: row.subtotalCents,
+        id: row.id, kind: row.link ? 'link' : 'cart', status: 'open', orderId: row.orderId, statusToken: row.statusToken, sessionId: null,
+        shareToken: row.link?.token ?? null, shareOption: row.link?.option ?? null, shareFingerprint: row.link?.fingerprint ?? null, lines: structuredClone(row.lines), subtotalCents: row.subtotalCents,
         delivery: row.delivery, contact: { name: row.contact.name ?? null, email: row.contact.email ?? null, phone: row.contact.phone ?? null }, shipTo: null, offers: null, expiresAt: row.expiresAt, marker,
       })
       return marker

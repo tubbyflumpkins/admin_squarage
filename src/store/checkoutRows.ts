@@ -2,7 +2,7 @@ import 'server-only'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import type { Delivery, ShipTo, StoredOffers } from './checkout'
-import { checkoutRowOf, readStatement, type CheckoutRow } from './checkoutRowParse'
+import { checkoutRowOf, openOfLinkStatement, readStatement, type CheckoutRow } from './checkoutRowParse'
 import type { FrozenLine } from './freeze'
 
 export { checkoutRowOf, readStatement, type CheckoutRow }
@@ -23,6 +23,8 @@ export type NewCheckout = {
   delivery: Delivery
   contact: { name?: string; email?: string; phone?: string }
   expiresAt: Date
+  /** A custom link's checkout (kind `link`): the link's token, the option's number, and the link's fingerprint as the lines were frozen. Absent: a cart. */
+  link?: { token: string; option: number; fingerprint: string }
 }
 
 /** What one write may change. A key left out is left as it is; `contact` sets only the fields it names. */
@@ -41,7 +43,9 @@ export type CheckoutChange = {
 export interface CheckoutRows {
   /** The row, or null: no such row, or one whose stored lines, address or offers are not what this code writes. Throws when the database cannot be asked. */
   read(id: string): Promise<CheckoutRow | null>
-  /** A new open cart row with no session yet; its marker. Throws when it could not be written. */
+  /** The open checkouts of a link (kind `link`, this token), oldest first; rows this code cannot read are left out. Throws when the database cannot be asked. */
+  openOfLink(token: string): Promise<CheckoutRow[]>
+  /** A new open row with no session yet (a cart's, or a link's when `row.link` is given); its marker. Throws when it could not be written. */
   insert(row: NewCheckout): Promise<string>
   /** Writes only while the row is open and its marker is `marker`: the new marker, or null when it lost. Throws when the database cannot be asked. */
   change(id: string, marker: string, change: CheckoutChange): Promise<string | null>
@@ -50,8 +54,16 @@ export interface CheckoutRows {
 const json = (value: unknown) => sql`${JSON.stringify(value)}::jsonb`
 const text = (value: string | undefined) => (value === undefined || value === '' ? null : value)
 
-/** A new open cart row, no session yet. Answers its marker. */
+/** A new open row, no session yet: a cart's, or a link's (its token, option and fingerprint). Answers its marker. A cart's statement is exactly what it was before links. */
 export function insertStatement(row: NewCheckout): SQL {
+  if (row.link) {
+    return sql`
+      insert into checkouts (id, kind, status, order_id, project_id, status_token, lines, subtotal_cents, delivery, customer_name, customer_email, customer_phone, expires_at, share_token, share_option, share_fingerprint)
+      values (${row.id}, 'link', 'open', ${row.orderId}, ${row.projectId}, ${row.statusToken}, ${json(row.lines)}, ${row.subtotalCents}, ${row.delivery},
+        ${text(row.contact.name)}, ${text(row.contact.email)}, ${text(row.contact.phone)}, ${row.expiresAt.toISOString()}::timestamptz,
+        ${row.link.token}, ${row.link.option}::int, ${row.link.fingerprint})
+      returning updated_at::text as marker`
+  }
   return sql`
     insert into checkouts (id, kind, status, order_id, project_id, status_token, lines, subtotal_cents, delivery, customer_name, customer_email, customer_phone, expires_at)
     values (${row.id}, 'cart', 'open', ${row.orderId}, ${row.projectId}, ${row.statusToken}, ${json(row.lines)}, ${row.subtotalCents}, ${row.delivery},
@@ -101,6 +113,7 @@ export function liveCheckoutRows(): CheckoutRows {
       const [found] = await run(readStatement(id))
       return found === undefined ? null : checkoutRowOf(found)
     },
+    openOfLink: async (token) => (await run(openOfLinkStatement(token))).flatMap((found) => checkoutRowOf(found) ?? []),
     insert: async (row) => {
       const marker = markerOf(await run(insertStatement(row)))
       if (marker === null) throw new Error('The checkout was not saved.')
