@@ -19,8 +19,6 @@ export type OrderStep = (typeof ORDER_STEPS)[number]
 export type StepDays = Partial<Record<OrderStep, Day>>
 /** Where an order stands (rules.ts works it out). `clearing`: a bank payment on its way; `refunded`: Stripe gave it all back. */
 export type OrderStatus = 'unpaid' | 'clearing' | 'to_make' | 'delivered' | 'refunded' | 'cancelled'
-/** The list's groups. Stripe's two states have none of their own: each sits in another, with a badge. */
-export type ListGroup = Exclude<OrderStatus, 'clearing' | 'refunded'>
 
 export const DELIVERY_LABELS: Record<Delivery, string> = { shipping: 'Shipping', local_delivery: 'Local delivery', pickup: 'Pickup' }
 
@@ -89,16 +87,20 @@ export type OrderSummary = {
   id: string
   number: number
   customerName: string
-  status: OrderStatus
-  /** Where the list puts it (listGroupOf): a clearing order with Unpaid, a refunded one in its paid group. */
-  group: ListGroup
+  delivery: Delivery
+  /** Where it stands (steps.ts), and the day each step was reached where that is known. */
+  step: OrderStep
+  stepDays: StepDays
+  /** Its money, beside the step (moneyMarkOf, list.ts). */
+  money: 'paid' | 'unpaid' | 'clearing' | 'refunded'
+  cancelled: boolean
+  /** Whether a customer email could be sent: the order has an address for one. Never the address itself. */
+  hasEmail: boolean
   itemsLine: string
   totalCents: number
   placedDay: Day
   paidDay: Day | null
   dueDay: Day | null
-  /** What its shipments say: a badge on the list */
-  shipState?: 'shipped' | 'delivered' | null
 }
 
 /**
@@ -116,9 +118,9 @@ export function orderNumber(number: number): string {
   return `#${String(number).padStart(4, '0')}`
 }
 
-/** "Order 23 · Sarah K.": the order's title, and always its project's name. */
+/** "Order #0023 · Sarah K.": the order's title, and always its project's name (projectNameOf writes the same in SQL: change both together). */
 export function orderLabel(number: number, customerName: string): string {
-  return `Order ${number} · ${customerName}`
+  return `Order ${orderNumber(number)} · ${customerName}`
 }
 
 /** One line in a few words: "Chuck, Green"; more than one says how many: "4 × Mateo chair". */

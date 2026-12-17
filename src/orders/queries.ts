@@ -8,7 +8,8 @@ import type { BuildItem } from './buildTasks'
 import { totalsOf } from './money'
 import { countedLines, type CountedOrder, type PaidLine } from './numbers'
 import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
-import { listGroupOf, orderStatus, refundedInFull } from './rules'
+import { moneyMarkOf } from './list'
+import { refundedInFull } from './rules'
 import { stripePaymentWaiting } from './statements'
 import { stepDaysOf, stepOf } from './steps'
 
@@ -92,20 +93,23 @@ async function readOrders(orderId?: string): Promise<Order[]> {
   }))
 }
 
-/** Every order as the list shows it, in no order: the list groups and sorts them (groupOrders). */
+/** Every order as the list shows it, in no order: the list picks a tab's and groups and sorts them (groupsFor, list.ts). */
 export async function listOrders(): Promise<OrderSummary[]> {
   return (await readOrders()).map((order) => ({
     id: order.id,
     number: order.number,
     customerName: order.customerName,
-    status: orderStatus(order),
-    group: listGroupOf(order),
+    delivery: order.delivery,
+    step: order.step,
+    stepDays: order.stepDays,
+    money: moneyMarkOf(order),
+    cancelled: order.cancelled,
+    hasEmail: order.customerEmail.trim() !== '',
     itemsLine: itemsLine(order.items.map((item) => item.title)),
     totalCents: totalsOf(order).totalCents,
     placedDay: order.placedDay,
     paidDay: order.paidDay,
     dueDay: order.dueDay,
-    shipState: order.shipState ?? null,
   }))
 }
 

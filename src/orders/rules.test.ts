@@ -1,9 +1,8 @@
 import type { OrderItem } from './order'
 import {
-  HAND_PAID_VIAS, PAID_VIA_LABELS, STATE_LABELS, STATUS_LABELS, STATUS_TONES, buildTaskProblem, dueDayFor, dueDayProblem, groupOrders, isOverdue, listGroupOf, orderStatus,
-  paidLine, refundedInFull, stateAfterStock, stateAfterTask, stateProblem, statesFor, taskAfterState, unpayProblem, type ListGroup, type OrderStatus,
+  HAND_PAID_VIAS, PAID_VIA_LABELS, STATE_LABELS, STATUS_LABELS, STATUS_TONES, buildTaskProblem, dueDayFor, dueDayProblem, isOverdue, orderStatus,
+  paidLine, refundedInFull, scheduleChoices, stateAfterStock, stateAfterTask, stateLabel, stateProblem, statesFor, taskAfterState, unpayProblem,
 } from './rules'
-import type { OrderSummary } from './order'
 
 function item(state: OrderItem['state']): OrderItem {
   return { id: state, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false, state, taskId: null, productId: null }
@@ -85,73 +84,12 @@ test('every status has a label and a tone; the two new ones read Payment clearin
   expect(Object.keys(STATUS_TONES).sort()).toEqual(Object.keys(STATUS_LABELS).sort())
 })
 
-/** A row of the list; its group is its status's own unless given (a clearing or refunded order sits in another). */
-function summary(number: number, status: OrderStatus, days: { placedDay: string; paidDay?: string; dueDay?: string }, group?: ListGroup): OrderSummary {
-  const own = (status === 'clearing' ? 'unpaid' : status === 'refunded' ? 'to_make' : status) satisfies ListGroup
-  return { id: `o${number}`, number, customerName: 'Sarah K.', status, group: group ?? own, itemsLine: '', totalCents: 0, paidDay: null, dueDay: null, ...days }
-}
-
-test('orders grouped Unpaid, To make, Delivered, Cancelled; the first two oldest first, the last two newest first', () => {
-  const groups = groupOrders([
-    summary(1, 'unpaid', { placedDay: '2026-12-05' }),
-    summary(2, 'unpaid', { placedDay: '2026-12-01' }),
-    summary(3, 'to_make', { placedDay: '2026-11-01', paidDay: '2026-11-02', dueDay: '2026-12-20' }),
-    summary(4, 'to_make', { placedDay: '2026-11-03', paidDay: '2026-11-04', dueDay: '2026-12-10' }),
-    summary(5, 'delivered', { placedDay: '2026-10-01', paidDay: '2026-10-01', dueDay: '2026-10-31' }),
-    summary(6, 'delivered', { placedDay: '2026-10-05', paidDay: '2026-10-06', dueDay: '2026-11-05' }),
-    summary(7, 'cancelled', { placedDay: '2026-09-01' }),
-    summary(8, 'cancelled', { placedDay: '2026-09-09' }),
-  ])
-  expect(groups.map((g) => [g.label, g.rows.map((r) => r.number)])).toEqual([
-    ['Unpaid', [2, 1]],
-    ['To make', [4, 3]],
-    ['Delivered', [6, 5]],
-    ['Cancelled', [8, 7]],
-  ])
-})
-
-test('a clearing order sits with Unpaid by the day placed; a refunded one in its paid group, by that group\'s day', () => {
-  const groups = groupOrders([
-    summary(1, 'unpaid', { placedDay: '2026-12-05' }),
-    summary(2, 'clearing', { placedDay: '2026-12-01' }),
-    summary(3, 'to_make', { placedDay: '2026-11-01', paidDay: '2026-11-02', dueDay: '2026-12-20' }),
-    summary(4, 'refunded', { placedDay: '2026-11-03', paidDay: '2026-11-04', dueDay: '2026-12-04' }, 'to_make'),
-    summary(5, 'delivered', { placedDay: '2026-10-01', paidDay: '2026-10-01', dueDay: '2026-10-31' }),
-    summary(6, 'refunded', { placedDay: '2026-10-05', paidDay: '2026-10-06', dueDay: '2026-11-05' }, 'delivered'),
-    summary(7, 'cancelled', { placedDay: '2026-09-01' }),
-  ])
-  expect(groups.map((g) => [g.label, g.rows.map((r) => r.number)])).toEqual([
-    ['Unpaid', [2, 1]],
-    ['To make', [4, 3]],
-    ['Delivered', [6, 5]],
-    ['Cancelled', [7]],
-  ])
-})
-
-test('the list group: clearing is Unpaid; refunded is where its lines say, to make or delivered; the rest their own status', () => {
-  const pending = new Date('2026-12-10T15:00:00Z')
-  const refunded = { ...byStripe, stripePaidCents: 45_000, refundedCents: 45_000 }
-  expect(listGroupOf({ ...UNTOUCHED, cancelled: false, paidDay: null, paymentPendingAt: pending, items: [item('to_build')] })).toBe('unpaid')
-  expect(listGroupOf(refunded)).toBe('to_make')
-  expect(listGroupOf({ ...refunded, items: [item('delivered'), item('ready')] })).toBe('to_make')
-  expect(listGroupOf({ ...refunded, items: [item('delivered'), item('delivered')] })).toBe('delivered')
-  expect(listGroupOf({ ...refunded, items: [] })).toBe('to_make')
-  expect(listGroupOf({ ...UNTOUCHED, cancelled: false, paidDay: null, items: [] })).toBe('unpaid')
-  expect(listGroupOf({ ...byStripe, items: [item('delivered')] })).toBe('delivered')
-  expect(listGroupOf({ ...refunded, cancelled: true })).toBe('cancelled')
-})
-
 test('refunded in full: Stripe paid the order and refunded all it took; a stray refund or a part one is not', () => {
   expect(refundedInFull({ paidVia: 'stripe', stripePaidCents: 45_000, refundedCents: 45_000 })).toBe(true)
   expect(refundedInFull({ paidVia: 'stripe', stripePaidCents: 45_000, refundedCents: 44_999 })).toBe(false)
   expect(refundedInFull({ paidVia: 'stripe', stripePaidCents: 0, refundedCents: 0 })).toBe(false)
   expect(refundedInFull({ paidVia: 'cash', stripePaidCents: 45_000, refundedCents: 45_000 })).toBe(false)
   expect(refundedInFull({ paidVia: 'stripe', stripePaidCents: null, refundedCents: null })).toBe(false)
-})
-
-test('orders on the same day keep their numbers in order', () => {
-  const groups = groupOrders([summary(9, 'unpaid', { placedDay: '2026-12-01' }), summary(8, 'unpaid', { placedDay: '2026-12-01' })])
-  expect(groups[0].rows.map((r) => r.number)).toEqual([8, 9])
 })
 
 const started = 'Work has started. Cancel the order instead.'
@@ -253,7 +191,21 @@ test('a line from stock is only ever ready or delivered; any other line takes ev
   for (const state of ['to_build', 'building'] as const) expect(stateProblem({ fromStock: true }, state)).toBe('This item is from stock.')
   for (const state of ['ready', 'delivered'] as const) expect(stateProblem({ fromStock: true }, state)).toBeNull()
   for (const state of ['to_build', 'building', 'ready', 'delivered'] as const) expect(stateProblem({ fromStock: false }, state)).toBeNull()
-  expect((['to_build', 'building', 'ready', 'delivered'] as const).map((state) => STATE_LABELS[state])).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
+  expect((['to_build', 'building', 'ready', 'delivered'] as const).map((state) => STATE_LABELS[state])).toEqual(['To build', 'Building', 'Built', 'Delivered'])
+})
+
+test('a line from stock was never built: it reads Ready until it is delivered', () => {
+  expect(stateLabel({ fromStock: true, state: 'ready' })).toBe('Ready')
+  expect(stateLabel({ fromStock: true, state: 'delivered' })).toBe('Delivered')
+  expect(stateLabel({ fromStock: false, state: 'ready' })).toBe('Built')
+  expect(stateLabel({ fromStock: false, state: 'building' })).toBe('Building')
+})
+
+test('the Schedule offers the build\'s own states, never delivered; a delivered line and one from stock have nothing to pick', () => {
+  for (const state of ['to_build', 'building', 'ready'] as const) expect(scheduleChoices({ fromStock: false, state })).toEqual(['to_build', 'building', 'ready'])
+  expect(scheduleChoices({ fromStock: false, state: 'delivered' })).toEqual([])
+  expect(scheduleChoices({ fromStock: true, state: 'ready' })).toEqual([])
+  expect(scheduleChoices({ fromStock: true, state: 'delivered' })).toEqual([])
 })
 
 test.each([

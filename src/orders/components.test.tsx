@@ -7,8 +7,7 @@ import CustomerCard from './CustomerCard'
 import ItemsCard from './ItemsCard'
 import MoneyCard from './MoneyCard'
 import OrderActions from './OrderActions'
-import OrderList from './OrderList'
-import type { OrderItem, OrderSummary } from './order'
+import type { OrderItem } from './order'
 import type { ScheduleRow } from './queries'
 import ScheduleList from './ScheduleList'
 import { stopWaitingForPayment } from '@/payments/actions'
@@ -33,72 +32,8 @@ vi.mock('next/navigation', () => ({ useRouter: () => router }))
 
 afterEach(() => vi.clearAllMocks())
 
-const summary = (over: Partial<OrderSummary>): OrderSummary => ({
-  id: 'o1', number: 23, customerName: 'Sarah K.', status: 'unpaid', group: 'unpaid', itemsLine: 'Chuck, Green', totalCents: 104_050,
-  placedDay: '2026-12-08', paidDay: null, dueDay: null, ...over,
-})
 const item = (over: Partial<OrderItem> = {}): OrderItem => ({
   id: 'i1', title: 'Chuck', collection: 'Tiled', quantity: 2, unitCents: 45_000, fromStock: false, state: 'to_build', taskId: null, productId: null, ...over,
-})
-
-test('the list groups orders, and a row opens its order, named by its number', () => {
-  render(<OrderList rows={[summary({}), summary({ id: 'o2', number: 24, status: 'cancelled', group: 'cancelled', itemsLine: '' })]} today="2026-12-10" />)
-  expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual(['Unpaid', 'Cancelled'])
-  expect(screen.getByRole('link', { name: 'Order 23' })).toHaveAttribute('href', '/orders/o1')
-  const row = screen.getByRole('link', { name: 'Order 23' }).closest('[role="row"]') as HTMLElement
-  expect(within(row).getByText('$1,040.50')).toBeInTheDocument()
-  expect(within(row).getByText('Chuck, Green')).toBeInTheDocument()
-  expect(within(row).getByText('Dec 8')).toBeInTheDocument()
-  expect(screen.getByText('No items yet')).toBeInTheDocument()
-})
-
-test('an order whose shipments say shipped or arrived wears a badge; an unpaid or a cancelled one wears none', () => {
-  render(
-    <OrderList
-      rows={[
-        summary({ id: 'o1', number: 31, status: 'to_make', group: 'to_make', shipState: 'shipped' }),
-        summary({ id: 'o2', number: 32, status: 'to_make', group: 'to_make', shipState: 'delivered' }),
-        summary({ id: 'o3', number: 33, status: 'to_make', group: 'to_make', shipState: null }),
-        summary({ id: 'o4', number: 34, status: 'cancelled', group: 'cancelled', shipState: 'shipped' }),
-      ]}
-      today="2026-12-10"
-    />,
-  )
-  const badge = (number: number) => (screen.getByRole('link', { name: `Order ${number}` }).closest('[role="row"]') as HTMLElement).textContent ?? ''
-  expect(badge(31)).toContain('Shipped')
-  expect(badge(32)).toContain('Arrived')
-  expect(badge(33)).not.toMatch(/Shipped|Arrived/)
-  expect(badge(34)).not.toMatch(/Shipped|Arrived/)
-})
-
-test('a clearing order sits in Unpaid with a Payment clearing badge; a refunded one in its paid group with a Refunded badge; others wear none', () => {
-  render(
-    <OrderList
-      rows={[
-        summary({}),
-        summary({ id: 'o2', number: 24, status: 'clearing' }),
-        summary({ id: 'o3', number: 25, status: 'refunded', group: 'to_make', paidDay: '2026-12-01', dueDay: '2026-12-31' }),
-        summary({ id: 'o4', number: 26, status: 'refunded', group: 'delivered', paidDay: '2026-11-01', dueDay: '2026-12-01' }),
-        summary({ id: 'o5', number: 27, status: 'to_make', group: 'to_make', paidDay: '2026-12-02', dueDay: '2027-01-01' }),
-      ]}
-      today="2026-12-10"
-    />,
-  )
-  expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual(['Unpaid', 'To make', 'Delivered'])
-  const row = (n: number) => screen.getByRole('link', { name: `Order ${n}` }).closest('[role="row"]') as HTMLElement
-  const groupOf = (n: number) => row(n).closest('[role="rowgroup"]')?.querySelector('h4')?.textContent
-  expect(within(row(24)).getByText('Payment clearing')).toBeInTheDocument()
-  expect(groupOf(24)).toBe('Unpaid')
-  expect(within(row(25)).getByText('Refunded')).toBeInTheDocument()
-  expect(groupOf(25)).toBe('To make')
-  expect(within(row(26)).getByText('Refunded')).toBeInTheDocument()
-  expect(groupOf(26)).toBe('Delivered')
-  for (const n of [23, 27]) expect(within(row(n)).queryByText(/Payment clearing|Refunded/)).toBeNull()
-})
-
-test('with no orders the list says so', () => {
-  render(<OrderList rows={[]} today="2026-12-10" />)
-  expect(screen.getByText('No orders yet.')).toBeInTheDocument()
 })
 
 const customer = { id: 'o1', customerName: 'Sarah K.', customerEmail: '', delivery: 'pickup' as const, address: '', channel: 'Market' }
@@ -416,9 +351,9 @@ test('the line dialog of a paid order has the state, which saves as it is picked
   const dialog = screen.getByRole('dialog', { name: 'Chuck' })
   const select = within(dialog).getByLabelText('State')
   expect(select).toHaveValue('delivered')
-  expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
+  expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['To build', 'Building', 'Built', 'Delivered'])
   expect(within(dialog).getByText('The state saves as you pick it.')).toBeInTheDocument()
-  await userEvent.selectOptions(select, 'Ready')
+  await userEvent.selectOptions(select, 'Built')
   expect(setItemState).toHaveBeenCalledWith({ id: 'i1', state: 'ready' })
   expect(updateOrderItem).not.toHaveBeenCalled()
   // The pick shows while it saves, and the dialog stays
@@ -440,7 +375,7 @@ test('a refused state says why in the dialog, and goes back to what it was', asy
   render(<ItemsCard products={[]} collections={[]} orderId="o1" items={[item({ state: 'delivered' })]} paid cancelled={false} />)
   await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
   const dialog = screen.getByRole('dialog', { name: 'Chuck' })
-  await userEvent.selectOptions(within(dialog).getByLabelText('State'), 'Ready')
+  await userEvent.selectOptions(within(dialog).getByLabelText('State'), 'Built')
   expect(await within(dialog).findByText('This order is cancelled.')).toBeInTheDocument()
   expect(within(dialog).getByLabelText('State')).toHaveValue('delivered')
 })
@@ -448,7 +383,7 @@ test('a refused state says why in the dialog, and goes back to what it was', asy
 test('a line from stock is only ever ready or delivered in its dialog too', async () => {
   render(<ItemsCard products={[]} collections={[]} orderId="o1" items={[item({ fromStock: true, state: 'ready' })]} paid cancelled={false} />)
   await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
-  expect(within(stateField() as HTMLElement).getAllByRole('option').map((o) => o.textContent)).toEqual(['Ready', 'Delivered'])
+  expect(within(stateField() as HTMLElement).getAllByRole('option').map((o) => o.textContent)).toEqual(['Built', 'Delivered'])
 })
 
 test('a state picked is not an unsaved change: the dialog closes without asking', async () => {
@@ -478,7 +413,7 @@ test('a refused state that is still saving holds the dialog open: Escape and the
   render(<ItemsCard products={[]} collections={[]} orderId="o1" items={[item({ state: 'delivered' })]} paid cancelled={false} />)
   await userEvent.click(screen.getByRole('button', { name: /Chuck/ }))
   const dialog = screen.getByRole('dialog', { name: 'Chuck' })
-  await userEvent.selectOptions(within(dialog).getByLabelText('State'), 'Ready')
+  await userEvent.selectOptions(within(dialog).getByLabelText('State'), 'Built')
   await userEvent.keyboard('{Escape}')
   expect(screen.getByRole('dialog', { name: 'Chuck' })).toBeInTheDocument()
   for (const name of ['Cancel', 'Save']) expect(within(dialog).getByRole('button', { name })).toBeDisabled()
@@ -685,7 +620,7 @@ const rowOf = (text: string) => screen.getByText(text).closest('[role="row"]') a
 test('the schedule groups To make and Delivered; a row says whose, what and how many, bought on and due on, and opens the order', () => {
   render(schedule([scheduled(), scheduled({ itemId: 'i2', orderId: 'o2', customerName: 'Ana R.', title: 'Chuck', quantity: 1 })], [scheduled({ itemId: 'i3', orderId: 'o3', customerName: 'Tom B.', title: 'Green', quantity: 1, state: 'delivered' })]))
   expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual(['To make', 'Delivered'])
-  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Customer', 'Item', 'Bought', 'Due', ''])
+  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Customer', 'Item', 'Bought', 'Build by', ''])
   expect(screen.getByRole('link', { name: 'Sarah K.' })).toHaveAttribute('href', '/orders/o1')
   const row = rowOf('Sarah K.')
   expect(within(row).getByText('4 × Mateo chair')).toBeInTheDocument()
@@ -693,20 +628,23 @@ test('the schedule groups To make and Delivered; a row says whose, what and how 
   expect(within(row).getByText('Jan 4, 2027')).toBeInTheDocument()
   expect(within(row).queryByText('From stock')).toBeNull()
   expect(within(rowOf('Ana R.')).getByText('Chuck')).toBeInTheDocument()
-  expect(within(rowOf('Tom B.')).getByLabelText('State of Green, order 23')).toHaveValue('delivered')
+  // delivered is the order's step, never picked here: the line says it in words
+  expect(within(rowOf('Tom B.')).getByText('Delivered')).toBeInTheDocument()
+  expect(within(rowOf('Tom B.')).queryByRole('combobox')).toBeNull()
 })
 
-test('a line from stock wears a quiet From stock pill, and is only ever ready or delivered', () => {
+test('a line from stock wears a quiet From stock pill and says Ready: there is nothing to build, so nothing to pick', () => {
   render(schedule([scheduled({ fromStock: true, state: 'ready' })]))
   const row = rowOf('Sarah K.')
   expect(within(row).getByText('From stock')).toBeInTheDocument()
-  expect(within(within(row).getByLabelText('State of 4 × Mateo chair, order 23')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Ready', 'Delivered'])
+  expect(within(row).getByText('Ready')).toBeInTheDocument()
+  expect(within(row).queryByRole('combobox')).toBeNull()
 })
 
 test('a line of an order Stripe refunded in full stays on the schedule, with a Refunded pill; its state still sets', () => {
   render(schedule([scheduled({ refunded: true }), scheduled({ itemId: 'i2', orderId: 'o2', orderNumber: 24, customerName: 'Ana R.' })]))
   expect(within(rowOf('Sarah K.')).getByText('Refunded')).toBeInTheDocument()
-  expect(within(rowOf('Sarah K.')).getByLabelText('State of 4 × Mateo chair, order 23')).toBeEnabled()
+  expect(within(rowOf('Sarah K.')).getByLabelText('State of 4 × Mateo chair, order #0023')).toBeEnabled()
   expect(within(rowOf('Ana R.')).queryByText('Refunded')).toBeNull()
 })
 
@@ -725,10 +663,10 @@ test('the state is a select in the row that saves as it is picked, and shows the
   let answer: (result: { ok: true; data: undefined }) => void = () => {}
   vi.mocked(setItemState).mockReturnValue(new Promise((resolve) => (answer = resolve)))
   render(schedule([scheduled()]))
-  const select = screen.getByLabelText('State of 4 × Mateo chair, order 23')
+  const select = screen.getByLabelText('State of 4 × Mateo chair, order #0023')
   expect(select).toHaveValue('to_build')
-  expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['To build', 'Building', 'Ready', 'Delivered'])
-  await userEvent.selectOptions(select, 'Ready')
+  expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['To build', 'Building', 'Built'])
+  await userEvent.selectOptions(select, 'Built')
   expect(setItemState).toHaveBeenCalledWith({ id: 'i1', state: 'ready' })
   expect(select).toHaveValue('ready')
   answer({ ok: true, data: undefined })
@@ -739,16 +677,16 @@ test('the state is a select in the row that saves as it is picked, and shows the
 test('once the rows come back, the row shows what is stored, not what was picked', async () => {
   vi.mocked(setItemState).mockResolvedValue({ ok: true, data: undefined })
   const { rerender } = render(schedule([scheduled()]))
-  await userEvent.selectOptions(screen.getByLabelText('State of 4 × Mateo chair, order 23'), 'Ready')
+  await userEvent.selectOptions(screen.getByLabelText('State of 4 × Mateo chair, order #0023'), 'Built')
   // the write landed, and someone else has since set it building: the fresh rows say so
   rerender(schedule([scheduled({ state: 'building' })]))
-  await waitFor(() => expect(screen.getByLabelText('State of 4 × Mateo chair, order 23')).toHaveValue('building'))
+  await waitFor(() => expect(screen.getByLabelText('State of 4 × Mateo chair, order #0023')).toHaveValue('building'))
 })
 
 test('a refused state goes back to what it was, and says why', async () => {
   vi.mocked(setItemState).mockResolvedValue({ ok: false, message: 'This order is cancelled.' })
   render(schedule([scheduled()]))
-  const select = screen.getByLabelText('State of 4 × Mateo chair, order 23')
+  const select = screen.getByLabelText('State of 4 × Mateo chair, order #0023')
   await userEvent.selectOptions(select, 'Building')
   expect(await screen.findByText('This order is cancelled.')).toBeInTheDocument()
   expect(select).toHaveValue('to_build')
@@ -762,9 +700,9 @@ test.each([
   const answers: ((result: { ok: true; data: undefined } | { ok: false; message: string }) => void)[] = []
   vi.mocked(setItemState).mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
   render(schedule([scheduled()]))
-  const select = screen.getByLabelText('State of 4 × Mateo chair, order 23')
+  const select = screen.getByLabelText('State of 4 × Mateo chair, order #0023')
   await userEvent.selectOptions(select, 'Building')
-  await userEvent.selectOptions(select, 'Ready')
+  await userEvent.selectOptions(select, 'Built')
   expect(select).toHaveValue('ready')
   await act(async () => answers[0](first))
   if (said) expect(await screen.findByText(said)).toBeInTheDocument()
@@ -775,8 +713,8 @@ test.each([
 
 test('the same item on two orders: each state select is named for its own order', () => {
   render(schedule([scheduled({ title: 'Chuck', quantity: 1 }), scheduled({ itemId: 'i2', orderId: 'o2', orderNumber: 24, customerName: 'Ana R.', title: 'Chuck', quantity: 1, state: 'building' })]))
-  expect(screen.getByLabelText('State of Chuck, order 23')).toHaveValue('to_build')
-  expect(screen.getByLabelText('State of Chuck, order 24')).toHaveValue('building')
+  expect(screen.getByLabelText('State of Chuck, order #0023')).toHaveValue('to_build')
+  expect(screen.getByLabelText('State of Chuck, order #0024')).toHaveValue('building')
 })
 
 test('an empty schedule says so', () => {

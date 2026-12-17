@@ -31,11 +31,12 @@ export function lockOrderOfTask(taskId: string): SQL {
 }
 
 /**
- * An order's project's name from its row, aliased `alias`: "Order 23 · Sarah K." (orderLabel, in SQL: change
+ * An order's project's name from its row, aliased `alias`: "Order #0023 · Sarah K." (orderLabel, in SQL: change
  * both together). The one copy: createOrder and saveOrderDetails name the project with it, and so does the
  * sales carry-over (scripts/carryOverDatabase.ts).
  */
-export const projectNameOf = (alias: 'o' | 'saved') => sql.raw(`'Order ' || ${alias}.number || ' · ' || ${alias}.customer_name`)
+export const projectNameOf = (alias: 'o' | 'saved') =>
+  sql.raw(`'Order #' || lpad(${alias}.number::text, greatest(4, length(${alias}.number::text)), '0') || ' · ' || ${alias}.customer_name`)
 
 /** A new order's own row and its project's, as createOrder and a labs link's order (addLinkToOrders) write them. */
 export type NewOrderRow = {

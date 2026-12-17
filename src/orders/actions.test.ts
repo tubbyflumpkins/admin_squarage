@@ -216,7 +216,8 @@ test('createOrder writes the project and the order in one transaction: manual, p
     params: [id, 'manual', 'Sarah K.', '', 0, '2026-12-10', projectId, null],
   })
   expect(named).toEqual({
-    text: "update projects set name = (select 'Order ' || o.number || ' · ' || o.customer_name from orders o where o.id = $1) where id = $2",
+    // orderLabel in SQL: "Order #0023 · Sarah K.", the number at least four digits and never cut when it is longer
+    text: "update projects set name = (select 'Order #' || lpad(o.number::text, greatest(4, length(o.number::text)), '0') || ' · ' || o.customer_name from orders o where o.id = $1) where id = $2",
     params: [id, projectId],
   })
   expect(revalidatePath).toHaveBeenCalled()

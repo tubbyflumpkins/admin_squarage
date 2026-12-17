@@ -1,7 +1,8 @@
 import { collectionChoices, itemLabel, itemsLine, orderLabel } from './order'
 
-test('an order is labelled by its number and its customer', () => {
-  expect(orderLabel(23, 'Sarah K.')).toBe('Order 23 · Sarah K.')
+test('an order is labelled by its number, at least four digits, and its customer', () => {
+  expect(orderLabel(23, 'Sarah K.')).toBe('Order #0023 · Sarah K.')
+  expect(orderLabel(12345, 'Sarah K.')).toBe('Order #12345 · Sarah K.')
 })
 
 test('the lines in a few words: two named, then how many more', () => {

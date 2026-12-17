@@ -1,8 +1,8 @@
 import { addDays, compareDays, formatDay, type Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
-import { ITEM_STATES, type ItemState, type ListGroup, type Order, type OrderItem, type OrderStatus, type OrderSummary, type PaidVia } from './order'
+import { ITEM_STATES, type ItemState, type Order, type OrderItem, type OrderStatus, type PaidVia } from './order'
 
-export type { ListGroup, OrderStatus } from './order'
+export type { OrderStatus } from './order'
 
 // Pure and client-safe.
 
@@ -43,18 +43,6 @@ export function refundedInFull(order: Pick<Order, 'paidVia' | 'stripePaidCents' 
 }
 
 const allDelivered = (items: StatusOrder['items']) => items.length > 0 && items.every((item) => item.state === 'delivered')
-
-/**
- * The group an order sits in on the list: a clearing order is still Unpaid (its badge says why); a refunded one
- * stays in the paid group its lines say, To make or Delivered (its badge says it was refunded); every other
- * order in its status's own.
- */
-export function listGroupOf(order: StatusOrder): ListGroup {
-  const status = orderStatus(order)
-  if (status === 'clearing') return 'unpaid'
-  if (status === 'refunded') return allDelivered(order.items) ? 'delivered' : 'to_make'
-  return status
-}
 
 /** The day an order is due: the day it was paid plus the lead time. */
 export function dueDayFor(paidDay: Day, leadDays: number): Day {
@@ -102,7 +90,21 @@ export function stateAfterStock(line: Pick<BuildItem, 'fromStock' | 'state' | 't
   return line.state
 }
 
-export const STATE_LABELS: Record<ItemState, string> = { to_build: 'To build', building: 'Building', ready: 'Ready', delivered: 'Delivered' }
+export const STATE_LABELS: Record<ItemState, string> = { to_build: 'To build', building: 'Building', ready: 'Built', delivered: 'Delivered' }
+
+/** A line's state in words. A line from stock was never built: it is Ready until it is delivered. */
+export function stateLabel(line: { fromStock: boolean; state: ItemState }): string {
+  return line.fromStock && line.state === 'ready' ? 'Ready' : STATE_LABELS[line.state]
+}
+
+/**
+ * The states the Schedule offers for a line: the build's own (to build, building, built). Delivered is not one:
+ * handing over is the order's step (steps.ts), and it sets every line. A delivered line, and a line from stock
+ * (nothing to build), have nothing to pick and say their state in words.
+ */
+export function scheduleChoices(line: { fromStock: boolean; state: ItemState }): readonly ItemState[] {
+  return line.fromStock || line.state === 'delivered' ? [] : ITEM_STATES.filter((state) => state !== 'delivered')
+}
 
 // A line's state and its build task follow each other, whichever side is clicked: the Schedule sets the state
 // and the task follows (taskAfterState); the to-do list ticks or reopens the task and the state follows
@@ -154,37 +156,4 @@ export function buildTaskProblem(line: { paid: boolean; cancelled: boolean; from
 /** Whether a line is late: its due day is past and it is still to build or being built. */
 export function isOverdue(line: { state: ItemState; dueDay: Day }, today: Day): boolean {
   return taskAfterState(line.state) === 'open' && compareDays(line.dueDay, today) < 0
-}
-
-/** The day that matters on the list, by the order's group: placed for unpaid and cancelled, due for to make, paid for delivered. */
-export function listDayOf(order: Pick<OrderSummary, 'group' | 'placedDay' | 'paidDay' | 'dueDay'>): Day {
-  if (order.group === 'to_make') return order.dueDay ?? order.placedDay
-  if (order.group === 'delivered') return order.paidDay ?? order.placedDay
-  return order.placedDay
-}
-
-const GROUPS: { group: ListGroup; newestFirst: boolean }[] = [
-  { group: 'unpaid', newestFirst: false },
-  { group: 'to_make', newestFirst: false },
-  { group: 'delivered', newestFirst: true },
-  { group: 'cancelled', newestFirst: true },
-]
-
-/**
- * The list's groups, Unpaid (clearing orders too), To make, Delivered (refunded orders in one of these two),
- * Cancelled, every one returned (the List leaves out an empty one). Unpaid and To make oldest first, the others
- * newest first, by the day that matters; then by number.
- */
-export function groupOrders<T extends Pick<OrderSummary, 'group' | 'number' | 'placedDay' | 'paidDay' | 'dueDay'>>(
-  orders: readonly T[],
-): { key: ListGroup; label: string; rows: T[] }[] {
-  return GROUPS.map(({ group, newestFirst }) => {
-    const rows = orders
-      .filter((order) => order.group === group)
-      .sort((a, b) => {
-        const byDay = compareDays(listDayOf(a), listDayOf(b)) || a.number - b.number
-        return newestFirst ? -byDay : byDay
-      })
-    return { key: group, label: STATUS_LABELS[group], rows }
-  })
 }
