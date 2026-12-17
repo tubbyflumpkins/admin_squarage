@@ -4,3 +4,5 @@
 export const SENDING_PREFIX = 'sending '
 /** The words a held row starts with (guard.ts' HELD_WORDS all do). */
 export const HELD_PREFIX = 'Held:'
+/** A claim older than this was a sender that died: another may take the row. */
+export const SENDING_STALE_MS = 10 * 60 * 1000

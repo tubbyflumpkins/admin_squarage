@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
-import { HELD_PREFIX, SENDING_PREFIX } from './marks'
-import { SENDING_STALE_MS, type Recorded } from './orderMail'
+import { HELD_PREFIX, SENDING_PREFIX, SENDING_STALE_MS } from './marks'
+import type { Recorded } from './orderMail'
 
 // The statements the sender writes. One each, so a claim is one atomic statement (Neon's HTTP driver has no
 // session to hold a lock in).
