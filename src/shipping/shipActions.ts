@@ -8,7 +8,7 @@ import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
-import { NOT_NOW, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
+import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
 import { HANDOFF, MAX_LABEL_BOXES, reencode, refundMeaning, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
@@ -25,6 +25,9 @@ const id = z.string().min(1).max(255)
 const GONE = 'That order is gone.'
 const SHIPMENT_GONE = 'That shipment is gone.'
 const REFUNDED = 'This order was refunded. No label can be bought.'
+/** How long to wait before asking Shippo once more when it answered with no rates and no reason. */
+const EMPTY_RETRY_MS = 1_500
+const NO_PRICES = 'Shippo sent no prices this time. Try again. If it keeps happening, check the address and the boxes.'
 const SHIPPO_DOWN = 'Shippo could not be reached. Nothing changed. Try again.'
 const boxText = z.object({ length: z.string().max(12), width: z.string().max(12), height: z.string().max(12), weight: z.string().max(12) })
 
@@ -99,9 +102,10 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
     if (addressProblem || shipTo === null) return fail(addressProblem ?? 'This order has no address.')
     const { shipFrom } = await getShippingSettings()
     if (shipFrom === null) return fail('Set the ship-from address in Settings first.')
+    const hasEmail = (shipFrom.email ?? '').trim() !== ''
     let quote
     try {
-      quote = await quoteLabel(
+      const ask = () => quoteLabel(
         {
           from: { name: shipFrom.name, street1: shipFrom.street1, ...(shipFrom.street2 ? { street2: shipFrom.street2 } : {}), city: shipFrom.city, state: shipFrom.state, zip: shipFrom.zip, phone: shipFrom.phone, ...(shipFrom.email ? { email: shipFrom.email } : {}) },
           to: { name: shipTo.name || order.customerName, street1: shipTo.address.line1, ...(shipTo.address.line2 ? { street2: shipTo.address.line2 } : {}), city: shipTo.address.city, state: shipTo.address.state.toUpperCase(), zip: shipTo.address.postal_code },
@@ -110,6 +114,12 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
         },
         undefined,
       )
+      quote = await ask()
+      // An answer with no rates and no reason is asked for once more, quietly, after a short wait (the same press worked a moment later on Shippo's test account)
+      if (quote.rates.length === 0 && quote.messages.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, EMPTY_RETRY_MS))
+        quote = await ask()
+      }
     } catch (error) {
       logFailure('label prices', error)
       if (error instanceof ShippoError && error.kind === 'refused') return fail(`Shippo is not set up on this machine.`)
@@ -122,8 +132,8 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
       const held = cheapest.get(key)
       if (held === undefined || rate.amountCents < held.amountCents) cheapest.set(key, rate)
     }
-    const rates: PriceRow[] = byPrice([...cheapest.values()]).map((rate) => ({ rateId: rate.rateId, carrier: rate.carrier, service: plainName(rate.service), serviceToken: rate.serviceToken, amountCents: rate.amountCents, estimatedDays: rate.estimatedDays }))
-    if (rates.length === 0) return fail('Shippo has no service for that address and those boxes.')
+    const rates: PriceRow[] = byPrice([...cheapest.values()]).map((rate) => ({ rateId: rate.rateId, carrier: rate.carrier, service: plainName(rate.service), serviceToken: rate.serviceToken, amountCents: rate.amountCents, estimatedDays: rate.estimatedDays, needsEmail: !hasEmail && USPS.test(rate.carrier) }))
+    if (rates.length === 0) return fail(quote.messages.length > 0 ? `Shippo has no service for that address and those boxes. ${quote.messages.join(' ')}` : NO_PRICES)
     const offers = order.checkoutId === null ? null : (await database().execute(sql`select c.offers::text as offers from checkouts c where c.id = ${order.checkoutId}`)).rows[0]?.offers
     let stored: unknown = null
     try {
@@ -187,6 +197,7 @@ export async function buyShippingLabel(input: unknown): Promise<ActionResult<{ m
         },
         known: data.known,
         emailCustomer: data.emailCustomer,
+        studioEmail: ((await getShippingSettings()).shipFrom?.email ?? '').trim() !== '',
       },
       liveBuyDeps(),
     )

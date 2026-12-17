@@ -130,6 +130,51 @@ describe('before buying', () => {
   })
 })
 
+describe('prices that need care (F2, F3, F5)', () => {
+  const priced = (rows: object[], over: object = {}) => vi.mocked(getLabelPrices).mockResolvedValue({ ok: true, data: { rates: rows as never, defaultRateId: 'r-ground', notice: null, ...over } })
+  const usps = { rateId: 'r-usps', carrier: 'USPS', service: 'Priority Mail', serviceToken: 'usps_priority', amountCents: 2655, estimatedDays: 3, needsEmail: true }
+
+  test('a USPS service with no studio email is listed with a note and a link to Settings, and Buy is disabled when it is picked', async () => {
+    priced([rates[0], usps])
+    draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
+    await screen.findByRole('button', { name: 'Buy label · $12.10' })
+    expect(screen.getByText(/USPS needs the studio's email\. Add it in/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Settings, Ships from' })).toHaveAttribute('href', '/settings')
+    expect(screen.getByRole('option', { name: /USPS Priority Mail.*needs the studio email/ })).toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByLabelText('Service'), 'r-usps')
+    expect(screen.getByRole('button', { name: 'Buy label · $26.55' })).toBeDisabled()
+  })
+
+  test('today\'s price against what the customer paid: more is a warning, less is quiet, equal says nothing', async () => {
+    priced([{ ...rates[0], amountCents: 1810 }])
+    const { unmount } = draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
+    expect(await screen.findByText('$3.10 more than the customer paid.')).toBeInTheDocument()
+    unmount()
+    priced([rates[0]])
+    const second = draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
+    expect(await screen.findByText('$2.90 less than the customer paid.')).toBeInTheDocument()
+    second.unmount()
+    priced([{ ...rates[0], amountCents: 1500 }])
+    draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
+    await screen.findByRole('button', { name: 'Buy label · $15.00' })
+    expect(screen.queryByText(/than the customer paid/)).toBeNull()
+  })
+
+  test('a carrier that is not switched on shows the studio\'s line first and Shippo\'s sentence under it', async () => {
+    priced([rates[0]])
+    vi.mocked(buyShippingLabel).mockResolvedValue({ ok: false, message: "UPS is not switched on in Shippo yet. Switch it on in Shippo's carrier settings, or pick another service.\nThe UPS account is not yet registered." })
+    draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Buy label · $12.10' }))
+    const first = await screen.findByText(/^UPS is not switched on in Shippo yet\./)
+    expect(first.nextElementSibling?.textContent).toBe('The UPS account is not yet registered.')
+  })
+})
+
 describe('what an order may do', () => {
   test('a local delivery has one button and no label; a pickup says picked up; once marked there is no button', async () => {
     vi.mocked(markHandedOff).mockResolvedValue({ ok: true, data: undefined })

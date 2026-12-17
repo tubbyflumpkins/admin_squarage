@@ -8,6 +8,8 @@ export interface ListColumn<Row> {
   /** A grid track: '1fr', '120px'. Default '1fr' for the first column, 'max-content' after. */
   width?: string
   align?: 'left' | 'right'
+  /** The cell wraps (a long unbroken word breaks where it must) instead of being cut with an ellipsis: for a tracking number that must be read whole. Not for the first column, which is the row's link. */
+  wrap?: boolean
   render: (row: Row) => ReactNode
 }
 
@@ -170,7 +172,7 @@ export default function List<Row>({
             )
           }
           return (
-            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 truncate *:align-middle ${align} ${pressable ? raised : ''}`}>
+            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 ${column.wrap ? '[overflow-wrap:anywhere]' : 'truncate *:align-middle'} ${align} ${pressable ? raised : ''}`}>
               {column.render(row)}
             </div>
           )

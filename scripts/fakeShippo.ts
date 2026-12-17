@@ -128,6 +128,11 @@ function reply(response: ServerResponse, status: number, body: unknown) {
 }
 
 const money = (amount: string) => amount
+/** A parcel as Shippo's own answer gives it back: the three sides sorted longest first, and every measure as text with four decimals (sent 18x18x34, read back 34.0000 x 18.0000 x 18.0000). */
+function realParcel(shipmentId: string, at: number, sent: Record<string, unknown>) {
+  const sides = [sent.length, sent.width, sent.height].map(Number).sort((a, b) => b - a)
+  return { object_id: `prc_${shipmentId}_${at}`, length: sides[0].toFixed(4), width: sides[1].toFixed(4), height: sides[2].toFixed(4), distance_unit: sent.distance_unit ?? 'in', weight: Number(sent.weight).toFixed(4), mass_unit: sent.mass_unit ?? 'lb' }
+}
 const wholeAnswer = (one: FakeTransaction, state: State) => {
   const tracked = one.status === 'SUCCESS' || one.status === 'REFUNDPENDING' ? { status: state.track, status_details: '', status_date: '2026-12-16T10:00:00.000Z' } : { status: 'UNKNOWN', status_details: '', status_date: null }
   return {
@@ -168,7 +173,7 @@ async function labelCalls(state: State, request: IncomingMessage, response: Serv
   const shipmentMatch = /^\/shipments\/([^/]+)$/.exec(path)
   if (shipmentMatch && request.method === 'GET') {
     const found = state.shipments.get(decodeURIComponent(shipmentMatch[1]))
-    return found ? reply(response, 200, { object_id: found.id, metadata: found.metadata, address_to: found.address_to, parcels: found.parcels.map((one, at) => ({ object_id: `prc_${found.id}_${at}`, ...(one as object) })) }) : reply(response, 404, { detail: 'Not found' })
+    return found ? reply(response, 200, { object_id: found.id, metadata: found.metadata, address_to: found.address_to, parcels: found.parcels.map((one, at) => realParcel(found.id, at, one as Record<string, unknown>)) }) : reply(response, 404, { detail: 'Not found' })
   }
 
   if (path === '/transactions/' && request.method === 'POST') {

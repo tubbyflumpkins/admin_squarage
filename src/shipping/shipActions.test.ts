@@ -18,7 +18,8 @@ vi.mock('@/auth/access', () => {
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('next/server', () => ({ after: vi.fn() }))
 vi.mock('@/mail/orderMailLive', () => ({ sendRow: vi.fn() }))
-vi.mock('@/settings/queries', () => ({ getShippingSettings: vi.fn(async () => ({ shipFrom: { name: 'Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555 010 0100' }, localDelivery: null, handling: { cents: 0 } })) }))
+const settingsFake = vi.hoisted(() => ({ email: undefined as string | undefined }))
+vi.mock('@/settings/queries', () => ({ getShippingSettings: vi.fn(async () => ({ shipFrom: { name: 'Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555 010 0100', ...(settingsFake.email === undefined ? {} : { email: settingsFake.email }) }, localDelivery: null, handling: { cents: 0 } })) }))
 const live = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[][], executed: [] as unknown[], batches: [] as unknown[], batchAnswers: [] as { rows: Record<string, unknown>[] }[][] }))
 vi.mock('./shipLive', () => ({
   // each query takes the next queued answer
@@ -43,6 +44,7 @@ beforeEach(() => {
   live.executed = []
   live.batches = []
   live.batchAnswers = []
+  settingsFake.email = undefined
   buyDeps.calls = []
 })
 
@@ -120,7 +122,7 @@ describe('label prices', () => {
 
   test('the recipient\'s name and street address, and the studio\'s ship-from, are what Shippo is given; never an email or a phone', async () => {
     live.rows = [order()]
-    vi.mocked(quoteLabel).mockResolvedValue({ rates: [{ rateId: 'r1', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, shipmentId: 'shp-1', currency: 'USD', estimatedDays: 5 }] })
+    vi.mocked(quoteLabel).mockResolvedValue({ messages: [], rates: [{ rateId: 'r1', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, shipmentId: 'shp-1', currency: 'USD', estimatedDays: 5 }] })
     const answer = await getLabelPrices({ orderId: 'o1', boxes: [box] })
     expect(answer.ok).toBe(true)
     const [shipment] = vi.mocked(quoteLabel).mock.calls[0]
@@ -147,12 +149,12 @@ describe('label prices', () => {
       { rateId: 'r2', carrier: 'USPS', service: 'Priority Mail', serviceToken: 'usps_priority', amountCents: 2655, shipmentId: 'shp-1', currency: 'USD' as const, estimatedDays: 3 },
     ]
     const offers = JSON.stringify({ options: [{ id: 'a', label: 'UPS Ground', kind: 'carrier', amountCents: 1500, carrier: 'UPS', serviceToken: 'ups_ground' }], selectedId: 'a' })
-    vi.mocked(quoteLabel).mockResolvedValue({ rates })
+    vi.mocked(quoteLabel).mockResolvedValue({ messages: [], rates })
     live.rows = [order({ checkout_id: 'c1' }), [{ offers }]]
     const found = await getLabelPrices({ orderId: 'o1', boxes: [box] })
     expect(found).toMatchObject({ ok: true, data: { defaultRateId: 'r1', notice: null } })
     live.rows = [order({ checkout_id: 'c1' }), [{ offers }]]
-    vi.mocked(quoteLabel).mockResolvedValue({ rates: [rates[1]] })
+    vi.mocked(quoteLabel).mockResolvedValue({ messages: [], rates: [rates[1]] })
     const missing = await getLabelPrices({ orderId: 'o1', boxes: [box] })
     expect(missing).toMatchObject({ ok: true, data: { defaultRateId: null, notice: 'The service the customer chose (UPS Ground) is not offered today. Pick another.' } })
     if (missing.ok) expect(missing.data.rates.map((r) => r.rateId)).toEqual(['r2'])
@@ -161,9 +163,67 @@ describe('label prices', () => {
   test('the cheapest of each service, cheapest first', async () => {
     live.rows = [order()]
     const r = (rateId: string, token: string, amountCents: number) => ({ rateId, carrier: 'UPS', service: token, serviceToken: token, amountCents, shipmentId: 'shp-1', currency: 'USD' as const, estimatedDays: null })
-    vi.mocked(quoteLabel).mockResolvedValue({ rates: [r('a', 'x', 3000), r('b', 'y', 1000), r('c', 'x', 2000)] })
+    vi.mocked(quoteLabel).mockResolvedValue({ messages: [], rates: [r('a', 'x', 3000), r('b', 'y', 1000), r('c', 'x', 2000)] })
     const answer = await getLabelPrices({ orderId: 'o1', boxes: [box] })
     expect(answer.ok && answer.data.rates.map((rate) => rate.rateId)).toEqual(['b', 'c'])
+  })
+})
+
+describe('USPS without the studio\'s email, an empty answer, and a carrier not switched on (F3, F4)', () => {
+  const order = () => [{ delivery: 'shipping', paid: true, cancelled: false, refunded: false, customer_name: 'Pat', ship_to: JSON.stringify({ name: 'Pat', address: { line1: '2 Test Ave', city: 'Austin', state: 'TX', postal_code: '78701' } }), shipping_service: null, checkout_id: null }]
+  const box = { length: '40', width: '20', height: '8', weight: '35' }
+  const two = [
+    { rateId: 'r1', shipmentId: 's', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, currency: 'USD' as const, estimatedDays: 5 },
+    { rateId: 'r2', shipmentId: 's', carrier: 'USPS', service: 'Priority Mail', serviceToken: 'usps_priority', amountCents: 2655, currency: 'USD' as const, estimatedDays: 3 },
+  ]
+
+  test('with no studio email a USPS service is listed and marked as needing it; with one it is not marked', async () => {
+    live.rows = [order()]
+    vi.mocked(quoteLabel).mockResolvedValue({ messages: [], rates: two })
+    const without = await getLabelPrices({ orderId: 'o1', boxes: [box] })
+    expect(without.ok && without.data.rates.map((r) => [r.carrier, r.needsEmail])).toEqual([['UPS', false], ['USPS', true]])
+    settingsFake.email = 'studio@example.test'
+    live.rows = [order()]
+    const withEmail = await getLabelPrices({ orderId: 'o1', boxes: [box] })
+    expect(withEmail.ok && withEmail.data.rates.every((r) => r.needsEmail === false)).toBe(true)
+  })
+
+  test('the buy is handed whether the studio has an email: the server decides', async () => {
+    live.rows = [order()]
+    await buyShippingLabel({ orderId: 'o1', rateId: 'r', expectedCents: 1, boxes: [box], known: 0, emailCustomer: false })
+    expect((buyDeps.calls[0] as { studioEmail: boolean }).studioEmail).toBe(false)
+    settingsFake.email = 'studio@example.test'
+    live.rows = [order()]
+    await buyShippingLabel({ orderId: 'o1', rateId: 'r', expectedCents: 1, boxes: [box], known: 0, emailCustomer: false })
+    expect((buyDeps.calls[1] as { studioEmail: boolean }).studioEmail).toBe(true)
+  })
+
+  test('an answer with no rates and no reason is asked once more after a short wait; a second empty one says so in words', async () => {
+    vi.useFakeTimers()
+    try {
+      live.rows = [order()]
+      vi.mocked(quoteLabel).mockResolvedValueOnce({ messages: [], rates: [] }).mockResolvedValueOnce({ messages: [], rates: two })
+      const pending = getLabelPrices({ orderId: 'o1', boxes: [box] })
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect((await pending).ok).toBe(true)
+      expect(quoteLabel).toHaveBeenCalledTimes(2)
+      vi.mocked(quoteLabel).mockClear()
+      live.rows = [order()]
+      vi.mocked(quoteLabel).mockResolvedValue({ messages: [], rates: [] })
+      const empty = getLabelPrices({ orderId: 'o1', boxes: [box] })
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await empty).toEqual({ ok: false, message: 'Shippo sent no prices this time. Try again. If it keeps happening, check the address and the boxes.' })
+      expect(quoteLabel).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('an empty answer WITH Shippo\'s reason is not asked again, and the reason is shown', async () => {
+    live.rows = [order()]
+    vi.mocked(quoteLabel).mockResolvedValue({ messages: ['Unknown destination.'], rates: [] })
+    expect(await getLabelPrices({ orderId: 'o1', boxes: [box] })).toEqual({ ok: false, message: 'Shippo has no service for that address and those boxes. Unknown destination.' })
+    expect(quoteLabel).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -188,7 +248,7 @@ describe('refunded, and what a buy is sent with (I1, C1)', () => {
     await buyShippingLabel({ ...press, known: 1 })
     expect(buyDeps.calls).toEqual([
       {
-        orderId: 'o1', rateId: 'r1', expectedCents: 1210, known: 1, emailCustomer: true,
+        orderId: 'o1', rateId: 'r1', expectedCents: 1210, known: 1, emailCustomer: true, studioEmail: false,
         expected: { to: { name: 'Pat', street1: '2 Test Ave', street2: 'Apt 4', city: 'Austin', state: 'TX', zip: '78701' }, parcels: [{ lengthIn: 40, widthIn: 20, heightIn: 8, weightLb: 35 }] },
       },
     ])
@@ -205,7 +265,7 @@ describe('refunded, and what a buy is sent with (I1, C1)', () => {
 
   test('the quote is marked with this order, so a rate can be tied to it', async () => {
     live.rows = [row()]
-    vi.mocked(quoteLabel).mockResolvedValue({ rates: [{ rateId: 'r1', shipmentId: 'shp-1', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, currency: 'USD', estimatedDays: 5 }] })
+    vi.mocked(quoteLabel).mockResolvedValue({ messages: [], rates: [{ rateId: 'r1', shipmentId: 'shp-1', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, currency: 'USD', estimatedDays: 5 }] })
     await getLabelPrices({ orderId: 'o1', boxes: [box] })
     expect(vi.mocked(quoteLabel).mock.calls[0][0].mark).toBe('squarage-order:o1')
   })

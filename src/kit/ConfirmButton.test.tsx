@@ -72,3 +72,21 @@ test('busy shows the confirm label, not pressable; disabled is not pressable', a
   rerender(<ConfirmButton label="Delete" confirmLabel="Delete for good?" onConfirm={onConfirm} disabled />)
   expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled()
 })
+
+test('with a longer stayMs the question stays past the default 4 seconds, and goes back at its own time', () => {
+  vi.useFakeTimers()
+  render(<ConfirmButton label="Void label" confirmLabel="Void this label?" stayMs={30_000} onConfirm={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Void label' }))
+  act(() => void vi.advanceTimersByTime(10_000))
+  expect(screen.getByRole('button', { name: 'Void this label?' })).toBeInTheDocument()
+  act(() => void vi.advanceTimersByTime(21_000))
+  expect(screen.getByRole('button', { name: 'Void label' })).toBeInTheDocument()
+})
+
+test('by default the question still goes back after 4 seconds', () => {
+  vi.useFakeTimers()
+  render(<ConfirmButton label="Delete" confirmLabel="Delete for good?" onConfirm={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  act(() => void vi.advanceTimersByTime(4_100))
+  expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+})
