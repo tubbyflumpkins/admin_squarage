@@ -110,7 +110,8 @@ test('a rename to a name already there is refused on the field', async ({ page, 
   }
   await rowAction(page, one, 'Rename')
   const rename = page.getByRole('dialog', { name: `Rename ${one}` })
-  await rename.getByLabel('Name').fill(two.toUpperCase())
+  // Only the part after the prefix changes case, so a regression still leaves a row the cleanup finds
+  await rename.getByLabel('Name').fill(`${PREFIX}TWO`)
   await rename.getByRole('button', { name: 'Save' }).click()
   await expect(rename).toContainText('That name is there already.')
 })
