@@ -22,12 +22,14 @@ const FIXED_CENTS = 1_850
 
 const tokens: string[] = []
 const madeIds: string[] = []
+const intents: string[] = []
 
 test.afterEach(async () => {
   const sql = database()
   await sql`delete from checkouts where id = any(${madeIds.splice(0)}::text[])`
   await deleteLinks(PREFIX, tokens.splice(0))
   await sql`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
+  for (const intent of intents.splice(0)) await sql`delete from tasks where title = ${`A payment arrived for a checkout that could not be read. Look at it in Stripe. Payment …${intent.slice(-6)}.`}`
 })
 test.beforeEach(async () => {
   await fakeStripe.reset()
@@ -230,6 +232,30 @@ test('a link already held by an order made by hand (no checkout): a payment is p
   expect(await tasksOfProject(byHand.project)).toEqual([`Refund a Stripe payment: order #${held.number}`])
 })
 
+test('the studio\'s by-hand order holds the link\'s lock while a payment arrives: the payment waits for it, then is paid_twice on that order with its refund task, answered 200', async ({ request }) => {
+  const token = await link()
+  const made = await checkout({ token })
+  const byHand = { id: crypto.randomUUID(), project: crypto.randomUUID() }
+  const sql = database()
+  // What addLinkToOrders sends, in one transaction: the link's lock first, the order, then it stays open for two seconds
+  const holding = sql.transaction([
+    sql`select pg_advisory_xact_lock(hashtextextended(${'link:' + token}, 0))`,
+    sql`insert into projects (id, name) values (${byHand.project}, ${`${PREFIX}by hand`})`,
+    sql`insert into orders (id, source, customer_name, placed_day, project_id, share_token, paid_day, due_day, paid_via) values (${byHand.id}, 'custom_link', ${`${PREFIX}By hand`}, '2026-12-01', ${byHand.project}, ${token}, '2026-12-01', '2026-12-20', 'other')`,
+    sql`select pg_sleep(2)`,
+  ])
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  const paid = completed(made)
+  const status = await deliver(request, paid.body)
+  await holding
+  expect(status).toBe(200)
+  expect(await ordersOfLink(token)).toHaveLength(1)
+  expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid_twice', order: byHand.id })
+  expect(await count('select count(*)::int as n from orders where id = $1', made.orderId)).toBe(0)
+  const [held] = await ordersOfLink(token)
+  expect(await tasksOfProject(byHand.project)).toEqual([`Refund a Stripe payment: order #${held.number}`])
+})
+
 test('after a link\'s first payment its other open checkouts are ended in the batch and their Stripe sessions expired after it', async ({ request }) => {
   const token = await link()
   const [paying, otherA, otherB] = [await checkout({ token }), await checkout({ token }), await checkout({ token })]
@@ -306,11 +332,11 @@ test('every flag a cart has applies to a link: late, an old session, a delivery 
 test('a link row with no token or no option on its checkout is unusable: recorded, a task, no order', async ({ request }) => {
   const token = await link()
   const made = await checkout({ token }, { shareToken: null })
+  intents.push(made.intent)
   const paid = completed(made)
   expect(await deliver(request, paid.body)).toBe(200)
   expect(await eventRow(paid.id)).toMatchObject({ outcome: 'unreadable_checkout' })
   expect(await count('select count(*)::int as n from orders where id = $1', made.orderId)).toBe(0)
-  await database()`delete from tasks where title = ${`A payment arrived for a checkout that could not be read. Look at it in Stripe. Payment …${made.intent.slice(-6)}.`}`
 })
 
 test('what labs reads: the order has the columns labs needs to show that option paid, and nothing this app writes makes it think another was paid', async ({ request }) => {

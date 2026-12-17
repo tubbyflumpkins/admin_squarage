@@ -178,3 +178,33 @@ test('the limit per link: 20 starts a minute for one token, and the limit answer
   // another link is not held up
   expect((await start(request, newToken())).status).toBe(404)
 })
+
+test('a link\'s open checkout whose row cannot be parsed is still ended, its session expired', async ({ request }) => {
+  const token = await link()
+  const broken = crypto.randomUUID()
+  const session = `cs_test_e2eBroken${crypto.randomUUID().replace(/-/g, '')}`
+  await database()`
+    insert into checkouts (id, kind, status, order_id, project_id, status_token, stripe_session_id, share_token, share_option, share_fingerprint, lines, subtotal_cents, delivery, expires_at)
+    values (${broken}, 'link', 'open', ${crypto.randomUUID()}, ${crypto.randomUUID()}, ${crypto.randomUUID().replace(/-/g, '')}, ${session}, ${token}, 1, 'garbage', '{"not":"lines"}'::jsonb, 1, 'ship', now() + interval '1 hour')`
+  try {
+    await fakeStripe.session(session, 'open')
+    const started = await start(request, token)
+    expect(started.status).toBe(200)
+    expect((await rowOf(broken)).status).toBe('expired')
+    expect((await fakeStripe.sessions()).find((one) => one.id === session)?.status).toBe('expired')
+    expect((await database()`select count(*)::int as n from checkouts where share_token = ${token} and status = 'open'`)[0].n).toBe(1)
+  } finally {
+    await database()`delete from checkouts where id = ${broken}`
+  }
+})
+
+test('an option that does not exist on a live link ends nothing; a link labs marked paid by hand ends the open checkout and is closed', async ({ request }) => {
+  const token = await link()
+  const first = await start(request, token)
+  expect(await start(request, token, { option: 7 })).toEqual({ status: 404, body: { problem: 'not_found' } })
+  expect(await rowOf(first.body.checkoutId)).toMatchObject({ status: 'open' })
+  await database()`update shared_designs set status = 'paid', paid_at = now() where token = ${token}`
+  expect(await start(request, token)).toEqual({ status: 409, body: { problem: 'closed' } })
+  expect(await rowOf(first.body.checkoutId)).toMatchObject({ status: 'expired' })
+  expect((await fakeStripe.sessions()).filter((one) => one.status === 'open')).toEqual([])
+})
