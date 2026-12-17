@@ -195,6 +195,9 @@ export function decodeLabels(labelUrl: string | null, primaryTransactionId: stri
   return { urls: [], transactionIds: primary }
 }
 
+/** A row younger than this is never released on "not found": a purchase that took long may still be landing at Shippo (buy.ts). */
+export const UNSETTLED_MS = 2 * 60 * 1000
+
 // ---------------------------------------------------------------------------------------------------------
 // The boxes of one shipment
 

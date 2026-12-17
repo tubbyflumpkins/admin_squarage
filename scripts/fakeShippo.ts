@@ -247,6 +247,7 @@ export function startFakeShippo(port: number): Promise<Server> {
         return reply(response, 200, {})
       }
       if (path === '/__fake/calls' && request.method === 'GET') return reply(response, 200, state.calls)
+      if (path === '/__fake/rates' && request.method === 'GET') return reply(response, 200, [...state.rates.values()])
       if (path === '/__fake/transactions' && request.method === 'GET') return reply(response, 200, state.transactions)
       if (path === '/shipments/' && request.method === 'POST') {
         const auth = request.headers.authorization ?? null

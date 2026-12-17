@@ -274,6 +274,32 @@ export default function ListDemo() {
         </div>
       </Part>
 
+      <Part name="List, two lines">
+        <Card>
+          <List
+            columns={[
+              {
+                key: 'who',
+                width: '1fr',
+                render: (o: Order) => (
+                  <span className="flex min-w-0 flex-col">
+                    <span>{o.customer}</span>
+                    <Text as="span" size="sm" tone="muted">
+                      {o.number}, {o.status}
+                    </Text>
+                  </span>
+                ),
+              },
+            ]}
+            rows={orders}
+            rowKey={(o) => o.id}
+            rowHref={() => '/kit'}
+            roomy
+            empty={{ title: 'No orders yet' }}
+          />
+        </Card>
+      </Part>
+
       <Part name="List, empty">
         <Card>
           <List columns={orderColumns} rows={[]} rowKey={(o) => o.id} showHeader empty={{ title: 'No orders yet', hint: 'New orders show up here.' }} />

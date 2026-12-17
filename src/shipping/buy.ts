@@ -1,5 +1,5 @@
 import { ShippoError, type Found, type LabelRate, type Purchase, type Transaction } from './shippo'
-import { encodeLabels } from './labels'
+import { UNSETTLED_MS, encodeLabels } from './labels'
 
 // THE BUY RULE: a label that was paid for is never lost and never bought twice. Pure of the database and of Shippo
 // (both are handed in), so every test stands them in and the rule is read here, in one place.
@@ -29,8 +29,7 @@ export const NOT_NOW = 'This order cannot get a label now. It must be paid, not 
 export const NOT_SAVED = 'The label was bought but did not save here. Check again.'
 export const NOT_FOUND_YET = 'Shippo has no record of it yet. Wait a minute, then check again.'
 
-/** A row younger than this is never released on "not found": a purchase that took long may still be landing at Shippo. */
-export const UNSETTLED_MS = 2 * 60 * 1000
+export { UNSETTLED_MS }
 
 export type Row = { id: string; orderId: string; carrier: string | null; service: string | null; shippoTransactionId: string | null; createdAt: Date }
 

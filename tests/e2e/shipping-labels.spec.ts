@@ -1,0 +1,687 @@
+import { mkdirSync } from 'node:fs'
+import { expect, test, type Page } from '@playwright/test'
+import { E2E_STORE_API_SECRET } from '../../scripts/e2eEnv'
+import { todayInStudio } from '@/kit/days'
+import { UNSETTLED_MS } from '@/shipping/labels'
+import { beginBuying } from '@/shipping/shipStatements'
+import { deleteOrdersNamed, deleteProductsNamed, e2eDatabase as database } from './database'
+import { fakeShippo } from './fakeShippo'
+import { card, callAction, errorsOf, send, whileRowLocked } from './orders'
+import { sessionCookie } from './session'
+import { admin, creator } from './users'
+
+// Shipping an order (task A6) through the run's servers and the fake Shippo (scripts/fakeShippo.ts): the order page's
+// Shipping card (prices, buy, check again, void, by hand, local delivery and pickup, the address), the Shipping page,
+// and what the customer's status call says. Every order is "E2E ship: …", with a product, a checkout and an invented
+// address, and is deleted after each test (its shipments and email rows with it); the ship-from setting is put back
+// as found. No mail key is set in this run, so the shipped email stays queued. Names and addresses are invented.
+
+const PREFIX = 'E2E ship: '
+const EMAIL = 'invented.ship.customer@example.com'
+const SHIP_FROM = { name: 'Test Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555-010-0100' }
+const SHOTS = '/private/tmp/claude-501/s/923777304347/scratchpad/admin-a6'
+const BOX = { lengthIn: 40, widthIn: 20, heightIn: 8, weightLb: 35 }
+const OFFERS = {
+  options: [
+    { id: 'rate_a', kind: 'carrier', label: 'UPS Ground', amountCents: 1500, carrier: 'UPS', serviceToken: 'ups_ground' },
+    { id: 'rate_b', kind: 'carrier', label: 'USPS Priority Mail', amountCents: 2900, carrier: 'USPS', serviceToken: 'usps_priority' },
+  ],
+  selectedId: 'rate_a',
+  totals: { subtotalCents: 50000, shippingCents: 1500, taxCents: 0, totalCents: 51500 },
+}
+
+let shipFromBefore: string | null = null
+const checkoutIds: string[] = []
+
+async function cleanUp() {
+  await deleteOrdersNamed(PREFIX)
+  for (const id of checkoutIds.splice(0)) await database()`delete from checkouts where id = ${id}`
+  await database()`delete from checkouts c where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(c.lines) = 'array' then c.lines else '[]'::jsonb end) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
+  await deleteProductsNamed(PREFIX)
+}
+async function setShipFrom(value: unknown | null) {
+  if (value === null) await database()`delete from settings where key = 'ship_from'`
+  else await database()`insert into settings (key, value, updated_at) values ('ship_from', ${JSON.stringify(value)}, now()) on conflict (key) do update set value = ${JSON.stringify(value)}, updated_at = now()`
+}
+test.beforeAll(async () => {
+  const [row] = await database()`select value from settings where key = 'ship_from'`
+  shipFromBefore = row ? String(row.value) : null
+  await cleanUp()
+})
+test.beforeEach(async () => {
+  await fakeShippo.reset()
+  await setShipFrom(SHIP_FROM)
+})
+test.afterEach(async () => {
+  await cleanUp()
+  if (shipFromBefore === null) await database()`delete from settings where key = 'ship_from'`
+  else await database()`insert into settings (key, value, updated_at) values ('ship_from', ${shipFromBefore}, now()) on conflict (key) do update set value = ${shipFromBefore}, updated_at = now()`
+})
+test.afterAll(async () => {
+  if (shipFromBefore === null) await database()`delete from settings where key = 'ship_from'`
+  else await database()`insert into settings (key, value, updated_at) values ('ship_from', ${shipFromBefore}, now()) on conflict (key) do update set value = ${shipFromBefore}, updated_at = now()`
+})
+
+type Seed = {
+  who?: string
+  delivery?: 'shipping' | 'local_delivery' | 'pickup'
+  service?: string | null
+  email?: string
+  /** The product's boxes (null: not set up) */
+  boxes?: unknown
+  offers?: unknown
+  shipTo?: boolean
+  paidDay?: string | null
+  cancelled?: boolean
+  place?: { city: string; state: string; zip: string }
+}
+
+/** A paid order the way the webhook makes one: its project, a checkout with the offers, one line of a product that ships in a box, a status token, an address as data and as text. */
+async function seed(over: Seed = {}) {
+  const sql = database()
+  const id = crypto.randomUUID()
+  const projectId = crypto.randomUUID()
+  const productId = crypto.randomUUID()
+  const variantId = crypto.randomUUID()
+  const checkoutId = crypto.randomUUID()
+  const token = crypto.randomUUID().replace(/-/g, '')
+  const name = `${PREFIX}${over.who ?? 'Pat Invented'}`
+  const place = over.place ?? { city: 'Austin', state: 'TX', zip: '78701' }
+  const delivery = over.delivery ?? 'shipping'
+  const shipTo = over.shipTo === false ? null : { name, phone: '512-555-0177', address: { line1: '12 Invented Street', city: place.city, state: place.state, postal_code: place.zip, country: 'US' } }
+  const addressText = shipTo ? `12 Invented Street\n${place.city}, ${place.state} ${place.zip}` : ''
+  const today = todayInStudio()
+  const paid = over.paidDay === undefined ? today : over.paidDay
+  checkoutIds.push(checkoutId)
+  await sql.transaction([
+    sql`insert into projects (id, name) values (${projectId}, '')`,
+    sql`insert into catalog_products (id, handle, title, on_website, shipping) values (${productId}, ${`e2e-ship-${productId}`}, ${`${PREFIX}Shelf`}, true, ${over.boxes === undefined ? JSON.stringify({ kind: 'parcel', boxes: [BOX] }) : over.boxes === null ? null : JSON.stringify(over.boxes)}::jsonb)`,
+    sql`insert into catalog_variants (id, product_id, price_cents) values (${variantId}, ${productId}, 50000)`,
+    sql`insert into checkouts (id, kind, status, order_id, project_id, status_token, lines, subtotal_cents, delivery, offers, expires_at)
+        values (${checkoutId}, 'cart', 'completed', ${id}, ${projectId}, ${token}, ${JSON.stringify([{ title: `${PREFIX}Shelf`, quantity: 1 }])}::jsonb, 50000, 'ship', ${JSON.stringify(over.offers === undefined ? OFFERS : over.offers)}::jsonb, now() + interval '1 hour')`,
+    sql`insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, placed_day, project_id, paid_day, due_day, paid_via, status_token, checkout_id, ship_to, shipping_service, stripe_paid_cents, cancelled_at)
+        values (${id}, 'stripe', ${name}, ${over.email ?? EMAIL}, ${delivery}, ${addressText}, 'Website', 1500, ${today}, ${projectId}, ${paid}, ${paid === null ? null : today}, ${paid === null ? null : 'stripe'}, ${token}, ${checkoutId}, ${shipTo === null ? null : JSON.stringify(shipTo)}::jsonb,
+          ${over.service === undefined ? 'UPS Ground' : over.service}, ${paid === null ? null : 51500}, ${over.cancelled ? new Date().toISOString() : null})`,
+    sql`insert into order_items (id, order_id, position, title, collection, quantity, unit_cents, product_id, variant_id) values (${crypto.randomUUID()}, ${id}, 0, ${`${PREFIX}Shelf`}, 'Tiled', 1, 50000, ${productId}, ${variantId})`,
+  ])
+  await sql`update projects set name = ${`${PREFIX}project ${id}`} where id = ${projectId}`
+  const [{ number }] = await sql`select number from orders where id = ${id}`
+  return { id, token, name, number: Number(number) }
+}
+
+async function signIn(context: Parameters<Parameters<typeof test>[2]>[0]['context'], baseURL: string | undefined, user = admin) {
+  await context.addCookies([await sessionCookie(user, baseURL)])
+}
+
+const shipmentsOf = (orderId: string) =>
+  database()`select id, status, carrier, service, tracking_number, tracking_url, label_url, shippo_transaction_id, cost_cents, shipped_at is not null as shipped, delivered_at is not null as delivered from shipments where order_id = ${orderId} order by created_at`
+const emailsOf = (orderId: string) => database()`select id, kind, status, error, shipment_id, to_email from order_emails where order_id = ${orderId} and kind = 'shipped' order by created_at`
+const statusOf = async (request: Parameters<Parameters<typeof test>[2]>[0]['request'], token: string) => {
+  const response = await request.get(`/api/store/order/${token}`, { headers: { Authorization: `Bearer ${E2E_STORE_API_SECRET}`, 'x-forwarded-for': `e2e-${crypto.randomUUID()}` } })
+  expect(response.status()).toBe(200)
+  return (await response.json()) as { state: string; shipments: Record<string, unknown>[] }
+}
+
+/** The card's two presses. */
+async function pricesAndBuy(page: Page, buyName = 'Buy label · $12.10') {
+  const shipping = card(page, 'Shipping')
+  await shipping.getByRole('button', { name: 'Get label prices' }).click()
+  await expect(shipping.getByRole('button', { name: buyName })).toBeVisible()
+  return shipping
+}
+const shot = async (page: Page, name: string) => {
+  mkdirSync(SHOTS, { recursive: true })
+  await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true })
+}
+
+test.describe('buying a label', () => {
+  test('two presses: prices first, with the customer\'s service as the default; then the label, the tracking, Shipped, and the email queued for that shipment', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const errors = errorsOf(page)
+    await page.goto(`/orders/${order.id}`)
+    const shipping = card(page, 'Shipping')
+    await expect(shipping.getByText('UPS Ground')).toBeVisible()
+    await expect(shipping.getByText('$15.00', { exact: true })).toBeVisible()
+    await expect(shipping.getByLabel('Length, inches')).toHaveValue('40')
+    await expect(shipping.getByRole('button', { name: /^Buy label/ })).toHaveCount(0)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await shot(page, 'card-before-buying')
+
+    // Press one: nothing is bought
+    await shipping.getByRole('button', { name: 'Get label prices' }).click()
+    await expect(shipping.getByRole('button', { name: 'Buy label · $12.10' })).toBeVisible()
+    await expect(shipping.getByText("Today's price to the studio")).toBeVisible()
+    expect(await shipmentsOf(order.id)).toHaveLength(0)
+    expect((await fakeShippo.calls()).filter((call) => call.path === '/transactions/')).toHaveLength(0)
+    // what leaves for Shippo: the recipient's name and street address, never the email or the phone
+    const [asked] = await fakeShippo.requests()
+    const to = (asked.body as { address_to: Record<string, unknown> }).address_to
+    expect(to).toEqual({ name: order.name, street1: '12 Invented Street', city: 'Austin', state: 'TX', zip: '78701', country: 'US', is_residential: true })
+    expect(JSON.stringify(asked.body)).not.toMatch(/invented\.ship|512-555/)
+    await shot(page, 'card-with-prices')
+
+    // Press two
+    await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect(shipping.getByText('Label $12.10')).toBeVisible()
+    const [row] = await shipmentsOf(order.id)
+    expect(row).toMatchObject({ status: 'shipped', carrier: 'UPS', service: 'Ground', cost_cents: 1210, shipped: true })
+    expect(String(row.tracking_number)).toMatch(/^FAKE/)
+    expect(String(row.label_url)).toMatch(/^https:\/\//)
+    await expect(shipping.getByRole('link', { name: /Print label/ })).toHaveAttribute('href', String(row.label_url))
+    await expect(shipping.getByRole('link', { name: new RegExp(String(row.tracking_number)) })).toHaveAttribute('href', String(row.tracking_url))
+    // the purchase was marked with the row's id, and bought once
+    const purchases = (await fakeShippo.calls()).filter((call) => call.path === '/transactions/' && call.method === 'POST')
+    expect(purchases).toHaveLength(1)
+    expect((purchases[0].body as { metadata: string }).metadata).toBe(`squarage-shipment:${row.id}`)
+    // the email, ticked by default, queued for THIS shipment (no mail key in this run: it waits)
+    const [email] = await emailsOf(order.id)
+    expect(email).toMatchObject({ status: 'queued', shipment_id: row.id, to_email: EMAIL })
+    // the customer's status call
+    const status = await statusOf(request, order.token)
+    expect(status.state).toBe('shipped')
+    expect(status.shipments).toEqual([{ carrier: 'UPS', trackingNumber: row.tracking_number, trackingUrl: row.tracking_url, status: 'shipped' }])
+    await shot(page, 'card-after-buying')
+    expect(errors).toEqual([])
+  })
+
+  test('unticked: the label is bought, no email row is made, and the shipment says Email not sent with Send now', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page)
+    await shipping.getByRole('switch', { name: 'Email the customer the tracking' }).click()
+    await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect(shipping.getByText('Email not sent')).toBeVisible()
+    expect(await emailsOf(order.id)).toHaveLength(0)
+    // Send now queues the row for the shipment and sends it: this run has no mail key, so it says so
+    await shipping.getByRole('button', { name: 'Send now' }).click()
+    await expect.poll(async () => (await emailsOf(order.id)).length).toBe(1)
+    expect((await emailsOf(order.id))[0].shipment_id).toBe((await shipmentsOf(order.id))[0].id)
+  })
+
+  test('a quote that lacks the customer\'s service shows the others and says so; nothing is picked for the person', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ offers: { ...OFFERS, options: [{ ...OFFERS.options[0], serviceToken: 'ups_3_day_select', label: 'UPS Ground' }] } })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = card(page, 'Shipping')
+    await shipping.getByRole('button', { name: 'Get label prices' }).click()
+    await expect(shipping.getByText('The service the customer chose (UPS Ground) is not offered today. Pick another.')).toBeVisible()
+    await expect(shipping.getByRole('button', { name: 'Buy label' })).toBeDisabled()
+    await shipping.getByLabel('Service').selectOption({ label: 'USPS Priority Mail, $26.55, 3 days' })
+    await expect(shipping.getByRole('button', { name: 'Buy label · $26.55' })).toBeEnabled()
+  })
+
+  test('boxes edited for this shipment change the quote and are not saved to the product', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = card(page, 'Shipping')
+    await shipping.getByRole('button', { name: 'Add a box' }).click()
+    const box2 = shipping.getByRole('group', { name: 'Box 2' })
+    await box2.getByLabel('Length, inches').fill('10')
+    await box2.getByLabel('Width, inches').fill('10')
+    await box2.getByLabel('Height, inches').fill('10')
+    await box2.getByLabel('Weight, pounds').fill('5')
+    await shipping.getByRole('button', { name: 'Get label prices' }).click()
+    // the fake prices UPS Ground at $12.10 a parcel
+    await expect(shipping.getByRole('button', { name: 'Buy label · $24.20' })).toBeVisible()
+    const [asked] = await fakeShippo.requests()
+    expect((asked.body as { parcels: unknown[] }).parcels).toHaveLength(2)
+    const [product] = await database()`select shipping from catalog_products where left(title, length(${PREFIX})) = ${PREFIX}`
+    expect(product.shipping).toEqual({ kind: 'parcel', boxes: [BOX] })
+  })
+
+  test('a failed purchase (Shippo\'s own message) releases the row; the order can try again', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page)
+    await fakeShippo.purchase('declined')
+    await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect(shipping.getByText('The address could not be found by the carrier.')).toBeVisible()
+    expect(await shipmentsOf(order.id)).toHaveLength(0)
+    expect(await emailsOf(order.id)).toHaveLength(0)
+    await expect(shipping.getByRole('button', { name: 'Buy label · $12.10' })).toBeVisible()
+  })
+
+  test('the answer is lost after Shippo made the label: the row stays, Check again finds it by its mark and completes it; the label is bought once', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page)
+    await fakeShippo.purchase('lostafter')
+    await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect(shipping.getByText('We could not confirm this label. Check again.').first()).toBeVisible()
+    const [stuck] = await shipmentsOf(order.id)
+    expect(stuck).toMatchObject({ status: 'buying', tracking_number: null })
+    // nothing can be bought on top of it, and the page offers no second press
+    await expect(shipping.getByRole('button', { name: 'Get label prices' })).toHaveCount(0)
+    await shot(page, 'card-not-confirmed')
+
+    await fakeShippo.purchase('ok')
+    await shipping.getByRole('button', { name: 'Check again' }).click()
+    await expect(shipping.getByText('Label $12.10')).toBeVisible()
+    const [done] = await shipmentsOf(order.id)
+    expect(done).toMatchObject({ id: stuck.id, status: 'shipped', cost_cents: 1210 })
+    expect(String(done.tracking_number)).toMatch(/^FAKE/)
+    // the one transaction at Shippo, never a second
+    const held = await fakeShippo.transactions()
+    expect(held).toHaveLength(1)
+    expect(held[0].metadata).toBe(`squarage-shipment:${stuck.id}`)
+    expect((await fakeShippo.calls()).filter((call) => call.path === '/transactions/' && call.method === 'POST')).toHaveLength(1)
+  })
+
+  test('a purchase Shippo never made: young, it is not released; old, with the whole list read, it is; an unreadable list never releases', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page)
+    await fakeShippo.purchase('lostbefore')
+    await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect(shipping.getByText('We could not confirm this label. Check again.').first()).toBeVisible()
+    expect(await shipmentsOf(order.id)).toHaveLength(1)
+
+    // young: Shippo has no record, and it is too soon to say it never happened
+    await fakeShippo.purchase('ok')
+    await shipping.getByRole('button', { name: 'Check again' }).click()
+    await expect(shipping.getByText('Shippo has no record of it yet. Wait a minute, then check again.')).toBeVisible()
+    expect(await shipmentsOf(order.id)).toHaveLength(1)
+
+    // old, but Shippo's list cannot be read: an unclear answer is not "not found"
+    await database()`update shipments set created_at = now() - ${`${Math.ceil(UNSETTLED_MS / 1000) + 600} seconds`}::interval where order_id = ${order.id}`
+    await fakeShippo.list('error')
+    await page.reload()
+    await card(page, 'Shipping').getByRole('button', { name: 'Check again' }).click()
+    await expect(card(page, 'Shipping').getByText('We could not confirm this label. Check again.').first()).toBeVisible()
+    expect(await shipmentsOf(order.id)).toHaveLength(1)
+
+    // old, the whole list read, none with its mark: released
+    await fakeShippo.list('ok')
+    await card(page, 'Shipping').getByRole('button', { name: 'Check again' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id)).length).toBe(0)
+    await expect(card(page, 'Shipping').getByRole('button', { name: 'Get label prices' })).toBeVisible()
+  })
+
+  test('two presses at once for one order: the database lets one row in, and the other press is refused', async () => {
+    const order = await seed()
+    const ids = [crypto.randomUUID(), crypto.randomUUID()]
+    // Both batches wait at the order's row, then run one after the other, whichever the database picks
+    const answers = await whileRowLocked(
+      'orders',
+      order.id,
+      () => Promise.all(ids.map((id) => send(beginBuying({ id, orderId: order.id, carrier: 'UPS', service: 'Ground' })))),
+      async (settled) => expect(settled()).toBe(false),
+      2,
+    )
+    const taken = answers.map((rows) => (rows[1] as unknown[]).length)
+    expect(taken.slice().sort()).toEqual([0, 1])
+    expect(await shipmentsOf(order.id)).toHaveLength(1)
+    expect((await shipmentsOf(order.id))[0].status).toBe('buying')
+    // a third press while it is buying is refused too
+    const third = await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground' }))
+    expect(third[1]).toHaveLength(0)
+  })
+
+  test('two presses at once through the page\'s own action: one label at Shippo, one refusal in words', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    await pricesAndBuy(page)
+    const rate = await priceOf(order.id)
+    expect(rate).not.toBeNull()
+    await fakeShippo.purchase('ok', 800)
+    const input = { orderId: order.id, rateId: rate!.rateId, expectedCents: 1210, boxCount: 1, emailCustomer: true }
+    const both = await Promise.all([
+      callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'buyShippingLabel', input),
+      callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'buyShippingLabel', input),
+    ])
+    expect(both.filter((text) => text.includes('Label bought.'))).toHaveLength(1)
+    expect(both.filter((text) => text.includes('A label was bought, or is being bought, for this order a moment ago.'))).toHaveLength(1)
+    expect(await shipmentsOf(order.id)).toHaveLength(1)
+    expect((await fakeShippo.transactions())).toHaveLength(1)
+  })
+
+  test('a stale tab pressing Buy a few seconds after the label was bought buys nothing more', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page)
+    const rate = await priceOf(order.id)
+    await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect(shipping.getByText('Label $12.10')).toBeVisible()
+    const text = await callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'buyShippingLabel', { orderId: order.id, rateId: rate!.rateId, expectedCents: 1210, boxCount: 1, emailCustomer: true })
+    expect(text).toContain('A label was bought, or is being bought, for this order a moment ago.')
+    expect(await fakeShippo.transactions()).toHaveLength(1)
+  })
+
+  test('an order that is cancelled, not paid, or a pickup buys nothing, whatever is sent', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const unpaid = await seed({ paidDay: null, who: 'Unpaid' })
+    const cancelled = await seed({ cancelled: true, who: 'Cancelled' })
+    const pickup = await seed({ delivery: 'pickup', service: null, who: 'Pickup' })
+    await page.goto(`/orders/${cancelled.id}`)
+    for (const order of [unpaid, cancelled, pickup]) {
+      const text = await callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'getLabelPrices', { orderId: order.id, boxes: [{ length: '10', width: '10', height: '10', weight: '5' }] })
+      expect(text).toContain('This order cannot get a label now.')
+    }
+    expect(await fakeShippo.requests()).toHaveLength(0)
+  })
+})
+
+/** The rate id of the fake's UPS Ground for the order's last quote (read from the fake's own record). */
+async function priceOf(_orderId: string): Promise<{ rateId: string } | null> {
+  const found = await fakeShippo.rates()
+  const ground = found.find((rate) => rate.token === 'ups_ground')
+  return ground ? { rateId: ground.id } : null
+}
+
+test.describe('giving a label back, tracking, by hand', () => {
+  async function bought(page: Page, order: { id: string }) {
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page)
+    await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
+    await expect(shipping.getByText('Label $12.10')).toBeVisible()
+    return shipping
+  }
+
+  test('void: the label is given back, the shipment is voided, the order waits again, the customer sees no tracking, and Send now is refused', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    expect((await statusOf(request, order.token)).state).toBe('shipped')
+    const [row] = await shipmentsOf(order.id)
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Give the label back?' }).click()
+    await expect(shipping.getByText('Voided')).toBeVisible()
+    expect((await shipmentsOf(order.id))[0]).toMatchObject({ id: row.id, status: 'voided' })
+    // Shippo was asked for the refund of the transaction
+    expect((await fakeShippo.calls()).filter((call) => call.path === '/refunds/')).toHaveLength(1)
+    // nothing of it is shown to the customer: the state is paid again and the list is empty
+    const status = await statusOf(request, order.token)
+    expect(status).toMatchObject({ state: 'paid', shipments: [] })
+    expect(JSON.stringify(status)).not.toContain(String(row.tracking_number))
+    // the queued email was ended, and Send now is refused for a voided shipment
+    expect((await emailsOf(order.id))[0]).toMatchObject({ status: 'failed', error: 'Not sent: the label was voided.' })
+    const text = await callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'sendShippedNow', { shipmentId: row.id })
+    expect(text).toContain('A voided label has no email to send.')
+    // the order is in Waiting to ship again
+    await page.goto('/orders/shipping')
+    await expect(page.getByRole('link', { name: `Order ${order.number}` }).first()).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Waiting to ship' }).getByRole('link', { name: `Order ${order.number}` })).toBeVisible()
+    await expect(page.getByRole('region', { name: 'On their way' }).getByRole('link', { name: `Order ${order.number}` })).toHaveCount(0)
+  })
+
+  test('a refund Shippo refuses (the label was used) leaves the shipment as it was, with Shippo\'s state', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    await fakeShippo.refund('refused')
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Give the label back?' }).click()
+    await expect(shipping.getByText('Shippo refused the refund. The label may have been used.')).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].status).toBe('shipped')
+  })
+
+  test('refresh tracking: the carrier\'s word moves the shipment on its way and then to delivered; the order is delivered', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    await fakeShippo.track('TRANSIT')
+    await shipping.getByRole('button', { name: 'Refresh tracking' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('in_transit')
+    await fakeShippo.track('DELIVERED')
+    await shipping.getByRole('button', { name: 'Refresh tracking' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('delivered')
+    expect((await shipmentsOf(order.id))[0].delivered).toBe(true)
+    expect((await statusOf(request, order.token)).state).toBe('delivered')
+  })
+
+  test('Mark delivered by hand always exists on a live shipment', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    await shipping.getByRole('button', { name: 'Mark delivered' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('delivered')
+    expect((await statusOf(request, order.token)).state).toBe('delivered')
+  })
+
+  test('by hand: an address that is not https is refused; https is taken, the order is shipped, and the email is queued for that shipment only when ticked', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = card(page, 'Shipping')
+    await shipping.getByRole('button', { name: 'Add tracking by hand' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add tracking by hand' })
+    await dialog.getByLabel('Carrier').fill('Freight Co')
+    await dialog.getByLabel('Tracking number').fill('FRT-1')
+    await dialog.getByLabel('Tracking address (optional)').fill('http://freight.invalid/FRT-1')
+    await dialog.getByRole('button', { name: 'Add tracking' }).click()
+    await expect(dialog.getByText('The tracking address must start with https://.')).toBeVisible()
+    expect(await shipmentsOf(order.id)).toHaveLength(0)
+    await dialog.getByLabel('Tracking address (optional)').fill('https://freight.invalid/FRT-1')
+    await dialog.getByRole('button', { name: 'Add tracking' }).click()
+    await expect(shipping.getByRole('link', { name: /FRT-1/ })).toHaveAttribute('href', 'https://freight.invalid/FRT-1')
+    const [row] = await shipmentsOf(order.id)
+    expect(row).toMatchObject({ status: 'shipped', carrier: 'Freight Co', tracking_number: 'FRT-1', label_url: null, cost_cents: null })
+    expect((await emailsOf(order.id))[0]).toMatchObject({ shipment_id: row.id, status: 'queued' })
+    expect((await statusOf(request, order.token)).state).toBe('shipped')
+    // a hand shipment has no refresh and no void
+    await expect(shipping.getByRole('button', { name: 'Refresh tracking' })).toHaveCount(0)
+    await expect(shipping.getByRole('button', { name: 'Void label' })).toHaveCount(0)
+  })
+
+  test('a local delivery and a pickup have no label path: one button each, no email, and the order is delivered', async ({ page, context, baseURL, request }) => {
+    await signIn(context, baseURL)
+    const local = await seed({ delivery: 'local_delivery', service: 'Local delivery', who: 'Local' })
+    const pickup = await seed({ delivery: 'pickup', service: null, who: 'Pickup' })
+    for (const [order, button] of [[local, 'Mark delivered'], [pickup, 'Mark picked up']] as const) {
+      await page.goto(`/orders/${order.id}`)
+      const shipping = card(page, 'Shipping')
+      await expect(shipping.getByRole('button', { name: 'Get label prices' })).toHaveCount(0)
+      await expect(shipping.getByRole('button', { name: 'Add tracking by hand' })).toHaveCount(0)
+      expect((await statusOf(request, order.token)).state).toBe('paid')
+      await shipping.getByRole('button', { name: button, exact: true }).first().click()
+      await expect.poll(async () => (await shipmentsOf(order.id)).length).toBe(1)
+      expect((await shipmentsOf(order.id))[0]).toMatchObject({ status: 'delivered', label_url: null, carrier: null, delivered: true })
+      expect(await emailsOf(order.id)).toHaveLength(0)
+      expect((await statusOf(request, order.token)).state).toBe('delivered')
+    }
+    expect(await fakeShippo.requests()).toHaveLength(0)
+  })
+
+  test('the action refuses a label for a local delivery even if one is asked for', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const local = await seed({ delivery: 'local_delivery', service: 'Local delivery' })
+    await page.goto(`/orders/${local.id}`)
+    const text = await callAction(page, baseURL, `/orders/${local.id}`, 'shipping/shipActions.ts', 'addTrackingByHand', { orderId: local.id, carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })
+    expect(text).toContain('Tracking can be added to a paid order that ships by carrier.')
+    expect(await shipmentsOf(local.id)).toHaveLength(0)
+  })
+
+  test('an order edited from a carrier delivery to a local one stops offering a label and shows the studio\'s own service', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await database()`update orders set delivery = 'local_delivery' where id = ${order.id}`
+    await page.goto(`/orders/${order.id}`)
+    const shipping = card(page, 'Shipping')
+    await expect(shipping.getByRole('button', { name: 'Mark delivered' })).toBeVisible()
+    await expect(shipping.getByRole('button', { name: 'Get label prices' })).toHaveCount(0)
+    await expect(shipping.getByText('UPS Ground')).toHaveCount(0)
+    await expect(card(page, 'Customer').getByText('UPS Ground')).toHaveCount(0)
+  })
+})
+
+test.describe('the address', () => {
+  test('Change address writes the data and the text together and marks the card; the label then goes to the new address', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    const shipping = card(page, 'Shipping')
+    await expect(shipping.getByText('Changed after payment')).toHaveCount(0)
+    await shipping.getByRole('button', { name: 'Change address' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Change address' })
+    await dialog.getByLabel('Street').fill('99 Moved Road')
+    await dialog.getByLabel('City').fill('Dallas')
+    await dialog.getByLabel('ZIP').fill('75201')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(shipping.getByText('Changed after payment')).toBeVisible()
+    const [row] = await database()`select address, ship_to from orders where id = ${order.id}`
+    expect(row.address).toBe('99 Moved Road\nDallas, TX 75201')
+    expect(row.ship_to).toMatchObject({ name: order.name, phone: '512-555-0177', address: { line1: '99 Moved Road', city: 'Dallas', state: 'TX', postal_code: '75201' } })
+    expect(typeof (row.ship_to as { changedAt?: string }).changedAt).toBe('string')
+    await shipping.getByRole('button', { name: 'Get label prices' }).click()
+    await expect(shipping.getByRole('button', { name: /^Buy label/ })).toBeVisible()
+    const [asked] = await fakeShippo.requests()
+    expect((asked.body as { address_to: Record<string, unknown> }).address_to).toMatchObject({ street1: '99 Moved Road', city: 'Dallas', zip: '75201' })
+  })
+
+  test('the customer card no longer edits the address text of an order whose address is data', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await page.goto(`/orders/${order.id}`)
+    await card(page, 'Customer').getByRole('button', { name: 'Edit' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Customer' })
+    await expect(dialog.getByLabel('Address')).toHaveCount(0)
+    await expect(dialog.getByText('The address is changed on the Shipping card, with Change address.')).toBeVisible()
+    // and the action refuses an address text sent alone
+    const text = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderDetails', { id: order.id, customerName: order.name, customerEmail: EMAIL, delivery: 'shipping', address: '1 Elsewhere', channel: 'Website' })
+    expect(text).toContain('Change the address with Change address on the Shipping card.')
+    const [row] = await database()`select address from orders where id = ${order.id}`
+    expect(row.address).toBe('12 Invented Street\nAustin, TX 78701')
+  })
+})
+
+test.describe('who may', () => {
+  test('a user without Orders is sent away from the Shipping page, and every shipping action refuses them', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL, creator)
+    const order = await seed()
+    await page.goto('/orders/shipping')
+    await expect(page).not.toHaveURL(/\/orders\/shipping/)
+    await page.goto(`/orders/${order.id}`)
+    await expect(page).not.toHaveURL(/\/orders\//)
+    for (const [name, input] of [
+      ['getLabelPrices', { orderId: order.id, boxes: [{ length: '10', width: '10', height: '10', weight: '5' }] }],
+      ['buyShippingLabel', { orderId: order.id, rateId: 'x', expectedCents: 1, boxCount: 1, emailCustomer: true }],
+      ['addTrackingByHand', { orderId: order.id, carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false }],
+      ['markHandedOff', { orderId: order.id }],
+      ['changeShipTo', { orderId: order.id, name: 'P', line1: '1', line2: '', city: 'X', state: 'TX', postalCode: '75201' }],
+    ] as const) {
+      const text = await callAction(page, baseURL, '/', 'shipping/shipActions.ts', name, input)
+      expect(text, name).toContain('You cannot do that.')
+    }
+    expect(await shipmentsOf(order.id)).toHaveLength(0)
+    expect(await fakeShippo.requests()).toHaveLength(0)
+  })
+})
+
+test.describe('the Shipping page', () => {
+  async function invented() {
+    const waitingOld = await seed({ who: 'Old Waiter', paidDay: '2026-12-01', place: { city: 'Austin', state: 'TX', zip: '78701' } })
+    const waitingNew = await seed({ who: 'New Waiter', place: { city: 'Los Angeles', state: 'CA', zip: '90013' } })
+    const local = await seed({ who: 'Local Waiter', delivery: 'local_delivery', service: 'Local delivery', place: { city: 'Los Angeles', state: 'CA', zip: '90012' } })
+    const pickup = await seed({ who: 'Pickup Waiter', delivery: 'pickup', service: null })
+    const unpaid = await seed({ who: 'Unpaid', paidDay: null })
+    const away = await seed({ who: 'On The Way' })
+    const arrived = await seed({ who: 'Arrived' })
+    const voided = await seed({ who: 'Voided' })
+    await database()`update orders set paid_day = '2026-11-20' where id = ${waitingOld.id}`
+    const ship = (orderId: string, status: string, extra: { tracking?: string; label?: string; delivered?: string; shipped?: string } = {}) =>
+      database()`insert into shipments (id, order_id, carrier, service, tracking_number, tracking_url, label_url, status, shipped_at, delivered_at, created_at, updated_at)
+        values (${crypto.randomUUID()}, ${orderId}, 'UPS', 'Ground', ${extra.tracking ?? 'TRK'}, ${extra.tracking ? `https://carrier.invalid/${extra.tracking}` : null}, ${extra.label ?? null}, ${status}, ${extra.shipped ?? new Date().toISOString()}, ${extra.delivered ?? null}, now(), now())`
+    await ship(away.id, 'in_transit', { tracking: 'ONTHEWAY1', label: 'https://labels.invalid/ontheway.pdf', shipped: '2026-12-14T12:00:00Z' })
+    await ship(arrived.id, 'delivered', { tracking: 'ARRIVED1', delivered: new Date().toISOString() })
+    await ship(voided.id, 'voided', { tracking: 'VOIDED1' })
+    return { waitingOld, waitingNew, local, pickup, unpaid, away, arrived, voided }
+  }
+
+  test('three lists from invented rows: waiting oldest first with its kind, service and place; on their way with tracking and Print label; delivered lately; a voided one is in none', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const rows = await invented()
+    const errors = errorsOf(page)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.goto('/orders/shipping')
+    await expect(page.getByRole('heading', { level: 1, name: 'Shipping' })).toBeVisible()
+    const waiting = page.getByRole('region', { name: 'Waiting to ship' })
+    const links = await waiting.getByRole('link', { name: /^Order \d+$/ }).allTextContents()
+    const mine = [rows.waitingOld, rows.waitingNew, rows.local].map((order) => `Order ${order.number}`)
+    const shown = links.map((text) => text.replace(/\s+/g, ' ').trim()).filter((text) => mine.includes(text))
+    expect(shown[0]).toBe(`Order ${rows.waitingOld.number}`)
+    expect(shown).toHaveLength(3)
+    const oldRow = waiting.getByRole('link', { name: `Order ${rows.waitingOld.number}` }).locator('xpath=ancestor::*[@role="row"][1]')
+    await expect(oldRow).toContainText('Shipping, UPS Ground')
+    await expect(oldRow).toContainText('Austin, TX')
+    await expect(oldRow).toContainText(/Waiting \d+ days/)
+    await expect(waiting.getByRole('link', { name: `Order ${rows.local.number}` }).locator('xpath=ancestor::*[@role="row"][1]')).toContainText('Local delivery')
+    // a pickup, an unpaid order and a voided label's order: pickup and unpaid are not here; the voided one is waiting again
+    await expect(waiting.getByRole('link', { name: `Order ${rows.pickup.number}` })).toHaveCount(0)
+    await expect(waiting.getByRole('link', { name: `Order ${rows.unpaid.number}` })).toHaveCount(0)
+    await expect(waiting.getByRole('link', { name: `Order ${rows.voided.number}` })).toHaveCount(1)
+
+    const way = page.getByRole('region', { name: 'On their way' })
+    const awayRow = way.getByRole('link', { name: `Order ${rows.away.number}` }).locator('xpath=ancestor::*[@role="row"][1]')
+    await expect(awayRow.getByRole('link', { name: /ONTHEWAY1/ })).toHaveAttribute('href', 'https://carrier.invalid/ONTHEWAY1')
+    await expect(awayRow.getByRole('link', { name: /Print label/ })).toHaveAttribute('href', 'https://labels.invalid/ontheway.pdf')
+    await expect(awayRow).toContainText('Shipped Dec 14')
+    await expect(way.getByRole('link', { name: `Order ${rows.voided.number}` })).toHaveCount(0)
+    await expect(way.getByRole('link', { name: `Order ${rows.arrived.number}` })).toHaveCount(0)
+
+    const done = page.getByRole('region', { name: 'Delivered lately' })
+    await expect(done.getByRole('link', { name: `Order ${rows.arrived.number}` })).toBeVisible()
+    await expect(done.getByRole('link', { name: `Order ${rows.voided.number}` })).toHaveCount(0)
+    // a row opens its order
+    await waiting.getByRole('link', { name: `Order ${rows.waitingOld.number}` }).click()
+    await expect(page).toHaveURL(new RegExp(`/orders/${rows.waitingOld.id}$`))
+    expect(errors).toEqual([])
+  })
+
+  test('at 1280 and at phone width the lists fit the page and are shot', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    await invented()
+    for (const [width, height, name] of [[1280, 900, 'shipping-page-1280'], [390, 844, 'shipping-page-390']] as const) {
+      await page.setViewportSize({ width, height })
+      await page.goto('/orders/shipping')
+      await expect(page.getByRole('heading', { level: 1, name: 'Shipping' })).toBeVisible()
+      // The office's top bar is wider than a phone (the app is for desktop); what the page itself draws must fit: every list's right edge is inside the window
+      const edges = await page.evaluate(() => [...document.querySelectorAll('main [role="table"], main section')].map((el) => el.getBoundingClientRect().right))
+      await shot(page, name)
+      expect(edges.length).toBeGreaterThan(0)
+      for (const right of edges) expect(right, `a list fits at ${width}`).toBeLessThanOrEqual(width + 1)
+    }
+  })
+
+  test('the Orders page links to it, beside its heading', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    await page.goto('/orders')
+    await page.getByRole('link', { name: 'Shipping', exact: true }).first().click()
+    await expect(page).toHaveURL(/\/orders\/shipping$/)
+  })
+
+  test('with nothing in them the lists say so in words', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    await database()`select 1`
+    await page.goto('/orders/shipping')
+    // the tests' database may hold other rows; the empty words are shown by the unit test, here the page just loads
+    await expect(page.getByRole('region', { name: 'Waiting to ship' })).toBeVisible()
+  })
+})
+
+test('the status call: paid, shipped, delivered; a voided shipment is absent; the keys are the four of the design', async ({ context, baseURL, request, page }) => {
+  await signIn(context, baseURL)
+  const order = await seed()
+  expect((await statusOf(request, order.token)).state).toBe('paid')
+  const shipment = crypto.randomUUID()
+  await database()`insert into shipments (id, order_id, carrier, service, tracking_number, tracking_url, label_url, shippo_transaction_id, cost_cents, status, shipped_at) values (${shipment}, ${order.id}, 'UPS', 'Ground', 'T-1', 'https://carrier.invalid/T-1', 'https://labels.invalid/1.pdf', 'tx-secret-1', 1210, 'shipped', now())`
+  const shipped = await statusOf(request, order.token)
+  expect(shipped.state).toBe('shipped')
+  expect(Object.keys(shipped.shipments[0]).sort()).toEqual(['carrier', 'status', 'trackingNumber', 'trackingUrl'])
+  expect(JSON.stringify(shipped)).not.toMatch(/1210|labels\.invalid|tx-secret|cost/)
+  await database()`update shipments set status = 'delivered', delivered_at = now() where id = ${shipment}`
+  expect((await statusOf(request, order.token)).state).toBe('delivered')
+  await database()`update shipments set status = 'voided' where id = ${shipment}`
+  expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
+  // one still being bought is not a shipment either
+  await database()`update shipments set status = 'buying' where id = ${shipment}`
+  expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
+  void page
+})

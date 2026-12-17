@@ -17,6 +17,19 @@ const quiet = (words: string | null) => (
     {words ?? ''}
   </Text>
 )
+/** A name with its quiet details beneath, so a row reads on a phone: the details wrap, and nothing sets a width of its own. */
+const stacked = (name: string, details: (string | null)[]) => (
+  <span className="flex min-w-0 flex-col">
+    <span>{name}</span>
+    <span className="flex flex-wrap gap-x-3">
+      {details.filter((one): one is string => one !== null && one !== '').map((one) => (
+        <Text as="span" size="sm" tone="muted" key={one}>
+          {one}
+        </Text>
+      ))}
+    </span>
+  </span>
+)
 const service = (row: { carrier: string | null; service: string | null }) => [row.carrier, row.service].filter(Boolean).join(' ') || 'By hand'
 
 /**
@@ -31,12 +44,15 @@ export default function ShippingBoard({ board, today = todayInStudio() }: { boar
         <List<WaitingRow>
           columns={[
             { key: 'number', width: 'max-content', render: number },
-            { key: 'customer', width: '1fr', render: (row) => row.customerName },
-            { key: 'service', render: (row) => quiet(row.service ? `${DELIVERY_LABELS[row.delivery]}, ${row.service}` : DELIVERY_LABELS[row.delivery]) },
-            { key: 'place', render: (row) => quiet(row.place) },
+            {
+              key: 'customer',
+              width: '1fr',
+              render: (row) => stacked(row.customerName, [row.service ? `${DELIVERY_LABELS[row.delivery]}, ${row.service}` : DELIVERY_LABELS[row.delivery], row.place]),
+            },
             { key: 'waited', align: 'right', render: (row) => quiet(waitedWords(waitedDays(row.paidDay, today))) },
           ]}
           rows={board.waiting}
+          roomy
           rowKey={(row) => row.orderId}
           rowHref={(row) => `/orders/${row.orderId}`}
           empty={{ title: 'Nothing is waiting to ship.', hint: 'A paid order that ships or is delivered shows here until it goes out.' }}
@@ -47,25 +63,32 @@ export default function ShippingBoard({ board, today = todayInStudio() }: { boar
         <List<OnTheirWayRow>
           columns={[
             { key: 'number', width: 'max-content', render: number },
-            { key: 'customer', width: '1fr', render: (row) => row.customerName },
-            { key: 'carrier', render: (row) => quiet(service(row)) },
+            { key: 'customer', width: '1.4fr', render: (row) => stacked(row.customerName, [service(row)]) },
             {
               key: 'tracking',
-              render: (row) =>
-                row.trackingNumber === null ? quiet('No tracking') : row.trackingUrl ? (
-                  <Text as="span" size="sm">
-                    <TextLink href={row.trackingUrl} external tone="default">
-                      {row.trackingNumber}
-                    </TextLink>
-                  </Text>
-                ) : (
-                  quiet(row.trackingNumber)
-                ),
+              width: '1fr',
+              align: 'right',
+              render: (row) => (
+                <span className="flex flex-col items-end">
+                  {row.trackingNumber === null ? (
+                    quiet('No tracking')
+                  ) : row.trackingUrl ? (
+                    <Text as="span" size="sm">
+                      <TextLink href={row.trackingUrl} external tone="default">
+                        {row.trackingNumber}
+                      </TextLink>
+                    </Text>
+                  ) : (
+                    quiet(row.trackingNumber)
+                  )}
+                  {quiet(row.shippedDay ? `Shipped ${formatDay(row.shippedDay, today)}` : null)}
+                </span>
+              ),
             },
-            { key: 'shipped', align: 'right', render: (row) => quiet(row.shippedDay ? `Shipped ${formatDay(row.shippedDay, today)}` : null) },
           ]}
           trailing={(row) => (row.labelUrl ? <PrintLabel labelUrl={row.labelUrl} /> : null)}
           rows={board.onTheirWay}
+          roomy
           rowKey={(row) => row.shipmentId}
           rowHref={(row) => `/orders/${row.orderId}`}
           empty={{ title: 'Nothing is on its way.', hint: 'A shipment shows here from the day its label is bought until it is delivered.' }}
@@ -76,11 +99,11 @@ export default function ShippingBoard({ board, today = todayInStudio() }: { boar
         <List<DeliveredRow>
           columns={[
             { key: 'number', width: 'max-content', render: number },
-            { key: 'customer', width: '1fr', render: (row) => row.customerName },
-            { key: 'carrier', render: (row) => quiet(service(row)) },
+            { key: 'customer', width: '1fr', render: (row) => stacked(row.customerName, [service(row)]) },
             { key: 'delivered', align: 'right', render: (row) => quiet(row.deliveredDay ? `Delivered ${formatDay(row.deliveredDay, today)}` : null) },
           ]}
           rows={board.delivered}
+          roomy
           rowKey={(row) => row.shipmentId}
           rowHref={(row) => `/orders/${row.orderId}`}
           empty={{ title: 'Nothing delivered in the last 30 days.' }}

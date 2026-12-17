@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import { E2E_FAKE_SHIPPO } from '../../scripts/e2eEnv'
-import type { FakeShippoMode, FakeShippoRequest } from '../../scripts/fakeShippo'
+import type { FakePurchaseMode, FakeShippoMode, FakeShippoRequest } from '../../scripts/fakeShippo'
 
 // The fake Shippo the run's servers talk to (scripts/fakeShippo.ts, started by scripts/e2e-server.ts). A spec reads
 // what it was asked and sets how it answers next. One worker: the specs take it one at a time.
@@ -18,4 +18,18 @@ export const fakeShippo = {
   requests: async () => (await control('requests')) as FakeShippoRequest[],
   /** How the next shipments are answered, until reset. */
   answer: (mode: FakeShippoMode, delayMs?: number) => control('answer', { mode, delayMs }),
+  /** How the next label purchases are answered (see scripts/fakeShippo.ts), until reset. */
+  purchase: (mode: FakePurchaseMode, delayMs?: number) => control('purchase', { mode, delayMs }),
+  /** How a refund is answered: ok, refused (the label was used), error. */
+  refund: (mode: 'ok' | 'refused' | 'error') => control('refund', { mode }),
+  /** How the list of transactions is answered: ok or error. */
+  list: (mode: 'ok' | 'error') => control('list', { mode }),
+  /** The tracking word the labels carry now: TRANSIT, DELIVERED, ... */
+  track: (status: string) => control('track', { status }),
+  /** Every label call so far: `{ method, path, body }`. */
+  calls: async () => (await control('calls')) as { method: string; path: string; body: unknown }[],
+  /** The transactions the fake holds (labels made), with their marks. */
+  transactions: async () => (await control('transactions')) as { id: string; metadata: string; status: string; tracking: string }[],
+  /** The rates it gave in quotes. */
+  rates: async () => (await control('rates')) as { id: string; token: string; amount: string }[],
 }
