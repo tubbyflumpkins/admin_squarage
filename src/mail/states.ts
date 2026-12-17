@@ -54,18 +54,26 @@ export function errorWords(row: { status: string; error: string | null }): strin
   return row.error
 }
 
-/** An order's own page's line about one of its emails, named by `what`: "Receipt sent 12/16", "Receipt waiting", "Receipt failed". Null when the order has no such row. */
-export function emailLine(what: string, row: { status: string; error: string | null; sentAt: Date | null } | null, now: Date): string | null {
+/**
+ * An order's own page's line about one of its emails, named by `what`: "Confirmation sent 12/16", "Receipt
+ * waiting", "Receipt failed". Null when the order has no such row. `sentWords` is how a sent one is said: the
+ * receipt, which can be sent again and keeps only its last send, says "last emailed" (RECEIPT_SENT_WORDS), never
+ * a word that reads as the whole history.
+ */
+export function emailLine(what: string, row: { status: string; error: string | null; sentAt: Date | null } | null, now: Date, sentWords = 'sent'): string | null {
   if (row === null) return null
   const state = stateOf(row, now)
   if (state === 'sent') {
-    if (row.sentAt === null) return `${what} sent`
+    if (row.sentAt === null) return `${what} ${sentWords}`
     const [, month, day] = dayOfInstant(row.sentAt).split('-')
-    return `${what} sent ${Number(month)}/${Number(day)}`
+    return `${what} ${sentWords} ${Number(month)}/${Number(day)}`
   }
   if (state === 'failed') return `${what} failed`
   return `${what} waiting`
 }
+
+/** How the receipt's line says a send: an order keeps one receipt row, made new by each send, so only the last is known. */
+export const RECEIPT_SENT_WORDS = 'last emailed'
 
 /**
  * What an order's page shows of one of its emails: the line, and whether a press can still send it (`again`:

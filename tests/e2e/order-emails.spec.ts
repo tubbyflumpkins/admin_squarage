@@ -59,7 +59,7 @@ test('the Receipt link card: the order\'s page on the website to copy; Email the
   // Sent already (as the sender would have left it), it can be asked for again: the row is made new, so it is a new send
   await database()`update order_emails set status = 'sent', resend_id = 're_e2e', sent_at = '2026-12-10T20:00:00Z' where id = ${first.id}`
   await page.reload()
-  await expect(receipt.getByRole('link', { name: 'Receipt sent 12/10' })).toBeVisible()
+  await expect(receipt.getByRole('link', { name: 'Receipt last emailed 12/10' })).toBeVisible()
   await receipt.getByRole('button', { name: 'Email the receipt' }).click()
   await receipt.getByRole('button', { name: 'Send it?' }).click()
   await expect(receipt.getByRole('link', { name: 'Receipt waiting' })).toBeVisible()

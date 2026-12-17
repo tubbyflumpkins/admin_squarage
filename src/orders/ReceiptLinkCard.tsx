@@ -19,9 +19,10 @@ const NO_LINK: Record<'no_link' | 'no_site', string> = {
 
 /**
  * The order's page on the website, the customer's receipt: the link with Copy link, and Email the receipt, which
- * asks before it sends (a second press) and can be pressed again later: each ask is a new send, and shows in the
- * Emails tab. Under them, what the order has mailed about itself so far (`sent`: "Confirmation sent 12/5",
- * "Receipt sent 12/17"), each leading to the Emails tab. A cancelled order, or one refunded in full, is not
+ * asks before it sends (a second press) and can be pressed again later: each ask is a new send. Only the last
+ * one is kept (the order has one receipt row, made new by each send), so the line under it says "Receipt last
+ * emailed 12/17", never a list. Under them, what the order has mailed about itself (`sent`: "Confirmation sent
+ * 12/5", "Receipt last emailed 12/17", "Receipt waiting"), each leading to the Emails tab. A cancelled order, or one refunded in full, is not
  * mailed a receipt (`mayEmail`); an order with no email address says so. The link's address is built on the
  * server and handed here alone: its token is on no shared type.
  */

@@ -78,7 +78,7 @@ test.each([
 })
 
 test('what the order has mailed about itself is listed, each line leading to the Emails tab', () => {
-  card({ sent: ['Confirmation sent 12/5', 'Receipt waiting'] })
+  card({ sent: ['Confirmation sent 12/5', 'Receipt last emailed 12/17'] })
   expect(screen.getByRole('link', { name: 'Confirmation sent 12/5' })).toHaveAttribute('href', '/emails')
-  expect(screen.getByRole('link', { name: 'Receipt waiting' })).toHaveAttribute('href', '/emails')
+  expect(screen.getByRole('link', { name: 'Receipt last emailed 12/17' })).toHaveAttribute('href', '/emails')
 })

@@ -5,7 +5,7 @@ import { queueOfficeEmail } from './orderMailStatements'
 import { sendAnswer } from './outcome'
 import type { MailMessage } from './send'
 import { sampleEmail, TEMPLATE_NAMES, TEMPLATES } from './samples'
-import { KIND_WORDS, emailLine } from './states'
+import { KIND_WORDS, RECEIPT_SENT_WORDS, emailLine } from './states'
 
 // The emails the office sends by hand from an order's page: how each is built from the order, and how its row is queued.
 
@@ -256,6 +256,10 @@ test('emailLine: what an order\'s page says of one of its emails', () => {
   expect(emailLine('Receipt', null, now)).toBeNull()
   expect(emailLine('Receipt', { status: 'sent', error: null, sentAt: new Date('2026-12-16T20:00:00Z') }, now)).toBe('Receipt sent 12/16')
   expect(emailLine('Receipt', { status: 'sent', error: null, sentAt: null }, now)).toBe('Receipt sent')
+  // the receipt keeps only its last send, and its line says so
+  expect(emailLine('Receipt', { status: 'sent', error: null, sentAt: new Date('2026-12-17T20:00:00Z') }, now, RECEIPT_SENT_WORDS)).toBe('Receipt last emailed 12/17')
+  expect(emailLine('Receipt', { status: 'sent', error: null, sentAt: null }, now, RECEIPT_SENT_WORDS)).toBe('Receipt last emailed')
+  expect(emailLine('Receipt', { status: 'queued', error: null, sentAt: null }, now, RECEIPT_SENT_WORDS)).toBe('Receipt waiting')
   expect(emailLine('Customer email', { status: 'failed', error: 'The send failed.', sentAt: null }, now)).toBe('Customer email failed')
   expect(emailLine('Customer email', { status: 'queued', error: null, sentAt: null }, now)).toBe('Customer email waiting')
   expect(emailLine('Customer email', { status: 'queued', error: 'Held: this machine does not mail that address.', sentAt: null }, now)).toBe('Customer email waiting')

@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { requireSection } from '@/auth/access'
 import { readOrderMail } from '@/mail/queries'
-import { emailLine, mailStanding } from '@/mail/states'
+import { emailLine, mailStanding, RECEIPT_SENT_WORDS } from '@/mail/states'
 import { listCollections, listPickable } from '@/catalog/queries'
 import { formatDay, todayInStudio } from '@/kit/days'
 import Card from '@/kit/Card'
@@ -83,7 +83,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   const mayEmail = mail !== null && !order.cancelled && !refundedAll({ paidDay: order.paidDay, paidVia: order.paidVia, paidCents: order.stripePaidCents, refundedCents: order.refundedCents })
   const stepEmail = stepEmailOf(order.step)
   const stepMail = mayEmail && stepEmail !== null ? { kind: stepEmail, ...mailStanding('Customer email', mailOf(stepEmail), now) } : null
-  const sent = [emailLine('Confirmation', mailOf('confirmation'), now), emailLine('Receipt', mailOf('receipt'), now)].filter((line) => line !== null)
+  const sent = [emailLine('Confirmation', mailOf('confirmation'), now), emailLine('Receipt', mailOf('receipt'), now, RECEIPT_SENT_WORDS)].filter((line) => line !== null)
   const ships = order.paidDay !== null && (order.delivery === 'shipping' || (shipping !== null && shipping.liveCount > 0))
   return (
     <>
