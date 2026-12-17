@@ -1,0 +1,170 @@
+import { sql, type SQL } from 'drizzle-orm'
+import { HELD_PREFIX } from '@/mail/marks'
+import { lockOrder } from '@/orders/statements'
+import type { StoredShipTo } from './labels'
+
+// The SQL of shipping an order, one function for each write. Pure (no database, no Shippo): the Neon HTTP driver has
+// no interactive transaction, so a write that must not race is a batch (one transaction) whose first statement
+// locks the order's row, and a write that must be one decision is one statement. The order's row lock is the same
+// one every order write takes (lockOrder), so a label bought and an order saved wait for each other.
+
+/** An order a label can be bought for: paid, not cancelled, a carrier delivery. */
+const buyable = sql`o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping'`
+
+/**
+ * THE BUY RULE'S FIRST STEP, before Shippo is called: a `buying` row for the order, written only if the order has no
+ * other `buying` one. Two statements in one transaction: the order's row locked (so a second press, tab or user
+ * waits here and then reads what the first committed), then the insert whose `not exists` is that read. The answer
+ * of the second statement has a row only for the press that took the turn.
+ */
+export function beginBuying(input: { id: string; orderId: string; carrier: string; service: string }): [SQL, SQL] {
+  return [
+    lockOrder(input.orderId),
+    sql`
+      insert into shipments (id, order_id, carrier, service, status, created_at, updated_at)
+      select ${input.id}, o.id, ${input.carrier}, ${input.service}, 'buying', now(), now()
+      from orders o
+      where o.id = ${input.orderId} and ${buyable}
+        and not exists (select 1 from shipments s where s.order_id = o.id and s.status = 'buying')
+      returning id`,
+  ]
+}
+
+/** A purchase Shippo has plainly not made: the row goes. Only while it is still `buying`. */
+export function releaseBuying(id: string): SQL {
+  return sql`delete from shipments where id = ${id} and status = 'buying' returning id`
+}
+
+/** Shippo holds the purchase and has not finished it: its transaction id is kept on the row, which stays `buying`. */
+export function keepPending(id: string, transactionId: string): SQL {
+  return sql`update shipments set shippo_transaction_id = ${transactionId}, updated_at = now() where id = ${id} and status = 'buying' and shippo_transaction_id is null returning id`
+}
+
+export type Bought = {
+  id: string
+  carrier: string | null
+  service: string | null
+  trackingNumber: string | null
+  trackingUrl: string | null
+  /** shipments.label_url as encodeLabels writes it */
+  labelUrl: string | null
+  transactionId: string
+  costCents: number | null
+  /** The new `shipped` email row's id, or null to queue none */
+  emailId: string | null
+}
+
+/**
+ * The purchase made: the row becomes `shipped` (the label is bought, so the order is shipped), with what Shippo
+ * charged, and, when asked, the shipped email row is queued in the SAME statement (nothing is sent here). Only while
+ * the row is still `buying`, so a second completion (a later "Check again") changes nothing. Answers `done` rows and `queued` rows.
+ */
+export function completeBought(input: Bought): SQL {
+  return sql`
+    with done as (
+      update shipments set status = 'shipped', carrier = coalesce(${input.carrier}::text, carrier), service = coalesce(${input.service}::text, service),
+        tracking_number = ${input.trackingNumber}::text, tracking_url = ${input.trackingUrl}::text, label_url = ${input.labelUrl}::text,
+        shippo_transaction_id = ${input.transactionId}, cost_cents = ${input.costCents}::int, shipped_at = now(), updated_at = now()
+      where id = ${input.id} and status = 'buying'
+      returning id, order_id
+    ), queued as (
+      insert into order_emails (id, order_id, shipment_id, kind, to_email, status)
+      select ${input.emailId}::text, d.order_id, d.id, 'shipped', o.customer_email, 'queued'
+      from done d join orders o on o.id = d.order_id
+      where ${input.emailId}::text is not null and o.customer_email <> ''
+      on conflict do nothing
+      returning id
+    )
+    select (select count(*) from done)::int as done, (select count(*) from queued)::int as queued`
+}
+
+/** The shipped email row for a shipment, queued if it has none (never for a shipment that is voided or still being bought, or an order with no email). */
+export function queueShippedEmail(emailId: string, shipmentId: string): SQL {
+  return sql`
+    insert into order_emails (id, order_id, shipment_id, kind, to_email, status)
+    select ${emailId}, s.order_id, s.id, 'shipped', o.customer_email, 'queued'
+    from shipments s join orders o on o.id = s.order_id
+    where s.id = ${shipmentId} and s.status not in ('buying', 'voided') and o.customer_email <> ''
+    on conflict do nothing
+    returning id`
+}
+
+/** The shipped email row of a shipment, if one exists. */
+export function shippedEmailOf(shipmentId: string): SQL {
+  return sql`select id, status, error from order_emails where shipment_id = ${shipmentId} and kind = 'shipped' limit 1`
+}
+
+/**
+ * The label given back (Shippo accepted the refund): the shipment is `voided`, and its shipped email, if it still waits (not sent, not being sent), is
+ * ended with its reason. Only a live shipment. One transaction: the order's row locked first.
+ */
+export function voidShipment(orderId: string, id: string): [SQL, SQL, SQL] {
+  return [
+    lockOrder(orderId),
+    sql`update shipments set status = 'voided', updated_at = now() where id = ${id} and order_id = ${orderId} and status not in ('voided', 'buying') returning id`,
+    sql`
+      update order_emails set status = 'failed', error = 'Not sent: the label was voided.'
+      where shipment_id = ${id} and kind = 'shipped' and status = 'queued' and (error is null or left(error, ${HELD_PREFIX.length}) = ${HELD_PREFIX})`,
+  ]
+}
+
+/** Marked delivered by hand: any live shipment. */
+export function deliverShipment(id: string): SQL {
+  return sql`
+    update shipments set status = 'delivered', delivered_at = coalesce(delivered_at, now()), updated_at = now()
+    where id = ${id} and status not in ('voided', 'buying') returning id`
+}
+
+/** The carrier's tracking said more: a live shipment that is not already delivered moves to the status (and the day, when delivered). */
+export function trackShipment(id: string, status: string, deliveredAt: Date | null): SQL {
+  return sql`
+    update shipments set status = ${status}, delivered_at = case when ${status} = 'delivered' then coalesce(delivered_at, ${deliveredAt?.toISOString() ?? null}::timestamptz, now()) else delivered_at end, updated_at = now()
+    where id = ${id} and status not in ('voided', 'buying', 'delivered') returning id`
+}
+
+/** Tracking added by hand (freight, a label bought elsewhere): a `shipped` row with no label and no cost, and the email row when asked. Only for a paid carrier delivery. */
+export function addByHand(input: { id: string; orderId: string; carrier: string; trackingNumber: string; trackingUrl: string | null; emailId: string | null }): SQL {
+  return sql`
+    with added as (
+      insert into shipments (id, order_id, carrier, tracking_number, tracking_url, status, shipped_at, created_at, updated_at)
+      select ${input.id}, o.id, ${input.carrier}, ${input.trackingNumber}, ${input.trackingUrl}::text, 'shipped', now(), now(), now()
+      from orders o where o.id = ${input.orderId} and ${buyable}
+      returning id, order_id
+    ), queued as (
+      insert into order_emails (id, order_id, shipment_id, kind, to_email, status)
+      select ${input.emailId}::text, a.order_id, a.id, 'shipped', o.customer_email, 'queued'
+      from added a join orders o on o.id = a.order_id
+      where ${input.emailId}::text is not null and o.customer_email <> ''
+      on conflict do nothing
+      returning id
+    )
+    select (select count(*) from added)::int as added, (select count(*) from queued)::int as queued`
+}
+
+/**
+ * A local delivery or a pickup, done: one `delivered` row (no label, no carrier, the service named), only for a paid order of that delivery that has no
+ * live shipment yet. No email in this version.
+ */
+export function handOff(input: { id: string; orderId: string; delivery: 'local_delivery' | 'pickup'; service: string }): SQL {
+  return sql`
+    insert into shipments (id, order_id, service, status, shipped_at, delivered_at, created_at, updated_at)
+    select ${input.id}, o.id, ${input.service}, 'delivered', now(), now(), now(), now()
+    from orders o
+    where o.id = ${input.orderId} and o.paid_day is not null and o.cancelled_at is null and o.delivery = ${input.delivery}
+      and not exists (select 1 from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying'))
+    returning id`
+}
+
+/**
+ * The address as data and as text, together (`ship_to` and `address`). The phone stays; the name and address are replaced; a paid order's `ship_to`
+ * carries `changedAt`, which the card shows as "Changed after payment". One statement, so the two can never disagree.
+ */
+export function changeAddress(input: { orderId: string; name: string; address: StoredShipTo['address']; text: string; at: Date }): SQL {
+  return sql`
+    update orders set
+      ship_to = coalesce(ship_to, '{}'::jsonb) || jsonb_build_object('name', ${input.name}::text, 'address', ${JSON.stringify(input.address)}::jsonb)
+        || case when paid_day is not null then jsonb_build_object('changedAt', ${input.at.toISOString()}::text) else '{}'::jsonb end,
+      address = ${input.text}, updated_at = now()
+    where id = ${input.orderId} and cancelled_at is null
+    returning id`
+}
