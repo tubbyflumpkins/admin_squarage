@@ -1,11 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
-import { addDays, todayInStudio } from '@/kit/days'
+import { addDays, formatDay, todayInStudio } from '@/kit/days'
 import { planBuildTasks } from '@/orders/buildTasks'
 import { DELIVERIES, ITEM_STATES, ORDER_STEPS, orderNumber, type Delivery, type ItemState, type OrderStep } from '@/orders/order'
 import { lockOrder, orderWrite, payOrder, setStep, stepAfterShipment, stepAfterUnshipment, stepFollowsLines } from '@/orders/statements'
 import { STEPS_FOR, lineStateFor, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
 import { e2eDatabase as database } from './database'
-import { PREFIX, addTwoLines, callAction, errorsOf, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
+import { PREFIX, addTwoLines, callAction, card, errorsOf, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
 import { sessionCookie } from './session'
 import { admin } from './users'
 
@@ -328,5 +328,92 @@ test('the list: its tabs are in the address; a status picked in a row saves and 
   await page.goto('/orders?tab=everything')
   await expect(tabs.getByRole('link', { name: /^Open \d+$/ })).toHaveAttribute('aria-current', 'page')
   await expect(rowIn('Shipped', tracked)).toHaveCount(1)
+  expect(errors).toEqual([])
+})
+
+// The order's own page (/orders/<id>)
+
+test("the order's page: its steps in a row, each with the day it was reached; the next step's button and a step pressed save at once, forward and back; Shipped asks for the tracking first; an unpaid order moves too", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const sql = database()
+  const today = todayInStudio()
+  const day = formatDay(today, today)
+  const order = await makeOrder(`${PREFIX}Step on its page`)
+  await addTwoLines(order.id)
+  await send(orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null))
+
+  await page.goto(`/orders/${order.id}`)
+  const status = card(page, 'Status')
+  const row = status.getByRole('list', { name: 'Status of the order' })
+  const step = (label: string) => row.getByRole('button', { name: label, exact: true })
+  const current = row.locator('button[aria-current="step"]')
+  await expect(row.getByRole('button')).toHaveText(['Placed', 'In production', 'Built', 'Shipped', 'Delivered'])
+  await expect(current).toHaveText('Placed')
+  // Placed says its day; a step not reached says none
+  await expect(row.getByRole('listitem')).toHaveText([`Placed${day}`, 'In production', 'Built', 'Shipped', 'Delivered'])
+  await expect(status.getByText(`Build by ${formatDay(addDays(today, 30), today)}`, { exact: true })).toBeVisible()
+
+  // The one button sets the usual next step, at once: the lines are being built
+  await status.getByRole('button', { name: 'Mark in production' }).click()
+  await expect(current).toHaveText('In production')
+  await expect.poll(async () => (await stepOfOrder(order.id)).step).toBe('in_production')
+  expect((await linesOf(order.id)).map((line) => line.state)).toEqual(['building', 'building'])
+  await expect(row.getByRole('listitem').nth(1)).toHaveText(`In production${day}`)
+  await expect(status.getByRole('button', { name: 'Mark built' })).toBeVisible()
+
+  // A step pressed saves too, and may skip one: Built makes both lines ready and ticks their build tasks,
+  // and the day to build by is no longer said
+  await step('Built').click()
+  await expect(current).toHaveText('Built')
+  await expect.poll(async () => (await stepOfOrder(order.id)).step).toBe('built')
+  expect((await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['ready', true], ['ready', true]])
+  await expect(status.getByText(/^Build by/)).toHaveCount(0)
+
+  // Shipped asks for the tracking first: nothing is saved until it is answered, and Cancel leaves it at Built
+  await status.getByRole('button', { name: 'Mark shipped...' }).click()
+  const dialog = page.getByRole('dialog', { name: `Order ${orderNumber(order.number)} shipped` })
+  await expect(dialog).toBeVisible()
+  expect((await stepOfOrder(order.id)).step).toBe('built')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(current).toHaveText('Built')
+  // The step itself asks the same; No tracking sets the step alone
+  await step('Shipped').click()
+  await dialog.getByRole('button', { name: 'No tracking' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(current).toHaveText('Shipped')
+  expect(await stepOfOrder(order.id)).toMatchObject({ step: 'shipped', days: { shipped: today } })
+  expect(await sql`select 1 from shipments where order_id = ${order.id}`).toEqual([])
+
+  // Delivered is the last step: no button under the row. Pressed back to In production (a mistake put right)
+  // nothing is asked, the later days are forgotten and the lines are being built again
+  await status.getByRole('button', { name: 'Mark delivered' }).click()
+  await expect(current).toHaveText('Delivered')
+  await expect(status.getByRole('button', { name: /^Mark / })).toHaveCount(0)
+  await step('In production').click()
+  await expect(current).toHaveText('In production')
+  await expect.poll(async () => (await stepOfOrder(order.id)).step).toBe('in_production')
+  expect((await stepOfOrder(order.id)).days).toEqual({ in_production: today })
+  expect((await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['building', false], ['building', false]])
+  await expect(row.getByRole('listitem')).toHaveText([`Placed${day}`, `In production${day}`, 'Built', 'Shipped', 'Delivered'])
+
+  // An order that is not paid moves the same way, its mark still Unpaid; a pickup has its own steps
+  const unpaid = await makeOrder(`${PREFIX}Step unpaid on its page`)
+  await addTwoLines(unpaid.id)
+  await sql`update orders set delivery = 'local_delivery' where id = ${unpaid.id}`
+  await page.goto(`/orders/${unpaid.id}`)
+  await expect(row.getByRole('button')).toHaveText(['Placed', 'In production', 'Built', 'Delivered'])
+  await expect(status.getByText(/^Build by/)).toHaveCount(0)
+  await status.getByRole('button', { name: 'Mark in production' }).click()
+  await expect(current).toHaveText('In production')
+  await expect.poll(async () => (await stepOfOrder(unpaid.id)).step).toBe('in_production')
+  expect((await linesOf(unpaid.id)).map((line) => [line.state, line.task])).toEqual([['to_build', null], ['to_build', null]])
+  await expect(page.locator('header', { has: page.getByRole('heading', { level: 1 }) }).getByText('Unpaid', { exact: true })).toBeVisible()
+
+  // A cancelled order has no steps
+  await sql`update orders set cancelled_at = now() where id = ${unpaid.id}`
+  await page.reload()
+  await expect(status).toHaveCount(0)
   expect(errors).toEqual([])
 })

@@ -703,7 +703,7 @@ async function unlinkedOrder() {
 /** The admin gets the order's link on its page; the path to it (the link's address is never printed). */
 async function getLink(page: Page, orderId: string): Promise<string> {
   await page.goto(`/orders/${orderId}`)
-  const link = card(page, 'Payment link')
+  const link = card(page, 'Receipt').getByRole('group', { name: 'Payment link' })
   await link.getByRole('button', { name: 'Get payment link' }).click()
   const field = link.getByRole('textbox')
   await expect(field).toHaveValue(/\/pay\/[A-Za-z0-9_-]{22}$/)
@@ -778,7 +778,7 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     await stripeSays(request, 'checkout.session.completed', await paymentFor(order.id), 'paid', 'paid')
 
     await page.goto(`/orders/${order.id}`)
-    await expect(card(page, 'Money').getByText(/by Stripe$/)).toBeVisible()
+    await expect(card(page, 'Receipt').getByText(/by Stripe$/)).toBeVisible()
     await expect(page.getByText('To make', { exact: true }).first()).toBeVisible()
     await expectOnSchedule(page)
     // Back from Stripe's form, as its return address brings the customer: paid, no form
@@ -800,14 +800,14 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     await stripeSays(request, 'checkout.session.completed', pay, 'unpaid', 'pending')
     await page.goto(`/orders/${order.id}`)
     await expect(page.getByText('Payment clearing', { exact: true }).first()).toBeVisible()
-    await expect(card(page, 'Payment link').getByText(/^A bank payment is clearing\./)).toBeVisible()
+    await expect(card(page, 'Receipt').getByRole('group', { name: 'Payment link' }).getByText(/^A bank payment is clearing\./)).toBeVisible()
     await customer.goto(path)
     await expect(customer.getByText(PAY_CLEARING)).toBeVisible()
     await expect(standIn(customer)).toHaveCount(0)
 
     await stripeSays(request, 'checkout.session.async_payment_succeeded', pay, 'paid', 'paid')
     await page.goto(`/orders/${order.id}`)
-    await expect(card(page, 'Money').getByText(/by Stripe$/)).toBeVisible()
+    await expect(card(page, 'Receipt').getByText(/by Stripe$/)).toBeVisible()
     await expect(page.getByText('Payment clearing', { exact: true })).toHaveCount(0)
     await expectOnSchedule(page)
     await customer.goto(path)
@@ -832,7 +832,7 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     await page.goto(`/orders/${order.id}`)
     await expect(page.getByText('Unpaid', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('Payment clearing', { exact: true })).toHaveCount(0)
-    await expect(card(page, 'Money').getByRole('button', { name: 'Mark paid' })).toBeVisible()
+    await expect(card(page, 'Receipt').getByRole('button', { name: 'Mark paid' })).toBeVisible()
     await page.goto(`/projects/${order.projectId}`)
     await expect(page.getByText(personTaskTitle('failed', order.number), { exact: true })).toBeVisible()
     // No build task went onto the Schedule

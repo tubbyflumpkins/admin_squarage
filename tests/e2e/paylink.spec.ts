@@ -184,7 +184,7 @@ test('with Stripe connected the card offers Get payment link; the link it makes 
   const order = await makeOrder(`${PREFIX}With Stripe`)
   await addTwoLines(order.id)
   await page.goto(`/orders/${order.id}`)
-  const link = card(page, 'Payment link')
+  const link = card(page, 'Receipt').getByRole('group', { name: 'Payment link' })
   await expect(link.getByText('Payments are not connected yet.')).toHaveCount(0)
   // The run's key is a test key: the card says no real money is taken
   await expect(link.getByText('Test mode. No real money is taken.')).toBeVisible()

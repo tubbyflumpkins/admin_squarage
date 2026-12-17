@@ -23,6 +23,13 @@ ownRows()
 // catalog spec's own prefix, straight in the tests' database. They go after each test, after the orders
 // (ownRows' clean-up runs first): products, then collections.
 const CATALOG = 'E2E catalog: '
+
+/** The Receipt card's Total, as it reads. */
+const totalOf = (page: Page) => card(page, 'Receipt').locator('dt', { hasText: /^Total$/ }).locator('xpath=following-sibling::dd[1]')
+/** The top of the page: the order's number, and its marks (Paid, Unpaid, Cancelled…). */
+const header = (page: Page) => page.locator('header', { has: page.getByRole('heading', { level: 1 }) })
+/** The step the order's page shows it at: the pressed one in the Status card's row. */
+const currentStep = (page: Page) => card(page, 'Status').getByRole('list', { name: 'Status of the order' }).locator('button[aria-current="step"]')
 async function catalogCleanUp() {
   await deleteProductsNamed(CATALOG)
   await deleteCollectionsNamed(CATALOG, 'e2e-catalog-')
@@ -49,39 +56,61 @@ test('an order: made, two lines, shipping, the total on the page and the list, t
   const [stored] = await database()`select number, project_id from orders where id = ${orderId}`
   const number = Number(stored.number)
   const projectId = String(stored.project_id)
-  await expect(page.getByRole('heading', { level: 1, name: orderLabel(number, name) })).toBeVisible()
-  await expect(page.getByText('Unpaid', { exact: true })).toBeVisible()
+  const heading = page.getByRole('heading', { level: 1, name: `Order ${orderNumber(number)}`, exact: true })
+  await expect(heading).toBeVisible()
+  await expect(header(page).getByText('Unpaid', { exact: true })).toBeVisible()
+  await expect(card(page, 'Customer').getByText(name, { exact: true })).toBeVisible()
   expect((await database()`select name from projects where id = ${projectId}`)[0].name).toBe(orderLabel(number, name))
 
-  // Two lines: Chuck at $450, then two of them; Green at $60.50
-  const items = card(page, 'Items')
-  await items.getByLabel('Item').fill('Chuck')
-  await items.getByLabel('Price').fill('450')
-  await items.getByLabel('Price').press('Enter')
-  await expect(items.getByLabel('Item')).toHaveValue('')
-  await items.getByRole('button', { name: /^Chuck/ }).click()
-  const line = page.getByRole('dialog', { name: 'Chuck' })
-  await line.getByLabel('Quantity').fill('2')
-  await line.getByRole('button', { name: 'Save' }).click()
-  await expect(line).toBeHidden()
-  await items.getByLabel('Item').fill('Green')
-  await items.getByLabel('Price').fill('60.50')
-  await items.getByLabel('Price').press('Enter')
-  await expect(items.getByRole('button', { name: /^Green/ })).toBeVisible()
+  // The receipt, one form: two of Chuck at $450, Green at $60.50, shipping $80. The total is said as it is typed
+  const receipt = card(page, 'Receipt')
+  await expect(receipt.getByText('No items yet. Add them with Edit.')).toBeVisible()
+  await receipt.getByRole('button', { name: 'Edit' }).click()
+  const form = page.getByRole('dialog', { name: 'Receipt' })
+  await form.getByRole('button', { name: 'Add item' }).click()
+  const first = form.getByRole('group', { name: 'Item 1' })
+  await first.getByLabel('Item').fill('Chuck')
+  await first.getByLabel('Quantity').fill('2')
+  await first.getByLabel('Price each').fill('450')
+  await form.getByRole('button', { name: 'Add item' }).click()
+  const second = form.getByRole('group', { name: 'Item 2' })
+  await second.getByLabel('Item').fill('Green')
+  await second.getByLabel('Price each').fill('60.50')
+  await form.getByLabel('Shipping').fill('80')
+  await expect(form.getByText('Subtotal $960.50')).toBeVisible()
+  await expect(form.getByText('Total $1,040.50')).toBeVisible()
+  // Nothing is written until Save
+  expect(await database()`select id from order_items where order_id = ${orderId}`).toEqual([])
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form).toBeHidden()
+  const lines = receipt.getByRole('list', { name: 'Items' }).getByRole('listitem')
+  await expect(lines).toHaveText([/^Chuck2 × \$450\.00\$900\.00$/, /^Green1 × \$60\.50\$60\.50$/])
+  await expect(totalOf(page)).toHaveText('$1,040.50')
+  await expect(receipt.getByText('Not paid', { exact: true })).toBeVisible()
+  expect(await database()`select title, quantity, unit_cents from order_items where order_id = ${orderId} order by position`).toEqual([
+    { title: 'Chuck', quantity: 2, unit_cents: 45_000 },
+    { title: 'Green', quantity: 1, unit_cents: 6_050 },
+  ])
+  expect((await database()`select shipping_cents, tax_cents from orders where id = ${orderId}`)[0]).toEqual({ shipping_cents: 8_000, tax_cents: 0 })
 
-  // Shipping $80: the total is $1,040.50
-  await card(page, 'Money').getByRole('button', { name: 'Edit' }).click()
-  const money = page.getByRole('dialog', { name: 'Shipping and tax' })
-  await money.getByLabel('Shipping').fill('80')
-  await money.getByRole('button', { name: 'Save' }).click()
-  await expect(money).toBeHidden()
-  await expect(card(page, 'Money').getByText('$1,040.50')).toBeVisible()
+  // Opened again it holds what was saved; one line removed and closed without saving asks first, and changes nothing
+  await receipt.getByRole('button', { name: 'Edit' }).click()
+  await expect(first.getByLabel('Price each')).toHaveValue('$450')
+  await second.getByRole('button', { name: 'Remove' }).click()
+  await expect(form.getByText('Total $980.00')).toBeVisible()
+  await form.getByRole('button', { name: 'Cancel' }).click()
+  await expect(form.getByText('You have unsaved changes.')).toBeVisible()
+  await form.getByRole('button', { name: 'Discard' }).click()
+  await expect(form).toBeHidden()
+  expect(await database()`select id from order_items where order_id = ${orderId}`).toHaveLength(2)
 
-  // A to-do on the order's own line
-  const quick = page.getByLabel('New task')
-  await quick.fill(taskTitle)
-  await quick.press('Enter')
-  await expect(page.getByRole('button', { name: taskTitle, exact: true })).toBeVisible()
+  // A to-do in the order's project that is no line's build task: the page says it in one line, with the way to To-dos
+  await database()`insert into tasks (id, title, project_id) values (${crypto.randomUUID()}, ${taskTitle}, ${projectId})`
+  await page.reload()
+  await expect(page.getByText(`Still to do. ${taskTitle}.`)).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open To-dos' })).toHaveAttribute('href', '/tasks')
+  // The page has no to-do list, links or notes of its own
+  for (const title of ['To-do', 'Links', 'Notes', 'Items', 'Money']) await expect(card(page, title)).toHaveCount(0)
 
   // The list: on Open under Placed, marked Unpaid, with its lines and total; on the Unpaid tab too
   await page.goto('/orders')
@@ -96,21 +125,56 @@ test('an order: made, two lines, shipping, the total on the page and the list, t
   await page.getByRole('row').filter({ hasText: name }).getByRole('link', { name: `Order ${orderNumber(number)}` }).click()
   await expect(page).toHaveURL(new RegExp(`/orders/${orderId}$`))
 
-  // The customer renamed: the title, the project's name and the to-do's label follow
+  // The customer, one form: renamed, a phone, and the address as its own fields. The name it goes to follows the
+  // customer's while the two are the same. The project's name and the to-do's label follow the name
   await card(page, 'Customer').getByRole('button', { name: 'Edit' }).click()
   const customer = page.getByRole('dialog', { name: 'Customer' })
+  const address = customer.getByRole('group', { name: 'Address' })
+  await expect(address.getByLabel('Ship to')).toHaveValue(name)
   await customer.getByLabel('Name').fill(renamed)
+  await expect(address.getByLabel('Ship to')).toHaveValue(renamed)
+  await customer.getByLabel('Phone').fill('512-555-0100')
+  // An address half typed is refused on its own fields, and nothing is saved
+  await address.getByLabel('Street').fill('12 Invented Street')
+  await customer.getByRole('button', { name: 'Save' }).click()
+  await expect(address.getByText('Write the city.')).toBeVisible()
+  expect((await database()`select customer_name from orders where id = ${orderId}`)[0].customer_name).toBe(name)
+  await address.getByLabel('Apartment').fill('Apt 4')
+  await address.getByLabel('City').fill('Austin')
+  await address.getByLabel('State').fill('tx')
+  await address.getByLabel('ZIP').fill('78701')
   await customer.getByRole('button', { name: 'Save' }).click()
   await expect(customer).toBeHidden()
-  await expect(page.getByRole('heading', { level: 1, name: orderLabel(number, renamed) })).toBeVisible()
+  await expect(heading).toBeVisible()
+  const facts = card(page, 'Customer')
+  await expect(facts.getByText(renamed, { exact: true }).first()).toBeVisible()
+  await expect(facts.getByText('512-555-0100')).toBeVisible()
+  await expect(facts.getByText('Austin, TX 78701')).toBeVisible()
+  // Stored as data (what a label goes to) and as text, together
+  const [saved] = await database()`select customer_name, customer_phone, address, ship_to from orders where id = ${orderId}`
+  expect(saved).toEqual({
+    customer_name: renamed,
+    customer_phone: '512-555-0100',
+    address: `12 Invented Street\nApt 4\nAustin, TX 78701`,
+    ship_to: { name: renamed, address: { line1: '12 Invented Street', line2: 'Apt 4', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } },
+  })
   expect((await database()`select name from projects where id = ${projectId}`)[0].name).toBe(orderLabel(number, renamed))
+  // Opened again the fields hold it; a pickup has no address fields, and saving it as one keeps the address stored
+  await facts.getByRole('button', { name: 'Edit' }).click()
+  await expect(address.getByLabel('Street')).toHaveValue('12 Invented Street')
+  await expect(address.getByLabel('State')).toHaveValue('TX')
+  await customer.getByRole('group', { name: 'Delivery' }).getByRole('button', { name: 'Pickup', exact: true }).click()
+  await expect(address).toHaveCount(0)
+  await customer.getByRole('button', { name: 'Save' }).click()
+  await expect(customer).toBeHidden()
+  expect((await database()`select delivery, ship_to -> 'address' ->> 'line1' as line1 from orders where id = ${orderId}`)[0]).toEqual({ delivery: 'pickup', line1: '12 Invented Street' })
   await page.goto('/?who=everyone')
   const label = page.getByRole('link', { name: orderLabel(number, renamed), exact: true })
   await expect(label).toHaveAttribute('href', `/orders/${orderId}`)
 
   // Deleted: the order, its lines, its project and the project's task are gone
   await label.click()
-  await expect(page.getByRole('heading', { level: 1, name: orderLabel(number, renamed) })).toBeVisible()
+  await expect(heading).toBeVisible()
   await page.getByRole('button', { name: 'Order actions' }).click()
   await page.getByRole('menuitem', { name: 'Delete order' }).click()
   const confirm = page.getByRole('dialog', { name: 'Delete this order?' })
@@ -185,7 +249,7 @@ test('a creator sees nothing of an order but a to-do and its label as plain text
 
   // Called straight, as the page's own code would: each is refused and nothing changes
   const at = `/orders/${order.id}`
-  expect(await callAction(page, baseURL, at, 'orders/actions.ts', 'saveOrderDetails', { id: order.id, customerName: `${PREFIX}taken`, customerEmail: '', delivery: 'pickup', address: 'x', channel: '' })).toContain('You cannot do that.')
+  expect(await callAction(page, baseURL, at, 'orders/actions.ts', 'saveOrderDetails', { id: order.id, customerName: `${PREFIX}taken`, customerEmail: '', customerPhone: '', delivery: 'pickup', channel: '', shipName: '', line1: 'x', line2: '', city: '', state: '', postalCode: '' })).toContain('You cannot do that.')
   expect(await callAction(page, baseURL, at, 'orders/actions.ts', 'deleteOrder', { id: order.id })).toContain('You cannot do that.')
   expect(await callAction(page, baseURL, at, 'projects/actions.ts', 'saveProjectNotes', { id: order.projectId, notes: 'Read by a creator' })).toContain('Not allowed.')
   expect(await callAction(page, baseURL, '/', 'tasks/actions.ts', 'addTask', { title: `${PREFIX}slipped in`, projectId: order.projectId })).toContain('Not allowed.')
@@ -223,7 +287,7 @@ test('a creator sees nothing of an order but a to-do and its label as plain text
   // An admin opening the project's address lands on the order
   await page.goto(projectPage)
   await expect(page).toHaveURL(`${baseURL}/orders/${order.id}`)
-  await expect(page.getByRole('heading', { level: 1, name: label })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: `Order ${orderNumber(order.number)}`, exact: true })).toBeVisible()
 
   // For an admin the same row opens, with its notes
   await page.goto('/?who=everyone')
@@ -251,24 +315,30 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
 
   // Mark paid, five days ago, by transfer: due 30 days after that day
   await page.goto(`/orders/${order.id}`)
-  const money = card(page, 'Money')
-  await money.getByRole('button', { name: 'Mark paid' }).click()
+  const receipt = card(page, 'Receipt')
+  const status = card(page, 'Status')
+  // Not paid, the status has no day to build by; the next step is offered quietly all the same
+  await expect(status.getByText(/^Build by/)).toHaveCount(0)
+  await expect(receipt.getByText('Not paid', { exact: true })).toBeVisible()
+  await receipt.getByRole('button', { name: 'Mark paid' }).click()
   const paying = page.getByRole('dialog', { name: 'Mark paid' })
   await expect(paying.getByLabel('Paid on')).toHaveValue(today)
   await paying.getByLabel('Paid on').fill(paidDay)
   await paying.getByLabel('How').selectOption({ label: 'Transfer' })
   await paying.getByRole('button', { name: 'Mark paid' }).click()
   await expect(paying).toBeHidden()
-  await expect(money.getByText(paidLine(paidDay, 'transfer', today))).toBeVisible()
-  await expect(money.getByText(formatDay(dueDay, today), { exact: true })).toBeVisible()
-  await expect(money.getByRole('button', { name: 'Mark paid' })).toHaveCount(0)
-  await expect(page.getByText('To make', { exact: true })).toBeVisible()
+  await expect(receipt.getByText(`Paid ${paidLine(paidDay, 'transfer', today)}`, { exact: true })).toBeVisible()
+  await expect(status.getByText(`Build by ${formatDay(dueDay, today)}`, { exact: true })).toBeVisible()
+  await expect(receipt.getByRole('button', { name: 'Mark paid' })).toHaveCount(0)
+  // Paid, it has no payment link to offer
+  await expect(receipt.getByRole('group', { name: 'Payment link' })).toHaveCount(0)
+  await expect(header(page).getByText('Paid', { exact: true })).toBeVisible()
   expect(await paidOf(order.id)).toEqual({ paid: paidDay, via: 'transfer', due: dueDay, cancelled: false })
 
-  // A build task for each line: titled for it, due on the order's day, the build owner's, in the order's project
-  const todo = card(page, 'To-do')
-  await expect(todo.getByRole('button', { name: CHUCK_TASK, exact: true })).toBeVisible()
-  await expect(todo.getByRole('button', { name: CHAIRS_TASK, exact: true })).toBeVisible()
+  // A build task for each line: titled for it, due on the order's day, the build owner's, in the order's project.
+  // They are on To-dos and the Schedule: the order's page lists none
+  await expect(page.getByText(CHUCK_TASK, { exact: true })).toHaveCount(0)
+  await expect(page.getByText(/^Still to do/)).toHaveCount(0)
   const made = await linesOf(order.id)
   expect(made).toMatchObject([
     { state: 'to_build', from_stock: false, title: CHUCK_TASK, due: dueDay, owner: creator.id, project: order.projectId, done: false },
@@ -285,8 +355,7 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   }
 
   // A build task's dialog says whose it is, and has no Delete, Project or Repeat; the action refuses too
-  await page.goto(`/orders/${order.id}`)
-  await todo.getByRole('button', { name: CHUCK_TASK, exact: true }).click()
+  await page.getByRole('button', { name: CHUCK_TASK, exact: true }).click()
   const task = page.getByRole('dialog', { name: 'Task' })
   await expect(task.getByText(`Build task for ${label}`)).toBeVisible()
   await expect(task.getByLabel('Title')).toHaveValue(CHUCK_TASK)
@@ -305,20 +374,23 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   // The due day changed in place: both open tasks move with it
   const later = addDays(dueDay, 10)
   await page.goto(`/orders/${order.id}`)
-  await money.getByRole('button', { name: 'Change due day' }).click()
-  await money.getByLabel('Due day').fill(later)
-  await money.getByRole('button', { name: 'Save' }).click()
-  await expect(money.getByText(formatDay(later, today), { exact: true })).toBeVisible()
+  await status.getByRole('button', { name: 'Change', exact: true }).click()
+  await status.getByLabel('Build by').fill(later)
+  await status.getByRole('button', { name: 'Save' }).click()
+  await expect(status.getByText(`Build by ${formatDay(later, today)}`, { exact: true })).toBeVisible()
   expect((await linesOf(order.id)).map((line) => line.due)).toEqual([later, later])
 
-  // One finished; the due day changed again moves only the open one
+  // One finished (ticked on To-dos): the order is in production by itself. The due day changed again moves only the open one
+  await page.goto('/?who=everyone')
   await page.getByRole('checkbox', { name: CHUCK_TASK }).click()
   await expect.poll(async () => (await linesOf(order.id))[0].done).toBe(true)
+  await page.goto(`/orders/${order.id}`)
+  await expect(currentStep(page)).toHaveText(/^In production/)
   const latest = addDays(dueDay, 20)
-  await money.getByRole('button', { name: 'Change due day' }).click()
-  await money.getByLabel('Due day').fill(latest)
-  await money.getByRole('button', { name: 'Save' }).click()
-  await expect(money.getByText(formatDay(latest, today), { exact: true })).toBeVisible()
+  await status.getByRole('button', { name: 'Change', exact: true }).click()
+  await status.getByLabel('Build by').fill(latest)
+  await status.getByRole('button', { name: 'Save' }).click()
+  await expect(status.getByText(`Build by ${formatDay(latest, today)}`, { exact: true })).toBeVisible()
   expect((await linesOf(order.id)).map((line) => [line.title, line.due, line.done])).toEqual([[CHUCK_TASK, later, true], [CHAIRS_TASK, latest, false]])
 
   // Not paid after all is refused once a task is finished: its dialog says why, and stays
@@ -332,24 +404,36 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   await unpaying.getByRole('button', { name: 'Keep as paid' }).click()
   await expect(unpaying).toBeHidden()
 
-  // The chairs come from stock after all: the line is ready and its open build task is gone
-  const items = card(page, 'Items')
-  await items.getByRole('button', { name: new RegExp(`^${PREFIX}Mateo chair`) }).click()
-  const line = page.getByRole('dialog', { name: `${PREFIX}Mateo chair` })
-  await line.getByRole('switch', { name: 'From stock' }).click()
-  await line.getByRole('button', { name: 'Save' }).click()
-  await expect(line).toBeHidden()
-  await expect(todo.getByRole('button', { name: CHAIRS_TASK, exact: true })).toHaveCount(0)
+  // The chairs come from stock after all (the receipt's form, its second line): the line is ready, its open build
+  // task is gone, and with nothing left to build the order is Built by itself, its day to build by no longer said
+  await receipt.getByRole('button', { name: 'Edit' }).click()
+  const form = page.getByRole('dialog', { name: 'Receipt' })
+  const chairs = form.getByRole('group', { name: 'Item 2' })
+  await expect(chairs.getByLabel('Item')).toHaveValue(`${PREFIX}Mateo chair`)
+  await chairs.getByRole('switch', { name: 'From stock' }).click()
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form).toBeHidden()
+  await expect(receipt.getByText('4 × $200.00 · From stock')).toBeVisible()
   expect((await linesOf(order.id))[1]).toMatchObject({ state: 'ready', from_stock: true, task: null })
   expect(await tasksIn(order.projectId)).toEqual([{ title: CHUCK_TASK, due: later, done: true }])
+  await expect(currentStep(page)).toHaveText(/^Built/)
+  await expect(status.getByText(/^Build by/)).toHaveCount(0)
 
-  // Not from stock after all: to build again, with a new build task due on the order's day
-  await items.getByRole('button', { name: new RegExp(`^${PREFIX}Mateo chair`) }).click()
-  await line.getByRole('switch', { name: 'From stock' }).click()
-  await line.getByRole('button', { name: 'Save' }).click()
-  await expect(line).toBeHidden()
-  await expect(todo.getByRole('button', { name: CHAIRS_TASK, exact: true })).toBeVisible()
+  // Not from stock after all: to build again, with a new build task due on the order's day, and in production again
+  await receipt.getByRole('button', { name: 'Edit' }).click()
+  await chairs.getByRole('switch', { name: 'From stock' }).click()
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form).toBeHidden()
+  await expect(receipt.getByText('4 × $200.00', { exact: true })).toBeVisible()
   expect((await linesOf(order.id))[1]).toMatchObject({ state: 'to_build', from_stock: false, title: CHAIRS_TASK, due: latest, owner: creator.id, done: false })
+  await expect(currentStep(page)).toHaveText(/^In production/)
+  // A paid order keeps at least one line: with one left, its Remove is off
+  await receipt.getByRole('button', { name: 'Edit' }).click()
+  await chairs.getByRole('button', { name: 'Remove' }).click()
+  await expect(form.getByRole('group', { name: 'Item 1' }).getByRole('button', { name: 'Remove' })).toBeDisabled()
+  await form.getByRole('button', { name: 'Cancel' }).click()
+  await form.getByRole('button', { name: 'Discard' }).click()
+  await expect(form).toBeHidden()
 
   // Cancelled, for good: said before the second press. The open task goes, the finished one stays
   await page.getByRole('button', { name: 'Order actions' }).click()
@@ -359,11 +443,12 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   await cancel.getByRole('button', { name: 'Cancel order' }).click()
   await cancel.getByRole('button', { name: 'Cancel for good?' }).click()
   await expect(cancel).toBeHidden()
-  await expect(page.getByText('Cancelled', { exact: true })).toBeVisible()
+  await expect(header(page).getByText('Cancelled', { exact: true })).toBeVisible()
   expect(await paidOf(order.id)).toEqual({ paid: paidDay, via: 'transfer', due: latest, cancelled: true })
   expect(await tasksIn(order.projectId)).toEqual([{ title: CHUCK_TASK, due: later, done: true }])
   expect((await linesOf(order.id)).map((row) => row.task)).toEqual([chuckTask, null])
-  await expect(money.getByRole('button', { name: 'Change due day' })).toHaveCount(0)
+  // A cancelled order has no steps to press
+  await expect(status).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Order actions' })).toHaveCount(0)
   expect(errors).toEqual([])
 })
@@ -380,11 +465,11 @@ test('not paid after all asks first: Keep as paid changes nothing, and only the 
   expect(await paidOf(order.id)).toEqual(paid)
   expect(await tasksIn(order.projectId)).toHaveLength(2)
 
-  // A paid order's items say where each stands
+  // A paid order says so by its number and under its total, with the day to build it by
   await page.goto(`/orders/${order.id}`)
-  await expect(page.getByText('To make', { exact: true })).toBeVisible()
-  const items = card(page, 'Items')
-  await expect(items.getByRole('columnheader', { name: 'State' })).toBeVisible()
+  await expect(header(page).getByText('Paid', { exact: true })).toBeVisible()
+  await expect(card(page, 'Receipt').getByText(`Paid ${paidLine(today, 'cash', today)}`, { exact: true })).toBeVisible()
+  await expect(card(page, 'Status').getByText(`Build by ${formatDay(dueDay, today)}`, { exact: true })).toBeVisible()
 
   // The menu item only asks: a dialog says what would go, and nothing has changed
   await page.getByRole('button', { name: 'Order actions' }).click()
@@ -407,11 +492,12 @@ test('not paid after all asks first: Keep as paid changes nothing, and only the 
   expect(await paidOf(order.id)).toEqual(paid)
   await asking.getByRole('button', { name: 'Mark not paid?' }).click()
   await expect(asking).toBeHidden()
-  await expect(page.getByText('Unpaid', { exact: true })).toBeVisible()
+  await expect(header(page).getByText('Unpaid', { exact: true })).toBeVisible()
   expect(await paidOf(order.id)).toEqual({ paid: null, via: null, due: null, cancelled: false })
   expect(await tasksIn(order.projectId)).toEqual([])
-  // Not paid, its items have no state to show
-  await expect(items.getByRole('columnheader', { name: 'State' })).toHaveCount(0)
+  // Not paid, it has no day to build by, and Mark paid is back under the total
+  await expect(card(page, 'Status').getByText(/^Build by/)).toHaveCount(0)
+  await expect(card(page, 'Receipt').getByRole('button', { name: 'Mark paid' })).toBeVisible()
   expect(errors).toEqual([])
 })
 
@@ -648,8 +734,6 @@ test('a finished build task reopened just before its order is cancelled goes wit
   expect([after.cancelled, after.tasks]).toEqual([true, 0])
 })
 
-/** The Money card's Total, as it reads. */
-const totalOf = (page: Page) => card(page, 'Money').locator('dt', { hasText: /^Total$/ }).locator('xpath=following-sibling::dd[1]')
 
 // Review focus: a line picked from a product is the order's own. Renaming, repricing and deleting the product
 // change no line, total, build task or month on Numbers; deleting it only clears the line's two pointers.
@@ -675,9 +759,12 @@ test('a line picked from a product keeps its title, collection and price: the pr
     from order_items where order_id = ${order.id} order by position`
 
   // From products: the product (off the website), then its Yellow (Green says it is not for sale)
+  // The picker takes the receipt's dialog over, and hands back a line filled from the product, still open to change
   await page.goto(`/orders/${order.id}`)
-  const items = card(page, 'Items')
-  await items.getByRole('button', { name: 'From products' }).click()
+  const receipt = card(page, 'Receipt')
+  await receipt.getByRole('button', { name: 'Edit' }).click()
+  const form = page.getByRole('dialog', { name: 'Receipt' })
+  await form.getByRole('button', { name: 'From products' }).click()
   const picker = page.getByRole('dialog', { name: 'Add from products' })
   await picker.getByLabel('Search products').fill(tag)
   await picker.getByRole('button', { name: product.title, exact: true }).click()
@@ -685,26 +772,32 @@ test('a line picked from a product keeps its title, collection and price: the pr
   await expect(picker.getByRole('row').filter({ hasText: 'Green' })).toContainText('Not for sale')
   await picker.getByRole('button', { name: 'Yellow', exact: true }).click()
   await expect(picker).toBeHidden()
-  await expect(items.getByRole('button', { name: picked, exact: true })).toBeVisible()
+  const pickedLine = form.getByRole('group', { name: 'Item 1' })
+  await expect(pickedLine.getByLabel('Item')).toHaveValue(picked)
+  await expect(pickedLine.getByLabel('Price each')).toHaveValue('$450')
+  await expect(pickedLine.getByRole('link', { name: 'Product' })).toHaveAttribute('href', `/products/${product.id}`)
 
-  // And one typed by hand
-  await items.getByLabel('Item').fill(typed)
-  await items.getByLabel('Price').fill('100')
-  await items.getByLabel('Price').press('Enter')
-  await expect(items.getByRole('button', { name: typed, exact: true })).toBeVisible()
+  // And one typed by hand; one Save writes both
+  await form.getByRole('button', { name: 'Add item' }).click()
+  const typedLine = form.getByRole('group', { name: 'Item 2' })
+  await typedLine.getByLabel('Item').fill(typed)
+  await typedLine.getByLabel('Price each').fill('100')
+  await expect(typedLine.getByRole('link', { name: 'Product' })).toHaveCount(0)
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form).toBeHidden()
+  const shown = receipt.getByRole('list', { name: 'Items' }).getByRole('listitem')
+  await expect(shown).toHaveCount(2)
+  await expect(shown.first()).toContainText(picked)
   const added = [
     { title: picked, collection: collection.title, quantity: 1, cents: 45000, product: product.id, variant: yellow },
     { title: typed, collection: '', quantity: 1, cents: 10000, product: null, variant: null },
   ]
   expect(await lines()).toEqual(added)
-  await expect(items.getByRole('link', { name: 'Product' })).toHaveAttribute('href', `/products/${product.id}`)
-  await expect(items.getByRole('link', { name: 'Product' })).toHaveCount(1)
 
   // Paid today: a build task for each line, and the month's revenue up by both lines
   const before = await readNumbers(page)
   await page.goto(`/orders/${order.id}`)
-  const money = card(page, 'Money')
-  await money.getByRole('button', { name: 'Mark paid' }).click()
+  await receipt.getByRole('button', { name: 'Mark paid' }).click()
   const paying = page.getByRole('dialog', { name: 'Mark paid' })
   await paying.getByLabel('How').selectOption({ label: 'Cash' })
   await paying.getByRole('button', { name: 'Mark paid' }).click()
@@ -722,8 +815,13 @@ test('a line picked from a product keeps its title, collection and price: the pr
     expect((await tasksIn(order.projectId)).map((task) => task.title)).toEqual(tasks)
     await page.goto(`/orders/${order.id}`)
     await expect(totalOf(page)).toHaveText('$550.00')
-    await expect(items.getByRole('button', { name: picked, exact: true })).toBeVisible()
-    await expect(items.getByRole('link', { name: 'Product' })).toHaveCount(linked ? 1 : 0)
+    await expect(shown.first()).toContainText(picked)
+    // The form's line still leads to the product while there is one
+    await receipt.getByRole('button', { name: 'Edit' }).click()
+    await expect(pickedLine.getByLabel('Item')).toHaveValue(picked)
+    await expect(form.getByRole('link', { name: 'Product' })).toHaveCount(linked ? 1 : 0)
+    await form.getByRole('button', { name: 'Cancel' }).click()
+    await expect(form).toBeHidden()
     expect(await readNumbers(page)).toEqual(paid)
   }
   const catalog = (name: string, input: unknown) => callAction(page, baseURL, '/products', 'catalog/actions.ts', name, input)
@@ -736,10 +834,18 @@ test('a line picked from a product keeps its title, collection and price: the pr
   expect(await database()`select id from catalog_products where id = ${product.id}`).toEqual([])
   await unchanged(false)
 
-  // Its variant gone, it cannot be picked again, and nothing is added
-  const again = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'addOrderItem', { orderId: order.id, variantId: yellow })
-  expect(again).toContain('That product is gone.')
-  expect(await lines()).toHaveLength(2)
+  // Its variant gone, a receipt that still asks for it adds a line as it was typed, pointing at no product
+  const [first, second] = await database()`select id, title, collection, quantity, unit_cents, from_stock from order_items where order_id = ${order.id} order by position`
+  const kept = [first, second].map((row) => ({ id: row.id, variantId: null, title: row.title, collection: row.collection, quantity: row.quantity, unitCents: row.unit_cents, fromStock: row.from_stock }))
+  const late = { id: null, variantId: yellow, title: `${PREFIX}Late pick`, collection: '', quantity: 1, unitCents: 100, fromStock: true }
+  const again = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, late], removed: [], shippingCents: 0, taxCents: 0 })
+  expect(again).toContain('"ok":true')
+  expect((await lines())[2]).toEqual({ title: late.title, collection: '', quantity: 1, cents: 100, product: null, variant: null })
+  // A line that is no longer the order's stops the whole save: nothing is written
+  const gone = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, { ...kept[0], id: crypto.randomUUID(), title: `${PREFIX}Never` }], removed: [], shippingCents: 9_900, taxCents: 0 })
+  expect(gone).toContain('An item on this order was removed. Close this and open it again.')
+  expect(await lines()).toHaveLength(3)
+  expect((await database()`select shipping_cents from orders where id = ${order.id}`)[0].shipping_cents).toBe(0)
   expect(errors).toEqual([])
 })
 
@@ -775,15 +881,15 @@ test("Stripe's states, from rows written straight in: a clearing order in Unpaid
 
   // Its own page: the Refunded mark, paid by Stripe, what was refunded
   await page.goto(`/orders/${refunded.id}`)
-  await expect(page.locator('header', { has: page.getByRole('heading', { level: 1 }) }).getByText('Refunded', { exact: true })).toBeVisible()
-  const money = card(page, 'Money')
-  await expect(money.getByText('Paid', { exact: true }).locator('xpath=following-sibling::*[1]')).toHaveText(`${paidLine(today, 'stripe', today)}`)
-  await expect(money.getByText('Refunded', { exact: true }).locator('xpath=following-sibling::*[1]')).toHaveText('$450.00')
+  await expect(header(page).getByText('Refunded', { exact: true })).toBeVisible()
+  const money = card(page, 'Receipt')
+  await expect(money.getByText(`Paid ${paidLine(today, 'stripe', today)}`, { exact: true })).toBeVisible()
+  await expect(money.getByText('Refunded $450.00', { exact: true })).toBeVisible()
 
   // The clearing order asks before Mark paid; Keep waiting leaves it as it was
   await page.goto(`/orders/${clearing.id}`)
-  await expect(page.getByText('Payment clearing', { exact: true })).toBeVisible()
-  await card(page, 'Money').getByRole('button', { name: 'Mark paid' }).click()
+  await expect(header(page).getByText('Payment clearing', { exact: true })).toBeVisible()
+  await card(page, 'Receipt').getByRole('button', { name: 'Mark paid' }).click()
   const asking = page.getByRole('dialog', { name: 'Mark paid' })
   await expect(asking.getByText('A bank payment is clearing. Mark it paid anyway?')).toBeVisible()
   await asking.getByRole('button', { name: 'Keep waiting' }).click()
@@ -794,14 +900,14 @@ test("Stripe's states, from rows written straight in: a clearing order in Unpaid
   await expect(page.getByRole('menuitem')).toHaveText(['Cancel order'])
   await page.keyboard.press('Escape')
   // Stop waiting asks, then the order reads Unpaid
-  await card(page, 'Money').getByRole('button', { name: 'Stop waiting' }).click()
+  await card(page, 'Receipt').getByRole('button', { name: 'Stop waiting' }).click()
   const stopping = page.getByRole('dialog', { name: 'Stop waiting' })
   await expect(stopping.getByText('Stop waiting for this bank payment? If it arrives later, the order is still marked paid.')).toBeVisible()
   await stopping.getByRole('button', { name: 'Stop waiting' }).click()
   await expect(stopping).toBeHidden()
-  await expect(page.locator('header', { has: page.getByRole('heading', { level: 1 }) }).getByText('Unpaid', { exact: true })).toBeVisible()
+  await expect(header(page).getByText('Unpaid', { exact: true })).toBeVisible()
   expect((await sql`select payment_pending_at from orders where id = ${clearing.id}`)[0].payment_pending_at).toBeNull()
-  await expect(card(page, 'Money').getByRole('button', { name: 'Stop waiting' })).toHaveCount(0)
+  await expect(card(page, 'Receipt').getByRole('button', { name: 'Stop waiting' })).toHaveCount(0)
   expect(errors).toEqual([])
 })
 
@@ -854,8 +960,9 @@ test.describe("labs' customer links", () => {
 
     // Its own page: paid, the one line
     await row.getByRole('link', { name: `Order ${order.number}`, exact: true }).click()
-    await expect(page.getByRole('heading', { level: 1, name: orderLabel(Number(order.number), name) })).toBeVisible()
-    await expect(card(page, 'Items').getByText('Custom console, Walnut')).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: `Order ${orderNumber(Number(order.number))}`, exact: true })).toBeVisible()
+    await expect(card(page, 'Customer').getByText(name, { exact: true })).toBeVisible()
+    await expect(card(page, 'Receipt').getByText('Custom console, Walnut')).toBeVisible()
     expect(errors).toEqual([])
   })
 
