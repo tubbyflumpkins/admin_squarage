@@ -86,8 +86,7 @@ test('the receipt of an order not paid says what is due; how it was paid is neve
   expect(mail.text).toContain('Not paid yet. Total due $550.00.')
   expect(mail.text).toContain('Total due: $550.00')
   // facts read by older code carry no paid day at all: unpaid, never "Paid"
-  const { paidDay: _day, paidVia: _via, ...old } = facts()
-  void _day, _via
+  const old = Object.fromEntries(Object.entries(facts()).filter(([key]) => key !== 'paidDay' && key !== 'paidVia')) as OrderFacts
   const made = buildOrderEmail('receipt', old, SITE)
   expect('email' in made && made.email.text).toContain('Not paid yet.')
 })
@@ -131,7 +130,9 @@ test('the sender hands the studio\'s number to the email, and sends a hand-queue
 test('the queue statement: one statement, the row to the order\'s own address, nothing for an order cancelled, with no address or not at the step', () => {
   const { sql, params } = new PgDialect().sqlToQuery(queueOfficeEmail({ emailId: 'e1', orderId: 'o1', kind: 'built', again: false, now: new Date('2026-12-17T12:00:00Z') }))
   expect(sql).toContain("select id, email from o where email <> '' and not cancelled and at_step")
-  expect(sql).toContain("or coalesce(step, 'placed') = ")
+  // at the step, read as the office reads it: a step the delivery does not have is the delivery's own
+  expect(sql).toContain("when 'built' then step = 'built' or (delivery = 'local_delivery' and step in ('shipped', 'ready_for_pickup'))")
+  expect(sql).toContain("when 'ready_for_pickup' then delivery = 'pickup' and step in ('ready_for_pickup', 'shipped')")
   expect(sql).toContain('insert into order_emails (id, order_id, kind, to_email, status)')
   expect(sql).toContain('on conflict do nothing')
   // made new only when asked, never a row with a shipment, never one being sent this minute (a claim younger than ten minutes)

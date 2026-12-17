@@ -39,7 +39,9 @@ export function recordStatement(id: string, mark: string, recorded: Recorded): S
  *   Not while it is being sent this minute (a live `sending` mark): that row is left alone.
  * - Otherwise the row it has stays as it is.
  * Nothing is written for an order that is gone or cancelled, that has no email address, or, for an email about a
- * step, that is not at that step now (a stale tab never says "ready for pickup" of an order moved back).
+ * step, that is not at that step now (a stale tab never says "ready for pickup" of an order moved back). The
+ * step is read as the office reads it (stepOf, src/orders/steps.ts: a step the delivery does not have is the
+ * delivery's own at the same place, or the one before); the two are held equal on a real database.
  * Answers one row: `found`, `has_email`, `cancelled`, `at_step`, `id` (the row added or made new, else null) and
  * `existing` (the id of the row it had before this statement, else null).
  */
@@ -48,7 +50,13 @@ export function queueOfficeEmail(input: { emailId: string; orderId: string; kind
   const sending = sql`(e.status = 'queued' and case when left(e.error, ${SENDING_PREFIX.length}) = ${SENDING_PREFIX} then substr(e.error, ${SENDING_PREFIX.length + 1})::timestamptz >= ${stale}::timestamptz else false end)`
   return sql`
     with o as (
-      select id, btrim(customer_email) as email, cancelled_at is not null as cancelled, (${input.kind} = 'receipt' or coalesce(step, 'placed') = ${input.kind}) as at_step
+      select id, btrim(customer_email) as email, cancelled_at is not null as cancelled,
+        coalesce(case ${input.kind}::text
+          when 'receipt' then true
+          when 'in_production' then step = 'in_production'
+          when 'built' then step = 'built' or (delivery = 'local_delivery' and step in ('shipped', 'ready_for_pickup'))
+          when 'ready_for_pickup' then delivery = 'pickup' and step in ('ready_for_pickup', 'shipped')
+          else false end, false) as at_step
       from orders where id = ${input.orderId}
     ), may as (
       select id, email from o where email <> '' and not cancelled and at_step
