@@ -23,6 +23,10 @@ src/expenses/ExpenseLookups.tsx  the one dialog per kind: each name with its cou
 src/expenses/ExpenseFilter.tsx year, month, category, paid by: Selects that write the address
 src/expenses/Amount.tsx        a cost as the list shows it
 src/app/(office)/expenses/page.tsx
+src/expenses/ExpenseTabs.tsx   List | Where the money goes, the two views (Tabs, in the address)
+src/expenses/breakdown.ts      PERIODS, readPeriod, periodHref, periodRange, breakdown(rows, period, today) (pure)
+src/expenses/BreakdownView.tsx the totals, By category and By who paid (ShareBars, then a List to the cent), Month by month or Year by year (BarChart, then a List)
+src/app/(office)/expenses/breakdown/page.tsx
 scripts/add-expenses.ts        the entry: .env.local, the file, the console
 scripts/addExpenses.ts         runAddExpenses(args, deps): the run, with its database handed in (unit-tested)
 scripts/addExpensesDatabase.ts loadLookups, insertExpenses (one transaction), databaseDeps(url)
@@ -48,6 +52,16 @@ tests/e2e/add-expenses.spec.ts no browser: the script's own --apply on the copy,
 `summarize(rows)` works on the very rows the list shows (the page calls it on `listExpenses`' result; never a second query): **Spent** is money out as a positive amount (the old admin's "Total Spend"), **Money in** its sum, **Top category** the category with the most money out and that sum (money in never counts; a tie goes to the first by name; with no money out it reads "None", "No money out": the app writes an empty value in words, as "No date" and "Nobody"). For All years on the copy, Spent is $6,290.44, the sum of the 67 negative rows.
 
 **Numbers** (the orders skill) draws a year's money out beside revenue: `listSpend(year)` is `spendOf` on `listExpenses`' rows for that year, money out only (`directionOf`), as positive amounts on their days; a row with no day is in no month. Change the sign or the day rule here and Numbers follows.
+
+## Where the money goes
+
+`/expenses/breakdown` (a tab of Expenses, not in the bar; section `expenses`). Dylan asked for "a mild analysis page" (2026-12-17). The period is `?period=this-month|last-month|this-year|last-year|all`, this year by default (the bare page). The page reads every expense (`listExpenses` with no filter) and `breakdown` works it out:
+
+- **Money out only** in the splits (`directionOf`): Spent, the count, by category, by who paid, largest first then by name. Money in is a second Stat beside it, never in the bars.
+- Over time: month by month for a year (this year up to the current month, last year all twelve), **year by year for All** (from the first year with an expense: months across years would be too many bars at phone width), and **nothing for a single month** (one bar says nothing the total does not).
+- A row with no day counts only toward All, in no month or year.
+- Bars write whole dollars (`ShareBars`, `BarChart`); the List under each writes the cent, with each row's share of the total ("<1%" for a sliver).
+- It reads whatever rows are stored: typed, imported, or one day fed from a bank. Nothing in it assumes an expense was typed by hand.
 
 ## Days
 

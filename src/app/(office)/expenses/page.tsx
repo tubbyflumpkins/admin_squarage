@@ -4,6 +4,7 @@ import ExpenseActions from '@/expenses/ExpenseActions'
 import { summarize } from '@/expenses/expense'
 import ExpenseFilter from '@/expenses/ExpenseFilter'
 import ExpenseList from '@/expenses/ExpenseList'
+import ExpenseTabs from '@/expenses/ExpenseTabs'
 import { readFilter } from '@/expenses/filter'
 import { expenseYears, listExpenseLookups, listExpenses } from '@/expenses/queries'
 import Card from '@/kit/Card'
@@ -31,6 +32,9 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
   return (
     <>
       <PageHeader title="Expenses" actions={<ExpenseActions categories={categories} paidBy={paidBy} lookups={lookups} today={today} />} />
+      <div className="mb-6">
+        <ExpenseTabs current="/expenses" />
+      </div>
       <div className="mb-6">
         <ExpenseFilter filter={filter} years={years} categories={categories} paidBy={paidBy} thisYear={thisYear} />
       </div>
