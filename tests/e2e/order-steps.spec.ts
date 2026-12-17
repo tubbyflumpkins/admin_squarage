@@ -1,0 +1,237 @@
+import { expect, test, type Page } from '@playwright/test'
+import { addDays, todayInStudio } from '@/kit/days'
+import { planBuildTasks } from '@/orders/buildTasks'
+import { DELIVERIES, ITEM_STATES, ORDER_STEPS, type Delivery, type ItemState, type OrderStep } from '@/orders/order'
+import { lockOrder, orderWrite, payOrder, setStep, stepAfterShipment, stepAfterUnshipment, stepFollowsLines } from '@/orders/statements'
+import { STEPS_FOR, lineStateFor, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
+import { e2eDatabase as database } from './database'
+import { PREFIX, addTwoLines, callAction, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
+import { sessionCookie } from './session'
+import { admin } from './users'
+
+// An order's step (migration 0006): the statements that move it, held against the pure rules (src/orders/steps.ts)
+// on a real database, and the two ways a person moves it (the step set by hand, a build task ticked). The rows
+// are the order specs' ("E2E orders: …", cleaned up by ./orders: every order made here goes with its project and
+// that project's tasks after each test).
+ownRows()
+
+const orderAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => callAction(page, baseURL, '/orders', 'orders/actions.ts', name, input)
+const taskAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => callAction(page, baseURL, '/', 'tasks/actions.ts', name, input)
+
+type Line = { fromStock: boolean; state: ItemState; task: 'open' | 'done' | null }
+const DAYS_BEFORE = { in_production: '2026-12-02', built: '2026-12-03', shipped: '2026-12-04', ready_for_pickup: '2026-12-04', delivered: '2026-12-05' }
+
+/** An order straight in the tests' database, at a step, with these lines and their build tasks. */
+async function orderAt(name: string, at: { delivery: Delivery; paid: boolean; step: OrderStep | null; days?: object }, lines: Line[]) {
+  const sql = database()
+  const order = await makeOrder(`${PREFIX}${name}`)
+  const today = todayInStudio()
+  await sql`update orders set delivery = ${at.delivery}, step = ${at.step}, step_days = ${at.days ? JSON.stringify(at.days) : null}::jsonb,
+    paid_day = ${at.paid ? today : null}, paid_via = ${at.paid ? 'cash' : null}, due_day = ${at.paid ? addDays(today, 30) : null} where id = ${order.id}`
+  for (const [position, line] of lines.entries()) {
+    const taskId = line.task ? crypto.randomUUID() : null
+    if (taskId) await sql`insert into tasks (id, title, due_day, project_id, completed_at) values (${taskId}, ${`${PREFIX}old title`}, ${today}, ${order.projectId}, ${line.task === 'done' ? new Date() : null})`
+    await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents, from_stock, state, task_id)
+      values (${crypto.randomUUID()}, ${order.id}, ${position}, ${`${PREFIX}Chuck`}, 1, 45000, ${line.fromStock}, ${line.state}, ${taskId})`
+  }
+  return order
+}
+const stepOfOrder = async (orderId: string) => {
+  const [row] = await database()`select step, step_days, delivery from orders where id = ${orderId}`
+  return { step: row.step as string | null, days: (row.step_days ?? null) as Record<string, string> | null, delivery: row.delivery as Delivery }
+}
+
+test('set by hand, an order ends as the rules say: every delivery, from every step to every step, paid or not, on a real database', async () => {
+  test.setTimeout(600_000)
+  const today = todayInStudio()
+  for (const delivery of DELIVERIES) {
+    for (const from of [null, ...STEPS_FOR[delivery]]) {
+      for (const to of ORDER_STEPS) {
+        for (const paid of [true, false]) {
+          const what = `${delivery} ${from} to ${to}, ${paid ? 'paid' : 'unpaid'}`
+          const lines: Line[] = [
+            { fromStock: false, state: 'to_build', task: paid ? 'open' : null },
+            { fromStock: false, state: 'ready', task: paid ? 'done' : null },
+            { fromStock: true, state: 'ready', task: null },
+            { fromStock: false, state: 'delivered', task: null },
+          ]
+          const order = await orderAt(`Step by hand ${what}`, { delivery, paid, step: from, days: DAYS_BEFORE }, lines)
+          // one transaction, as setOrderStep sends it
+          const answers = await send([...orderWrite(order.id, setStep(order.id, to), null), stepFollowsLines(order.id)])
+          const after = await stepOfOrder(order.id)
+          const moves = STEPS_FOR[delivery].includes(to) && to !== (from ?? 'placed')
+          expect([what, answers[1]]).toEqual([what, moves ? [{ step: to }] : []])
+          if (moves) {
+            expect([what, after.step, after.days]).toEqual([what, to, stepDaysAfter(DAYS_BEFORE, to, today)])
+            const stored = await storedOrder(order.id)
+            // a paid order's lines take the state the step means, each build task follows, and the step agrees with the lines
+            expect([what, stored.items.map((item) => item.state)]).toEqual([what, lines.map((line) => (paid ? lineStateFor(to, line.fromStock) : line.state))])
+            if (paid) {
+              for (const item of stored.items) {
+                if (item.fromStock) continue
+                if (item.state === 'to_build' || item.state === 'building') expect([what, item.taskId !== null, item.taskOpen]).toEqual([what, true, true])
+                else if (item.taskId !== null) expect([what, item.taskOpen]).toEqual([what, false])
+              }
+              expect(planBuildTasks(stored)).toEqual({ create: [], remove: [] })
+              expect([what, stepAfterLines({ step: to, paid: true, cancelled: false }, stored.items)]).toEqual([what, to])
+            }
+          } else if (!paid) expect([what, after.step]).toEqual([what, from])
+        }
+      }
+    }
+  }
+})
+
+test('a cancelled order is never moved, by hand or by a shipment', async () => {
+  const order = await orderAt('Step cancelled', { delivery: 'shipping', paid: true, step: null }, [{ fromStock: false, state: 'to_build', task: null }])
+  await database()`update orders set cancelled_at = now() where id = ${order.id}`
+  await database()`insert into shipments (id, order_id, status) values (${crypto.randomUUID()}, ${order.id}, 'shipped')`
+  const answers = await send([lockOrder(order.id), setStep(order.id, 'built'), stepAfterShipment(order.id), stepFollowsLines(order.id)])
+  expect(answers.slice(1)).toEqual([[], [], []])
+  expect((await stepOfOrder(order.id)).step).toBeNull()
+})
+
+test('the step follows the lines as stepAfterLines says: every pair of line states, at every step, paid or not, on a real database', async () => {
+  test.setTimeout(600_000)
+  const today = todayInStudio()
+  for (const step of [null, ...STEPS_FOR.shipping]) {
+    for (const first of ITEM_STATES) {
+      for (const second of ITEM_STATES) {
+        for (const stock of [true, false]) {
+          if (stock && (second === 'to_build' || second === 'building')) continue
+          for (const paid of [true, false]) {
+            const what = `${step}: ${first}, ${second}${stock ? ' from stock' : ''}, ${paid ? 'paid' : 'unpaid'}`
+            const lines: Line[] = [{ fromStock: false, state: first, task: null }, { fromStock: stock, state: second, task: null }]
+            const order = await orderAt(`Step follows ${what}`, { delivery: 'shipping', paid, step }, lines)
+            await send([lockOrder(order.id), stepFollowsLines(order.id)])
+            const after = await stepOfOrder(order.id)
+            const before = stepOf('shipping', step)
+            const want = stepAfterLines({ step: before, paid, cancelled: false }, lines)
+            expect([what, stepOf('shipping', after.step)]).toEqual([what, want])
+            if (want !== before) expect([what, after.days]).toEqual([what, stepDaysAfter({}, want, today)])
+          }
+        }
+      }
+    }
+  }
+  // nothing to make: the lines say nothing, and the step stays where it was set
+  const stockOnly = await orderAt('Step stock only', { delivery: 'pickup', paid: true, step: 'in_production' }, [{ fromStock: true, state: 'ready', task: null }])
+  await send([lockOrder(stockOnly.id), stepFollowsLines(stockOnly.id)])
+  expect((await stepOfOrder(stockOnly.id)).step).toBe('in_production')
+})
+
+test('an order moved while not paid has its lines catch up when it is paid: each takes the state of the step, and only a line still to make gets a build task', async () => {
+  for (const delivery of DELIVERIES) {
+    for (const step of [null, ...STEPS_FOR[delivery]]) {
+      const what = `${delivery} at ${step}`
+      const lines: Line[] = [{ fromStock: false, state: 'to_build', task: null }, { fromStock: true, state: 'to_build', task: null }, { fromStock: true, state: 'ready', task: null }]
+      const order = await orderAt(`Step paid late ${what}`, { delivery, paid: false, step }, lines)
+      const today = todayInStudio()
+      const answers = await send([...orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null), stepFollowsLines(order.id)])
+      expect([what, answers[1]]).toEqual([what, [{ paid: 1 }]])
+      const at = stepOf(delivery, step)
+      const stored = await storedOrder(order.id)
+      expect([what, stored.items.map((item) => item.state)]).toEqual([what, lines.map((line) => lineStateFor(at, line.fromStock))])
+      expect([what, stored.items.map((item) => item.taskId !== null)]).toEqual([what, lines.map((line) => !line.fromStock && (at === 'placed' || at === 'in_production'))])
+      expect([what, stepOf(delivery, (await stepOfOrder(order.id)).step)]).toEqual([what, at])
+    }
+  }
+})
+
+test('a shipment moves the step forward only: made it is shipped, arrived it is delivered and the lines with it; the last one voided it is built again', async () => {
+  const sql = database()
+  const today = todayInStudio()
+  const order = await orderAt('Step shipment', { delivery: 'shipping', paid: true, step: null }, [{ fromStock: false, state: 'building', task: 'open' }])
+  const [first, second] = [crypto.randomUUID(), crypto.randomUUID()]
+  const made = () => send([lockOrder(order.id), stepAfterShipment(order.id)]).then((answers) => answers[1])
+  const voided = () => send([lockOrder(order.id), stepAfterUnshipment(order.id)]).then((answers) => answers[1])
+
+  // being bought is not yet a shipment
+  await sql`insert into shipments (id, order_id, status) values (${first}, ${order.id}, 'buying')`
+  expect(await made()).toEqual([])
+  await sql`update shipments set status = 'shipped', shipped_at = now() where id = ${first}`
+  expect(await made()).toEqual([{ step: 'shipped' }])
+  expect((await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['ready', true]])
+  expect(await made()).toEqual([])
+
+  await sql`update shipments set status = 'delivered', delivered_at = now() where id = ${first}`
+  expect(await made()).toEqual([{ step: 'delivered' }])
+  expect((await linesOf(order.id)).map((line) => line.state)).toEqual(['delivered'])
+  expect((await stepOfOrder(order.id)).days).toEqual({ shipped: today, delivered: today })
+
+  // a second label on a delivered order does not take it back; voided while the first stands, nothing moves
+  await sql`insert into shipments (id, order_id, status) values (${second}, ${order.id}, 'shipped')`
+  expect(await made()).toEqual([])
+  await sql`update shipments set status = 'voided' where id = ${second}`
+  expect(await voided()).toEqual([])
+  await sql`update shipments set status = 'voided' where id = ${first}`
+  expect(await voided()).toEqual([{ step: 'built' }])
+  expect((await linesOf(order.id)).map((line) => line.state)).toEqual(['ready'])
+  expect((await stepOfOrder(order.id)).days).toEqual({ built: today })
+  expect(await voided()).toEqual([])
+
+  // a pickup handed over is picked up; a local delivery has no step for a shipment on its way
+  const pickup = await orderAt('Step shipment pickup', { delivery: 'pickup', paid: true, step: 'ready_for_pickup' }, [{ fromStock: true, state: 'ready', task: null }])
+  await sql`insert into shipments (id, order_id, status, delivered_at) values (${crypto.randomUUID()}, ${pickup.id}, 'delivered', now())`
+  expect((await send([lockOrder(pickup.id), stepAfterShipment(pickup.id)]))[1]).toEqual([{ step: 'picked_up' }])
+  const local = await orderAt('Step shipment local', { delivery: 'local_delivery', paid: true, step: 'built' }, [{ fromStock: true, state: 'ready', task: null }])
+  const localShipment = crypto.randomUUID()
+  await sql`insert into shipments (id, order_id, status) values (${localShipment}, ${local.id}, 'shipped')`
+  expect((await send([lockOrder(local.id), stepAfterShipment(local.id)]))[1]).toEqual([])
+  await sql`update shipments set status = 'delivered', delivered_at = now() where id = ${localShipment}`
+  expect((await send([lockOrder(local.id), stepAfterShipment(local.id)]))[1]).toEqual([{ step: 'delivered' }])
+
+  // set to delivered by hand while its tracking is still on its way: a later refresh does not take it back
+  const hand = await orderAt('Step shipment by hand', { delivery: 'shipping', paid: true, step: 'delivered' }, [{ fromStock: true, state: 'delivered', task: null }])
+  await sql`insert into shipments (id, order_id, status) values (${crypto.randomUUID()}, ${hand.id}, 'in_transit')`
+  expect((await send([lockOrder(hand.id), stepAfterShipment(hand.id)]))[1]).toEqual([])
+})
+
+test('through the actions: the first line started makes the order In production, the last build task ticked makes it Built, a task reopened takes it back, and a step set by hand moves the lines', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const today = todayInStudio()
+  const order = await makeOrder(`${PREFIX}Step through the actions`)
+  const [chuck, chairs] = await addTwoLines(order.id)
+  await send(orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null))
+  const [chuckLine, chairsLine] = await linesOf(order.id)
+  expect((await stepOfOrder(order.id)).step).toBeNull()
+
+  // a line started on the Schedule
+  expect(await orderAct(page, baseURL, 'setItemState', { id: chuck, state: 'building' })).toContain('"ok":true')
+  expect(await stepOfOrder(order.id)).toMatchObject({ step: 'in_production', days: { in_production: today } })
+
+  // one build task ticked is not all of them; the last one is
+  expect(await taskAct(page, baseURL, 'completeTask', { id: String(chuckLine.task) })).toContain('"ok":true')
+  expect((await stepOfOrder(order.id)).step).toBe('in_production')
+  expect(await taskAct(page, baseURL, 'completeTask', { id: String(chairsLine.task) })).toContain('"ok":true')
+  expect(await stepOfOrder(order.id)).toMatchObject({ step: 'built', days: { in_production: today, built: today } })
+
+  // reopened, the order is in production again and the built day is gone
+  expect(await taskAct(page, baseURL, 'reopenTask', { id: String(chairsLine.task) })).toContain('"ok":true')
+  expect(await stepOfOrder(order.id)).toMatchObject({ step: 'in_production', days: { in_production: today } })
+
+  // by hand to Shipped: both lines ready, both tasks ticked
+  expect(await orderAct(page, baseURL, 'setOrderStep', { id: order.id, step: 'shipped' })).toContain('"ok":true')
+  expect((await stepOfOrder(order.id)).step).toBe('shipped')
+  expect((await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['ready', true], ['ready', true]])
+
+  // by hand back to Placed: both lines to build, their own tasks open again, and no second task
+  expect(await orderAct(page, baseURL, 'setOrderStep', { id: order.id, step: 'placed' })).toContain('"ok":true')
+  expect(await stepOfOrder(order.id)).toMatchObject({ step: 'placed', days: {} })
+  expect((await linesOf(order.id)).map((line) => [line.state, line.task, line.done])).toEqual([['to_build', chuckLine.task, false], ['to_build', chairsLine.task, false]])
+
+  // a step this delivery does not have, and a word that is no step, are refused and write nothing
+  expect(await orderAct(page, baseURL, 'setOrderStep', { id: order.id, step: 'picked_up' })).toContain('This order has no such step.')
+  expect(await orderAct(page, baseURL, 'setOrderStep', { id: order.id, step: 'done' })).toContain('Pick a step.')
+  expect((await stepOfOrder(order.id)).step).toBe('placed')
+  void chairs
+})
+
+test('an unpaid order can be set to any of its steps by hand: the step is stored alone, its lines wait', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const order = await makeOrder(`${PREFIX}Step unpaid by hand`)
+  await addTwoLines(order.id)
+  expect(await orderAct(page, baseURL, 'setOrderStep', { id: order.id, step: 'built' })).toContain('"ok":true')
+  expect((await stepOfOrder(order.id)).step).toBe('built')
+  expect((await linesOf(order.id)).map((line) => [line.state, line.task])).toEqual([['to_build', null], ['to_build', null]])
+})
