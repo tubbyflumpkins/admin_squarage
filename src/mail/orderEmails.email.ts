@@ -120,9 +120,9 @@ function quietLink(label: string, href: string): string {
   return `<p style="margin:8px 0 24px;font-family:${FONT};font-size:15px;line-height:22px"><a href="${esc(to)}" target="_blank" style="color:${INK};text-decoration:underline">${esc(label)}</a></p>`
 }
 
-function head(wordmarkUrl: string | undefined): string {
-  // The tab's preview passes a path on this app; anything else that is not a web address falls back to the default
-  const src = webAddress(wordmarkUrl, true) || WORDMARK_URL
+function head(wordmarkUrl: string | undefined, preview: boolean): string {
+  // A path on this app is taken only by the tab's preview; anything else that is not a web address falls back to the default
+  const src = webAddress(wordmarkUrl, preview) || WORDMARK_URL
   return `<table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%"><tbody><tr><td style="padding:28px 0 20px">
 <img src="${esc(src)}" alt="Squarage" width="240" height="30" style="display:block;border:0;outline:none;text-decoration:none;width:240px;height:30px"/>
 <div style="margin:8px 0 0;font-family:${FONT};font-size:13px;line-height:16px;letter-spacing:2px;text-transform:uppercase;color:${MUTED}">Studio</div>
@@ -160,13 +160,13 @@ function addressBlock(heading: string, lines: string[]): string {
   return `<div style="margin:0 0 24px;padding:16px 18px;border:1px solid ${LINE};border-radius:12px;font-family:${FONT};font-size:15px;line-height:22px;color:${INK}"><div style="margin:0 0 4px;font-size:13px;line-height:18px;color:${MUTED}">${esc(heading)}</div>${body}</div>`
 }
 
-function page(title: string, wordmarkUrl: string | undefined, body: string): string {
+function page(title: string, wordmarkUrl: string | undefined, preview: boolean, body: string): string {
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><meta name="x-apple-disable-message-reformatting"/><title>${esc(title)}</title></head>
 <body style="margin:0;padding:0;background-color:#fffaf4;color:${INK}">
 <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#fffaf4"><tbody><tr><td align="center" style="padding:0 20px">
 <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:600px"><tbody><tr><td style="font-family:${FONT}">
-${head(wordmarkUrl)}
+${head(wordmarkUrl, preview)}
 ${body}
 <div style="margin:8px 0 0;padding:20px 0 32px;border-top:1px solid ${LINE};font-family:${FONT};font-size:13px;line-height:20px;color:${MUTED}">Reply to this email and it reaches the studio.<br/>Squarage Studio</div>
 </td></tr></tbody></table>
@@ -228,7 +228,7 @@ ${button('View your order', data.orderUrl)}`
     'Reply to this email and it reaches the studio.',
     'Squarage Studio',
   ].join('\n')
-  return { subject, html: page(subject, data.wordmarkUrl, body), text }
+  return { subject, html: page(subject, data.wordmarkUrl, data.preview === true, body), text }
 }
 
 /** The shipped notice. */
@@ -266,5 +266,5 @@ ${quietLink('View your order', data.orderUrl)}`
     'Reply to this email and it reaches the studio.',
     'Squarage Studio',
   ].join('\n')
-  return { subject, html: page(subject, data.wordmarkUrl, body), text }
+  return { subject, html: page(subject, data.wordmarkUrl, data.preview === true, body), text }
 }

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+import { strangerAddresses } from '../../scripts/strangerAddresses'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { makeOrder } from './orders'
 import { sessionCookie } from './session'
@@ -17,10 +18,17 @@ const PREFIX = 'E2E emails-shots: '
 const SUBSCRIBER = 'e2e-shots-'
 test.skip(!DIR, 'A7_SHOTS_DIR is not set')
 
-/** Fails the spec if the text holds an address that is not an invented one. Never prints the address. */
+/** Fails the spec if the text or markup holds an address that is not an invented one. Never prints the address. */
 function assertOnlyInvented(where: string, text: string) {
-  const strangers = (text.match(/[\w.+%-]+@[\w-]+(?:\.[\w-]+)+/g) ?? []).filter((address) => !/@example\.test$/i.test(address))
+  const strangers = strangerAddresses(text)
   expect(strangers.length, `${where} holds ${strangers.length} address(es) that are not @example.test: no picture is taken`).toBe(0)
+}
+
+/** The page's visible text, its whole HTML (attributes too) and every frame's HTML. */
+async function assertPageHoldsOnlyInvented(page: Page, where: string) {
+  assertOnlyInvented(`${where}, its text`, await page.evaluate(() => document.body.innerText))
+  assertOnlyInvented(`${where}, its markup`, await page.content())
+  for (const frame of page.frames()) assertOnlyInvented(`${where}, a frame's markup`, await frame.content())
 }
 
 async function cleanUp() {
@@ -65,6 +73,7 @@ test('the templates and the three parts', async ({ page, context, baseURL }) => 
     for (const [width, name] of [[390, 'phone'], [680, 'desktop']] as const) {
       await page.setViewportSize({ width, height: 900 })
       await page.goto(`file://${path}`)
+      await assertPageHoldsOnlyInvented(page, `the ${file} template at ${width}`)
       await page.screenshot({ path: join(dir, `template-${file}-${name}.png`), fullPage: true })
     }
     await page.setViewportSize({ width: 1280, height: 1000 })
@@ -79,9 +88,8 @@ test('the templates and the three parts', async ({ page, context, baseURL }) => 
     await expect(page.locator('iframe')).toHaveAttribute('srcdoc', /Sample Customer/)
     // The picker's pill glides for 200 ms
     await page.waitForTimeout(400)
-    // The hard stop: the page's own text, and the frame's, hold no address but an invented one
-    assertOnlyInvented(`the Emails tab at ${width}`, await page.evaluate(() => document.body.innerText))
-    assertOnlyInvented(`the Emails tab's frame at ${width}`, (await page.locator('iframe').getAttribute('srcdoc')) ?? '')
+    // The hard stop: the page's text, its markup and every frame's markup hold no address but an invented one
+    await assertPageHoldsOnlyInvented(page, `the Emails tab at ${width}`)
     await page.screenshot({ path: join(dir, `emails-tab-${width}.png`), fullPage: true })
   }
 })

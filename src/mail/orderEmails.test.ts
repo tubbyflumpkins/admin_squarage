@@ -213,7 +213,25 @@ describe('hostile values, in both emails', () => {
   test('a hostile wordmark address falls back to the default; this app\'s own path is kept', () => {
     expect(confirmationEmail({ ...confirmation, wordmarkUrl: 'javascript:alert(1)' }).html).toContain(`src="${WORDMARK_URL}"`)
     expect(confirmationEmail({ ...confirmation, wordmarkUrl: 'https://x.test/"onload="y' }).html).toContain(`src="${WORDMARK_URL}"`)
-    expect(confirmationEmail({ ...confirmation, wordmarkUrl: '/images/email/wordmark.png' }).html).toContain('src="/images/email/wordmark.png"')
+    // a site path is taken only by the tab's preview: a sent email (no preview flag) falls back to the default
+    expect(confirmationEmail({ ...confirmation, wordmarkUrl: '/images/email/wordmark.png' }).html).toContain(`src="${WORDMARK_URL}"`)
+    expect(shippedEmail({ ...shipped, wordmarkUrl: '/images/email/wordmark.png' }).html).toContain(`src="${WORDMARK_URL}"`)
+    expect(confirmationEmail({ ...confirmation, preview: true, wordmarkUrl: '/images/email/wordmark.png' }).html).toContain('src="/images/email/wordmark.png"')
+    expect(shippedEmail({ ...shipped, preview: true, wordmarkUrl: '/images/email/wordmark.png' }).html).toContain('src="/images/email/wordmark.png"')
+  })
+
+  test('a one-word hostile name is escaped in the greeting of both emails, and no markup or line break reaches the subject', () => {
+    for (const name of ['<b>x</b>', '"><img src=x>', 'x\r\ny']) {
+      for (const email of [confirmationEmail({ ...confirmation, customerName: name }), shippedEmail({ ...shipped, customerName: name })]) {
+        expect(email.html).not.toContain('<b>x')
+        expect(email.html).not.toContain('<img src=x')
+        expect(email.subject).not.toMatch(/[\r\n<>]/)
+        expect(email.subject).toMatch(/^Your Squarage order #1042/)
+      }
+    }
+    expect(confirmationEmail({ ...confirmation, customerName: '<b>x</b>' }).html).toContain('Hi &lt;b&gt;x&lt;/b&gt;,')
+    expect(shippedEmail({ ...shipped, customerName: '<b>x</b>' }).html).toContain('Hi &lt;b&gt;x&lt;/b&gt;,')
+    expect(shippedEmail({ ...shipped, customerName: '<b>x</b>' }).text).toContain('Hi <b>x</b>,')
   })
 
   test('the shipped list is headed In your order, not In this shipment', () => {
