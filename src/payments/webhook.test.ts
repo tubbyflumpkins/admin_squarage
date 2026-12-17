@@ -482,6 +482,29 @@ describe('a dispute closed (charge.dispute.closed)', () => {
     expect(orphan.params).toContain('no_order')
     expect(orphan.params).not.toContain('stale')
   })
+
+  test('created and closed at the same moment with no order: the "dispute with no order" task asks again, behind the title\'s lock, whether the dispute is closed', async () => {
+    const { stand, sent } = deps(answering({ outcome: 'no_order', number: null }))
+    const payload = body('charge.dispute.created', closed('needs_response'), { created: Math.floor(Date.now() / 1000) - 2 * EARLY_CHARGE_RETRY_SECONDS })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    const [, , , titleLock, orphan] = sent[0].map(flat)
+    const title = 'Stripe dispute with no order. Look at it in Stripe. Payment …vented.'
+    // The lock the closing's batch takes before it finishes this task: whichever comes second sees what the first wrote
+    expect(titleLock.sql).toContain('pg_advisory_xact_lock')
+    expect(titleLock.params).toEqual([title])
+    // The insert's own WHERE, read after the lock: recorded no_order, AND the dispute not recorded closed meanwhile
+    expect(orphan.sql).toMatch(/where exists \(select 1 from stripe_events e where e\.id = \$\d+ and e\.outcome in \(\$\d+\)\) and not exists \(select 1 from stripe_events c where c\.type = 'charge\.dispute\.closed' and c\.object_id = \$\d+ and c\.outcome in \(\$\d+, \$\d+, \$\d+, \$\d+\)\) and not exists \(select 1 from tasks t where t\.title = /)
+    expect(orphan.params).toEqual(expect.arrayContaining(['du_unitInvented', 'dispute_lost', 'dispute_won', 'dispute_closed', 'no_order', title]))
+    // and the closing's batch takes that same lock before it finishes the task
+    const closing = deps(answering({ outcome: 'no_order', number: null }))
+    const end = body('charge.dispute.closed', closed('won'))
+    expect((await handleWebhook(end, testSignatureHeader(end, SECRET), reader(), closing.stand)).status).toBe(200)
+    const closeTexts = closing.sent[0].map(flat)
+    const lockAt = closeTexts.findIndex((one) => one.sql.includes('pg_advisory_xact_lock') && one.params[0] === title)
+    expect(lockAt).toBeGreaterThan(0)
+    expect(closeTexts[lockAt + 1].sql).toContain('update tasks')
+    expect(closeTexts[lockAt + 1].params).toContain(title)
+  })
 })
 
 describe('an event at another API version than the pinned one', () => {

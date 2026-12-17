@@ -534,12 +534,12 @@ export const lockLink = (token: string): SQL => sql`select pg_advisory_xact_lock
  * A dispute that found no order holding its payment (recorded `no_order`): a task for the owner, in no project,
  * once while one is open, naming the payment by its last six characters. No Stripe read is made for it.
  */
-export function orphanDisputeTask(eventId: string, paymentIntentId: string, at: { ownerId: string | null; today: Day }): SQL {
+export function orphanDisputeTask(eventId: string, paymentIntentId: string, at: { ownerId: string | null; today: Day }, also: SQL = sql``): SQL {
   const title = orphanDisputeTitle(paymentIntentId)
   return sql`
     insert into tasks (id, title, owner_id, due_day, project_id)
     select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
-    where ${recordedAs(eventId, ['no_order'])}
+    where ${recordedAs(eventId, ['no_order'])}${also}
       and not exists (select 1 from tasks t where t.title = ${title} and t.completed_at is null)`
 }
 
@@ -577,8 +577,13 @@ const disputeClosed = (disputeId: SQL): SQL =>
 export function disputeBatch(event: EventRow, found: { paymentIntentId: string }, at: { ownerId: string | null; today: Day }): EventBatch {
   const order = { paymentIntentId: found.paymentIntentId }
   const outcome = sql`case when ${disputeClosed(sql`${event.objectId}`)} then 'stale' when o.id is null then 'no_order' else 'disputed' end`
+  // With no order the two events of one dispute share no row to lock, only the title's lock, and each takes it after
+  // recording itself. So a closing that commits between this batch's recording (`no_order`, not yet `stale`) and its
+  // task would leave an open task for a closed dispute: the task's own statement asks again, behind the title's lock
+  // (the closing has then committed, or has not begun to finish the task and will find this one).
+  const stillOpen = sql` and not ${disputeClosed(sql`${event.objectId}`)}`
   return {
-    statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), personTask(event.id, order, 'dispute', ['disputed'], at), titleLock(orphanDisputeTitle(found.paymentIntentId)), orphanDisputeTask(event.id, found.paymentIntentId, at)],
+    statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), personTask(event.id, order, 'dispute', ['disputed'], at), titleLock(orphanDisputeTitle(found.paymentIntentId)), orphanDisputeTask(event.id, found.paymentIntentId, at, stillOpen)],
     recordAt: 1,
   }
 }
