@@ -7,7 +7,7 @@ import { payments, type Payments } from '@/payments/stripe'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
 import {
   addOrderItem, cancelOrder, createOrder, deleteOrder, markOrderPaid, markOrderUnpaid, removeOrderItem, saveOrderDetails, saveOrderMoney,
-  setItemState, setOrderDueDay, setOrderStep, updateOrderItem,
+  saveOrderReceipt, setItemState, setOrderDueDay, setOrderStep, updateOrderItem,
 } from './actions'
 import type { BuildItem } from './buildTasks'
 import { getBuildOrder, type BuildOrder } from './queries'
@@ -80,7 +80,9 @@ const admin = { id: 'u1', name: 'Dylan', email: 'd@example.com', role: 'admin' a
 const CHECK = 'Check the marked fields.'
 const TOO_MUCH = 'That is more than an order can hold.'
 
-const details = { id: 'o1', customerName: 'Sarah K.', customerEmail: '', delivery: 'shipping', address: '', channel: '' }
+const NO_ADDRESS = { shipName: '', line1: '', line2: '', city: '', state: '', postalCode: '' }
+const details = { id: 'o1', customerName: 'Sarah K.', customerEmail: '', customerPhone: '', delivery: 'shipping', channel: '', ...NO_ADDRESS }
+const receipt = { id: 'o1', lines: [{ id: 'i1', variantId: null, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false }], removed: [] as string[], shippingCents: 0, taxCents: 0 }
 const item = { id: 'i1', title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false }
 
 /** Every statement handed to the database, in order, as its text on one line and its values. */
@@ -183,6 +185,7 @@ test('a refused session returns ok: false and touches nothing, from every action
     createOrder({ customerName: 'Sarah K.' }),
     saveOrderDetails(details),
     saveOrderMoney({ id: 'o1', shippingCents: 0, taxCents: 0 }),
+    saveOrderReceipt(receipt),
     addOrderItem({ orderId: 'o1', title: 'Chuck', unitCents: 100 }),
     updateOrderItem(item),
     removeOrderItem({ id: 'i1' }),
@@ -241,38 +244,118 @@ test.each([
   [{ customerEmail: 'not an email' }, 'customerEmail', 'Use an email address like name@example.com.'],
   [{ customerEmail: `${'x'.repeat(310)}@example.com` }, 'customerEmail', 'Keep the email under 320 characters.'],
   [{ delivery: 'courier' }, 'delivery', 'Pick shipping, local delivery or pickup.'],
-  [{ address: 'x'.repeat(2001) }, 'address', 'Keep the address under 2,000 characters.'],
+  [{ customerPhone: 'x'.repeat(41) }, 'customerPhone', 'Keep the phone under 40 characters.'],
+  [{ shipName: 'x'.repeat(101) }, 'shipName', 'Keep the name under 100 characters.'],
+  [{ line1: 'x'.repeat(101) }, 'line1', 'Keep the street under 100 characters.'],
   [{ channel: 'x'.repeat(101) }, 'channel', 'Keep this under 100 characters.'],
 ])('details %j are refused on %s', async (change, field, message) => {
   expect(await saveOrderDetails({ ...details, ...change })).toEqual({ ok: false, message: CHECK, fields: { [field]: message } })
   expect(fake.calls).toEqual([])
 })
 
-// What the details action reads first: the email and delivery as stored (the open session was made with them)
-const storedDetails = [{ customerEmail: '', delivery: 'shipping' }]
+// What the details action reads first: the email and delivery as stored (the open session was made with them),
+// and the address as stored (to tell one the form changed from one it sent back as it opened with it)
+const storedRow = (over: Record<string, unknown> = {}) => [{ customerName: 'Sarah K.', customerEmail: '', delivery: 'shipping', address: '', shipTo: null, cancelledAt: null, ...over }]
+const storedDetails = storedRow()
+const SAVE_DETAILS =
+  "with saved as (update orders set customer_name = $1, customer_email = $2, customer_phone = nullif($3, ''), delivery = $4, channel = $5, updated_at = now() where id = $6 returning project_id, number, customer_name), named as (update projects set name = 'Order #' || lpad(saved.number::text, greatest(4, length(saved.number::text)), '0') || ' · ' || saved.customer_name, updated_at = now() from saved where projects.id = saved.project_id and projects.name is distinct from 'Order #' || lpad(saved.number::text, greatest(4, length(saved.number::text)), '0') || ' · ' || saved.customer_name returning projects.id) select project_id from saved"
+// The shipping's own statement: the address as data and as text in one update, a paid order marked changed after payment
+const CHANGE_ADDRESS =
+  "update orders set ship_to = coalesce(ship_to, '{}'::jsonb) || jsonb_build_object('name', $1::text, 'address', $2::jsonb) || case when paid_day is not null then jsonb_build_object('changedAt', $3::text) else '{}'::jsonb end, address = $4, updated_at = now() where id = $5 and cancelled_at is null returning id"
+const AUSTIN = { shipName: 'Sam Example', line1: '12 Invented Street', line2: 'Apt 4', city: 'Austin', state: 'tx', postalCode: '78701' }
+const AUSTIN_DATA = { name: 'Sam Example', address: { line1: '12 Invented Street', line2: 'Apt 4', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }
+/** What a details save sent: behind the order's lock, the save, then the address when it changed. */
+function detailsWritten() {
+  expect(transactions()).toBe(1)
+  const [lock, save, ...more] = executed()
+  expect(lock).toEqual({ text: LOCK, params: ['o1'] })
+  expect(save.text).toBe(SAVE_DETAILS)
+  return { save, more }
+}
 
-test('details save in one statement that renames the project too; an empty email is fine', async () => {
-  fake.results = [storedDetails, { rows: [{ project_id: 'p1' }] }]
-  expect(await saveOrderDetails({ ...details, customerEmail: ' ', channel: 'Flea' })).toEqual({ ok: true, data: undefined })
-  expect(fake.calls.map((c) => c.chain[0])).toEqual(['select', 'execute'])
+test('details save behind the order\'s lock, in one statement that renames the project too; an empty email or phone is fine, and no address typed writes none', async () => {
+  fake.results = [storedDetails, answers([{ project_id: 'p1' }])]
+  expect(await saveOrderDetails({ ...details, customerEmail: ' ', customerPhone: ' 512-555-0100 ', channel: 'Flea' })).toEqual({ ok: true, data: undefined })
+  const { save, more } = detailsWritten()
+  expect(save.params).toEqual(['Sarah K.', '', '512-555-0100', 'shipping', 'Flea', 'o1'])
+  expect(more).toEqual([])
+  expect(revalidatePath).toHaveBeenCalled()
 })
 
-test('an order whose address is data (what a label goes to) refuses a text edited alone; the same text saves, and one with no such address saves any text', async () => {
-  const withData = [{ customerEmail: '', delivery: 'shipping', shipTo: { name: 'Pat', address: { line1: '1 Test St' } }, address: '1 Test St\nLos Angeles, CA 90012' }]
-  fake.results = [withData]
-  expect(await saveOrderDetails({ ...details, address: '9 Other St' })).toEqual({ ok: false, message: 'Change the address with Change address on the Shipping card.', fields: { address: 'Change the address with Change address on the Shipping card.' } })
-  expect(executed()).toEqual([])
-  fake.results = [withData, { rows: [{ project_id: 'p1' }] }]
-  expect(await saveOrderDetails({ ...details, address: '1 Test St\nLos Angeles, CA 90012' })).toEqual({ ok: true, data: undefined })
-  fake.results = [[{ ...withData[0], shipTo: null }], { rows: [{ project_id: 'p1' }] }]
-  expect(await saveOrderDetails({ ...details, address: '9 Other St' })).toEqual({ ok: true, data: undefined })
+test('an address typed is written as data and as text together, by the shipping\'s own statement, in the same transaction', async () => {
+  vi.useFakeTimers({ now: new Date('2026-12-10T20:00:00Z'), toFake: ['Date'] })
+  try {
+    fake.results = [storedDetails, answers([{ project_id: 'p1' }], [{ id: 'o1' }])]
+    expect(await saveOrderDetails({ ...details, ...AUSTIN })).toEqual({ ok: true, data: undefined })
+    const { more } = detailsWritten()
+    expect(more).toEqual([
+      { text: CHANGE_ADDRESS, params: ['Sam Example', JSON.stringify(AUSTIN_DATA.address), '2026-12-10T20:00:00.000Z', '12 Invented Street\nApt 4\nAustin, TX 78701', 'o1'] },
+    ])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('with no name typed for the address it goes to the customer; with no second line the data has none', async () => {
+  fake.results = [storedDetails, answers([{ project_id: 'p1' }], [{ id: 'o1' }])]
+  expect((await saveOrderDetails({ ...details, ...AUSTIN, shipName: '', line2: '' })).ok).toBe(true)
+  const [change] = detailsWritten().more
+  expect(change.params[0]).toBe('Sarah K.')
+  expect(change.params[1]).toBe(JSON.stringify({ line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' }))
+  expect(change.params[3]).toBe('12 Invented Street\nAustin, TX 78701')
+})
+
+test('an address sent back as the form opened with it is not written, nor checked: a stored one a label would refuse does not stop a change to the phone', async () => {
+  // as data, with a state the label rules refuse
+  const odd = { name: 'Sam Example', address: { line1: '12 Invented Street', city: 'Austin', state: 'Texas', postal_code: '78701' } }
+  fake.results = [storedRow({ shipTo: odd, address: '12 Invented Street\nAustin, Texas 78701' }), answers([{ project_id: 'p1' }])]
+  expect(await saveOrderDetails({ ...details, customerPhone: '512-555-0100', shipName: 'Sam Example', line1: '12 Invented Street', line2: '', city: 'Austin', state: 'Texas', postalCode: '78701' })).toEqual({ ok: true, data: undefined })
+  expect(detailsWritten().more).toEqual([])
+  // an older order's text the form read as an address: sent back untouched, it stays text
+  again()
+  fake.results = [storedRow({ address: '12 Invented Street\nAustin, TX 78701' }), answers([{ project_id: 'p1' }])]
+  expect((await saveOrderDetails({ ...details, shipName: 'Sarah K.', line1: '12 Invented Street', line2: '', city: 'Austin', state: 'TX', postalCode: '78701' })).ok).toBe(true)
+  expect(detailsWritten().more).toEqual([])
+  // one part changed: written
+  again()
+  fake.results = [storedRow({ shipTo: AUSTIN_DATA }), answers([{ project_id: 'p1' }], [{ id: 'o1' }])]
+  expect((await saveOrderDetails({ ...details, ...AUSTIN, state: 'TX', postalCode: '78702' })).ok).toBe(true)
+  expect(detailsWritten().more).toHaveLength(1)
+})
+
+test.each([
+  [{ line1: '' }, { line1: 'Write the street.' }],
+  [{ city: '' }, { city: 'Write the city.' }],
+  [{ state: 'Texas' }, { state: 'Write the two-letter state.' }],
+  [{ postalCode: '7870' }, { postalCode: 'Write a 5 digit ZIP.' }],
+  [{ line1: '', city: '', state: '' }, { line1: 'Write the street.', city: 'Write the city.', state: 'Write the two-letter state.' }],
+])('a changed address must be whole: %j is refused on its own fields, and nothing is written', async (change, fields) => {
+  fake.results = [storedDetails]
+  expect(await saveOrderDetails({ ...details, ...AUSTIN, ...change })).toEqual({ ok: false, message: CHECK, fields })
+  expect(transactions() + executed().length).toBe(0)
+})
+
+test('a pickup has no address: whatever the form still holds of one is left out', async () => {
+  fake.results = [storedRow({ delivery: 'pickup' }), answers([{ project_id: 'p1' }])]
+  expect((await saveOrderDetails({ ...details, delivery: 'pickup', ...AUSTIN, state: 'nowhere' })).ok).toBe(true)
+  expect(detailsWritten().more).toEqual([])
+})
+
+test('a cancelled order keeps its address: a changed one is refused before anything is written; the rest still saves', async () => {
+  const cancelled = storedRow({ cancelledAt: new Date('2026-12-09T18:00:00Z') })
+  fake.results = [cancelled]
+  expect(await saveOrderDetails({ ...details, ...AUSTIN })).toEqual({ ok: false, message: 'This order is cancelled.' })
+  expect(transactions() + executed().length).toBe(0)
+  expect(revalidatePath).toHaveBeenCalled()
+  fake.results = [cancelled, answers([{ project_id: 'p1' }])]
+  expect((await saveOrderDetails({ ...details, channel: 'Flea' })).ok).toBe(true)
 })
 
 test('details for an order that is gone say so, read first or gone by the write', async () => {
   fake.results = [[]]
   expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
   expect(transactions() + executed().length).toBe(0)
-  fake.results = [storedDetails, { rows: [] }]
+  fake.results = [storedDetails, answers([])]
   expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
 })
 
@@ -772,6 +855,116 @@ describe('lines', () => {
 
 // The Schedule's write: a line's state, and its build task with it
 
+describe('saveOrderReceipt', () => {
+  const SAVED = [{ saved: 1, missing: 0, over: false, last: false }]
+  const typed = { id: null, variantId: null, title: 'Speaker stand', collection: '', quantity: 2, unitCents: 15_000, fromStock: true }
+
+  test('the whole receipt is one statement in the order\'s one transaction: the lock, the session\'s guard, the save, the reconcile, then the step following the lines', async () => {
+    fake.results = [closedAnswers(SAVED)]
+    expect(await saveOrderReceipt({ ...receipt, lines: [...receipt.lines, typed, { ...typed, variantId: 'v1', title: 'The Chuck, Green' }], removed: ['i2'], shippingCents: 4_500, taxCents: 7_125 })).toEqual({ ok: true, data: undefined })
+    const save = written('o1', 'u-build', { closed: null }, true)
+    // The lines go in as one JSON list, in the form's order; a new line's id is made here; the removed ids as another
+    const lines = JSON.parse(save.params[0] as string) as Record<string, unknown>[]
+    expect(lines.map((one) => Object.fromEntries(Object.entries(one).filter(([key]) => key !== 'id')))).toEqual([
+      { isNew: false, variantId: null, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false },
+      { isNew: true, variantId: null, title: 'Speaker stand', collection: '', quantity: 2, unitCents: 15_000, fromStock: true },
+      { isNew: true, variantId: 'v1', title: 'The Chuck, Green', collection: '', quantity: 2, unitCents: 15_000, fromStock: true },
+    ])
+    expect(lines[0].id).toBe('i1')
+    expect(lines[1].id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(lines[2].id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(lines[1].id).not.toBe(lines[2].id)
+    const removed = JSON.stringify(['i2'])
+    expect(save.params.filter((param) => param === removed)).toHaveLength(4)
+    // shipping and tax are counted in the total, then written; the most an order holds is checked in the statement itself
+    expect(save.params.filter((param) => param === 4_500)).toHaveLength(2)
+    expect(save.params.filter((param) => param === 7_125)).toHaveLength(2)
+    expect(save.params.filter((param) => param === 999_999_999)).toHaveLength(2)
+    expect(save.params.filter((param) => param === 'o1')).toHaveLength(1)
+    expect(save.text).toMatch(/^with input as \(select e\.n, e\.line ->> 'id' as id, \(e\.line ->> 'isNew'\)::boolean as is_new, /)
+    // it takes all of it or none: every write reads `ok`, which is the order only when nothing stops it
+    expect(save.text).toContain('ok as (select id from facts where missing = 0 and total <= $')
+    expect(save.text).toContain('and (paid_day is null or lines_after > 0))')
+    for (const part of ['delete from order_items it using ok where', 'from input i, ok where not i.is_new and it.id = i.id and it.order_id = ok.id', 'from input i cross join ok left join catalog_variants v on v.id = i.variant_id where i.is_new', 'from ok where o.id = ok.id returning o.id']) {
+      expect(save.text).toContain(part)
+    }
+    // a line's own rules are saveLine's: its state follows From stock from the stored row, an open build task is retitled when title or quantity changed
+    expect(save.text).toContain(
+      "state = case when i.from_stock and not it.from_stock and it.state in ('to_build', 'building') then 'ready' when not i.from_stock and it.from_stock and it.state = 'ready' and not exists (select 1 from tasks t where t.id = it.task_id and t.completed_at is not null) then 'to_build' else it.state end",
+    )
+    expect(save.text).toContain("retitled as (update tasks t set title = case when saved.quantity = 1 then 'Build ' || saved.title else 'Build ' || saved.quantity || ' × ' || saved.title end, updated_at = now() from saved join before on before.id = saved.id where t.id = saved.task_id and t.completed_at is null and (before.title <> saved.title or before.quantity <> saved.quantity)")
+    // a removed line's open build task goes with it; a line that did not change is not written
+    expect(save.text).toContain('dropped as (delete from tasks t using gone where t.id = gone.task_id and t.completed_at is null returning t.id)')
+    expect(save.text).toContain('and (it.title, it.collection, it.quantity, it.unit_cents, it.from_stock) is distinct from (i.title, i.collection, i.quantity, i.unit_cents, i.from_stock)')
+    // a new line is to build, or ready from stock
+    expect(save.text).toContain("case when i.from_stock then 'ready' else 'to_build' end, v.product_id, v.id")
+    expect(revalidatePath).toHaveBeenCalled()
+  })
+
+  test('a stored line never carries a variant: only a line the form added may point at one', async () => {
+    fake.results = [closedAnswers(SAVED)]
+    expect((await saveOrderReceipt({ ...receipt, lines: [{ ...receipt.lines[0], variantId: 'v9' }] })).ok).toBe(true)
+    const save = written('o1', 'u-build', { closed: null }, true)
+    expect(JSON.parse(save.params[0] as string)).toEqual([{ id: 'i1', isNew: false, variantId: null, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false }])
+  })
+
+  test('the text is trimmed; an order emptied of its lines is fine to send (the statement refuses it on a paid order)', async () => {
+    fake.results = [closedAnswers(SAVED)]
+    expect((await saveOrderReceipt({ ...receipt, lines: [{ ...typed, title: '  Speaker stand ', collection: ' Tiled ' }], removed: ['i1'] })).ok).toBe(true)
+    const [only] = JSON.parse(written('o1', 'u-build', { closed: null }, true).params[0] as string) as Record<string, unknown>[]
+    expect([only.title, only.collection]).toEqual(['Speaker stand', 'Tiled'])
+    again()
+    fake.results = [closedAnswers(SAVED)]
+    expect((await saveOrderReceipt({ ...receipt, lines: [], removed: ['i1'] })).ok).toBe(true)
+  })
+
+  test.each([
+    [{ title: ' ' }, 'title', 'Write the item.'],
+    [{ title: 'x'.repeat(501) }, 'title', 'Keep the item under 500 characters.'],
+    [{ collection: 'x'.repeat(101) }, 'collection', 'Keep the collection under 100 characters.'],
+    [{ quantity: 0 }, 'quantity', 'Use a whole number from 1 to 999.'],
+    [{ quantity: null }, 'quantity', 'Use a whole number from 1 to 999.'],
+    [{ quantity: 1.5 }, 'quantity', 'Use a whole number from 1 to 999.'],
+    [{ unitCents: null }, 'unitCents', 'Enter a price.'],
+    [{ unitCents: -1 }, 'unitCents', 'Enter a price of zero or more.'],
+    [{ unitCents: 1_000_000_000 }, 'unitCents', TOO_MUCH],
+    [{ fromStock: 'yes' }, 'fromStock', 'Say whether it is from stock.'],
+  ])('a line with %j is refused on its own field, by where the line is, and nothing is asked of Stripe or written', async (change, field, message) => {
+    expect(await saveOrderReceipt({ ...receipt, lines: [receipt.lines[0], { ...typed, ...change }] })).toEqual({ ok: false, message: CHECK, fields: { [`lines.1.${field}`]: message } })
+    expect(fake.calls).toEqual([])
+    expect(storedSessionOf).not.toHaveBeenCalled()
+  })
+
+  test('shipping and tax are refused on their own fields; more than 100 lines is said whole', async () => {
+    expect(await saveOrderReceipt({ ...receipt, shippingCents: -1, taxCents: 1.5 })).toEqual({ ok: false, message: CHECK, fields: { shippingCents: 'Enter an amount of zero or more.', taxCents: 'Enter an amount in cents.' } })
+    const many = await saveOrderReceipt({ ...receipt, lines: Array.from({ length: 101 }, () => typed) })
+    expect(many).toMatchObject({ ok: false, message: 'Keep an order under 100 items.' })
+    expect(fake.calls).toEqual([])
+  })
+
+  test('a line listed twice, or listed and removed, is never sent', async () => {
+    expect(await saveOrderReceipt({ ...receipt, lines: [receipt.lines[0], receipt.lines[0]] })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+    expect(await saveOrderReceipt({ ...receipt, removed: ['i1'] })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+    expect(await saveOrderReceipt({ ...receipt, removed: ['i2', 'i2'] })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+    expect(fake.calls).toEqual([])
+  })
+
+  test.each([
+    ['a listed line is no longer the order\'s', { saved: 0, missing: 1, over: false, last: false }, 'An item on this order was removed. Close this and open it again.'],
+    ['the total would pass what an order holds', { saved: 0, missing: 0, over: true, last: false }, TOO_MUCH],
+    ['it would leave a paid order with no line', { saved: 0, missing: 0, over: false, last: true }, 'A paid order keeps at least one item.'],
+    ['nothing says why', { saved: 0, missing: 0, over: false, last: false }, 'That did not save. Try again.'],
+  ])('the statement took nothing because %s: said so', async (_, answer, message) => {
+    fake.results = [closedAnswers([answer])]
+    expect(await saveOrderReceipt(receipt)).toEqual({ ok: false, message })
+  })
+
+  test('an order that is gone answers no row: said so', async () => {
+    fake.results = [closedAnswers([])]
+    expect(await saveOrderReceipt(receipt)).toEqual({ ok: false, message: 'That order is gone.' })
+  })
+})
+
 describe('setItemState', () => {
   // The line's state, only on a paid order that is not cancelled, and never to build or building on a line from stock
   const MOVE =
@@ -1118,6 +1311,7 @@ describe('the open Stripe session is closed first', () => {
   // Each caller, set up to succeed: the order as read, the transaction's answer, and the act
   const callers: [string, () => void, () => Promise<{ ok: boolean }>][] = [
     ['saveOrderMoney', () => (fake.results = [closedAnswers([{ id: 'o1' }])]), () => saveOrderMoney({ id: 'o1', shippingCents: 100, taxCents: 0 })],
+    ['saveOrderReceipt', () => (fake.results = [closedAnswers([{ saved: 1, missing: 0, over: false, last: false }])]), () => saveOrderReceipt(receipt)],
     ['addOrderItem', () => (fake.results = [closedAnswers([{ id: 'new' }])]), () => addOrderItem({ orderId: 'o1', title: 'Chuck', unitCents: 100 })],
     ['addOrderItem from a variant', () => (fake.results = [closedAnswers([{ id: 'new' }])]), () => addOrderItem({ orderId: 'o1', variantId: 'v1' })],
     ['updateOrderItem', () => (fake.results = [closedAnswers([{ id: 'i1' }])]), () => updateOrderItem(item)],
@@ -1206,7 +1400,7 @@ describe('the open Stripe session is closed first', () => {
     expect(lock).toEqual({ text: LOCK, params: ['o1'] })
     const [save, ...more] = guardedBy(after, 'o1', OPEN)
     expect(more).toEqual([])
-    expect(save.text).toMatch(/^with saved as \(update orders set customer_name = \$1, customer_email = \$2, delivery = \$3/)
+    expect(save.text).toBe(SAVE_DETAILS)
   })
 
   test.each([
@@ -1230,9 +1424,9 @@ describe('the open Stripe session is closed first', () => {
   test('the writes that change nothing a customer pays leave the session alone: no Stripe, no guard', async () => {
     vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: OPEN })
     const expire = stripe('expired')
-    // details with the email and delivery as stored: a name, address or channel change asks Stripe nothing
-    fake.results = [storedDetails, { rows: [{ project_id: 'p1' }] }]
-    expect((await saveOrderDetails({ ...details, customerName: 'Sarah King', address: '1 Main St', channel: 'Flea' })).ok).toBe(true)
+    // details with the email and delivery as stored: a name, phone, address or channel change asks Stripe nothing
+    fake.results = [storedDetails, answers([{ project_id: 'p1' }], [{ id: 'o1' }])]
+    expect((await saveOrderDetails({ ...details, customerName: 'Sarah King', customerPhone: '512-555-0100', ...AUSTIN, channel: 'Flea' })).ok).toBe(true)
     stored(paid())
     fake.results = [answers([{ id: 'o1' }])]
     expect((await markOrderUnpaid({ id: 'o1' })).ok).toBe(true)

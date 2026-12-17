@@ -2,7 +2,7 @@ import 'server-only'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { orderItems, orders, shipments, tasks } from '@/db/schema'
-import { shipStateOf } from '@/shipping/labels'
+import { parseShipTo, shipStateOf } from '@/shipping/labels'
 import type { Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
 import { totalsOf } from './money'
@@ -52,6 +52,7 @@ async function readOrders(orderId?: string): Promise<Order[]> {
         refundedCents: orders.refundedCents,
         customerPhone: orders.customerPhone,
         shippingService: orders.shippingService,
+        shipTo: orders.shipTo,
         step: orders.step,
         stepDays: orders.stepDays,
       })
@@ -82,8 +83,9 @@ async function readOrders(orderId?: string): Promise<Order[]> {
   const shipmentsBy = new Map<string, { status: string; deliveredAt: Date | null }[]>()
   for (const { orderId: owner, ...one } of shipped) shipmentsBy.set(owner, [...(shipmentsBy.get(owner) ?? []), one])
   for (const { orderId: owner, ...item } of items) byOrder.set(owner, [...(byOrder.get(owner) ?? []), item])
-  return rows.map(({ cancelledAt, step, stepDays, ...row }) => ({
+  return rows.map(({ cancelledAt, step, stepDays, shipTo, ...row }) => ({
     ...row,
+    shipTo: parseShipTo(shipTo),
     cancelled: cancelledAt !== null,
     // The stored step as one of the delivery's own (a delivery changed after the step was set)
     step: stepOf(row.delivery, step),

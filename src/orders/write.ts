@@ -80,6 +80,15 @@ export async function sendClosedOrder(orderId: string, statements: SQL[], closed
 }
 
 /**
+ * Statements of an order's own (no reconcile) behind its lock, for a write that closes no Stripe session: the
+ * lock, then these, in one transaction. Each of these statements' rows.
+ */
+export async function sendOrder(orderId: string, statements: SQL[]): Promise<Row[][]> {
+  const answers = await send([lockOrder(orderId), ...statements])
+  return answers.slice(1).map((answer) => answer.rows)
+}
+
+/**
  * An answer worded from the read alone, with nothing written: the page that asked is showing something that is
  * no longer so (a second tab still offering Mark paid on a paid order), so the pages are refreshed before it is
  * told. Hands the answer back.

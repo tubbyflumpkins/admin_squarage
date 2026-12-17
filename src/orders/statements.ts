@@ -456,6 +456,96 @@ export function saveLine(line: { id: string; title: string; collection: string; 
     select id from saved`
 }
 
+/** A line of the receipt as its one form hands it over: a stored line (`isNew` false) with everything it now has, or a new one. */
+export type ReceiptLine = {
+  id: string
+  isNew: boolean
+  /** A new line picked from the products: the variant it points at (and its product), while the variant is still there. */
+  variantId: string | null
+  title: string
+  collection: string
+  quantity: number
+  unitCents: number
+  fromStock: boolean
+}
+
+/**
+ * The whole receipt, saved at once: every line listed takes what it now has, the lines in `removed` go, the new
+ * ones are added last in the order given, and shipping and tax are set. One statement, so it takes all of it or
+ * none. It takes nothing when a listed stored line is not this order's any more (`missing`: removed in another
+ * tab), when the total would pass what an order can hold (`over`), or when it would leave a paid order with no
+ * line (`last`); a line of the order that is neither listed nor removed (added in another tab) stays and is
+ * counted. Each line's own rules are saveLine's and removeLine's, from the stored rows (change them together):
+ * a line's state follows From stock (stateAfterStock), its open build task is retitled when its title or
+ * quantity changed, and a removed line's open build task goes with it. A new line is to build, or ready when it
+ * is from stock; picked from a variant it points at it and its product, and at nothing when the variant is gone
+ * (its title, collection and price are the form's, never read again from the product). A line that did not
+ * change is not written. Answers one row for an order that is there: `saved` 1 when it took, else which of
+ * `missing`, `over`, `last` stopped it.
+ */
+export function saveReceipt(receipt: { orderId: string; lines: readonly ReceiptLine[]; removed: readonly string[]; shippingCents: number; taxCents: number }): SQL {
+  const removed = sql`(select jsonb_array_elements_text(${JSON.stringify(receipt.removed)}::jsonb))`
+  return sql`
+    with input as (
+      select e.n, e.line ->> 'id' as id, (e.line ->> 'isNew')::boolean as is_new, e.line ->> 'variantId' as variant_id,
+        e.line ->> 'title' as title, e.line ->> 'collection' as collection, (e.line ->> 'quantity')::int as quantity,
+        (e.line ->> 'unitCents')::int as unit_cents, (e.line ->> 'fromStock')::boolean as from_stock
+      from jsonb_array_elements(${JSON.stringify(receipt.lines)}::jsonb) with ordinality as e(line, n)
+    ), facts as (
+      select o.id, o.paid_day,
+        (select count(*) from input i where not i.is_new
+          and not exists (select 1 from order_items it where it.id = i.id and it.order_id = o.id and it.id not in ${removed}))::int as missing,
+        (select count(*) from order_items it where it.order_id = o.id and it.id not in ${removed})::int
+          + (select count(*) from input i where i.is_new)::int as lines_after,
+        ${receipt.shippingCents}::bigint + ${receipt.taxCents}::bigint
+          + (select coalesce(sum(i.quantity::bigint * i.unit_cents), 0) from input i)
+          + (select coalesce(sum(it.quantity::bigint * it.unit_cents), 0) from order_items it
+              where it.order_id = o.id and it.id not in ${removed} and not exists (select 1 from input i where i.id = it.id)) as total
+      from orders o where o.id = ${receipt.orderId}
+    ), ok as (
+      select id from facts where missing = 0 and total <= ${MAX_ORDER_CENTS} and (paid_day is null or lines_after > 0)
+    ), before as (
+      select b.id, b.title, b.quantity from order_items b, ok where b.order_id = ok.id
+    ), gone as (
+      delete from order_items it using ok where it.order_id = ok.id and it.id in ${removed}
+      returning it.task_id
+    ), dropped as (
+      delete from tasks t using gone where t.id = gone.task_id and t.completed_at is null
+      returning t.id
+    ), saved as (
+      update order_items it set title = i.title, collection = i.collection, quantity = i.quantity, unit_cents = i.unit_cents, from_stock = i.from_stock,
+        state = case
+          when i.from_stock and not it.from_stock and it.state in ('to_build', 'building') then 'ready'
+          when not i.from_stock and it.from_stock and it.state = 'ready'
+            and not exists (select 1 from tasks t where t.id = it.task_id and t.completed_at is not null) then 'to_build'
+          else it.state end,
+        updated_at = now()
+      from input i, ok
+      where not i.is_new and it.id = i.id and it.order_id = ok.id
+        and (it.title, it.collection, it.quantity, it.unit_cents, it.from_stock) is distinct from (i.title, i.collection, i.quantity, i.unit_cents, i.from_stock)
+      returning it.id, it.task_id, it.title, it.quantity
+    ), retitled as (
+      update tasks t set title = ${buildTitleOf('saved')}, updated_at = now()
+      from saved join before on before.id = saved.id
+      where t.id = saved.task_id and t.completed_at is null
+        and (before.title <> saved.title or before.quantity <> saved.quantity)
+      returning t.id
+    ), added as (
+      insert into order_items (id, order_id, position, title, collection, quantity, unit_cents, from_stock, state, product_id, variant_id)
+      select i.id, ok.id, (select coalesce(max(x.position), -1) from order_items x where x.order_id = ok.id) + (row_number() over (order by i.n))::int,
+        i.title, i.collection, i.quantity, i.unit_cents, i.from_stock, case when i.from_stock then 'ready' else 'to_build' end, v.product_id, v.id
+      from input i cross join ok left join catalog_variants v on v.id = i.variant_id
+      where i.is_new
+      returning id
+    ), money as (
+      update orders o set shipping_cents = ${receipt.shippingCents}, tax_cents = ${receipt.taxCents}, updated_at = now()
+      from ok where o.id = ok.id
+      returning o.id
+    )
+    select (select count(*) from money)::int as saved, f.missing, f.total > ${MAX_ORDER_CENTS} as over, (f.paid_day is not null and f.lines_after = 0) as last
+    from facts f`
+}
+
 /**
  * Removes a line, and its open build task with it (a finished one stays, in the order's to-dos). A paid order
  * keeps at least one line: the count is in the delete itself. Answers `gone`: 1 when the line went.

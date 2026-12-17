@@ -1,4 +1,5 @@
 import type { Day } from '@/kit/days'
+import type { StoredShipTo } from '@/shipping/labels'
 
 // Pure and client-safe: no database, no schema. The lists below mirror the schema's (a test holds them equal),
 // so client code never imports src/db/schema.ts.
@@ -80,6 +81,8 @@ export type Order = {
   /** A website order's phone and the delivery choice the customer picked ("Standard shipping"); null on any other. Left out where a page never reads them. */
   customerPhone?: string | null
   shippingService?: string | null
+  /** The address as data (`orders.ship_to`, as the shipping's rules read it), or null: an order with none, or with only an address typed as text. Read with one order (getOrder), for its Customer form. */
+  shipTo?: StoredShipTo | null
 }
 
 /** One order as the list shows it. */
