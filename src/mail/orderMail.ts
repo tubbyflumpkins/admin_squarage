@@ -12,7 +12,7 @@ import { confirmationEmail, shippedEmail, type RenderedEmail } from './orderEmai
 // - `sending <time>`: claimed by a sender that has not finished (taken again after SENDING_STALE_MS);
 // - `Held: ...` (HELD_WORDS): the guard refused the address on this machine; the email is fine and goes in production.
 
-export const SENDING_PREFIX = 'sending '
+export { SENDING_PREFIX } from './marks'
 /** A claim older than this was a sender that died: another may take the row. */
 export const SENDING_STALE_MS = 10 * 60 * 1000
 export const NOT_SET_UP = 'Email is not set up on this machine.'
