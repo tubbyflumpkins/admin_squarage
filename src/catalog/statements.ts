@@ -48,14 +48,19 @@ export type VariantFields = { values: string[]; priceCents: number; weightLb: nu
 
 /**
  * A new variant, last: only while the product is there, the values are one for each of its option names, and
- * no variant of it has the same values. Returns its id when added.
+ * no variant of it has the same values. A price or a weight that is not given is the product's last variant's,
+ * read in this statement behind the lock (the product page gives no weight, and a price only when the product's
+ * prices differ: so a page that is behind cannot give a new one an old price). Returns its id when added.
  */
-export function insertVariant(variant: VariantFields & { id: string; productId: string }): SQL {
+export function insertVariant(variant: Pick<VariantFields, 'values' | 'forSale'> & Partial<Pick<VariantFields, 'priceCents' | 'weightLb'>> & { id: string; productId: string }): SQL {
   const values = asJson(variant.values)
+  const ofLast = (column: SQL) => sql`(select ${column} from catalog_variants v where v.product_id = p.id order by v.position desc, v.id desc limit 1)`
+  const price = variant.priceCents === undefined ? sql`coalesce(${ofLast(sql`v.price_cents`)}, 0)` : sql`${variant.priceCents}`
+  const weight = variant.weightLb === undefined ? ofLast(sql`v.weight_lb`) : sql`${variant.weightLb}::int`
   return sql`
     insert into catalog_variants (id, product_id, position, option_values, price_cents, weight_lb, for_sale)
     select ${variant.id}, p.id, (select coalesce(max(v.position), -1) + 1 from catalog_variants v where v.product_id = p.id),
-      ${values}, ${variant.priceCents}, ${variant.weightLb}::int, ${variant.forSale}
+      ${values}, ${price}, ${weight}, ${variant.forSale}
     from catalog_products p
     where p.id = ${variant.productId}
       and jsonb_array_length(p.option_names) = jsonb_array_length(${values})

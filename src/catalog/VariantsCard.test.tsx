@@ -147,7 +147,7 @@ describe('the variant dialog', () => {
     expect(saveVariant).toHaveBeenCalledWith({ id: 'teal', values: ['Green'], forSale: true })
   })
 
-  test("a new one on a product with one price takes that price and the last variant's weight, unasked", async () => {
+  test("a new one on a product with one price sends no price and no weight: the database gives it the last variant's", async () => {
     vi.mocked(addVariant).mockResolvedValue({ ok: true, data: { id: 'new' } })
     card()
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
@@ -155,7 +155,7 @@ describe('the variant dialog', () => {
     expect(within(dialog).queryByLabelText('Price')).toBeNull()
     await userEvent.type(within(dialog).getByLabelText('Color'), 'Pink')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    expect(addVariant).toHaveBeenCalledWith({ productId: 'p1', values: ['Pink'], priceCents: 45000, weightLb: 30, forSale: true })
+    expect(addVariant).toHaveBeenCalledWith({ productId: 'p1', values: ['Pink'], forSale: true })
   })
 
   test('a new one on a product whose prices differ asks its price', async () => {
@@ -166,7 +166,7 @@ describe('the variant dialog', () => {
     expect(within(dialog).getByLabelText('Price')).toHaveValue('$2')
     await userEvent.type(within(dialog).getByLabelText('Color'), 'Pink')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    expect(addVariant).toHaveBeenCalledWith({ productId: 'p1', values: ['Pink'], priceCents: 200, weightLb: null, forSale: true })
+    expect(addVariant).toHaveBeenCalledWith({ productId: 'p1', values: ['Pink'], priceCents: 200, forSale: true })
   })
 })
 

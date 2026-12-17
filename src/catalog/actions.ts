@@ -77,9 +77,11 @@ const variantFields = {
   weightLb: z.number().int().min(0, 'A weight cannot be below zero.').max(100_000, 'Keep the weight under 100,000 lb.').nullable(),
   forSale: z.boolean(),
 }
-const addVariantSchema = z.object({ productId: id, ...variantFields })
-// A variant that is there: its price and weight are written only when sent. The product page sends neither
-const saveVariantSchema = z.object({ id, values: variantFields.values, forSale: variantFields.forSale, priceCents: variantFields.priceCents.optional(), weightLb: variantFields.weightLb.optional() })
+// A price or a weight that is not sent: a new variant takes the last one's (in the insert itself); one that is there keeps
+// its own. The product page sends no weight, and a price only for a new variant on a product whose prices differ
+const variantInput = { values: variantFields.values, forSale: variantFields.forSale, priceCents: variantFields.priceCents.optional(), weightLb: variantFields.weightLb.optional() }
+const addVariantSchema = z.object({ productId: id, ...variantInput })
+const saveVariantSchema = z.object({ id, ...variantInput })
 // One price, and which of the product's variants it is set on (pricing.ts): all, an option's value, or one variant
 const pricesSchema = z.object({
   productId: id,

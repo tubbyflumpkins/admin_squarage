@@ -408,6 +408,18 @@ describe('addVariant', () => {
     expect(params).toContain('["Black"]')
   })
 
+  test("with no price and no weight sent, the insert itself reads the last variant's, behind the lock; sent, they are what is stored", async () => {
+    fake.results = [[], [rows({ id: 'p1' }), rows({ id: 'new' })]]
+    expect((await addVariant({ productId: 'p1', values: ['Black'], forSale: true })).ok).toBe(true)
+    const last = (column: string) => `(select ${column} from catalog_variants v where v.product_id = p.id order by v.position desc, v.id desc limit 1)`
+    expect(batchSql()[1]).toContain(`$2::jsonb, coalesce(${last('v.price_cents')}, 0), ${last('v.weight_lb')}, $3 from catalog_products p`)
+    fake.calls = []
+    fake.results = [[], [rows({ id: 'p1' }), rows({ id: 'new' })]]
+    expect((await addVariant(variant)).ok).toBe(true)
+    expect(batchSql()[1]).toMatch(/\$\d+::jsonb, \$\d+, \$\d+::int, \$\d+ from catalog_products p/)
+    expect(dialect.sqlToQuery(fake.calls[2].args[0][0] as SQL).params).toEqual(expect.arrayContaining([45000, 30]))
+  })
+
   test('a blank value, a price past the cap and a weight below zero are refused before anything is sent', async () => {
     const result = await addVariant({ ...variant, values: ['Black', '  '], priceCents: 1_000_000_000, weightLb: -1 })
     expect(result).toEqual({

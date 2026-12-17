@@ -105,9 +105,8 @@ export default function VariantsCard({
   }
 
   const open = (variant: Variant) => setOpening({ variant, start: { values: [...variant.optionValues], priceCents: variant.priceCents, forSale: variant.forSale } })
-  // A new one takes the product's one price, or with prices that differ starts from the last variant's and asks
-  const openNew = () =>
-    setOpening({ variant: null, askPrice: shape.kind !== 'one', weightLb: last?.weightLb ?? null, start: { values: optionNames.map(() => ''), priceCents: last?.priceCents ?? null, forSale: true } })
+  // A new one takes the product's one price unasked (the database gives it the last variant's, and its weight), or with prices that differ starts from the last variant's and asks
+  const openNew = () => setOpening({ variant: null, askPrice: shape.kind !== 'one', start: { values: optionNames.map(() => ''), priceCents: last?.priceCents ?? null, forSale: true } })
   const openPrice = (row: PriceRow) => setPricing({ title: `Price: ${row.label}`, priceCents: row.priceCents, scope: row.scope })
   const openOnePrice = () =>
     setPricing({ title: 'One price for all', priceCents: variants[0]?.priceCents ?? null, scope: { kind: 'all' }, note: 'Every option will cost this.' })

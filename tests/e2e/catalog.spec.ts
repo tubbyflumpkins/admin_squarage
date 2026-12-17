@@ -249,7 +249,7 @@ test("an admin: a product's options and its one price, its variants added, price
   const prices = card(page, 'Options and prices')
   // The variants, in the card's list: names and swatches only, never a price or a weight
   const list = prices.getByRole('group', { name: 'Options list' })
-  const onePrice = prices.getByLabel('Price')
+  const onePrice = prices.getByLabel('Price', { exact: true })
   const savePrice = prices.getByRole('button', { name: 'Save', exact: true })
 
   // A new product: no options, one variant named Default, one price of $0; nothing to add until it has an option
@@ -283,7 +283,8 @@ test("an admin: a product's options and its one price, its variants added, price
   // Its weight is the Shipping card's: put in straight, to see that nothing here touches it
   await database()`update catalog_variants set weight_lb = 30 where product_id = ${id}`
 
-  // Added: no price and no weight asked. It takes the product's one price, and the last one's weight
+  // Added: no price and no weight asked. The database gives it the last one's price (the product's one price) and weight,
+  // though this page has not seen the weight just set
   const variant = (title: string) => page.getByRole('dialog', { name: title })
   const add = async (color: string) => {
     await prices.getByRole('button', { name: 'Add', exact: true }).click()
@@ -422,7 +423,7 @@ test("a product whose sizes differ in price: a price for each size, set on every
   // Grouped by the option that sets the price: two rows, not four, and no one price field
   await expect(byOption.getByRole('columnheader', { name: 'Price by Size' })).toBeVisible()
   await expect(byOption.getByRole('row')).toHaveText(['Price by Size', 'Small$350', 'Large$550'])
-  await expect(prices.getByLabel('Price')).toHaveCount(0)
+  await expect(prices.getByLabel('Price', { exact: true })).toHaveCount(0)
   await expect(prices.getByRole('group', { name: 'Options list' })).not.toContainText('$')
 
   await byOption.getByRole('button', { name: 'Large', exact: true }).click()
@@ -453,7 +454,7 @@ test("a product whose sizes differ in price: a price for each size, set on every
   await one.getByRole('button', { name: 'Save' }).click()
   await expect(one).toBeHidden()
   await expect.poll(async () => (await variantsOf(id)).map((v) => [v.price, v.weight])).toEqual([[45000, 12], [45000, 12], [45000, 12], [45000, 12]])
-  await expect(prices.getByLabel('Price')).toHaveValue('$450')
+  await expect(prices.getByLabel('Price', { exact: true })).toHaveValue('$450')
   expect(errors).toEqual([])
 })
 

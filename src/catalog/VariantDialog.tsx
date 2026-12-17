@@ -18,10 +18,10 @@ export type VariantForm = { values: string[]; priceCents: number | null; forSale
 
 /**
  * What the dialog opens on: a variant to change, or none for a new one, and the fields to start from. A new one
- * on a product whose prices differ asks its price (`askPrice`); otherwise it takes the price in `start` unasked
- * (the product's one price). `weightLb` is the weight a new one is stored with (the last variant's): never shown.
+ * on a product whose prices differ asks its price (`askPrice`); otherwise no price is sent and the database gives
+ * it the last variant's (the product's one price), as it does its weight.
  */
-export type VariantOpening = { variant: Variant | null; start: VariantForm; askPrice?: boolean; weightLb?: number | null }
+export type VariantOpening = { variant: Variant | null; start: VariantForm; askPrice?: boolean }
 
 const sameForm = (a: VariantForm, b: VariantForm) => a.priceCents === b.priceCents && a.forSale === b.forSale && a.values.every((value, at) => value === b.values[at])
 
@@ -52,7 +52,7 @@ function VariantFields({ productId, optionNames, opening, onClose, guard }: { pr
     remove.clear()
     void (variant
       ? save.run({ id: variant.id, values: form.values, forSale: form.forSale })
-      : add.run({ productId, values: form.values, priceCents: form.priceCents, weightLb: opening.weightLb ?? null, forSale: form.forSale }))
+      : add.run({ productId, values: form.values, forSale: form.forSale, ...(opening.askPrice ? { priceCents: form.priceCents } : {}) }))
   }
   function confirmRemove() {
     if (!variant) return
@@ -61,8 +61,7 @@ function VariantFields({ productId, optionNames, opening, onClose, guard }: { pr
   }
 
   const fields = write.fields
-  // A price that is refused with no field to mark (a new one at the product's one price) is said in the notice
-  const failure = fields.values ?? (!variant && !opening.askPrice ? fields.priceCents : undefined) ?? write.message ?? remove.message
+  const failure = fields.values ?? write.message ?? remove.message
   const busy = write.busy || remove.busy
   return (
     <form onSubmit={submit}>
