@@ -115,3 +115,28 @@ test('a rename to a name already there is refused on the field', async ({ page, 
   await rename.getByRole('button', { name: 'Save' }).click()
   await expect(rename).toContainText('That name is there already.')
 })
+
+test('a removal refused because an expense came to use the name since the dialog opened writes nothing', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const name = `${PREFIX}late`
+  const expense = `${PREFIX}late expense`
+  await page.goto('/expenses')
+  const dialog = await openCategories(page)
+  await dialog.getByLabel('New category').fill(name)
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(dialog.getByRole('row').filter({ hasText: name })).toContainText('Unused')
+  await rowAction(page, name, 'Remove')
+  const remove = page.getByRole('dialog', { name: `Remove ${name}?` })
+  await expect(remove).toContainText('No expense uses it.')
+
+  // Meanwhile an expense is stored with that name (another person, or an import)
+  await database()`insert into expenses (id, paid_by, name, vendor, cost_cents, date, category, created_at, updated_at)
+    values (${crypto.randomUUID()}, 'Squarage', ${expense}, '', -100, now(), ${name}, now(), now())`
+
+  // The statement runs with no target: nothing is written, and it says why
+  await remove.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(remove).toContainText('Move its 1 expense first.')
+  expect(await database()`select id from expense_categories where name = ${name}`).toHaveLength(1)
+  const [stored] = await database()`select category from expenses where name = ${expense}`
+  expect(stored.category).toBe(name)
+})
