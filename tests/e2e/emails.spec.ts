@@ -38,14 +38,16 @@ test('a creator gets neither the Emails screen nor the subscribers file', async 
   await expect(page.getByRole('heading', { level: 1, name: 'Emails' })).toHaveCount(0)
   const file = await page.request.get('/emails/subscribers.csv', { maxRedirects: 0 })
   expect(file.status()).toBe(403)
-  expect(await file.text()).not.toContain('Email,Joined,Source')
+  // Only whether it is the file: a failure must not print the subscribers
+  expect((await file.text()).includes('Email,Joined,Source')).toBe(false)
   expect(file.headers()['cache-control']).toContain('no-store')
 })
 
 test('signed out, the subscribers file is not served', async ({ request }) => {
   const file = await request.get('/emails/subscribers.csv', { maxRedirects: 0 })
   expect(file.status()).not.toBe(200)
-  expect(await file.text()).not.toContain('Email,Joined,Source')
+  // Only whether it is the file: a failure must not print the subscribers
+  expect((await file.text()).includes('Email,Joined,Source')).toBe(false)
 })
 
 test('the templates: each one rendered with the invented order, at phone and desktop width, and a test with no key says so', async ({ page, context, baseURL }) => {

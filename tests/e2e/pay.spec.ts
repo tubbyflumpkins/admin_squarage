@@ -142,9 +142,10 @@ test('an open link: the order, then the payment form under it by itself (no butt
   expect(kept.marker).toBe(before.marker)
 
   // Nothing of the customer, and not the client secret, in what shows or in the page's markup
+  // The markup itself is never handed to expect: a failure names what was found, not the page
   const html = await page.content()
-  for (const detail of ['Invented Customer', EMAIL, '12 Invented Street', 'Portland', order.id, kept.session!]) expect(html).not.toContain(detail)
-  expect(html).not.toContain((await fakeStripe.clientSecretOf(kept.session!))!)
+  expect(['Invented Customer', EMAIL, '12 Invented Street', 'Portland', order.id, kept.session!].filter((detail) => html.includes(detail))).toEqual([])
+  expect(html.includes((await fakeStripe.clientSecretOf(kept.session!))!), 'the client secret in the markup').toBe(false)
   // No office: no bar, no sign-in. And Stripe.js was never loaded
   await expect(page.getByRole('navigation')).toHaveCount(0)
   expect(stripeAsked).toEqual([])
@@ -237,7 +238,7 @@ test('back from Stripe and not yet paid: thanks, confirming, no form, a way back
   await expect(page.getByText(PAY_LOADING)).toHaveCount(0)
   // Confirming asks nothing of Stripe, and says nothing of the session it knows of
   expect(await fakeStripe.calls()).toEqual([])
-  expect(await page.content()).not.toContain(STALE_SESSION)
+  expect((await page.content()).includes(STALE_SESSION), 'the stale session in the markup').toBe(false)
   await expect(page.getByRole('link', { name: PAY_SHOW_FORM })).toHaveAttribute('href', `/pay/${token}`)
 
   await fakeStripe.session(STALE_SESSION, 'complete')
