@@ -68,7 +68,7 @@ test('sent: the template from the order, the row id as the idempotency key, and 
   const { made, sent, state } = deps()
   expect(await sendOrderEmail('row1', made)).toEqual({ kind: 'sent' })
   expect(sent).toHaveLength(1)
-  expect(sent[0]).toMatchObject({ to: ROW.toEmail, subject: 'Your Squarage order #12', idempotencyKey: 'order-email/row1', refId: 'order-email/row1' })
+  expect(sent[0]).toMatchObject({ to: ROW.toEmail, subject: 'Your Squarage order #0012', idempotencyKey: 'order-email/row1', refId: 'order-email/row1' })
   expect(sent[0].html).toContain('https://www.squarage.test/order/TOKENTOKEN')
   expect(sent[0].html).toContain('$550.00')
   expect(state?.recorded).toEqual([{ status: 'sent', resendId: 'resend-1', at: new Date('2026-12-16T12:00:00Z') }])
@@ -133,7 +133,7 @@ test('no site address or no order page: the row fails with the reason', async ()
 
 test('a shipped row builds the shipped email from its shipment', () => {
   const built = buildOrderEmail('shipped', { ...FACTS, shipment: { carrier: 'UPS', trackingNumber: '1Z', trackingUrl: 'https://t.test/1Z', status: 'shipped' } }, 'https://www.squarage.test')
-  expect('email' in built && built.email.subject).toBe('Your Squarage order #12 has shipped')
+  expect('email' in built && built.email.subject).toBe('Your Squarage order #0012 has shipped')
   expect(buildOrderEmail('shipped', FACTS, 'https://www.squarage.test')).toEqual({ problem: expect.stringContaining('shipment') })
 })
 

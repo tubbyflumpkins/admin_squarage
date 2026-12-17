@@ -1,4 +1,5 @@
-// The customer's emails: the order confirmation and the shipped notice. Pure functions from plain data to
+// The customer's emails: the order confirmation, the shipped notice, the three a status can send (in production,
+// built, ready for pickup) and the receipt. Pure functions from plain data to
 // { subject, html, text }, never a database row. An email template (*.email.ts): HTML for mail clients, never
 // rendered in the app, so the kit rule skips its markup, and so it imports nothing (the rule refuses an import
 // here): the few helpers it needs are its own.
@@ -99,6 +100,9 @@ export function emailMoney(cents: number): string {
   return `${sign}$${dollars}.${(whole % 100).toString().padStart(2, '0')}`
 }
 
+/** An order's number as it is written everywhere: "#0102", at least four digits (orderNumber in src/orders/order.ts; this file imports nothing). */
+export const orderNo = (number: number) => `#${String(number).padStart(4, '0')}`
+
 const firstName = (name: string) => oneLine(name).split(' ')[0] ?? ''
 const greeting = (name: string) => (firstName(name) === '' ? 'Hi,' : `Hi ${firstName(name)},`)
 const paragraphs = (text: string) => text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)
@@ -183,7 +187,7 @@ const addressLines = (text: string) => text.split(/\r?\n/).map((line) => line.tr
 
 /** The order confirmation. */
 export function confirmationEmail(data: ConfirmationData): RenderedEmail {
-  const subject = oneLine(`Your Squarage order #${data.number}`)
+  const subject = oneLine(`Your Squarage order ${orderNo(data.number)}`)
   const note = typeof data.note === 'string' ? paragraphs(data.note) : []
   const totals = [
     { label: 'Subtotal', amount: emailMoney(data.subtotalCents) },
@@ -201,7 +205,7 @@ export function confirmationEmail(data: ConfirmationData): RenderedEmail {
         ? addressBlock(placeHeading, placeLines)
         : ''
   const body = `<h1 style="margin:0 0 4px;font-family:${FONT};font-size:28px;line-height:34px;font-weight:600;color:${INK}">Thank you</h1>
-<p style="margin:0 0 24px;font-family:${FONT};font-size:15px;line-height:22px;color:${MUTED}">Order #${data.number}</p>
+<p style="margin:0 0 24px;font-family:${FONT};font-size:15px;line-height:22px;color:${MUTED}">Order ${orderNo(data.number)}</p>
 ${paragraph(esc(greeting(data.customerName)))}
 ${paragraph('We have your order. Thank you for choosing Squarage.')}
 ${note.map((part) => paragraph(esc(part))).join('\n')}
@@ -211,7 +215,7 @@ ${delivery}
 ${button('View your order', data.orderUrl)}`
   const text = [
     'Thank you',
-    `Order #${data.number}`,
+    `Order ${orderNo(data.number)}`,
     '',
     greeting(data.customerName),
     '',
@@ -233,13 +237,13 @@ ${button('View your order', data.orderUrl)}`
 
 /** The shipped notice. */
 export function shippedEmail(data: ShippedData): RenderedEmail {
-  const subject = oneLine(`Your Squarage order #${data.number} has shipped`)
+  const subject = oneLine(`Your Squarage order ${orderNo(data.number)} has shipped`)
   const carrier = oneLine(data.carrier ?? '')
   const tracking = oneLine(data.trackingNumber ?? '')
   const facts = [carrier === '' ? '' : `Carrier: ${carrier}`, tracking === '' ? '' : `Tracking number: ${tracking}`].filter(Boolean)
   const trackTo = webAddress(data.trackingUrl)
   const body = `<h1 style="margin:0 0 4px;font-family:${FONT};font-size:28px;line-height:34px;font-weight:600;color:${INK}">It is on its way</h1>
-<p style="margin:0 0 24px;font-family:${FONT};font-size:15px;line-height:22px;color:${MUTED}">Order #${data.number}</p>
+<p style="margin:0 0 24px;font-family:${FONT};font-size:15px;line-height:22px;color:${MUTED}">Order ${orderNo(data.number)}</p>
 ${paragraph(esc(greeting(data.customerName)))}
 ${paragraph('Your order has shipped.')}
 ${facts.length === 0 ? '' : `<div style="margin:0 0 16px;padding:16px 18px;border:1px solid ${LINE};border-radius:12px;font-family:${FONT};font-size:15px;line-height:22px;color:${INK}">${facts.map((fact) => esc(fact)).join('<br/>')}</div>`}
@@ -250,7 +254,7 @@ ${itemRows(data.lines, data.preview === true)}
 ${quietLink('View your order', data.orderUrl)}`
   const text = [
     'It is on its way',
-    `Order #${data.number}`,
+    `Order ${orderNo(data.number)}`,
     '',
     greeting(data.customerName),
     '',
@@ -268,3 +272,128 @@ ${quietLink('View your order', data.orderUrl)}`
   ].join('\n')
   return { subject, html: page(subject, data.wordmarkUrl, data.preview === true, body), text }
 }
+
+/** What the three status emails share: whose order, and its page. */
+export type StatusEmailData = {
+  number: number
+  customerName: string
+  orderUrl: string
+  wordmarkUrl?: string
+  /** The Emails tab's preview only (see ConfirmationData) */
+  preview?: boolean
+}
+export type BuiltData = StatusEmailData & { delivery: 'shipping' | 'local_delivery' | 'pickup' }
+/** `textNumber`: the studio's number for texts as it is shown ("(310) 555-0100"), or null when none is set: the email then asks for a reply only. */
+export type ReadyData = StatusEmailData & { textNumber: string | null }
+
+/** A short note about where the order stands: a heading, the order's number, a greeting, a few sentences, and the way to its page. No date is promised. */
+function statusEmail(data: StatusEmailData, subject: string, heading: string, sentences: string[]): RenderedEmail {
+  const title = oneLine(subject)
+  const body = `<h1 style="margin:0 0 4px;font-family:${FONT};font-size:28px;line-height:34px;font-weight:600;color:${INK}">${esc(heading)}</h1>
+<p style="margin:0 0 24px;font-family:${FONT};font-size:15px;line-height:22px;color:${MUTED}">Order ${orderNo(data.number)}</p>
+${paragraph(esc(greeting(data.customerName)))}
+${sentences.map((sentence) => paragraph(esc(sentence))).join('\n')}
+${button('View your order', data.orderUrl)}
+<div style="height:16px;line-height:16px">&nbsp;</div>`
+  const text = [
+    heading,
+    `Order ${orderNo(data.number)}`,
+    '',
+    greeting(data.customerName),
+    '',
+    ...sentences.flatMap((sentence) => [sentence, '']),
+    ...(webAddress(data.orderUrl) === '' ? [] : [`View your order: ${webAddress(data.orderUrl)}`, '']),
+    'Reply to this email and it reaches the studio.',
+    'Squarage Studio',
+  ].join('\n')
+  return { subject: title, html: page(title, data.wordmarkUrl, data.preview === true, body), text }
+}
+
+/** In production: the build has started. */
+export function inProductionEmail(data: StatusEmailData): RenderedEmail {
+  return statusEmail(data, `Your Squarage order ${orderNo(data.number)} is in production`, 'We have started', ['We have started building your order.', 'We will write again when it is ready.'])
+}
+
+/** Built: what comes next depends on how the order gets to the customer. */
+export function builtEmail(data: BuiltData): RenderedEmail {
+  const next = data.delivery === 'shipping' ? ['Next we pack it and send it.', 'You will get the tracking when it ships.'] : ['We will write soon to arrange the handover.']
+  return statusEmail(data, `Your Squarage order ${orderNo(data.number)} is built`, 'It is built', ['Your order is built.', ...next])
+}
+
+/** Ready for pickup: no address is written. It asks for a reply, or a text when the studio's number is set, to pick a time. */
+export function readyForPickupEmail(data: ReadyData): RenderedEmail {
+  const number = oneLine(data.textNumber ?? '')
+  const ask = number === '' ? 'Reply to this email to pick a time.' : `Reply to this email or text us at ${number} to pick a time.`
+  return statusEmail(data, `Your Squarage order ${orderNo(data.number)} is ready for pickup`, 'Ready for pickup', ['Your order is ready.', ask])
+}
+
+export type ReceiptData = {
+  number: number
+  customerName: string
+  lines: EmailLine[]
+  subtotalCents: number
+  discountCents: number
+  shippingCents: number
+  /** The delivery choice's label, "Standard", or null */
+  shippingLabel: string | null
+  taxCents: number
+  /** What was paid, or what is due on an order not paid yet */
+  totalCents: number
+  delivery: 'shipping' | 'local_delivery' | 'pickup'
+  /** How it was paid, in words: "Paid Dec 5, 2026 in cash", "Refunded". Not read on an order that is not paid */
+  paidWords: string
+  /** Not paid yet: the total is what is due */
+  unpaid: boolean
+  /** What was refunded of it, in cents (0 for none): said on its own line unless `paidWords` says all of it was */
+  refundedCents: number
+  orderUrl: string
+  wordmarkUrl?: string
+  /** The Emails tab's preview only (see ConfirmationData) */
+  preview?: boolean
+}
+
+/** The receipt, sent when the office presses Email the receipt: the items, the sums, and how it was paid, or what is due when it is not. */
+export function receiptEmail(data: ReceiptData): RenderedEmail {
+  const subject = oneLine(`Your Squarage receipt, order ${orderNo(data.number)}`)
+  const totals = [
+    { label: 'Subtotal', amount: emailMoney(data.subtotalCents) },
+    ...(data.discountCents > 0 ? [{ label: 'Discount', amount: `-${emailMoney(data.discountCents)}` }] : []),
+    { label: data.shippingLabel && data.delivery !== 'pickup' ? `Shipping (${oneLine(data.shippingLabel)})` : 'Shipping', amount: emailMoney(data.shippingCents) },
+    { label: 'Tax', amount: emailMoney(data.taxCents) },
+    { label: data.unpaid ? 'Total due' : 'Total', amount: emailMoney(data.totalCents), strong: true },
+  ]
+  const paid = oneLine(data.paidWords)
+  const money = data.unpaid
+    ? [`Not paid yet. Total due ${emailMoney(data.totalCents)}.`]
+    : [paid === '' ? '' : `${paid}.`, data.refundedCents > 0 && paid !== 'Refunded' ? `Refunded ${emailMoney(data.refundedCents)}.` : ''].filter(Boolean)
+  const intro = `Here is your receipt for order ${orderNo(data.number)}.`
+  const body = `<h1 style="margin:0 0 4px;font-family:${FONT};font-size:28px;line-height:34px;font-weight:600;color:${INK}">Your receipt</h1>
+<p style="margin:0 0 24px;font-family:${FONT};font-size:15px;line-height:22px;color:${MUTED}">Order ${orderNo(data.number)}</p>
+${paragraph(esc(greeting(data.customerName)))}
+${paragraph(esc(intro))}
+${itemRows(data.lines, data.preview === true)}
+${totalRows(totals)}
+${money.map((line) => paragraph(esc(line))).join('\n')}
+${button('View your order', data.orderUrl)}
+<div style="height:16px;line-height:16px">&nbsp;</div>`
+  const text = [
+    'Your receipt',
+    `Order ${orderNo(data.number)}`,
+    '',
+    greeting(data.customerName),
+    '',
+    intro,
+    '',
+    ...data.lines.map(lineText),
+    '',
+    ...totals.map((row) => `${row.label}: ${row.amount}`),
+    '',
+    ...money,
+    '',
+    ...(webAddress(data.orderUrl) === '' ? [] : [`View your order: ${webAddress(data.orderUrl)}`, '']),
+    'Reply to this email and it reaches the studio.',
+    'Squarage Studio',
+  ].join('\n')
+  return { subject, html: page(subject, data.wordmarkUrl, data.preview === true, body), text }
+}
+
