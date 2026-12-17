@@ -207,6 +207,18 @@ export default function OverlaysDemo() {
               { label: 'Schedule', href: '/orders/schedule' },
             ]}
           />
+          <div className="mt-4">
+            <Tabs
+              label="Kit views, compact with counts"
+              compact
+              current="/kit"
+              tabs={[
+                { label: 'Open', href: '/kit', count: 9 },
+                { label: 'Unpaid', href: '/kit?tab=unpaid', count: 2 },
+                { label: 'Done', href: '/kit?tab=done' },
+              ]}
+            />
+          </div>
         </Card>
       </Part>
 

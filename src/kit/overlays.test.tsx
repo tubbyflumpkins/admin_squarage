@@ -17,6 +17,12 @@ test('a click on the backdrop closes, a click inside does not', async () => { co
 test('a closed dialog renders nothing', () => { render(<Dialog open={false} onClose={() => {}} title="Hidden">x</Dialog>); expect(screen.queryByRole('dialog')).toBeNull() })
 test('Menu opens, runs the item and closes', async () => { const onSelect = vi.fn(); render(<Menu label="Account" trigger={<span>Dylan</span>} items={[{ label: 'Sign out', onSelect }]} />); await userEvent.click(screen.getByRole('button', { name: 'Account' })); await userEvent.click(screen.getByRole('menuitem', { name: 'Sign out' })); expect(onSelect).toHaveBeenCalled(); expect(screen.queryByRole('menuitem')).toBeNull() })
 test('Tabs marks the current tab', () => { render(<Tabs label="Orders" current="/orders/schedule" tabs={[{ label: 'List', href: '/orders' }, { label: 'Schedule', href: '/orders/schedule' }]} />); expect(screen.getByRole('link', { name: 'Schedule' })).toHaveAttribute('aria-current', 'page'); expect(screen.getByRole('link', { name: 'List' })).not.toHaveAttribute('aria-current') })
+test('Tabs says a count after its label, in the link\'s name, and a tab with none says only its label', () => {
+  render(<Tabs label="Views" compact current="/orders" tabs={[{ label: 'Open', href: '/orders', count: 9 }, { label: 'Unpaid', href: '/orders?tab=unpaid', count: 0 }, { label: 'Done', href: '/orders?tab=done' }]} />)
+  expect(screen.getByRole('link', { name: 'Open 9' })).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByRole('link', { name: 'Unpaid 0' })).toHaveAttribute('href', '/orders?tab=unpaid')
+  expect(screen.getByRole('link', { name: 'Done' })).toBeInTheDocument()
+})
 test('a toast shows and leaves after 4 seconds', () => { vi.useFakeTimers(); function T() { const { show } = useToast(); return <button onClick={() => show('Saved')}>go</button> } render(<ToastProvider><T /></ToastProvider>); fireEvent.click(screen.getByText('go')); expect(screen.getByText('Saved')).toBeInTheDocument(); act(() => { vi.advanceTimersByTime(4100) }); expect(screen.queryByText('Saved')).toBeNull(); vi.useRealTimers() })
 
 test('the dialog is modal and named by its title', () => { render(<Dialog open onClose={() => {}} title="Add task">x</Dialog>); const d = screen.getByRole('dialog', { name: 'Add task' }); expect(d).toHaveAttribute('aria-modal', 'true') })
