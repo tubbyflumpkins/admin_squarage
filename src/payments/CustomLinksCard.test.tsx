@@ -67,14 +67,14 @@ test('a paid link with no order offers Add to orders, a secondary button, which 
   expect(row.getByText('Paid')).toBeInTheDocument()
   await userEvent.click(row.getByRole('button', { name: 'Add to orders' }))
   expect(addLinkToOrders).toHaveBeenCalledWith({ token: paid.token })
-  expect(await screen.findByText('Added as order 42.')).toBeInTheDocument()
+  expect(await screen.findByText('Added as order #0042.')).toBeInTheDocument()
 })
 
 test('a link some other press already made an order of says so, not Added', async () => {
   vi.mocked(addLinkToOrders).mockResolvedValue({ ok: true, data: { id: 'o1', number: 41, already: true } })
   render(card([link(1, { state: 'paid' })]))
   await userEvent.click(screen.getByRole('button', { name: 'Add to orders' }))
-  expect(await screen.findByText('Already order 41.')).toBeInTheDocument()
+  expect(await screen.findByText('Already order #0041.')).toBeInTheDocument()
   expect(screen.queryByText(/Added as/)).toBeNull()
 })
 
@@ -96,7 +96,7 @@ test('while a link offers Add to orders, the card asks to check it is not alread
 test('a link with an order links to it, and offers nothing to add', () => {
   render(card([link(1, { state: 'paid', order: { id: 'o7', number: 41 } })]))
   const row = within(rowOf('E2E links: Customer 1'))
-  expect(row.getByRole('link', { name: 'Order 41' })).toHaveAttribute('href', '/orders/o7')
+  expect(row.getByRole('link', { name: 'Order #0041' })).toHaveAttribute('href', '/orders/o7')
   expect(row.queryByRole('button')).toBeNull()
 })
 

@@ -952,14 +952,14 @@ test.describe("labs' customer links", () => {
       from orders where share_token = ${token}`
     expect(order).toMatchObject({ source: 'custom_link', customer_name: name, shipping_cents: 0, tax_cents: 0, placed: '2026-12-02', paid: '2026-12-02', paid_via: 'other' })
     expect(order.due).not.toBeNull()
-    await expect(row.getByRole('link', { name: `Order ${order.number}`, exact: true })).toHaveAttribute('href', `/orders/${order.id}`)
+    await expect(row.getByRole('link', { name: `Order ${orderNumber(Number(order.number))}`, exact: true })).toHaveAttribute('href', `/orders/${order.id}`)
     expect(await itemsOf(String(order.id))).toEqual([{ title: 'Custom console, Walnut', quantity: 1, unit_cents: 55_000, from_stock: false, state: 'to_build' }])
     expect(await tasksIn(String(order.project_id))).toEqual([{ title: 'Build Custom console, Walnut', due: order.due, done: false }])
     expect((await database()`select name from projects where id = ${order.project_id}`)[0].name).toBe(orderLabel(Number(order.number), name))
     expect(await inventedRows()).toEqual(before)
 
     // Its own page: paid, the one line
-    await row.getByRole('link', { name: `Order ${order.number}`, exact: true }).click()
+    await row.getByRole('link', { name: `Order ${orderNumber(Number(order.number))}`, exact: true }).click()
     await expect(page.getByRole('heading', { level: 1, name: `Order ${orderNumber(Number(order.number))}`, exact: true })).toBeVisible()
     await expect(card(page, 'Customer').getByText(name, { exact: true })).toBeVisible()
     await expect(card(page, 'Receipt').getByText('Custom console, Walnut')).toBeVisible()
