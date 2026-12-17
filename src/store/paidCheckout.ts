@@ -84,11 +84,12 @@ export type CheckoutEffect =
   /** The event names a checkout but is no payment to make an order of (an unreadable unpaid session, `no_payment_required`): recorded `ignored`, nothing else. */
   | { kind: 'ignored' }
   /**
-   * A session that says it is paid whose core (its id, its payment intent, what it took) cannot be read: recorded
-   * `unreadable` with a task for the owner. `reference`: the payment intent's id, else the session's, else null,
-   * for the task to name by its last six characters. Never `ignored`: money may have arrived.
+   * A completed session that says it is paid, or whose `payment_status` cannot be read, whose core (its id, its
+   * payment intent, what it took) cannot be read: recorded `unreadable` with a task for the owner. `reference`: the
+   * payment intent's id (a `Payment`), else the session's (a `Checkout session`), else null (the event), for the
+   * task to name by its last six characters. Never `ignored`: money may have arrived.
    */
-  | { kind: 'unreadable_paid'; reference: string | null }
+  | { kind: 'unreadable_paid'; reference: { kind: 'Payment' | 'Checkout session'; id: string } | null }
 
 const EMAIL_MAX = 320
 const NAME_MAX = 200
@@ -137,13 +138,24 @@ export function checkoutEffectOf(event: StripeEvent): CheckoutEffect {
   const first = head.safeParse(raw)
   const paying = event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded'
   const says = (value: unknown) => (typeof value === 'string' && value !== '' && value.length <= 255 ? value : null)
-  if (!first.success) return paying && raw.payment_status === 'paid' ? { kind: 'unreadable_paid', reference: says(raw.payment_intent) ?? says(raw.id) } : { kind: 'ignored' }
+  /** What the task names: the payment intent when its id can be read, else the session. */
+  const referenceOf = (intent: unknown, session: unknown): { kind: 'Payment' | 'Checkout session'; id: string } | null => {
+    const payment = says(intent)
+    if (payment !== null) return { kind: 'Payment', id: payment }
+    const checkout = says(session)
+    return checkout === null ? null : { kind: 'Checkout session', id: checkout }
+  }
+  if (!first.success) {
+    // A payment status that is read as something other than paid is no payment (unpaid, no_payment_required); one that cannot be read at all may be money
+    const unpaid = typeof raw.payment_status === 'string' && raw.payment_status !== 'paid'
+    return paying && !unpaid ? { kind: 'unreadable_paid', reference: referenceOf(raw.payment_intent, raw.id) } : { kind: 'ignored' }
+  }
   const sessionId = first.data.id
   if (event.type === 'checkout.session.expired') return { kind: 'expired', sessionId, checkoutId }
   if (event.type === 'checkout.session.async_payment_failed' || first.data.payment_status === 'unpaid') return { kind: 'not_paid', sessionId, checkoutId }
   if (first.data.payment_status !== 'paid') return { kind: 'ignored' }
   const base = core.safeParse(raw)
-  if (!base.success) return { kind: 'unreadable_paid', reference: says(raw.payment_intent) ?? says(sessionId) }
+  if (!base.success) return { kind: 'unreadable_paid', reference: referenceOf(raw.payment_intent, sessionId) }
 
   const totals = part(details, raw.total_details)
   const cost = part(shippingCost, raw.shipping_cost)
@@ -182,7 +194,7 @@ export type PaidRow = Pick<CheckoutRow, 'id' | 'status' | 'orderId' | 'sessionId
  * The tasks a paid checkout can raise, each at most once per order. Each is the order's title text after
  * "Order #N": `taskTitle` puts them together, and the SQL builds the same text (paidStatements.ts).
  */
-export const CHECKOUT_FLAGS = ['amount', 'delivery_choice', 'delivery', 'lines', 'late', 'old_session', 'no_email'] as const
+export const CHECKOUT_FLAGS = ['amount', 'delivery_choice', 'delivery', 'lines', 'late', 'old_session', 'no_email', 'link_changed'] as const
 export type Flag = (typeof CHECKOUT_FLAGS)[number]
 
 const TASK_ENDS: Record<Flag, string> = {
@@ -193,6 +205,7 @@ const TASK_ENDS: Record<Flag, string> = {
   late: ' was paid after its checkout expired. Check it before building.',
   old_session: ' was paid through an old checkout session. Check the amount.',
   no_email: ' has no email address. The confirmation was not queued.',
+  link_changed: ': the link changed while it was being paid. Check the price and the design.',
 }
 
 /** The words of a flag's task after "Order #N" (never a customer's name or address). */
@@ -204,11 +217,11 @@ export const taskTitle = (flag: Flag, number: number): string => `Order #${numbe
 /** The task for a payment that arrived for a checkout that does not exist: names the payment by its last six characters, as the dispute task does. */
 export const unknownCheckoutTitle = (paymentIntentId: string): string => `A payment arrived for a checkout that does not exist. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
 
-/** The task for a payment that arrived for a checkout whose row cannot be used (unreadable, no order id, or a link's until its task): the same naming. */
+/** The task for a payment that arrived for a checkout whose row cannot be used (unreadable, no order id, no lines, or a link's with no token or option): the same naming. */
 export const unusableCheckoutTitle = (paymentIntentId: string): string => `A payment arrived for a checkout that could not be read. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
 
-/** The task for a paid session whose core could not be read: named by the last six characters of the payment's id, else the session's, else the event's. */
-export const unreadablePaymentTitle = (reference: { kind: 'Payment' | 'Event'; id: string }): string => `A payment arrived that could not be read. Look at it in Stripe. ${reference.kind} …${reference.id.slice(-6)}.`
+/** The task for a paid session whose core could not be read: "Payment …xxxxxx" only for a payment intent's id, "Checkout session …xxxxxx" when only the session's could be read, else "Event …xxxxxx". */
+export const unreadablePaymentTitle = (reference: { kind: 'Payment' | 'Checkout session' | 'Event'; id: string }): string => `A payment arrived that could not be read. Look at it in Stripe. ${reference.kind} …${reference.id.slice(-6)}.`
 
 /** The flags that make an order's outcome `paid_differs` (the Money card says Stripe took other than the order): the rest only raise a task. */
 const DIFFERS: readonly Flag[] = ['amount', 'delivery_choice', 'delivery', 'lines']
@@ -277,8 +290,12 @@ export function paidThroughOldSession(row: PaidRow, facts: PaidFacts): boolean {
   return facts.sessionId !== row.sessionId || (facts.orderId !== null && facts.orderId !== row.orderId)
 }
 
-/** Every check over (the row, the paid session): the flags that need a task, in a fixed order. Empty: the money is what the checkout asked for. */
-export function checkPaid(row: PaidRow, facts: PaidFacts): Flag[] {
+/**
+ * Every check over (the row, the paid session): the flags that need a task, in a fixed order. Empty: the money is what the checkout asked for.
+ * `linkChanged`: the checkout is a link's and the link is no longer as it was when the checkout was made (re-priced, another design, revoked, gone):
+ * the money still makes the order, and the owner is told to check the price and the design.
+ */
+export function checkPaid(row: PaidRow, facts: PaidFacts, linkChanged = false): Flag[] {
   const flags: Flag[] = []
   if (!amountMatches(row, facts)) flags.push('amount')
   if (row.delivery === 'ship' && matchedOffer(row, facts) !== null && !shippingAmountMatches(row, facts)) flags.push('delivery_choice')
@@ -287,6 +304,7 @@ export function checkPaid(row: PaidRow, facts: PaidFacts): Flag[] {
   if (paidLate(row)) flags.push('late')
   if (paidThroughOldSession(row, facts)) flags.push('old_session')
   if (facts.email === '' && emailOf(row.contact.email) === '') flags.push('no_email')
+  if (linkChanged) flags.push('link_changed')
   return flags
 }
 
@@ -314,10 +332,10 @@ export const FALLBACK_NAME = 'Website customer'
 /**
  * The order's own fields. Amounts are Stripe's. The address is the row's when the delivery check passed (it equals
  * Stripe's, and the row keeps the phone and the name as typed); otherwise Stripe's own, since that is what was
- * paid for. The name is the shipping name, else the contact's, else "Website customer". The email is Stripe's,
- * else the contact's when it is a valid one.
+ * paid for. The name is the shipping name, else the contact's, else a link's customer name (`linkName`: only for a
+ * link's checkout), else "Website customer". The email is Stripe's, else the contact's when it is a valid one.
  */
-export function orderRecordOf(row: PaidRow, facts: PaidFacts, flags: readonly Flag[]): OrderRecord {
+export function orderRecordOf(row: PaidRow, facts: PaidFacts, flags: readonly Flag[], linkName = ''): OrderRecord {
   const offer = matchedOffer(row, facts)
   const pickup = row.delivery === 'pickup'
   const verified = !flags.includes('delivery')
@@ -327,7 +345,7 @@ export function orderRecordOf(row: PaidRow, facts: PaidFacts, flags: readonly Fl
     if (verified && row.shipTo !== null) shipTo = { ...row.shipTo, name: clean(facts.shipTo?.name) || row.shipTo.name }
     else if (facts.shipTo?.address) shipTo = { name: facts.shipTo.name || row.shipTo?.name || '', ...(row.contact.phone ? { phone: row.contact.phone } : {}), address: facts.shipTo.address }
   }
-  const name = clean(shipTo?.name) || clean(row.contact.name) || FALLBACK_NAME
+  const name = clean(shipTo?.name) || clean(row.contact.name) || clean(linkName) || FALLBACK_NAME
   const phone = clean(row.contact.phone) || clean(row.shipTo?.phone)
   return {
     customerName: name.slice(0, NAME_MAX),

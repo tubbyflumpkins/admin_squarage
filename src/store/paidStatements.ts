@@ -1,7 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
 import { orderWrite, payOrder, projectNameOf } from '@/orders/statements'
-import { personTask, recordedAs, titleLock, type EventBatch, type EventRow } from '@/payments/statements'
+import { lockLink, personTask, recordedAs, titleLock, type EventBatch, type EventRow } from '@/payments/statements'
 import { CHECKOUT_FLAGS, differs, taskEnd, unknownCheckoutTitle, unreadablePaymentTitle, unusableCheckoutTitle, type Flag, type OrderRecord, type PaidFacts } from './paidCheckout'
 import type { CheckoutRow } from './checkoutRows'
 import { frozenLineName } from './freeze'
@@ -9,6 +9,11 @@ import { frozenLineName } from './freeze'
 // The SQL of a website checkout's webhook events. Each event is one batch (the Neon HTTP driver has no
 // interactive transaction), every statement "if absent", so Stripe sending an event twice, or the completed and
 // the async-succeeded events of one payment at once, makes one order.
+//
+// A link's checkout also takes an advisory lock on the link's token FIRST (before its own row's lock, always in that
+// order), so two checkouts of one link paid at the same moment take turns: the second decides its outcome after the
+// first's order is committed, finds it, and is recorded `paid_twice` on the order that holds the link, never a second
+// order and never an error on the unique `share_token`.
 //
 // The checkout's row is locked first (`for update`), then a guard checks the row is still as the handler read it
 // (its `updated_at` marker: every writer of `checkouts` moves it): the checks were worked out in TypeScript from
@@ -37,8 +42,20 @@ export function rowUnchanged(checkoutId: string, marker: string | null): SQL {
     from (select 1) one left join checkouts c on c.id = ${checkoutId}`
 }
 
-/** What a paid event comes to, from the row as it is behind the lock. `differs`: the checks found the money other than the checkout asked for. */
-function paidOutcome(paymentIntentId: string, withFlags: boolean): SQL {
+/**
+ * What a paid event comes to, from the row as it is behind the lock. `differs`: the checks found the money other than the
+ * checkout asked for. A link's checkout (`byLink`) is also `already_paid` when the order that holds the link holds this
+ * payment, and `paid_twice` when it holds another (an order made by hand, or by another checkout, of the same link).
+ */
+function paidOutcome(paymentIntentId: string, withFlags: boolean, byLink = false): SQL {
+  if (byLink) {
+    return sql`case
+      when c.id is null then 'no_checkout'
+      when exists (select 1 from orders o where (o.id = c.order_id or o.share_token = c.share_token) and o.stripe_payment_intent_id = ${paymentIntentId}) then 'already_paid'
+      when exists (select 1 from orders o where o.id = c.order_id or o.share_token = c.share_token) then 'paid_twice'
+      when ${withFlags}::boolean then 'paid_differs'
+      else 'paid' end`
+  }
   return sql`case
     when c.id is null then 'no_checkout'
     when exists (select 1 from orders o where o.id = c.order_id and o.stripe_payment_intent_id = ${paymentIntentId}) then 'already_paid'
@@ -51,11 +68,13 @@ function paidOutcome(paymentIntentId: string, withFlags: boolean): SQL {
  * The event's row, inserted only if it is not there, with the checkout's order id (the order may not exist yet)
  * and `outcome`. Answers `outcome`, and fails the batch (division by zero) when the row was there already.
  */
-export function recordCheckoutEvent(event: EventRow, checkoutId: string, outcome: SQL): SQL {
+export function recordCheckoutEvent(event: EventRow, checkoutId: string, outcome: SQL, byLink = false): SQL {
+  // A link's payment that finds the link held by another order is recorded on that order (the one the refund task names)
+  const orderId = byLink ? sql`coalesce((select o.id from orders o where o.share_token = c.share_token limit 1), c.order_id)` : sql`c.order_id`
   return sql`
     with recorded as (
       insert into stripe_events (id, type, object_id, order_id, outcome)
-      select ${event.id}, ${event.type}, ${event.objectId}, c.order_id, ${outcome}::varchar
+      select ${event.id}, ${event.type}, ${event.objectId}, ${orderId}, ${outcome}::varchar
       from (select 1) one left join checkouts c on c.id = ${checkoutId}
       on conflict (id) do nothing
       returning outcome, order_id
@@ -105,21 +124,36 @@ export function paidCheckoutBatch(
 ): EventBatch {
   const { row } = found
   const orderId = row.orderId!
+  // A link's checkout (its token and option are on the row: the handler sends nothing else here)
+  const link = row.kind === 'link' && row.shareToken !== null && row.shareOption !== null ? { token: row.shareToken, option: row.shareOption } : null
   const pays = recordedAs(event.id, PAYS)
   const payOutcomes = PAYS
-  const statements: SQL[] = [
-    lockCheckout(row.id),
-    rowUnchanged(row.id, found.marker),
-    recordCheckoutEvent(event, row.id, paidOutcome(facts.paymentIntentId, differs(flags))),
-    sql`insert into projects (id, name) select ${ids.projectId}, '' where ${pays} on conflict (id) do nothing`,
-    sql`
+  // Completed once paid, and, for a link, when its payment was a second one (it is paid, though it makes no order: the start call must say closed, and a refund of it must not wait for an order)
+  const completes = link === null ? pays : recordedAs(event.id, [...PAYS, 'paid_twice'])
+  const orderInsert = link === null
+    ? sql`
       insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, tax_cents, placed_day, project_id,
         status_token, checkout_id, customer_phone, ship_to, shipping_service, stripe_payment_intent_id, stripe_paid_cents, stripe_paid_at)
       select ${orderId}, 'stripe', ${order.customerName}, ${order.customerEmail}, ${order.delivery}, ${order.address}, 'Website', ${order.shippingCents}::int, ${order.taxCents}::int,
         ${at.paidDay}::date, ${ids.projectId}, c.status_token, c.id, ${order.customerPhone}::text, ${order.shipTo === null ? null : JSON.stringify(order.shipTo)}::jsonb,
         ${order.shippingService}::text, ${facts.paymentIntentId}, ${facts.totalCents}::int, ${instant(at.created)}
       from checkouts c
-      where c.id = ${row.id} and ${pays} and not exists (select 1 from orders o where o.id = ${orderId})`,
+      where c.id = ${row.id} and ${pays} and not exists (select 1 from orders o where o.id = ${orderId})`
+    : sql`
+      insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, tax_cents, placed_day, project_id,
+        status_token, checkout_id, customer_phone, ship_to, shipping_service, stripe_payment_intent_id, stripe_paid_cents, stripe_paid_at, share_token, share_option)
+      select ${orderId}, 'custom_link', ${order.customerName}, ${order.customerEmail}, ${order.delivery}, ${order.address}, 'Website', ${order.shippingCents}::int, ${order.taxCents}::int,
+        ${at.paidDay}::date, ${ids.projectId}, c.status_token, c.id, ${order.customerPhone}::text, ${order.shipTo === null ? null : JSON.stringify(order.shipTo)}::jsonb,
+        ${order.shippingService}::text, ${facts.paymentIntentId}, ${facts.totalCents}::int, ${instant(at.created)}, c.share_token, c.share_option
+      from checkouts c
+      where c.id = ${row.id} and ${pays} and not exists (select 1 from orders o where o.id = ${orderId})`
+  const statements: SQL[] = [
+    ...(link === null ? [] : [lockLink(link.token)]),
+    lockCheckout(row.id),
+    rowUnchanged(row.id, found.marker),
+    recordCheckoutEvent(event, row.id, paidOutcome(facts.paymentIntentId, differs(flags), link !== null), link !== null),
+    sql`insert into projects (id, name) select ${ids.projectId}, '' where ${pays} on conflict (id) do nothing`,
+    orderInsert,
     sql`update projects set name = (select ${projectNameOf('o')} from orders o where o.id = ${orderId}) where id = ${ids.projectId} and ${pays}`,
     ...row.lines.map(
       (line, position) => sql`
@@ -134,7 +168,14 @@ export function paidCheckoutBatch(
     sql`
       update checkouts c set status = 'completed', completed_at = now(), stripe_payment_intent_id = ${facts.paymentIntentId},
         updated_at = greatest(clock_timestamp(), c.updated_at + interval '1 microsecond')
-      where c.id = ${row.id} and ${pays}`,
+      where c.id = ${row.id} and ${completes}`,
+    // After a link's first payment its other open checkouts are ended (their Stripe sessions are expired after the batch, best effort;
+    // the start call's "already paid" refusal is the real gate)
+    ...(link === null
+      ? []
+      : [sql`
+          update checkouts c set status = 'expired', updated_at = greatest(clock_timestamp(), c.updated_at + interval '1 microsecond')
+          where c.share_token = ${link.token} and c.kind = 'link' and c.id <> ${row.id} and c.status = 'open' and ${pays}`]),
     sql`
       insert into order_emails (id, order_id, kind, to_email, status)
       select ${ids.emailId}, o.id, 'confirmation', ${order.customerEmail}, 'queued'
@@ -142,10 +183,15 @@ export function paidCheckoutBatch(
       where o.id = ${orderId} and ${pays} and ${order.customerEmail}::text <> ''
       on conflict do nothing`,
     ...CHECKOUT_FLAGS.filter((flag) => flags.includes(flag)).map((flag) => orderTask(event, orderId, sql`'Order #' || o.number || ${taskEnd(flag)}::text`, payOutcomes, at)),
-    personTask(event.id, { id: orderId }, 'refund', ['paid_twice'], at),
+    // The refund task of a second payment: on the order that holds the payment's checkout, or, for a link, the one that holds the link
+    personTask(event.id, link === null ? { id: orderId } : { shareToken: link.token }, 'refund', ['paid_twice'], at),
   ]
-  const recordAt = 2
-  statements.push(sql`select o.number from orders o where o.id = ${orderId}`)
+  const recordAt = link === null ? 2 : 3
+  statements.push(
+    link === null
+      ? sql`select o.number from orders o where o.id = ${orderId}`
+      : sql`select o.number from orders o where o.id = ${orderId} or o.share_token = ${link.token} order by (o.id = ${orderId}) desc limit 1`,
+  )
   return { statements, recordAt, numberAt: statements.length - 1 }
 }
 
@@ -189,11 +235,12 @@ export function unusableCheckoutBatch(event: EventRow, checkoutId: string, payme
 }
 
 /**
- * A session that says it was paid whose core could not be read: recorded `unreadable`, with a task naming the
- * payment by the last six characters of the payment's id, else the session's, else (nothing readable) the event's.
+ * A session that says it was paid (or whose payment status could not be read) whose core could not be read: recorded
+ * `unreadable`, with a task naming the payment by the last six characters of its payment intent's id (`Payment`), else
+ * of the session's (`Checkout session`), else (nothing readable) the event's.
  */
-export function unreadablePaymentBatch(event: EventRow, checkoutId: string, reference: string | null, at: { ownerId: string | null; today: Day }): EventBatch {
-  const title = unreadablePaymentTitle(reference === null ? { kind: 'Event', id: event.id } : { kind: 'Payment', id: reference })
+export function unreadablePaymentBatch(event: EventRow, checkoutId: string, reference: { kind: 'Payment' | 'Checkout session'; id: string } | null, at: { ownerId: string | null; today: Day }): EventBatch {
+  const title = unreadablePaymentTitle(reference === null ? { kind: 'Event', id: event.id } : reference)
   return { statements: [lockCheckout(checkoutId), recordCheckoutEvent(event, checkoutId, sql`'unreadable'`), ...ownerTask(event.id, 'unreadable', title, at)], recordAt: 1 }
 }
 

@@ -7,7 +7,7 @@ import { dueDayFor } from '@/orders/rules'
 import { database, type Row } from '@/orders/write'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
 import { checkoutIdOf } from '@/store/paidCheckout'
-import { fulfilCheckoutEvent, liveReadCheckout, type CheckoutReader } from '@/store/paidWebhook'
+import { fulfilCheckoutEvent, liveReadCheckout, type CheckoutReader, type LinkWebhook } from '@/store/paidWebhook'
 import { effectOf, objectIdOf, type PaidSession } from './events'
 import { OUTCOMES, type Outcome } from './payment'
 import {
@@ -51,6 +51,8 @@ export type WebhookDeps = {
   production: boolean
   /** A website checkout's row, as the webhook reads it before a paid session is checked against it (liveReadCheckout when left out). */
   readCheckout?: CheckoutReader
+  /** A link's world for a paid link checkout: the link as it is now, and its other sessions (liveLinkWebhook when left out). */
+  links?: LinkWebhook
 }
 
 /** The webhook's dependencies on this server: the database, the settings, the clock, VERCEL_ENV. */

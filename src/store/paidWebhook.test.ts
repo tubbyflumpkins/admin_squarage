@@ -173,7 +173,9 @@ test('a row the webhook cannot use (unreadable, a link\'s, no order id, no lines
 test('a paid session whose core cannot be read: recorded unreadable with a task naming its payment (else its session, else the event); never ignored; 200', async () => {
   for (const [over, title] of [
     [{ amount_total: null }, 'A payment arrived that could not be read. Look at it in Stripe. Payment …itPaid.'],
-    [{ amount_total: null, payment_intent: null }, 'A payment arrived that could not be read. Look at it in Stripe. Payment …itPaid.'],
+    [{ amount_total: null, payment_intent: null }, 'A payment arrived that could not be read. Look at it in Stripe. Checkout session …itPaid.'],
+    [{ payment_status: undefined }, 'A payment arrived that could not be read. Look at it in Stripe. Payment …itPaid.'],
+    [{ payment_status: undefined, payment_intent: null }, 'A payment arrived that could not be read. Look at it in Stripe. Checkout session …itPaid.'],
     [{ amount_total: null, payment_intent: null, id: 5 }, 'A payment arrived that could not be read. Look at it in Stripe. Event …654321.'],
   ] as const) {
     const { deps, sent, reads } = stand(() => 'none', (statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'unreadable' }] : [])))

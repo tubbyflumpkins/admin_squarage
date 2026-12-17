@@ -4,11 +4,13 @@ import { database } from '@/orders/write'
 import type { EventBatch, EventRow } from '@/payments/statements'
 import type { StripeEvent } from '@/payments/stripe'
 import type { Outcome } from '@/payments/payment'
-import { checkoutRowOf, readStatement } from './checkoutRowParse'
-import { fulfilCheckoutEvent as fulfil, type CheckoutRead, type CheckoutReader, type CheckoutWebhookDeps } from './paidFulfil'
+import { checkoutPayments } from '@/payments/stripe'
+import { checkoutRowOf, openOfLinkStatement, readStatement } from './checkoutRowParse'
+import { liveLinkStore } from './linkRead'
+import { fulfilCheckoutEvent as fulfil, type CheckoutRead, type CheckoutReader, type CheckoutWebhookDeps, type LinkWebhook } from './paidFulfil'
 import { CHANGED } from './paidStatements'
 
-export type { CheckoutRead, CheckoutReader }
+export type { CheckoutRead, CheckoutReader, LinkWebhook }
 
 // The real reader and error test for paidFulfil.ts (the glue): this file is the server's, with the database.
 
@@ -24,7 +26,27 @@ export const liveReadCheckout: CheckoutReader = async (checkoutId) => {
   return { row, projectId: typeof projectId === 'string' && projectId !== '' ? projectId : null }
 }
 
+/** A link's world on this server: labs' rows, the sessions of the link's other open checkouts, and Stripe's expiry. */
+export function liveLinkWebhook(): LinkWebhook {
+  const store = liveLinkStore()
+  return {
+    rows: store.rows,
+    openSessions: async (token, exceptId) => {
+      const answer = await database().execute(openOfLinkStatement(token))
+      return answer.rows.flatMap((found) => {
+        const row = checkoutRowOf(found)
+        return row !== null && row.id !== exceptId && row.sessionId !== null ? [row.sessionId] : []
+      })
+    },
+    expireSession: async (sessionId) => {
+      const payments = checkoutPayments()
+      if (payments === null) throw new Error('Stripe is not connected.')
+      await payments.expireSession(sessionId)
+    },
+  }
+}
+
 /** The event's glue with the real error test: the guard's code (CHANGED) as Postgres answers it. */
 export function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string, deps: Omit<CheckoutWebhookDeps, 'isChanged' | 'readCheckout'> & { readCheckout?: CheckoutReader }, run: (batch: EventBatch) => Promise<{ handled: Outcome | 'duplicate'; number: number | null }>, record: EventRow) {
-  return fulfil(event, checkoutId, { ...deps, readCheckout: deps.readCheckout ?? liveReadCheckout, isChanged: (error) => postgresCodeOf(error) === CHANGED }, run, record)
+  return fulfil(event, checkoutId, { ...deps, readCheckout: deps.readCheckout ?? liveReadCheckout, links: deps.links ?? liveLinkWebhook(), isChanged: (error) => postgresCodeOf(error) === CHANGED }, run, record)
 }

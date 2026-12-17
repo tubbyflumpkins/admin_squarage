@@ -315,11 +315,26 @@ describe('reading an event', () => {
       const found = checkoutEffectOf(event('checkout.session.completed', session(over)))
       expect(found.kind, JSON.stringify(over)).toBe('unreadable_paid')
     }
-    expect(checkoutEffectOf(event('checkout.session.completed', session({ amount_total: null })))).toEqual({ kind: 'unreadable_paid', reference: 'pi_invented' })
-    expect(checkoutEffectOf(event('checkout.session.completed', session({ payment_intent: null })))).toEqual({ kind: 'unreadable_paid', reference: 'cs_test_current' })
+    expect(checkoutEffectOf(event('checkout.session.completed', session({ amount_total: null })))).toEqual({ kind: 'unreadable_paid', reference: { kind: 'Payment', id: 'pi_invented' } })
+    expect(checkoutEffectOf(event('checkout.session.completed', session({ payment_intent: null })))).toEqual({ kind: 'unreadable_paid', reference: { kind: 'Checkout session', id: 'cs_test_current' } })
     expect(checkoutEffectOf(event('checkout.session.async_payment_succeeded', session({ id: 5, payment_intent: null })))).toEqual({ kind: 'unreadable_paid', reference: null })
     expect(checkoutEffectOf(event('checkout.session.completed', session({ id: '' }))).kind).toBe('unreadable_paid')
     expect(checkoutEffectOf(event('checkout.session.completed', session({ id: 'x'.repeat(256) }))).kind).toBe('unreadable_paid')
+  })
+
+  test('a completed session whose payment_status cannot be read is unreadable_paid too, named by its payment, else its session: never ignored (money may have arrived)', () => {
+    for (const type of ['checkout.session.completed', 'checkout.session.async_payment_succeeded']) {
+      for (const status of [undefined, null, 7, {}]) {
+        expect(checkoutEffectOf(event(type, session({ payment_status: status }))), `${type} ${JSON.stringify(status)}`).toEqual({ kind: 'unreadable_paid', reference: { kind: 'Payment', id: 'pi_invented' } })
+        expect(checkoutEffectOf(event(type, session({ payment_status: status, payment_intent: null })))).toEqual({ kind: 'unreadable_paid', reference: { kind: 'Checkout session', id: 'cs_test_current' } })
+      }
+      expect(checkoutEffectOf(event(type, session({ payment_status: undefined, id: 5, payment_intent: null })))).toEqual({ kind: 'unreadable_paid', reference: null })
+      // a status that reads as something else than paid is no payment, whatever else is unreadable
+      expect(checkoutEffectOf(event(type, session({ payment_status: 'unpaid', id: 5 }))).kind).toBe('ignored')
+    }
+    // an expiry or a failed async payment carries no money: not a payment to name, whatever it holds
+    expect(checkoutEffectOf(event('checkout.session.async_payment_failed', session({ payment_status: undefined }))).kind).toBe('ignored')
+    expect(checkoutEffectOf(event('checkout.session.expired', session({ payment_status: undefined }))).kind).toBe('ignored')
   })
 
   test('a session that is not paid and not readable, or paid for nothing (no_payment_required), is ignored', () => {

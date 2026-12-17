@@ -136,10 +136,10 @@ export function sessionStill(orderId: string, at: { token: string; marker: strin
 /** An event's row: its id, type and the id of the object it is about (ids, the type and the outcome only: nothing of a customer's). */
 export type EventRow = { id: string; type: string; objectId: string }
 
-/** Which order an event is about: by its id (a checkout event's client_reference_id), or by the payment it was paid with (a charge's). */
-export type EventOrder = { id: string } | { paymentIntentId: string }
+/** Which order an event is about: by its id (a checkout event's client_reference_id), by the payment it was paid with (a charge's), or by the labs link it holds (a link's second payment: the order that holds the link). */
+export type EventOrder = { id: string } | { paymentIntentId: string } | { shareToken: string }
 
-const orderIs = (key: EventOrder) => ('id' in key ? sql`o.id = ${key.id}` : sql`o.stripe_payment_intent_id = ${key.paymentIntentId}`)
+const orderIs = (key: EventOrder) => ('id' in key ? sql`o.id = ${key.id}` : 'shareToken' in key ? sql`o.share_token = ${key.shareToken}` : sql`o.stripe_payment_intent_id = ${key.paymentIntentId}`)
 
 /** The order paid with this payment, locked until the transaction ends (as lockOrder locks one by its id). */
 export function lockPaidOrder(paymentIntentId: string): SQL {
@@ -384,6 +384,13 @@ export function chargeOrderRead(paymentIntentId: string, orderId: string | null)
 export function titleLock(title: string): SQL {
   return sql`select pg_advisory_xact_lock(hashtextextended(${title}, 0))`
 }
+
+/**
+ * One transaction at a time per link: the advisory lock on the link's token, held to the end of the transaction. Always
+ * taken BEFORE a checkout's row lock, never after (the one order that keeps two checkouts of one link from waiting on
+ * each other's rows). The start and shipping calls take no advisory lock, so they cannot be on the other side of a wait.
+ */
+export const lockLink = (token: string): SQL => sql`select pg_advisory_xact_lock(hashtextextended(${'link:' + token}, 0))`
 
 /**
  * A dispute that found no order holding its payment (recorded `no_order`): a task for the owner, in no project,

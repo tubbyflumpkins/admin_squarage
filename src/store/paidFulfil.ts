@@ -5,6 +5,7 @@ import { recordOnly, type EventBatch, type EventRow } from '@/payments/statement
 import type { StripeEvent } from '@/payments/stripe'
 import type { Outcome } from '@/payments/payment'
 import type { CheckoutRow } from './checkoutRowParse'
+import { linkCustomerName, linkUnchanged, type LinkRow } from './link'
 import { checkoutEffectOf, checkPaid, orderRecordOf } from './paidCheckout'
 import { checkoutExpiredBatch, paidCheckoutBatch, unknownCheckoutBatch, unreadablePaymentBatch, unusableCheckoutBatch } from './paidStatements'
 
@@ -21,11 +22,25 @@ export type CheckoutReader = (checkoutId: string) => Promise<CheckoutRead>
 /** How many times a paid session is checked again against a row that changed under it. */
 const ATTEMPTS = 3
 
+/** What the webhook needs of a link's world: the link as it is now, the sessions of its other open checkouts, and a way to expire one. */
+export type LinkWebhook = {
+  /** The rows of the link with this token (labs' table, read only). Throws when the database cannot be asked. */
+  rows: (token: string) => Promise<LinkRow[]>
+  /** The Stripe sessions of the link's open checkouts other than `exceptId`, read before the batch ends those checkouts. */
+  openSessions: (token: string, exceptId: string) => Promise<string[]>
+  /** Expires one session. Throws when Stripe cannot be asked. */
+  expireSession: (sessionId: string) => Promise<void>
+}
+
 export type CheckoutWebhookDeps = {
   buildOwnerId: () => Promise<string | null>
   leadTimeDays: () => Promise<number>
   now: () => Date
   readCheckout: CheckoutReader
+  /** A link's world; needed only when a paid checkout is a link's (a cart's payment never reads it). */
+  links?: LinkWebhook
+  /** One line of the log, never holding a customer field, a token or a whole id (console.error when left out). */
+  log?: (line: string) => void
   /** Whether a failed write is the guard's (the row changed since it was read): the code `22P02`. */
   isChanged: (error: unknown) => boolean
 }
@@ -36,8 +51,8 @@ type Ran = { handled: Outcome | 'duplicate'; number: number | null }
  * A session event naming `checkoutId`. Paid: the order, checked against the row, in one batch (paidCheckoutBatch).
  * Money that arrived is never dropped and never left without a record the owner sees:
  * - a checkout that does not exist: recorded `no_checkout`, with a task;
- * - a row that cannot be used (unreadable, no order id, no lines, or a link's: the links task replaces that
- *   seam below): recorded `unreadable_checkout`, with a task;
+ * - a row that cannot be used (unreadable, no order id, no lines, or a link's with no token or option):
+ *   recorded `unreadable_checkout`, with a task;
  * - a session whose core cannot be read: recorded `unreadable`, with a task.
  * All three answer 200: a retry would find the same thing. Only what a retry can fix (the database or the batch
  * failing) throws. Expired: the row ends if it is the current session's and its time is up. Unpaid or async-failed
@@ -57,22 +72,49 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     const found = await deps.readCheckout(checkoutId)
     let batch: EventBatch
+    let others: string[] = []
     if (found === 'none') {
       batch = unknownCheckoutBatch(record, checkoutId, facts.paymentIntentId, at)
-    } else if (found === 'unreadable' || found.row.orderId === null || found.row.lines.length === 0 || found.row.kind !== 'cart') {
-      // SEAM (task A5, a custom link's checkout): a paid `link` row is recorded with a task until the links task makes its order here
+    } else if (found === 'unreadable' || found.row.orderId === null || found.row.lines.length === 0 || (found.row.kind === 'link' && (found.row.shareToken === null || found.row.shareOption === null))) {
       batch = unusableCheckoutBatch(record, checkoutId, facts.paymentIntentId, at)
     } else {
       const { row } = found
-      const flags = checkPaid(row, facts)
+      // A link's checkout: the link as it is NOW against what it was when the checkout was made, and the sessions to end after
+      let linkChanged = false
+      let linkName = ''
+      if (row.kind === 'link') {
+        const links = deps.links
+        if (!links) throw new Error('A link\'s payment needs the link reader.')
+        const rows = await links.rows(row.shareToken!)
+        linkChanged = !linkUnchanged(rows, row.shareOption!, row.shareFingerprint)
+        linkName = linkCustomerName(rows, row.shareOption!)
+        others = await links.openSessions(row.shareToken!, row.id)
+      }
+      const flags = checkPaid(row, facts, linkChanged)
       const ids = { projectId: found.projectId ?? randomUUID(), lineIds: row.lines.map(() => randomUUID()), emailId: randomUUID() }
-      batch = paidCheckoutBatch(record, { row, marker: row.marker }, facts, flags, orderRecordOf(row, facts, flags), at, ids)
+      batch = paidCheckoutBatch(record, { row, marker: row.marker }, facts, flags, orderRecordOf(row, facts, flags, linkName), at, ids)
     }
     try {
-      return await run(batch)
+      const ran = await run(batch)
+      // The link's first payment ended its other open checkouts in the batch; their sessions are expired now, best effort
+      // (a failure is logged and goes no further: the start call's "already paid" refusal is the real gate)
+      if (others.length > 0 && (ran.handled === 'paid' || ran.handled === 'paid_differs')) await expireAll(others, checkoutId, deps)
+      return ran
     } catch (error) {
       if (!deps.isChanged(error)) throw error
     }
   }
   throw new Error('The checkout kept changing while its payment was recorded.')
+}
+
+/** Expires each session, one failure at a time (logged by the checkout's last six characters and the session's, never more). */
+async function expireAll(sessions: readonly string[], checkoutId: string, deps: CheckoutWebhookDeps): Promise<void> {
+  const log = deps.log ?? ((line: string) => console.error(line))
+  for (const sessionId of sessions) {
+    try {
+      await deps.links!.expireSession(sessionId)
+    } catch {
+      log(`Stripe checkout …${checkoutId.slice(-6)}: another checkout's session …${sessionId.slice(-6)} of its link could not be expired`)
+    }
+  }
 }
