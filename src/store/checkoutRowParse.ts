@@ -131,12 +131,22 @@ export function readStatement(id: string): SQL {
 }
 
 
-/** The open checkouts of a link, by its token (the one-open-checkout rule), each as readStatement reads one. */
+/** What ending a link's checkout needs of its row: read on its own, so a row whose lines or offers this code cannot read is still found, and ended. */
+export type OpenCheckout = { id: string; sessionId: string | null; statusToken: string | null; shareOption: number | null; marker: string }
+
+/** The open checkouts of a link, by its token (the one-open-checkout rule): only the columns ending one needs, never the lines, address or offers. */
 export function openOfLinkStatement(token: string): SQL {
   return sql`
-    select c.id, c.kind, c.status, c.order_id, c.status_token, c.stripe_session_id, c.share_token, c.share_option, c.share_fingerprint, c.lines::text as lines, c.subtotal_cents, c.delivery,
-      c.customer_name, c.customer_email, c.customer_phone, c.ship_to::text as ship_to, c.offers::text as offers,
-      (extract(epoch from c.expires_at) * 1000)::float8 as expires_ms, c.updated_at::text as marker
+    select c.id, c.stripe_session_id, c.status_token, c.share_option, c.updated_at::text as marker
     from checkouts c where c.share_token = ${token} and c.kind = 'link' and c.status = 'open'
     order by c.created_at, c.id`
+}
+
+const openRow = z.object({ id: z.string(), stripe_session_id: z.string().nullish(), status_token: z.string().nullish(), share_option: z.number().int().nullish(), marker: z.string() })
+
+/** A row of openOfLinkStatement, or null when not even that can be read. */
+export function openCheckoutOf(found: unknown): OpenCheckout | null {
+  const row = openRow.safeParse(found)
+  if (!row.success) return null
+  return { id: row.data.id, sessionId: row.data.stripe_session_id ?? null, statusToken: row.data.status_token ?? null, shareOption: row.data.share_option ?? null, marker: row.data.marker }
 }

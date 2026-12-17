@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { changeStatement, checkoutRowOf, insertStatement, readStatement } from './checkoutRows'
-import { openOfLinkStatement } from './checkoutRowParse'
+import { openCheckoutOf, openOfLinkStatement } from './checkoutRowParse'
 
 const query = (statement: Parameters<PgDialect['sqlToQuery']>[0]) => {
   const { sql, params } = new PgDialect().sqlToQuery(statement)
@@ -111,5 +111,13 @@ describe('a link\'s checkout row', () => {
     const found = query(openOfLinkStatement('tok'))
     expect(found.sql).toContain("c.share_token = $1 and c.kind = 'link' and c.status = 'open'")
     expect(found.params).toEqual(['tok'])
+    // only what ending one needs: never the lines, address or offers, so a row this code cannot parse is still found
+    expect(found.sql).not.toMatch(/c\.lines|c\.ship_to|c\.offers/)
+  })
+
+  test('a row whose lines are garbage is still an open checkout to end', () => {
+    expect(openCheckoutOf({ id: 'c1', stripe_session_id: 'cs_1', status_token: 't', share_option: 2, marker: 'm', lines: 'not json' })).toEqual({ id: 'c1', sessionId: 'cs_1', statusToken: 't', shareOption: 2, marker: 'm' })
+    expect(openCheckoutOf({ id: 'c1', marker: 'm' })).toEqual({ id: 'c1', sessionId: null, statusToken: null, shareOption: null, marker: 'm' })
+    expect(openCheckoutOf({ marker: 'm' })).toBeNull()
   })
 })

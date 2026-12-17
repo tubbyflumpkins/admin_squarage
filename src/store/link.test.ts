@@ -78,6 +78,14 @@ describe('an invoice', () => {
   })
 })
 
+describe('an invoice past what the website can read', () => {
+  const lines = (n: number) => ({ items: Array.from({ length: n }, (_, at) => ({ description: `Item ${at}`, quantity: 1, unitCents: 100 })), delivery: 'none' })
+  test('50 lines are fine, 51 are not payable, and say why (never cut)', () => {
+    expect(planLink([invoiceRow({ priceCents: 5_000, render: lines(50) })], 1).kind).toBe('ok')
+    expect(planLink([invoiceRow({ priceCents: 5_100, render: lines(51) })], 1)).toEqual({ kind: 'not_found', reason: 'too_many_lines' })
+  })
+})
+
 describe('what is refused, all the same', () => {
   test('no rows, a revoked option, one that is not open, a revoked_at, another currency, a price that cannot be charged or read, a design admin cannot read', () => {
     const refused = [

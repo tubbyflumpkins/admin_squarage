@@ -5,7 +5,7 @@ import { MAX_ORDER_CENTS } from '@/orders/money'
 import { centsOf, optionTitle } from '@/payments/links'
 import { MIN_CHARGE_CENTS } from '@/payments/payment'
 import type { Delivery } from './checkout'
-import { MAX_UNIT_CENTS, type FrozenLine } from './freeze'
+import { MAX_CART_LINES, MAX_UNIT_CENTS, type FrozenLine } from './freeze'
 
 // A labs custom link as the website checkout reads it (`shared_designs`, labs' table: read here, never written).
 // Pure: no database. A link is the rows that share a token, one per option; the checkout's `option` is the row's
@@ -65,7 +65,7 @@ export type LinkOffer = {
 }
 
 /** The link's answer to the start call: payable as `offer`, already paid, or refused (unknown, revoked, not payable, no such option). */
-export type LinkPlan = { kind: 'ok'; offer: LinkOffer } | { kind: 'closed' } | { kind: 'not_found' }
+export type LinkPlan = { kind: 'ok'; offer: LinkOffer } | { kind: 'closed' } | { kind: 'not_found'; reason?: 'too_many_lines' }
 
 const MATERIALS = 'materials'
 const SHELF_VARIANTS = ['standard', 'corner', 'console'] as const
@@ -116,7 +116,7 @@ export function linkFingerprint(row: LinkRow): string {
 }
 
 /** The link's option as the checkout would freeze it, or the reason it cannot be: never the row's own values in a message. */
-function offerOf(row: LinkRow): LinkOffer | null {
+function offerOf(row: LinkRow): LinkOffer | 'too_many_lines' | null {
   if (row.currency.trim().toLowerCase() !== 'usd') return null
   const price = centsOf(row.priceCents)
   if (price === null || price < MIN_CHARGE_CENTS || price > MAX_ORDER_CENTS) return null
@@ -133,6 +133,8 @@ function offerOf(row: LinkRow): LinkOffer | null {
   if (row.variant === MATERIALS) {
     const parsed = invoice.safeParse(jsonOf(row.render))
     if (!parsed.success) return null
+    // The website reads at most MAX_CART_LINES lines: more cannot be paid there, and is never cut
+    if (parsed.data.items.length > MAX_CART_LINES) return 'too_many_lines'
     lines = parsed.data.items.map((item) => ({
       variantId: null, productId: null, title: item.description, variantTitle: '', collection: '', quantity: item.quantity, unitCents: item.unitCents, fromStock: true, imageSrc: null,
     }))
@@ -179,6 +181,7 @@ export function planLink(rows: readonly LinkRow[], option: number): LinkPlan {
   const row = rows.find((one) => one.optionNumber === option)
   if (!row || row.status !== 'open' || row.revokedAt !== null) return { kind: 'not_found' }
   const offer = offerOf(row)
+  if (offer === 'too_many_lines') return { kind: 'not_found', reason: 'too_many_lines' }
   return offer === null ? { kind: 'not_found' } : { kind: 'ok', offer }
 }
 

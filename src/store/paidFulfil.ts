@@ -110,11 +110,14 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
 /** Expires each session, one failure at a time (logged by the checkout's last six characters and the session's, never more). */
 async function expireAll(sessions: readonly string[], checkoutId: string, deps: CheckoutWebhookDeps): Promise<void> {
   const log = deps.log ?? ((line: string) => console.error(line))
-  for (const sessionId of sessions) {
-    try {
-      await deps.links!.expireSession(sessionId)
-    } catch {
-      log(`Stripe checkout …${checkoutId.slice(-6)}: another checkout's session …${sessionId.slice(-6)} of its link could not be expired`)
-    }
-  }
+  // Together, not one after another: Stripe's 200 waits for the slowest one only (there is no after-the-response hook in this tree to hand them to)
+  await Promise.allSettled(
+    sessions.map(async (sessionId) => {
+      try {
+        await deps.links!.expireSession(sessionId)
+      } catch {
+        log(`Stripe checkout …${checkoutId.slice(-6)}: another checkout's session …${sessionId.slice(-6)} of its link could not be expired`)
+      }
+    }),
+  )
 }

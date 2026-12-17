@@ -12,7 +12,7 @@ import {
 } from './checkoutCore'
 import type { CheckoutRow } from './checkoutRows'
 import { MAX_CART_LINES, freezeCart, frozenLineCents, frozenLineName, withinOrderLimit, type Frozen, type FrozenLine } from './freeze'
-import { planLink, type LinkOffer, type LinkShipping } from './link'
+import { planLink, type LinkOffer, type LinkRow, type LinkShipping } from './link'
 
 // POST /api/store/checkout, the start call: price a cart, freeze its lines in a `checkouts` row, and make (or
 // reuse, or update) its one Stripe session. The answer, branch by branch; the route hands in the request's parts
@@ -381,9 +381,11 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
    */
   async function linkStart(token: string, option: number, start: Start, deps: Ready): Promise<LinkStart | Answer> {
     let plan: ReturnType<typeof planLink>
+    let rows: LinkRow[]
     let order: Awaited<ReturnType<Ready['links']['orderOf']>>
     try {
-      plan = planLink(await deps.links.rows(token), option)
+      rows = await deps.links.rows(token)
+      plan = planLink(rows, option)
       order = await deps.links.orderOf(token)
     } catch (error) {
       // Never the error's message: a query's parameters carry the token
@@ -392,13 +394,40 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     }
     // An order that holds the link's token has paid it, whatever labs has marked yet
     if (plan.kind === 'closed' || order !== null) {
+      // Labs marked it paid by hand (no order): its open checkouts and their sessions are ended before it is said
+      if (order === null) {
+        const ended = await endOpenOfLink(token, start.checkoutId, deps)
+        if (ended !== null) return ended
+      }
       return closedAnswer(order !== null && order.checkoutId !== null && order.checkoutId === start.checkoutId ? order.statusToken : null)
     }
     if (plan.kind === 'not_found') {
-      const ended = await endOpenOfLink(token, start.checkoutId, deps)
+      if (plan.reason === 'too_many_lines' && deps.office) {
+        try {
+          await deps.office(`This invoice has too many lines to pay on the website. Link …${token.slice(-6)}.`)
+        } catch (error) {
+          deps.log(`Store checkout: the office could not be told of a link: ${why(error)}`)
+        }
+      }
+      // A refusal ends what it makes unpayable and nothing else: a revoked option ends that option's checkouts, a link with nothing
+      // live ends them all, and an option that does not exist on a live link ends nothing (the customer's other checkout stays)
+      const live = rows.some((row) => row.status === 'open' && row.revokedAt === null)
+      const exists = rows.some((row) => row.optionNumber === option)
+      const ended = !live ? await endOpenOfLink(token, start.checkoutId, deps) : exists ? await endOpenOfLink(token, start.checkoutId, deps, option) : null
       return ended ?? NOT_FOUND
     }
     return { token, option, offer: plan.offer }
+  }
+
+  /** What follows the shape of the checkout being known: the pickup's tax location, then the run. */
+  async function finish(start: Start, settings: TaxSettings, deps: Ready, run: () => Promise<Answer>): Promise<Answer> {
+    // A pickup is taxed at the studio's tax location, as /pay needs it: with the tax switch on and none set it is
+    // refused. With the switch off the session carries no tax details at all.
+    if (start.delivery === 'pickup' && settings.tax && settings.pickupLocation === null) {
+      deps.log('Store checkout: STRIPE_TAX_PICKUP_LOCATION is not set, so a pickup cannot be started')
+      return RETRY
+    }
+    return run()
   }
 
   return async function handle(input: StartInput, deps: CheckoutDeps): Promise<Answer> {
@@ -436,25 +465,22 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     }
     const ready: Ready = { ...deps, payments, publishableKey }
 
-    if (source.kind === 'link') {
+    const cartRun = (): Promise<Answer> => {
+      const id = start.checkoutId
+      return id === null ? fresh(start, settings, ready, now) : inTurn(id, () => resume(id, start, settings, ready, now))
+    }
+    if (source.kind !== 'link') return finish(start, settings, ready, cartRun)
+
+    // A link's calls take one turn at a time per link, and the link is read INSIDE it: a start that waited acts on the link as it is when its
+    // turn comes (a second browser must not slip a second open checkout in beside the first, nor start on a link paid while it waited)
+    return inTurn(`link:${source.token}`, async () => {
       const found = await linkStart(source.token, source.option, start, ready)
       if ('status' in found) return found
       start.link = found
       // The link decides the shape of the checkout: a shelf ships (its customer does not choose Pick up), an invoice with no delivery is a pickup
       if (start.delivery === 'pickup' && found.offer.delivery !== 'pickup') return INVALID
       start.delivery = found.offer.delivery
-    }
-
-    // A pickup is taxed at the studio's tax location, as /pay needs it: with the tax switch on and none set it is
-    // refused. With the switch off the session carries no tax details at all.
-    if (start.delivery === 'pickup' && settings.tax && settings.pickupLocation === null) {
-      deps.log('Store checkout: STRIPE_TAX_PICKUP_LOCATION is not set, so a pickup cannot be started')
-      return RETRY
-    }
-    const id = start.checkoutId
-    const link = start.link
-    // A link's calls take one turn at a time per link (a second browser must not slip a second open checkout in beside the first), then per checkout
-    const run = () => (id === null ? fresh(start, settings, ready, now) : inTurn(id, () => resume(id, start, settings, ready, now)))
-    return link ? inTurn(`link:${link.token}`, run) : run()
+      return finish(start, settings, ready, cartRun)
+    })
   }
 }

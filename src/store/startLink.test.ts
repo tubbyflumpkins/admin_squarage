@@ -517,3 +517,124 @@ test('a logging failure path never holds the token, a status token or a customer
   expectCleanLogs(deps)
   expect(stripeFailure()).toBeInstanceOf(Error)
 })
+
+describe('ending another checkout of the link follows its session', () => {
+  /** Makes the row's session a NEW one right after the first expiry (as a shipping call's replace or a start's replace would), `times` times. */
+  function replacedUnderTheEnd(deps: FakeDeps, id: string, times: number) {
+    const original = deps.stripe.payments.expireSession
+    const [made] = deps.stripe.of('create')
+    let left = times
+    deps.payments = {
+      ...deps.stripe.payments,
+      expireSession: async (session) => {
+        const closed = await original(session)
+        if (left > 0 && deps.db.held.get(id)?.sessionId === session) {
+          left -= 1
+          const next = await deps.stripe.payments.createSession(made.request)
+          deps.db.touch(id, { sessionId: next.id })
+        }
+        return closed
+      },
+    }
+  }
+
+  test('a session stored under the end is expired too before the row is ended: no ended row with a payable session', async () => {
+    const { ask } = setup()
+    const deps = withLink()
+    const first = body(await ask(deps, link()))
+    replacedUnderTheEnd(deps, first.checkoutId, 1)
+    expect((await ask(deps, link(), { clientIp: '203.0.113.9' })).status).toBe(200)
+    expect(deps.db.held.get(first.checkoutId)?.status).toBe('expired')
+    // only the new checkout's session is open
+    expect(deps.stripe.open()).toHaveLength(1)
+    expect(deps.stripe.open()[0]).toBe([...deps.db.held.values()].find((row) => row.status === 'open')?.sessionId)
+    expectCleanLogs(deps)
+  })
+
+  test('a row that keeps getting a new session is not ended: retry after 3 tries, the row left open, and no new checkout is made', async () => {
+    const { ask } = setup()
+    const deps = withLink()
+    const first = body(await ask(deps, link()))
+    replacedUnderTheEnd(deps, first.checkoutId, 99)
+    const before = [...deps.db.held.keys()].length
+    expect(await ask(deps, link(), { clientIp: '203.0.113.9' })).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(deps.db.held.get(first.checkoutId)?.status).toBe('open')
+    expect([...deps.db.held.keys()]).toHaveLength(before)
+    expect(deps.stripe.of('expire')).toHaveLength(3)
+  })
+})
+
+describe('what is refused ends only what it makes unpayable', () => {
+  test('a link labs marked paid by hand: its open checkouts and sessions are ended first, then closed', async () => {
+    const { ask } = setup()
+    const deps = withLink()
+    const first = body(await ask(deps, link()))
+    deps.labs.set([shelfRow({ status: 'paid' })])
+    expect(await ask(deps, link({}, 1), { clientIp: '203.0.113.9' })).toEqual({ status: 409, body: { problem: 'closed' } })
+    expect(deps.db.held.get(first.checkoutId)?.status).toBe('expired')
+    expect(deps.stripe.open()).toEqual([])
+  })
+
+  test('an option that does not exist on a live link ends nothing; a revoked option ends its own checkouts only', async () => {
+    const { ask } = setup()
+    const deps = withLink([shelfRow({ optionNumber: 1 }), shelfRow({ optionNumber: 2 })])
+    const one = body(await ask(deps, link({}, 1)))
+    expect(await ask(deps, link({}, 9), { clientIp: '203.0.113.9' })).toEqual(NOT_FOUND)
+    expect(deps.db.held.get(one.checkoutId)?.status).toBe('open')
+    expect(deps.stripe.open()).toHaveLength(1)
+    // option 2 is revoked while the customer holds option 1's checkout: option 1's stays
+    deps.labs.set([shelfRow({ optionNumber: 1 }), shelfRow({ optionNumber: 2, status: 'revoked' })])
+    expect(await ask(deps, link({}, 2), { clientIp: '203.0.113.9' })).toEqual(NOT_FOUND)
+    expect(deps.db.held.get(one.checkoutId)?.status).toBe('open')
+    // and revoked option 1 ends option 1's
+    deps.labs.set([shelfRow({ optionNumber: 1, status: 'revoked' }), shelfRow({ optionNumber: 2 })])
+    expect(await ask(deps, link({}, 1), { clientIp: '203.0.113.9' })).toEqual(NOT_FOUND)
+    expect(deps.db.held.get(one.checkoutId)?.status).toBe('expired')
+  })
+})
+
+describe('the link is read inside its turn', () => {
+  test('a start that waited acts on the link as it is when its turn comes: paid meanwhile is closed, and no session is made for it', async () => {
+    const { ask } = setup()
+    const deps = withLink()
+    const original = deps.stripe.payments.createSession
+    deps.payments = {
+      ...deps.stripe.payments,
+      createSession: async (request) => {
+        const made = await original(request)
+        // while the first start is making its session, the link is paid
+        deps.labs.orders.set(TOKEN, { checkoutId: null, statusToken: null })
+        return made
+      },
+    }
+    const [a, b] = await Promise.all([ask(deps, link()), ask(deps, link(), { clientIp: '203.0.113.9' })])
+    expect(a.status).toBe(200)
+    expect(b).toEqual({ status: 409, body: { problem: 'closed' } })
+    expect(deps.stripe.of('create')).toHaveLength(1)
+  })
+})
+
+describe('an invoice too long for the website', () => {
+  const lines = (n: number) => ({ version: 1, title: 'x', items: Array.from({ length: n }, (_, at) => ({ description: `Item ${at}`, quantity: 1, unitCents: 100 })), sheet: null, delivery: 'none' })
+
+  test('51 lines are refused as a link that cannot be paid here, the same 404, with a task naming the link by six characters; 50 are fine', async () => {
+    const { ask } = setup()
+    const tasks: string[] = []
+    const office = async (title: string) => void tasks.push(title)
+    const over = withLink([invoiceRow({ priceCents: 5_100, render: lines(51) })], { office })
+    expect(await ask(over, link())).toEqual(NOT_FOUND)
+    expect(tasks).toEqual([`This invoice has too many lines to pay on the website. Link …${TOKEN.slice(-6)}.`])
+    expect(tasks[0]).not.toContain(TOKEN)
+    expect(over.stripe.calls).toEqual([])
+    const fine = withLink([invoiceRow({ priceCents: 5_000, render: lines(50) })], { office })
+    expect((await ask(fine, link())).status).toBe(200)
+    expect(tasks).toHaveLength(1)
+  })
+
+  test('the office not answering changes nothing: still the 404', async () => {
+    const { ask } = setup()
+    const deps = withLink([invoiceRow({ priceCents: 5_100, render: lines(51) })], { office: async () => { throw stripeFailure() } })
+    expect(await ask(deps, link())).toEqual(NOT_FOUND)
+    expectCleanLogs(deps)
+  })
+})

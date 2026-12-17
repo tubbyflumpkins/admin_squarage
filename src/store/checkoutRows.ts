@@ -2,7 +2,7 @@ import 'server-only'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import type { Delivery, ShipTo, StoredOffers } from './checkout'
-import { checkoutRowOf, openOfLinkStatement, readStatement, type CheckoutRow } from './checkoutRowParse'
+import { checkoutRowOf, openCheckoutOf, openOfLinkStatement, readStatement, type CheckoutRow, type OpenCheckout } from './checkoutRowParse'
 import type { FrozenLine } from './freeze'
 
 export { checkoutRowOf, readStatement, type CheckoutRow }
@@ -43,8 +43,8 @@ export type CheckoutChange = {
 export interface CheckoutRows {
   /** The row, or null: no such row, or one whose stored lines, address or offers are not what this code writes. Throws when the database cannot be asked. */
   read(id: string): Promise<CheckoutRow | null>
-  /** The open checkouts of a link (kind `link`, this token), oldest first; rows this code cannot read are left out. Throws when the database cannot be asked. */
-  openOfLink(token: string): Promise<CheckoutRow[]>
+  /** The open checkouts of a link (kind `link`, this token), oldest first, with only what ending one needs (a row whose lines cannot be read is still here). Throws when the database cannot be asked, or a row cannot be read even so. */
+  openOfLink(token: string): Promise<OpenCheckout[]>
   /** A new open row with no session yet (a cart's, or a link's when `row.link` is given); its marker. Throws when it could not be written. */
   insert(row: NewCheckout): Promise<string>
   /** Writes only while the row is open and its marker is `marker`: the new marker, or null when it lost. Throws when the database cannot be asked. */
@@ -113,7 +113,13 @@ export function liveCheckoutRows(): CheckoutRows {
       const [found] = await run(readStatement(id))
       return found === undefined ? null : checkoutRowOf(found)
     },
-    openOfLink: async (token) => (await run(openOfLinkStatement(token))).flatMap((found) => checkoutRowOf(found) ?? []),
+    openOfLink: async (token) =>
+      (await run(openOfLinkStatement(token))).map((found) => {
+        const open = openCheckoutOf(found)
+        // Never skipped (its session may be payable): the whole read fails and the call says retry
+        if (open === null) throw new Error('An open checkout of a link could not be read.')
+        return open
+      }),
     insert: async (row) => {
       const marker = markerOf(await run(insertStatement(row)))
       if (marker === null) throw new Error('The checkout was not saved.')

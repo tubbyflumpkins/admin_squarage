@@ -5,6 +5,7 @@ import { typeAndCodeOf } from '@/payments/refusal'
 import type { CheckoutPayments, UpdatedSession } from '@/payments/stripe'
 import { RATE_BUDGET_MS, orderOffers, validDraft, type OfferDraft, type RateLine, type RateSource } from '@/shipping/rates'
 import { CHECKOUT_SECONDS, type Delivery, type ShipAddress, type StoredOffers } from './checkout'
+import type { OpenCheckout } from './checkoutRowParse'
 import type { CheckoutChange, CheckoutRow, CheckoutRows } from './checkoutRows'
 import type { CartRows, FrozenLine, PhotoSettings } from './freeze'
 import type { LinkOffer, LinkStore } from './link'
@@ -45,6 +46,8 @@ export type CheckoutDeps = {
   mint: () => { checkoutId: string; orderId: string; projectId: string; statusToken: string }
   now: () => Date
   log: (line: string) => void
+  /** Raises a task for the office (once while open); the live one writes `tasks`. Absent in a test that does not look. Never a customer field in the title. */
+  office?: (title: string) => Promise<void>
 }
 
 export const UNAUTHORIZED: Answer = { status: 401, body: { problem: 'unauthorized' } }
@@ -322,46 +325,74 @@ export async function quoteFor(
   return quoteOffers(source, rule?.lines ?? lines, address, failed, budgetMs)
 }
 
+/** How many times ending one checkout follows its session when another writer keeps replacing it. */
+export const END_ATTEMPTS = 3
+
 /**
- * Ends every open checkout of a link (`except`: not this one), so a link has one open checkout at a time. For each,
- * the session first (an unpaid one is expired; one Stripe says is paid is left to the webhook and the answer is
- * `closed`, with the status token only for the checkout `asked` for by the caller), then the row. A row that was
- * written under it is read again once. Stripe or the database not answering: `retry`, and nothing is made after.
+ * Ends every open checkout of a link (`only`: just those of that option), so a link has one open checkout at a time.
+ * Ending is NOT changing: a change is the row, then Stripe; an end is Stripe first, then the row, so a row is never
+ * left ended with a payable session. For each: the session is expired (one Stripe says is paid is left to the webhook
+ * and the answer is `closed`, with the status token only for the checkout `asked` for by the caller), then the row.
+ * A row that was written under the end (a shipping call or a start's replace storing a NEW session) is read again, and
+ * the session it names now is expired before the row is ended, up to END_ATTEMPTS times; a row that cannot be settled
+ * stays open and the answer is `retry`. Nothing here needs a row's lines: a row that cannot be parsed is ended too.
  * Null when every one is ended (or there was none).
  */
-export async function endOpenOfLink(token: string, asked: string | null, deps: CheckoutDeps & { payments: CheckoutPayments }): Promise<Answer | null> {
-  let open: CheckoutRow[]
-  try {
-    open = await deps.rows.openOfLink(token)
-  } catch (error) {
-    deps.log(`Store checkout: a link's open checkouts could not be read: ${why(error)}`)
-    return RETRY
+export async function endOpenOfLink(token: string, asked: string | null, deps: CheckoutDeps & { payments: CheckoutPayments }, only?: number): Promise<Answer | null> {
+  const read = async (): Promise<OpenCheckout[] | null> => {
+    try {
+      return await deps.rows.openOfLink(token)
+    } catch (error) {
+      deps.log(`Store checkout: a link's open checkouts could not be read: ${why(error)}`)
+      return null
+    }
   }
-  for (const other of open) {
-    if (other.sessionId !== null) {
-      let closed: 'expired' | 'complete' | 'gone'
-      try {
-        closed = await deps.payments.expireSession(other.sessionId)
-      } catch (error) {
-        deps.log(`Store checkout ${named(other.id)}: Stripe did not close session ${named(other.sessionId)}: ${why(error)}`)
-        return RETRY
+  const open = await read()
+  if (open === null) return RETRY
+  for (const first of open) {
+    if (only !== undefined && first.shareOption !== only) continue
+    let row = first
+    const expired = new Set<string>()
+    let settled = false
+    for (let attempt = 0; attempt < END_ATTEMPTS && !settled; attempt++) {
+      if (row.sessionId !== null && !expired.has(row.sessionId)) {
+        let closed: 'expired' | 'complete' | 'gone'
+        try {
+          closed = await deps.payments.expireSession(row.sessionId)
+        } catch (error) {
+          deps.log(`Store checkout ${named(row.id)}: Stripe did not close session ${named(row.sessionId)}: ${why(error)}`)
+          return RETRY
+        }
+        if (closed === 'complete') return closedAnswer(row.id === asked ? row.statusToken : null)
+        expired.add(row.sessionId)
       }
-      if (closed === 'complete') return closedAnswer(other.id === asked ? other.statusToken : null)
-    }
-    let marker: string | null = other.marker
-    let ended = await tryChange(deps.rows, other.id, marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
-    if (ended === null) {
-      // Another writer moved the row (its shipping call, say): read it as it is now and end it once more
-      try {
-        const again = await deps.rows.read(other.id)
-        marker = again !== null && again.status === 'open' ? again.marker : null
-      } catch {
-        marker = null
+      if ((await tryChange(deps.rows, row.id, row.marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')) !== null) {
+        settled = true
+        break
       }
-      ended = marker === null ? 'gone' : await tryChange(deps.rows, other.id, marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
-      if (ended === null) return RETRY
+      // Another writer moved the row: look at it as it is now (its session may be a new one) and go round again
+      const again = await read()
+      if (again === null) return RETRY
+      const now = again.find((one) => one.id === row.id)
+      if (now === undefined) settled = true // ended or completed by someone else
+      else row = now
     }
+    if (!settled) return RETRY
   }
   return null
 }
 
+/**
+ * A checkout whose call is answering `expired` or `closed` for a link that is no longer payable: its session is
+ * expired when it is still open and its row ended, best effort (the start call finishes it if this does not).
+ * A session Stripe says is paid is left alone, and so is its row.
+ */
+export async function endCheckout(row: Pick<CheckoutRow, 'id' | 'sessionId' | 'marker'>, deps: CheckoutDeps & { payments: CheckoutPayments }): Promise<void> {
+  try {
+    if (row.sessionId !== null && (await deps.payments.expireSession(row.sessionId)) === 'complete') return
+  } catch (error) {
+    deps.log(`Store checkout ${named(row.id)}: Stripe did not close session ${named(row.sessionId ?? '')}: ${why(error)}`)
+    return
+  }
+  await tryChange(deps.rows, row.id, row.marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
+}

@@ -5,7 +5,7 @@ import type { EventBatch, EventRow } from '@/payments/statements'
 import type { StripeEvent } from '@/payments/stripe'
 import type { Outcome } from '@/payments/payment'
 import { checkoutPayments } from '@/payments/stripe'
-import { checkoutRowOf, openOfLinkStatement, readStatement } from './checkoutRowParse'
+import { checkoutRowOf, openCheckoutOf, openOfLinkStatement, readStatement } from './checkoutRowParse'
 import { liveLinkStore } from './linkRead'
 import { fulfilCheckoutEvent as fulfil, type CheckoutRead, type CheckoutReader, type CheckoutWebhookDeps, type LinkWebhook } from './paidFulfil'
 import { CHANGED } from './paidStatements'
@@ -34,7 +34,7 @@ export function liveLinkWebhook(): LinkWebhook {
     openSessions: async (token, exceptId) => {
       const answer = await database().execute(openOfLinkStatement(token))
       return answer.rows.flatMap((found) => {
-        const row = checkoutRowOf(found)
+        const row = openCheckoutOf(found)
         return row !== null && row.id !== exceptId && row.sessionId !== null ? [row.sessionId] : []
       })
     },

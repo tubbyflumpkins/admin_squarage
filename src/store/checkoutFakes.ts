@@ -48,7 +48,7 @@ export function fakeRows(seed: CheckoutRow[] = []) {
     async openOfLink(token: string) {
       calls.push({ op: 'read', id: `link:${token.slice(-6)}` })
       failing('read')
-      return [...held.values()].filter((row) => row.kind === 'link' && row.shareToken === token && row.status === 'open').map((row) => structuredClone(row))
+      return [...held.values()].filter((row) => row.kind === 'link' && row.shareToken === token && row.status === 'open').map((row) => ({ id: row.id, sessionId: row.sessionId, statusToken: row.statusToken, shareOption: row.shareOption, marker: row.marker }))
     },
     async insert(row: NewCheckout) {
       calls.push({ op: 'insert', id: row.id })

@@ -183,9 +183,25 @@ describe('what is no longer so', () => {
     deps.labs.orders.set(TOKEN, { checkoutId: '99999999-9999-4999-8999-999999999999', statusToken: 'otherCheckoutsTokenAbCdEfGhIjKlMn' })
     expect(await address(deps, id)).toEqual({ status: 409, body: { problem: 'closed' } })
     expect(deps.stripe.of('update')).toEqual([])
-    deps.labs.orders.clear()
-    deps.labs.set([shelfRow({ status: 'paid' })])
-    expect(await address(deps, id)).toEqual({ status: 409, body: { problem: 'closed' } })
+    // and its session is not left payable: expired, its row ended
+    expect(deps.db.held.get(id)?.status).toBe('expired')
+    expect(deps.stripe.open()).toEqual([])
+    const byHand = setup()
+    const other = await byHand.begin()
+    byHand.deps.labs.set([shelfRow({ status: 'paid' })])
+    expect(await byHand.address(byHand.deps, other)).toEqual({ status: 409, body: { problem: 'closed' } })
+    expect(byHand.deps.stripe.open()).toEqual([])
+  })
+
+  test('a link changed or revoked answers expired and leaves no payable session behind, even one that already holds an address', async () => {
+    const { deps, begin, address } = setup([shelfRow({ shippingCents: 5_000 })])
+    const id = await begin()
+    expect((await address(deps, id)).status).toBe(200)
+    expect(deps.stripe.open()).toHaveLength(1)
+    deps.labs.set([shelfRow({ shippingCents: 5_000, priceCents: 1_000_000 })])
+    expect(await address(deps, id, NEAR)).toEqual({ status: 409, body: { problem: 'expired' } })
+    expect(deps.stripe.open()).toEqual([])
+    expect(deps.db.held.get(id)?.status).toBe('expired')
   })
 
   test('a pickup invoice takes no address: pickup', async () => {

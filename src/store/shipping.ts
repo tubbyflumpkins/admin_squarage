@@ -5,7 +5,7 @@ import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type Updat
 import { bearerMatches } from './auth'
 import { CHECKOUT_ID, publicOption, type ShipAddress, type ShipTo } from './checkout'
 import {
-  RETRY, TOO_MANY, UNAUTHORIZED, customerAddress, named, quoteFor, replaceSession, requestFor, shipRuleOf, storedOffersOf, tryChange, why,
+  RETRY, TOO_MANY, UNAUTHORIZED, customerAddress, endCheckout, named, quoteFor, replaceSession, requestFor, shipRuleOf, storedOffersOf, tryChange, why,
   type Answer, type CheckoutDeps, type ShipRule, type Turns, type storeLimits,
 } from './checkoutCore'
 import type { CheckoutRow } from './checkoutRows'
@@ -113,8 +113,15 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
       try {
         const plan = planLink(await deps.links.rows(row.shareToken), row.shareOption)
         // Paid (labs says so, or an order already holds the link's token): nothing more is priced for it
-        if (plan.kind === 'closed' || (await deps.links.orderOf(row.shareToken)) !== null) return CLOSED
-        if (plan.kind !== 'ok' || plan.offer.fingerprint !== row.shareFingerprint) return EXPIRED
+        if (plan.kind === 'closed' || (await deps.links.orderOf(row.shareToken)) !== null) {
+          await endCheckout({ id, sessionId, marker: row.marker }, deps)
+          return CLOSED
+        }
+        // Not as this checkout was made: its session, which may hold an address and offers, is not left payable
+        if (plan.kind !== 'ok' || plan.offer.fingerprint !== row.shareFingerprint) {
+          await endCheckout({ id, sessionId, marker: row.marker }, deps)
+          return EXPIRED
+        }
         rule = await shipRuleOf(plan.offer, deps.links)
       } catch (error) {
         deps.log(`Store checkout ${named(id)}: the link could not be read: ${why(error)}`)
