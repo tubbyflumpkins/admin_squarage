@@ -192,21 +192,28 @@ steps: Array<{
 
 **2. `state` is read from the order's step**, not from its shipments, and stays one of the same words: `refunded` (first, as before), `cancelled`, `delivered` (the step is delivered or picked_up), `shipped` (the step is shipped), else `paid`. A pickup that is ready for pickup is `paid`: nothing has shipped, and `steps` says the rest. `shipments` is unchanged (live shipments only) and still carries the tracking.
 
+- A label bought, tracking added, or a delivery marked done moves the step in the same write, so `state` and `shipments` still change together. The office can also set a step by hand: an order may be `shipped` or `delivered` with `shipments: []`, and the page must draw that without tracking.
+- An order whose step was never stored (one from before the redesign that the one-time backfill has not reached) is answered by the old rule, from its shipments. The website cannot tell and need not.
+- A Stripe payment on an order that was paid another way (cash, a transfer) is not the order's: it is never `totalCents`, never `payment.refundedCents`, and its refund never makes the order `refunded`. For every order Stripe was paid for, nothing changes.
+
 **3. An order that is not paid is answered only to a caller that asks for it.** The request header is:
 
 ```
 X-Store-Order-Version: 2
 ```
 
-- With the header exactly `2`: an order that is not paid (and not cancelled) is answered like any other, with `state: 'unpaid'`, `payment.status: 'unpaid'`, and `totalCents` the total due (lines + shipping + tax - discount). `'unpaid'` is the sixth word of `state` and only such an order has it.
+- With the header exactly `2`: an order that is not paid (and not cancelled) is answered like any other, with `state: 'unpaid'`, `payment.status: 'unpaid'`, `payment.day: null`, `payment.how: null`, and `totalCents` the total due (lines + shipping + tax - discount). `'unpaid'` is the sixth word of `state` and only such an order has it. Its `steps` are sent like any order's (the office may move an order before it is paid).
 - Without the header, or with any other value: such an order is the JSON 404 `not_found`, as today, so a page built before this never shows an unpaid order as paid.
+- A cancelled order that was never paid is answered to every caller, as before, with `state: 'cancelled'` and `payment.status: 'unpaid'`.
 - Everything else is the same with or without the header.
 
-The rest of the answer is as it was: `number` (a plain number; the website writes it as it likes, admin and the emails write `#0102`, at least four digits), `lines` (each `{ title, variantTitle, quantity, unitCents, lineCents, imageSrc }`; an order made in the office has lines with `variantTitle: null` and `imageSrc: null`), `subtotalCents`, `discountCents`, `shippingCents`, `taxCents`, `totalCents` (what Stripe took when Stripe paid it, else lines + shipping + tax - discount), `delivery`, `shipTo: { city, state } | null`, `shipments`. **Never** the name, the email, the phone, the street, the ZIP, a payment id or any id but the order's number.
+The rest of the answer is as it was: `number` (a plain number; the website writes it as it likes, admin and the emails write `#0102`, at least four digits), `lines` (each `{ title, variantTitle, quantity, unitCents, lineCents, imageSrc }`; an order made in the office has lines with `variantTitle: ''` (an empty string, never null) and `imageSrc: null`), `subtotalCents`, `discountCents`, `shippingCents`, `taxCents`, `totalCents` (what Stripe took when Stripe paid it, else lines + shipping + tax - discount), `delivery`, `shipTo: { city, state } | null`, `shipments`. **Never** the name, the email, the phone, the street, the ZIP, a payment id or any id but the order's number.
 
 A receipt therefore has: the number and `placedDay`; the lines with their pictures; the four amounts and the total; `payment` (whether, when and how); where it goes (`delivery`, `shipTo`); the tracker (`steps`) and the tracking (`shipments`).
 
-The office can email this page's link to the customer (the receipt email, and the emails about a step), so the page may be opened long after the order was placed, by an order that never went through the website's checkout.
+The office can email this page's link to the customer (the receipt email, and the emails about a step), so the page may be opened long after the order was placed, by an order that never went through the website's checkout. The receipt email can be sent again; the office's Emails tab shows the last time a receipt was sent, not each send.
+
+**Ship gate (decided 2026-12-17).** Admin's orders redesign goes to production only together with the website's page that sends the header: until the website asks with `X-Store-Order-Version: 2`, the link the office gives for an unpaid order opens the website's not-found page.
 
 ### The Stripe session
 
