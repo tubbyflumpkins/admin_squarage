@@ -9,9 +9,9 @@ A paid website order queues one `order_emails` row (kind `confirmation`, status 
 
 ## The one function
 
-`sendMail` in `src/mail/send.ts` is the only code that imports `resend` (`src/mail/sendMail.test.ts` scans the source for it). Order: no `RESEND_API_KEY` gives `off`, nothing built; then the guard; then one send with a 10 s deadline, the message's idempotency key and the sender and reply-to (`RESEND_FROM_EMAIL`, `RESEND_REPLY_TO`, else the studio's default). It never throws and returns `sent | held | off | failed`, each with a short reason that never holds an address. The welcome email goes through it too.
+`sendMail` in `src/mail/send.ts` is the only code that imports `resend` (`src/mail/sendMail.test.ts` scans the source for it). Order: no `RESEND_API_KEY` gives `off`, nothing built; then the guard; then one send with a 10 s deadline, the message's idempotency key (and `X-Entity-Ref-ID`, which a message may fix so a retry is byte for byte the first request) and the sender and reply-to (`RESEND_FROM_EMAIL`, `RESEND_REPLY_TO`, else the studio's default). It never throws and returns `sent | held | off | failed`, each with a short reason that never holds an address. The welcome email goes through it too.
 
-**The guard** (`src/mail/guard.ts`, pure): when `VERCEL_ENV` is not `production` (the Stripe guards' reading), mail goes only to the one address in `MAIL_ALLOWED_TO` (trimmed, case-insensitive, one whole address: no list, no display name); unset or blank, nothing is sent. In production the variable is ignored. So a mail key on a laptop or a preview cannot reach a customer. Put the key on a machine only with `MAIL_ALLOWED_TO` set to your own address.
+**The guard** (`src/mail/guard.ts`, pure): production for mail is `VERCEL_ENV === 'production'` AND `NODE_ENV === 'production'` (Stripe's and Shippo's guards read `VERCEL_ENV` alone; this one has no key prefix to fall back on, so a machine running `next dev` is never production for mail, whatever its settings file says). Outside production mail goes only to the one address in `MAIL_ALLOWED_TO` (trimmed, case-insensitive, one whole address: no list, no display name); unset or blank, nothing is sent. In production the variable is ignored. So a mail key on a laptop or a preview cannot reach a customer. Put the key on a machine only with `MAIL_ALLOWED_TO` set to your own address. A test machine never holds `VERCEL_ENV=production` (`vercel env pull` of production variables would put it there: do not).
 
 ## The sender and the states
 
@@ -22,10 +22,12 @@ The status column holds only `queued`, `sent`, `failed` (never add one without a
 | Shown | Status | `error` |
 |---|---|---|
 | Waiting | queued | empty |
-| Sending | queued | `sending <time>` (a claim; one older than 10 minutes is a dead sender and may be taken again) |
+| Sending | queued | `sending <time>` (a claim; one older than 10 minutes is a dead sender: the screen reads it as Waiting and offers Send now, which claims it again) |
 | Held on this machine | queued | `Held: ...` (the guard refused the address; it is fine and sends in production) |
 | Sent | sent | empty (`resend_id`, `sent_at` set) |
 | Failed | failed | the short reason |
+
+**Idempotency (Resend's docs, read 2026-12-16):** a key is honoured for 24 hours and is at most 256 characters; a retry with the same key and the same body returns the first response; the same key with a different body, or while the first request still runs, is a 409; a failed request is not stored. So `invalid_idempotent_request` can only mean a mail with this key already went out, and `sendMail` returns it as `sent` (no provider id): a row is never left `failed` for a mail that left, and never sent again under a new key. `concurrent_idempotent_requests` is a plain failure (the first is still running; Send again is safe later). Every attempt at a row uses the row's own key and its own `X-Entity-Ref-ID`, so "Send again" is byte for byte the first request unless the order changed, in which case the 409 above says it was sent. The outcome is recorded only while the row still holds the sender's own `sending <time>` mark.
 
 **When it runs:** `POST /api/stripe/webhook` returns `paidOrderNumber` from `handleWebhook` when the event made an order; the route then calls `after(afterPayment(...))` from `next/server`, so the work starts once the response has gone and never changes it. `afterPayment` never rejects. Nothing sends at any other time: opening the Emails tab sends nothing. The office presses **Send now** (waiting or held) or **Send again** (failed).
 

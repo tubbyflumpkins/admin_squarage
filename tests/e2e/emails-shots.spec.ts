@@ -7,13 +7,21 @@ import { makeOrder } from './orders'
 import { sessionCookie } from './session'
 import { admin } from './users'
 
-// Screenshots of the Emails tab and the templates, for review. Skipped unless A7_SHOTS_DIR names a folder. Only
-// invented rows (the "E2E emails-shots: " orders and the e2e-shots- subscribers) are on the screen: every other
-// address the tests' database holds is replaced in the page before the picture is taken.
+// Screenshots of the Emails tab and the templates, for review. Skipped unless A7_SHOTS_DIR names a folder. The
+// spec arranges the pages so that only invented rows are on them (the "E2E emails-shots: " orders, and 25
+// e2e-shots- subscribers, the size of a page, newer than every other row), and before any picture is taken it
+// reads the page's text and FAILS if an address that does not end @example.test is anywhere on it. Nothing is
+// masked and no other row is touched.
 const DIR = process.env.A7_SHOTS_DIR
 const PREFIX = 'E2E emails-shots: '
 const SUBSCRIBER = 'e2e-shots-'
 test.skip(!DIR, 'A7_SHOTS_DIR is not set')
+
+/** Fails the spec if the text holds an address that is not an invented one. Never prints the address. */
+function assertOnlyInvented(where: string, text: string) {
+  const strangers = (text.match(/[^\s@<>"'(),;]+@[^\s@<>"'(),;]+/g) ?? []).filter((address) => !/@example\.test$/i.test(address.replace(/[.:]+$/, '')))
+  expect(strangers.length, `${where} holds ${strangers.length} address(es) that are not @example.test: no picture is taken`).toBe(0)
+}
 
 async function cleanUp() {
   await deleteOrdersNamed(PREFIX)
@@ -37,7 +45,8 @@ test('the templates and the three parts', async ({ page, context, baseURL }) => 
     const order = await makeOrder(`${PREFIX}${name}`)
     await sql`insert into order_emails (id, order_id, kind, to_email, status, error, sent_at) values (${randomUUID()}, ${order.id}, 'confirmation', ${`${name.toLowerCase()}@example.test`}, ${status}, ${error}, ${sentAt}::timestamptz)`
   }
-  for (let n = 0; n < 8; n += 1) {
+  // 25 is a page: the first page of the list is all of them, newer than the rows already there
+  for (let n = 0; n < 25; n += 1) {
     await sql`insert into email_subscribers (id, email, source) values (${`${SUBSCRIBER}${n}`}, ${`subscriber${n}@example.test`}, ${n % 3 === 0 ? 'footer' : 'popup'})`
   }
   await context.addCookies([await sessionCookie(admin, baseURL)])
@@ -50,6 +59,7 @@ test('the templates and the three parts', async ({ page, context, baseURL }) => 
     await page.getByRole('group', { name: 'Email' }).getByRole('button', { name: label, exact: true }).click()
     await expect(page.getByText(`${label === 'Welcome' ? 'Subject: Welcome' : 'Subject: Your Squarage'}`)).toBeVisible()
     const html = (await page.locator('iframe').getAttribute('srcdoc'))!.replaceAll('/images/email/wordmark.png', wordmark)
+    assertOnlyInvented(`the ${file} template`, html)
     const path = join(dir, `template-${file}.html`)
     writeFileSync(path, html)
     for (const [width, name] of [[390, 'phone'], [680, 'desktop']] as const) {
@@ -69,14 +79,9 @@ test('the templates and the three parts', async ({ page, context, baseURL }) => 
     await expect(page.locator('iframe')).toHaveAttribute('srcdoc', /Sample Customer/)
     // The picker's pill glides for 200 ms
     await page.waitForTimeout(400)
-    // Any address that is not an invented one is replaced before the picture
-    await page.evaluate(() => {
-      const mine = /(@example\.test)$/
-      for (const cell of document.querySelectorAll('[role="cell"]')) {
-        const text = (cell.textContent ?? '').trim()
-        if (/^\S+@\S+$/.test(text) && !mine.test(text)) cell.textContent = 'hidden@example.test'
-      }
-    })
+    // The hard stop: the page's own text, and the frame's, hold no address but an invented one
+    assertOnlyInvented(`the Emails tab at ${width}`, await page.evaluate(() => document.body.innerText))
+    assertOnlyInvented(`the Emails tab's frame at ${width}`, (await page.locator('iframe').getAttribute('srcdoc')) ?? '')
     await page.screenshot({ path: join(dir, `emails-tab-${width}.png`), fullPage: true })
   }
 })
