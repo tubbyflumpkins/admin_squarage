@@ -26,6 +26,7 @@ export default function Button({
   size = 'md',
   type = 'button',
   href,
+  download,
   disabled,
   busy = false,
   onClick,
@@ -35,6 +36,8 @@ export default function Button({
   size?: 'md' | 'sm'
   type?: 'button' | 'submit'
   href?: string
+  /** With href: a file the browser saves (a plain link, not a page change); the value is its name. */
+  download?: string
   disabled?: boolean
   busy?: boolean
   onClick?: () => void
@@ -42,6 +45,13 @@ export default function Button({
 }) {
   const className = `relative inline-flex items-center justify-center ${heights[size]} ${sized(looks[variant], size)}`
   // A link cannot be disabled, so a disabled or busy one is drawn as a disabled button
+  if (href && download !== undefined && !disabled && !busy) {
+    return (
+      <a href={href} download={download} className={className}>
+        {children}
+      </a>
+    )
+  }
   if (href && !disabled && !busy) {
     return (
       <Link href={href} onClick={onClick} className={className}>
