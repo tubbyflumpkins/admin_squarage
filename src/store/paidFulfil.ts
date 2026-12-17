@@ -39,6 +39,8 @@ export type CheckoutWebhookDeps = {
   readCheckout: CheckoutReader
   /** A link's world; needed only when a paid checkout is a link's (a cart's payment never reads it). */
   links?: LinkWebhook
+  /** Hands work to run after the webhook's answer has gone (the route schedules it with `after`); when absent it is run before the answer. */
+  defer?: (work: () => Promise<void>) => void
   /** One line of the log, never holding a customer field, a token or a whole id (console.error when left out). */
   log?: (line: string) => void
   /** Whether a failed write is the guard's (the row changed since it was read): the code `22P02`. */
@@ -96,9 +98,13 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
     }
     try {
       const ran = await run(batch)
-      // The link's first payment ended its other open checkouts in the batch; their sessions are expired now, best effort
+      // The link's first payment ended its other open checkouts in the batch; their sessions are expired after the answer, best effort
       // (a failure is logged and goes no further: the start call's "already paid" refusal is the real gate)
-      if (others.length > 0 && (ran.handled === 'paid' || ran.handled === 'paid_differs')) await expireAll(others, checkoutId, deps)
+      if (others.length > 0 && (ran.handled === 'paid' || ran.handled === 'paid_differs')) {
+        const work = () => expireAll(others, checkoutId, deps)
+        if (deps.defer) deps.defer(work)
+        else await work()
+      }
       return ran
     } catch (error) {
       if (!deps.isChanged(error)) throw error
@@ -110,7 +116,7 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
 /** Expires each session, one failure at a time (logged by the checkout's last six characters and the session's, never more). */
 async function expireAll(sessions: readonly string[], checkoutId: string, deps: CheckoutWebhookDeps): Promise<void> {
   const log = deps.log ?? ((line: string) => console.error(line))
-  // Together, not one after another: Stripe's 200 waits for the slowest one only (there is no after-the-response hook in this tree to hand them to)
+  // Together, not one after another; this runs after the webhook's answer when the route handed in `defer`
   await Promise.allSettled(
     sessions.map(async (sessionId) => {
       try {

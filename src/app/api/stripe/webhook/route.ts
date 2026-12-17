@@ -16,7 +16,7 @@ export async function POST(request: Request) {
   if (!reader) return answer((await handleWebhook('', '', null)).status)
   const body = await readRawBody(request, MAX_WEBHOOK_BYTES)
   if (body === null) return answer(413)
-  const { status, paidOrderNumber } = await handleWebhook(body, request.headers.get('stripe-signature') ?? '', reader)
+  const { status, paidOrderNumber, later } = await handleWebhook(body, request.headers.get('stripe-signature') ?? '', reader)
   // After the answer is on its way and the batch has committed, never inside it: the customer's confirmation.
   // afterPayment never rejects, so a mail that fails can never change what Stripe was told.
   if (paidOrderNumber !== undefined) {
@@ -25,6 +25,14 @@ export async function POST(request: Request) {
     } catch (error) {
       // Scheduling can never change what Stripe is told about a payment that is committed: the row stays Waiting for the office
       console.error(`Stripe webhook: the confirmation could not be scheduled (${error instanceof Error ? error.name : 'unknown error'})`)
+    }
+  }
+  // The same for the rest a payment hands over (a link's other sessions expired): the batch is committed, and a throw while scheduling changes nothing
+  for (const work of later ?? []) {
+    try {
+      after(work)
+    } catch (error) {
+      console.error(`Stripe webhook: follow-up work could not be scheduled (${error instanceof Error ? error.name : 'unknown error'})`)
     }
   }
   return answer(status)

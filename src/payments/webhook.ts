@@ -53,6 +53,8 @@ export type WebhookDeps = {
   readCheckout?: CheckoutReader
   /** A link's world for a paid link checkout: the link as it is now, and its other sessions (liveLinkWebhook when left out). */
   links?: LinkWebhook
+  /** Work to run after the answer (the route schedules it): handleWebhook sets it, collecting what a payment defers. */
+  defer?: (work: () => Promise<void>) => void
 }
 
 /** The webhook's dependencies on this server: the database, the settings, the clock, VERCEL_ENV. */
@@ -246,8 +248,9 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
  * A write that failed: 500, so Stripe sends it again. A refund or dispute that came before its payment
  * (waitsForItsPayment): 503, nothing written, one fixed line, so Stripe sends it again. `paidOrderNumber` is set
  * when the event made an order: the route sends that order's confirmation after the answer (src/mail/orderMail.ts).
+ * `later` is other work a payment hands over to run after the answer too (a link's other sessions expired), best effort.
  */
-export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 | 503; paidOrderNumber?: number }> {
+export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 | 503; paidOrderNumber?: number; later?: (() => Promise<void>)[] }> {
   if (!reader) {
     console.error('Stripe webhook: STRIPE_WEBHOOK_SECRET is not set, so no event can be verified.')
     return { status: 500 }
@@ -266,7 +269,8 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
   }
   const what = `Stripe event ${named(event.id)} (${event.type.slice(0, 60)})`
   try {
-    const { handled, number } = await apply(event, deps ?? liveWebhookDeps())
+    const later: (() => Promise<void>)[] = []
+    const { handled, number } = await apply(event, { ...(deps ?? liveWebhookDeps()), defer: (work) => void later.push(work) })
     if (handled === WAIT) {
       // A fixed line: the type and the order's number, nothing else (no event id: the retry would log it again)
       console.log(`Stripe webhook: a ${event.type} came before its payment was recorded${number === null ? '' : `, for order #${number}`}. Answered 503 so Stripe sends it again.`)
@@ -274,7 +278,8 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
     }
     console.log(`${what}: ${handled}${number === null ? '' : `, order #${number}`}`)
     // A payment made an order: its confirmation email is waiting, and the route sends it once Stripe has its answer
-    return (handled === 'paid' || handled === 'paid_differs') && number !== null ? { status: 200, paidOrderNumber: number } : { status: 200 }
+    const made = (handled === 'paid' || handled === 'paid_differs') && number !== null ? { paidOrderNumber: number } : {}
+    return { status: 200, ...made, ...(later.length > 0 ? { later } : {}) }
   } catch (error) {
     if (error instanceof ChargeOrderReadFailed) {
       console.error(`${what}: the read of its order failed, so it is sent again: ${error.cause instanceof Error ? error.cause.name : 'unknown error'}`)

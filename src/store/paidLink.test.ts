@@ -107,7 +107,7 @@ const sqlOf = (statements: SQL[]) => statements.map((statement) => textOf(statem
 describe('the batch of a paid link checkout', () => {
   test('the link\'s advisory lock is the FIRST statement, then the checkout row\'s lock, the guard, and the event recorded by link', async () => {
     const { deps, sent } = stand({ row: row(), projectId: 'project-link' })
-    expect(await post(deps)).toEqual({ status: 200 })
+    expect((await post(deps)).status).toBe(200)
     expect(sent).toHaveLength(1)
     const [advisory, lock, guard, record] = sent[0].map(textOf)
     expect(advisory.sql).toContain('pg_advisory_xact_lock')
@@ -196,7 +196,7 @@ describe('the glue', () => {
     ['the whole link gone', []],
   ] as [string, LinkRow[]][])('%s while it was being paid: the order is still made, with the new task', async (_, rows) => {
     const { deps, sent } = stand({ row: row(), projectId: 'project-link' }, { rows })
-    expect(await post(deps)).toEqual({ status: 200 })
+    expect((await post(deps)).status).toBe(200)
     const text = sqlOf(sent[0])
     expect(text.some((one) => one.includes('insert into orders'))).toBe(true)
     const task = sent[0].map(textOf).find((statement) => statement.params.includes(': the link changed while it was being paid. Check the price and the design.'))
@@ -218,25 +218,51 @@ describe('the glue', () => {
     cleanLogs()
   })
 
-  test('after a first payment the sessions of the link\'s other open checkouts are expired; the open ones were read BEFORE the batch', async () => {
+  test('after a first payment the sessions of the link\'s other open checkouts are expired AFTER the answer: handed to the route as work, the open ones read BEFORE the batch', async () => {
     const { deps, sent, expired, asked } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1', 'cs_test_other2'] })
-    await post(deps)
+    const answer = await post(deps)
+    expect(answer.status).toBe(200)
     expect(asked).toEqual([[LINK_TOKEN, 'checkout-link']])
+    // not yet: the 200 did not wait for them
+    expect(expired).toEqual([])
+    expect(answer.later).toHaveLength(1)
+    await answer.later![0]()
     expect(expired).toEqual(['cs_test_other1', 'cs_test_other2'])
     expect(sent).toHaveLength(1)
+  })
+
+  test('the 200 does not wait for the expiries: a Stripe that never answers still lets the answer go', async () => {
+    const { deps } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1'] })
+    deps.links = { ...deps.links!, expireSession: () => new Promise<void>(() => {}) }
+    const answer = await post(deps)
+    expect(answer.status).toBe(200)
+    expect(answer.paidOrderNumber).toBe(52)
   })
 
   test('a second payment expires nothing (the first one already did), and a payment recorded as a duplicate expires nothing', async () => {
     for (const outcome of ['paid_twice', 'already_paid']) {
       const { deps, expired } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1'], outcome })
-      expect(await post(deps)).toEqual({ status: 200 })
+      const answer = await post(deps)
+      expect(answer.status).toBe(200)
+      expect(answer.later, outcome).toBeUndefined()
+      // and no confirmation is scheduled for it either
+      expect(answer.paidOrderNumber, outcome).toBeUndefined()
       expect(expired, outcome).toEqual([])
     }
   })
 
+  test('a paid link makes the route schedule its confirmation: the order number comes back, as a cart\'s does', async () => {
+    const { deps } = stand({ row: row(), projectId: 'project-link' })
+    expect((await post(deps)).paidOrderNumber).toBe(52)
+    const cart = stand({ row: row({ kind: 'cart', shareToken: null, shareOption: null, shareFingerprint: null }), projectId: 'project-link' })
+    expect((await post(cart.deps)).paidOrderNumber).toBe(52)
+  })
+
   test('a session that cannot be expired is logged by its last six characters and the order stands: 200', async () => {
     const { deps, expired } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1', 'cs_test_other2'], failExpire: true })
-    expect(await post(deps)).toEqual({ status: 200 })
+    const answer = await post(deps)
+    expect(answer.status).toBe(200)
+    await answer.later![0]()
     expect(expired).toEqual([])
     const said = logs.filter((line) => line.includes('could not be expired'))
     expect(said).toEqual(["Stripe checkout …t-link: another checkout's session …other1 of its link could not be expired", "Stripe checkout …t-link: another checkout's session …other2 of its link could not be expired"])
@@ -252,7 +278,7 @@ describe('the glue', () => {
       if (++calls === 1) throw Object.assign(new Error(`failed query with params ${EMAIL}`), { code: CHANGED })
       return statements.map((_, i) => (i === 3 ? [{ outcome: 'paid' }] : i === statements.length - 1 ? [{ number: 9 }] : [])) as never
     })
-    expect(await post(deps)).toEqual({ status: 200 })
+    expect((await post(deps)).status).toBe(200)
     expect(sent).toHaveLength(2)
     expect(linkReads).toHaveLength(2)
     expect(asked).toHaveLength(2)
@@ -262,7 +288,7 @@ describe('the glue', () => {
   test('a link row with no token or no option is a checkout that cannot be used: recorded unreadable_checkout with its task, no order', async () => {
     for (const bad of [{ shareToken: null }, { shareOption: null }]) {
       const { deps, sent, linkReads } = stand({ row: row(bad), projectId: null }, { outcome: 'unreadable_checkout' })
-      expect(await post(deps)).toEqual({ status: 200 })
+      expect((await post(deps)).status).toBe(200)
       expect(sqlOf(sent[0]).join('')).not.toContain('insert into orders')
       expect(sqlOf(sent[0]).join('')).toContain("'unreadable_checkout'")
       expect(linkReads).toEqual([])

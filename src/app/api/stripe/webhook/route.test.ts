@@ -111,3 +111,23 @@ describe('the confirmation email', () => {
     expect(after).not.toHaveBeenCalled()
   })
 })
+
+test('the work a payment hands over (a link\'s other sessions expired) is scheduled after the answer, beside the confirmation, and a scheduler that throws changes nothing', async () => {
+  const expire = vi.fn(async () => {})
+  vi.mocked(handleWebhook).mockResolvedValue({ status: 200, paidOrderNumber: 7, later: [expire] })
+  const response = await post('{"id":"evt_x"}', { 'stripe-signature': 't=1,v1=abc' })
+  expect(response.status).toBe(200)
+  // the confirmation and the expiry, each handed to after; the expiry itself has not run
+  expect(vi.mocked(after)).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(after)).toHaveBeenCalledWith(expire)
+  expect(expire).not.toHaveBeenCalled()
+
+  vi.mocked(after).mockReset().mockImplementation(() => {
+    throw new Error('no request scope')
+  })
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const again = await post('{"id":"evt_x"}', { 'stripe-signature': 't=1,v1=abc' })
+  expect(again.status).toBe(200)
+  expect(errors.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('could not be scheduled'))).toHaveLength(2)
+  errors.mockRestore()
+})
