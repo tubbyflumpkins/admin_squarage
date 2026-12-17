@@ -132,9 +132,18 @@ test('no site address or no order page: the row fails with the reason', async ()
 })
 
 test('a shipped row builds the shipped email from its shipment', () => {
-  const built = buildOrderEmail('shipped', { ...FACTS, shipment: { carrier: 'UPS', trackingNumber: '1Z', trackingUrl: 'https://t.test/1Z' } }, 'https://www.squarage.test')
+  const built = buildOrderEmail('shipped', { ...FACTS, shipment: { carrier: 'UPS', trackingNumber: '1Z', trackingUrl: 'https://t.test/1Z', status: 'shipped' } }, 'https://www.squarage.test')
   expect('email' in built && built.email.subject).toBe('Your Squarage order #12 has shipped')
   expect(buildOrderEmail('shipped', FACTS, 'https://www.squarage.test')).toEqual({ problem: expect.stringContaining('shipment') })
+})
+
+test('a shipped row for a voided shipment, or one not confirmed, is never built: the customer is never shown that tracking link', () => {
+  const shipment = (status: string) => ({ ...FACTS, shipment: { carrier: 'UPS', trackingNumber: '1ZVOIDED', trackingUrl: 'https://t.test/1ZVOIDED', status } })
+  expect(buildOrderEmail('shipped', shipment('voided'), 'https://www.squarage.test')).toEqual({ problem: 'Not sent: the label was voided.' })
+  expect(buildOrderEmail('shipped', shipment('buying'), 'https://www.squarage.test')).toEqual({ problem: 'Not sent: the label is not confirmed yet.' })
+  // and a live one carries THIS shipment's own carrier, number and address
+  const built = buildOrderEmail('shipped', shipment('delivered'), 'https://www.squarage.test')
+  expect('email' in built && built.email.html).toContain('1ZVOIDED')
 })
 
 test('the claim mark is the one the statements read', () => {

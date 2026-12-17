@@ -35,7 +35,7 @@ export const liveStore: MailStore = {
     const [lines, frozen, shipment] = await Promise.all([
       store.execute(sql`select i.title, i.quantity, i.unit_cents from order_items i where i.order_id = ${row.orderId} order by i.position, i.created_at, i.id`),
       order.checkout_id === null ? Promise.resolve(null) : store.execute(sql`select c.lines::text as lines from checkouts c where c.id = ${String(order.checkout_id)}`),
-      row.shipmentId === null ? Promise.resolve(null) : store.execute(sql`select s.carrier, s.tracking_number, s.tracking_url from shipments s where s.id = ${row.shipmentId}`),
+      row.shipmentId === null ? Promise.resolve(null) : store.execute(sql`select s.carrier, s.tracking_number, s.tracking_url, s.status from shipments s where s.id = ${row.shipmentId}`),
     ])
     const found = shipment?.rows[0]
     return {
@@ -54,7 +54,7 @@ export const liveStore: MailStore = {
       refundedCents: whole(order.refunded_cents),
       lines: lines.rows.map((line) => ({ title: String(line.title), quantity: Number(line.quantity), unitCents: Number(line.unit_cents) })),
       frozen: frozen === null ? null : text(frozen.rows[0]?.lines),
-      shipment: found === undefined ? null : { carrier: text(found.carrier), trackingNumber: text(found.tracking_number), trackingUrl: text(found.tracking_url) },
+      shipment: found === undefined ? null : { carrier: text(found.carrier), trackingNumber: text(found.tracking_number), trackingUrl: text(found.tracking_url), status: String(found.status) },
     } satisfies OrderFacts
   },
   async record(id, mark, recorded) {

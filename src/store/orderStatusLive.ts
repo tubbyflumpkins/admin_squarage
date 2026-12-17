@@ -36,7 +36,7 @@ export function liveReads(): StatusReads {
         const id = String(order.id)
         const [lines, shipments, frozen] = await Promise.all([
           db.execute(sql`select i.title, i.quantity, i.unit_cents from order_items i where i.order_id = ${id} order by i.position, i.created_at, i.id`),
-          db.execute(sql`select s.carrier, s.tracking_number, s.tracking_url, s.status, s.shipped_at, s.delivered_at from shipments s where s.order_id = ${id} order by s.created_at, s.id`),
+          db.execute(sql`select s.carrier, s.tracking_number, s.tracking_url, s.status, s.shipped_at, s.delivered_at from shipments s where s.order_id = ${id} and s.status not in ('buying', 'voided') order by s.created_at, s.id`),
           order.checkout_id === null ? Promise.resolve(null) : db.execute(sql`select c.lines::text as lines from checkouts c where c.id = ${String(order.checkout_id)}`),
         ])
         const view: OrderView = {

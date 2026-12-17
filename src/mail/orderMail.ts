@@ -37,8 +37,8 @@ export type OrderFacts = {
   lines: { title: string; quantity: number; unitCents: number }[]
   /** The checkout's frozen lines (JSON text), or null: they carry the variant's title and the photo */
   frozen: string | null
-  /** The shipment a `shipped` row names, or null */
-  shipment: { carrier: string | null; trackingNumber: string | null; trackingUrl: string | null } | null
+  /** The shipment a `shipped` row names, or null. `status` is the shipment's: a voided one, or one still being bought, is never announced */
+  shipment: { carrier: string | null; trackingNumber: string | null; trackingUrl: string | null; status: string } | null
 }
 
 export type Recorded =
@@ -88,7 +88,10 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
   const lines = answerLines({ lines: facts.lines, frozen: facts.frozen })
   if (kind === 'shipped') {
     if (facts.shipment === null) return { problem: 'Not sent: the shipment is gone.' }
-    return { email: shippedEmail({ number: facts.number, customerName: facts.customerName, ...facts.shipment, lines, orderUrl: link }) }
+    if (facts.shipment.status === 'voided') return { problem: 'Not sent: the label was voided.' }
+    if (facts.shipment.status === 'buying') return { problem: 'Not sent: the label is not confirmed yet.' }
+    const { carrier, trackingNumber, trackingUrl } = facts.shipment
+    return { email: shippedEmail({ number: facts.number, customerName: facts.customerName, carrier, trackingNumber, trackingUrl, lines, orderUrl: link }) }
   }
   const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
   return {

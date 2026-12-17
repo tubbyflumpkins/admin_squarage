@@ -3,6 +3,7 @@ import type { CheckoutPayments } from '@/payments/stripe'
 import { bearerMatches } from './auth'
 import { STATUS_TOKEN } from './checkout'
 import { RETRY, TOO_MANY, UNAUTHORIZED, named, why, type Answer } from './checkoutCore'
+import { customerVisible } from '@/shipping/labels'
 import { frozenLineName } from './freeze'
 
 // GET /api/store/order/<statusToken>: what became of a checkout, for the website's done page. The token is the
@@ -43,14 +44,15 @@ const SENT = ['shipped', 'in_transit', 'out_for_delivery', 'delivered']
  * - `cancelled`: the order was cancelled (and not refunded in full);
  * - `delivered`: there is at least one shipment and every one is delivered (a delivered time, or the status);
  * - `shipped`: at least one shipment has left (a shipped time, or a status that says so);
- * - `paid`: any other. A label bought and a parcel not yet handed over is still `paid`; a part refund is `paid`.
- * An order delivered in person, or picked up, has no shipment and so stays `paid` until shipments (task A6) or a
- * later task says otherwise.
+ * - `paid`: any other. A part refund is `paid`.
+ * A shipment counts only while it is live: one still being bought (`buying`, a label not confirmed) and one given back (`voided`) are not shipments
+ * here, so a voided label puts the order back to `paid`. A label bought is `shipped` (the office's ruling: label bought means shipped). A local
+ * delivery or a pickup marked done is a shipment row with no carrier and a delivered time, so it makes the order `delivered`.
  */
 export function orderStateOf(facts: StateFacts): OrderState {
   if (facts.paidCents !== null && facts.paidCents > 0 && (facts.refundedCents ?? 0) >= facts.paidCents) return 'refunded'
   if (facts.cancelled) return 'cancelled'
-  const { shipments } = facts
+  const shipments = customerVisible(facts.shipments)
   const arrived = (one: StateFacts['shipments'][number]) => one.deliveredAt !== null || one.status === 'delivered'
   if (shipments.length > 0 && shipments.every(arrived)) return 'delivered'
   if (shipments.some((one) => arrived(one) || one.shippedAt !== null || SENT.includes(one.status))) return 'shipped'
@@ -141,7 +143,7 @@ export function orderAnswer(order: OrderView) {
     totalCents: order.paidCents ?? Math.max(0, subtotalCents + order.shippingCents + order.taxCents - order.discountCents),
     delivery: order.delivery,
     shipTo: placeOf(order),
-    shipments: order.shipments.map((one) => ({ carrier: one.carrier, trackingNumber: one.trackingNumber, trackingUrl: one.trackingUrl, status: one.status })),
+    shipments: customerVisible(order.shipments).map((one) => ({ carrier: one.carrier, trackingNumber: one.trackingNumber, trackingUrl: one.trackingUrl, status: one.status })),
   }
 }
 

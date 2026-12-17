@@ -98,6 +98,41 @@ describe('the state of an order', () => {
   })
 })
 
+describe('shipments that do not count (A6)', () => {
+  test('a voided shipment, and one still being bought, are no shipment: the order is paid again, never shipped', () => {
+    expect(orderStateOf(facts({ shipments: [shipment({ status: 'voided', shippedAt: DAY })] }))).toBe('paid')
+    expect(orderStateOf(facts({ shipments: [shipment({ status: 'voided', shippedAt: DAY, deliveredAt: DAY })] }))).toBe('paid')
+    expect(orderStateOf(facts({ shipments: [shipment({ status: 'buying' })] }))).toBe('paid')
+    // a second, live shipment still counts, and the voided one does not hold up "delivered"
+    expect(orderStateOf(facts({ shipments: [shipment({ status: 'voided', shippedAt: DAY }), shipment({ status: 'delivered', deliveredAt: DAY })] }))).toBe('delivered')
+    expect(orderStateOf(facts({ shipments: [shipment({ status: 'voided', shippedAt: DAY }), shipment({ status: 'shipped', shippedAt: DAY })] }))).toBe('shipped')
+  })
+
+  test('a label bought is shipped; a local delivery or pickup marked done (no carrier, delivered) makes the order delivered', () => {
+    expect(orderStateOf(facts({ shipments: [shipment({ status: 'shipped', shippedAt: DAY })] }))).toBe('shipped')
+    expect(orderStateOf(facts({ shipments: [shipment({ status: 'delivered', shippedAt: DAY, deliveredAt: DAY })] }))).toBe('delivered')
+  })
+
+  test('the answer never holds a voided shipment or one being bought, whatever the read handed it, and its keys are the same four', () => {
+    const live = { carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: 'https://track.invalid/1Z999', status: 'shipped', shippedAt: DAY, deliveredAt: null }
+    const answer = orderAnswer(
+      order({
+        shipments: [
+          { ...live, carrier: 'VOIDED CO', trackingNumber: 'VOIDED1', status: 'voided' },
+          { ...live, carrier: 'BUYING CO', trackingNumber: 'BUYING1', status: 'buying', shippedAt: null },
+          live,
+        ],
+      }),
+    )
+    expect(answer.shipments).toEqual([{ carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: 'https://track.invalid/1Z999', status: 'shipped' }])
+    expect(answer.state).toBe('shipped')
+    expect(JSON.stringify(answer)).not.toMatch(/VOIDED|BUYING/)
+    const voidedOnly = orderAnswer(order({ shipments: [{ ...live, status: 'voided' }] }))
+    expect(voidedOnly.shipments).toEqual([])
+    expect(voidedOnly.state).toBe('paid')
+  })
+})
+
 describe('the answer for an order', () => {
   test('exactly the allowed keys, in the lines, the shipments and the answer', () => {
     const answer = orderAnswer(order({ shipments: [{ carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: 'https://track.invalid/1Z999', status: 'in_transit', shippedAt: DAY, deliveredAt: null }] }))
