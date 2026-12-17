@@ -15,8 +15,15 @@ export function sampleLines(photos: readonly string[]): EmailLine[] {
   ]
 }
 
-export function sampleEmail(name: TemplateName, photos: readonly string[], wordmarkUrl?: string): RenderedEmail {
-  const lines = sampleLines(photos)
+/** The app's own wordmark file, a stand-in photo for the tab's preview when the catalog has none (never in a sent test). */
+const LOCAL_PHOTO = '/images/email/wordmark.png'
+
+/**
+ * `preview` is the Emails tab's own frame, which loads pictures from this app: with no catalog photos the first
+ * line shows the wordmark file as its photo, so the photo column is seen. A test send passes neither.
+ */
+export function sampleEmail(name: TemplateName, photos: readonly string[], wordmarkUrl?: string, preview = false): RenderedEmail {
+  const lines = sampleLines(preview && photos.length === 0 ? [LOCAL_PHOTO] : photos)
   const orderUrl = 'https://www.squarage.com/order/sample'
   switch (name) {
     case 'welcome':
@@ -36,8 +43,9 @@ export function sampleEmail(name: TemplateName, photos: readonly string[], wordm
         shipTo: { name: 'Sample Customer', address: '1 Test St\nLos Angeles, CA 90012' },
         orderUrl,
         wordmarkUrl,
+        preview,
       })
     case 'shipped':
-      return shippedEmail({ number: 1001, customerName: 'Sample Customer', carrier: 'UPS', trackingNumber: '1Z0000000000000000', trackingUrl: 'https://www.ups.com/track?tracknum=1Z0000000000000000', lines, orderUrl, wordmarkUrl })
+      return shippedEmail({ number: 1001, customerName: 'Sample Customer', carrier: 'UPS', trackingNumber: '1Z0000000000000000', trackingUrl: 'https://www.ups.com/track?tracknum=1Z0000000000000000', lines, orderUrl, wordmarkUrl, preview })
   }
 }

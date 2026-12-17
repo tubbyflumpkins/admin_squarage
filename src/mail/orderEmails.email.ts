@@ -41,6 +41,8 @@ export type ConfirmationData = {
   /** Optional: a paragraph under the greeting (lead times and the like), written by the owner. Unset for now. */
   note?: string | null
   wordmarkUrl?: string
+  /** The Emails tab's preview only: a line's photo may be a path on this app. Never set for an email that is sent. */
+  preview?: boolean
 }
 
 export type ShippedData = {
@@ -52,6 +54,8 @@ export type ShippedData = {
   lines: EmailLine[]
   orderUrl: string
   wordmarkUrl?: string
+  /** The Emails tab's preview only (see ConfirmationData) */
+  preview?: boolean
 }
 
 export type RenderedEmail = { subject: string; html: string; text: string }
@@ -68,10 +72,18 @@ export function escapeEmailHtml(text: string): string {
 }
 const esc = escapeEmailHtml
 
-/** An address that is a web address, or '' (nothing else is ever put in a link or a picture). */
-function webAddress(value: string | null | undefined): string {
+/**
+ * An address that may be put in a link or a picture, or '': `https:` only, and `http:` only for this machine
+ * (localhost, 127.0.0.1, [::1]). A site path (`/images/x.png`) counts only when `sitePath` says so: the Emails
+ * tab's own preview, which loads from this app; a real email never has one (a path is a dead link in a mail
+ * program). Nothing with a quote, an angle bracket or white space in it, and never `javascript:`, `data:` or `//host`.
+ */
+function webAddress(value: string | null | undefined, sitePath = false): string {
   const text = (value ?? '').trim()
-  return /^(https?:\/\/|\/)[^\s"'<>]*$/i.test(text) && !text.startsWith('//') ? text : ''
+  if (/^https:\/\/[^\s"'<>]+$/i.test(text)) return text
+  if (/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#][^\s"'<>]*)?$/i.test(text)) return text
+  if (sitePath && /^\/(?!\/)[^\s"'<>]*$/.test(text)) return text
+  return ''
 }
 
 /** A line of text with no line break in it (a subject). */
@@ -101,19 +113,27 @@ function button(label: string, href: string): string {
   return `<table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin:8px 0 8px"><tbody><tr><td style="border-radius:999px;background-color:${ORANGE}"><a href="${esc(to)}" target="_blank" style="display:inline-block;padding:13px 28px;font-family:${FONT};font-size:16px;line-height:20px;font-weight:600;color:${INK};text-decoration:none;border-radius:999px">${esc(label)}</a></td></tr></tbody></table>`
 }
 
+/** A plain underlined link for the second action of an email: the orange is for one button only. */
+function quietLink(label: string, href: string): string {
+  const to = webAddress(href)
+  if (to === '') return ''
+  return `<p style="margin:8px 0 24px;font-family:${FONT};font-size:15px;line-height:22px"><a href="${esc(to)}" target="_blank" style="color:${INK};text-decoration:underline">${esc(label)}</a></p>`
+}
+
 function head(wordmarkUrl: string | undefined): string {
-  const src = webAddress(wordmarkUrl) || WORDMARK_URL
+  // The tab's preview passes a path on this app; anything else that is not a web address falls back to the default
+  const src = webAddress(wordmarkUrl, true) || WORDMARK_URL
   return `<table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%"><tbody><tr><td style="padding:28px 0 20px">
 <img src="${esc(src)}" alt="Squarage" width="240" height="30" style="display:block;border:0;outline:none;text-decoration:none;width:240px;height:30px"/>
 <div style="margin:8px 0 0;font-family:${FONT};font-size:13px;line-height:16px;letter-spacing:2px;text-transform:uppercase;color:${MUTED}">Studio</div>
 </td></tr></tbody></table>`
 }
 
-function itemRows(lines: EmailLine[]): string {
+function itemRows(lines: EmailLine[], sitePath: boolean): string {
   // The photo column is there only when some line has a photo
-  const photos = lines.some((line) => webAddress(line.imageSrc) !== '')
+  const photos = lines.some((line) => webAddress(line.imageSrc, sitePath) !== '')
   const rows = lines.map((line) => {
-    const photo = webAddress(line.imageSrc)
+    const photo = webAddress(line.imageSrc, sitePath)
     const picture = photo === '' ? '' : `<img src="${esc(photo)}" alt="" width="64" height="64" style="display:block;border:0;width:64px;height:64px;object-fit:cover;border-radius:8px;background-color:#f1ebe1"/>`
     const detail = [line.variantTitle.trim(), `Quantity ${line.quantity}`].filter(Boolean).join(' · ')
     return `<tr>
@@ -185,7 +205,7 @@ export function confirmationEmail(data: ConfirmationData): RenderedEmail {
 ${paragraph(esc(greeting(data.customerName)))}
 ${paragraph('We have your order. Thank you for choosing Squarage.')}
 ${note.map((part) => paragraph(esc(part))).join('\n')}
-${itemRows(data.lines)}
+${itemRows(data.lines, data.preview === true)}
 ${totalRows(totals)}
 ${delivery}
 ${button('View your order', data.orderUrl)}`
@@ -225,9 +245,9 @@ ${paragraph('Your order has shipped.')}
 ${facts.length === 0 ? '' : `<div style="margin:0 0 16px;padding:16px 18px;border:1px solid ${LINE};border-radius:12px;font-family:${FONT};font-size:15px;line-height:22px;color:${INK}">${facts.map((fact) => esc(fact)).join('<br/>')}</div>`}
 ${trackTo === '' ? '' : button('Track your package', trackTo)}
 <div style="height:16px;line-height:16px">&nbsp;</div>
-<p style="margin:0 0 4px;font-family:${FONT};font-size:13px;line-height:18px;color:${MUTED}">In this shipment</p>
-${itemRows(data.lines)}
-${button('View your order', data.orderUrl)}`
+<p style="margin:0 0 4px;font-family:${FONT};font-size:13px;line-height:18px;color:${MUTED}">In your order</p>
+${itemRows(data.lines, data.preview === true)}
+${quietLink('View your order', data.orderUrl)}`
   const text = [
     'It is on its way',
     `Order #${data.number}`,
@@ -239,7 +259,7 @@ ${button('View your order', data.orderUrl)}`
     ...facts,
     ...(trackTo === '' ? [] : [`Track your package: ${trackTo}`]),
     '',
-    'In this shipment',
+    'In your order',
     ...data.lines.map(lineText),
     '',
     ...(webAddress(data.orderUrl) === '' ? [] : [`View your order: ${webAddress(data.orderUrl)}`, '']),

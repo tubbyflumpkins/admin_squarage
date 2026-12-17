@@ -25,7 +25,7 @@ export default async function EmailsPage({ searchParams }: { searchParams: Promi
   const subscribersPage = pageOf(query.subscribers)
   const [photos, sent, subscribers] = await Promise.all([readSamplePhotos().catch(() => []), readSent(sentPage), readSubscribers(subscribersPage)])
   const templates = TEMPLATES.map((name) => {
-    const email = sampleEmail(name, photos, LOCAL_WORDMARK)
+    const email = sampleEmail(name, photos, LOCAL_WORDMARK, true)
     return { name, label: TEMPLATE_NAMES[name], subject: email.subject, html: email.html }
   })
   const today = todayInStudio()

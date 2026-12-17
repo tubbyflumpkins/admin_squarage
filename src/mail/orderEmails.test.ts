@@ -152,3 +152,74 @@ describe('the shipped notice', () => {
     expect(none.html).toContain(`alt="Squarage"`)
   })
 })
+
+describe('one orange button per email', () => {
+  const orange = (html: string) => html.match(/#ff962d/gi)?.length ?? 0
+  test('every template has the orange exactly once (the old welcome email is not one of them)', () => {
+    expect(orange(confirmationEmail(confirmation).html)).toBe(1)
+    expect(orange(shippedEmail(shipped).html)).toBe(1)
+    expect(orange(confirmationEmail({ ...confirmation, delivery: 'pickup', shipTo: null }).html)).toBe(1)
+    expect(orange(shippedEmail({ ...shipped, trackingUrl: null }).html)).toBe(0)
+  })
+
+  test('in the shipped email Track your package is the button and View your order a plain underlined link', () => {
+    const html = shippedEmail(shipped).html
+    const track = html.slice(html.indexOf('Track your package') - 400, html.indexOf('Track your package'))
+    expect(track).toContain('#ff962d')
+    const view = html.slice(html.indexOf('View your order') - 300, html.indexOf('View your order'))
+    expect(view).not.toContain('#ff962d')
+    expect(view).toContain('text-decoration:underline')
+    expect(view).not.toMatch(/border:|background-color/)
+  })
+})
+
+describe('hostile values, in both emails', () => {
+  const hostile = { ...shipped, customerName: 'Eve <script>alert(1)</script>"\nSecond', carrier: '"><img src=x onerror=alert(1)>', trackingNumber: "1Z'\"<b>", trackingUrl: 'javascript:alert(1)' }
+  const emails = [
+    ['confirmation', confirmationEmail({ ...confirmation, customerName: hostile.customerName, orderUrl: 'data:text/html,<script>x</script>', lines: [{ ...lines[0], imageSrc: 'data:image/png;base64,AAAA' }] })],
+    ['shipped', shippedEmail({ ...hostile, lines: [{ ...lines[0], imageSrc: 'data:image/png;base64,AAAA' }] })],
+  ] as const
+  for (const [name, email] of emails) {
+    test(`${name}: no script, no javascript: or data: address anywhere, a quote and a line break cannot get out`, () => {
+      expect(email.html).not.toContain('<script')
+      expect(email.html).not.toContain('<img src=x')
+      expect(email.html).not.toMatch(/javascript:|data:(text|image)/i)
+      expect(email.text).not.toMatch(/javascript:|data:(text|image)/i)
+      expect(email.html).toContain('Hi Eve,')
+      expect(email.subject).not.toMatch(/[\r\n]/)
+      expect(email.html).not.toContain('Track your package')
+    })
+  }
+
+  test('a tracking address of http, a relative path or a quote-closing string is not linked; https and this machine are', () => {
+    const track = (trackingUrl: string) => shippedEmail({ ...shipped, trackingUrl }).html.includes('Track your package')
+    expect(track('http://track.example.test/1Z')).toBe(false)
+    expect(track('/track/1Z')).toBe(false)
+    expect(track('//track.example.test/1Z')).toBe(false)
+    expect(track('https://track.example.test/x"onmouseover="alert(1)')).toBe(false)
+    expect(track('https://track.example.test/1Z')).toBe(true)
+    expect(track('http://127.0.0.1:3100/1Z')).toBe(true)
+    expect(track('http://localhost/1Z')).toBe(true)
+  })
+
+  test('a photo address is https only: http and a relative path draw no picture, in a sent email', () => {
+    for (const imageSrc of ['http://cdn.example.test/a.jpg', '/images/a.png']) {
+      expect(confirmationEmail({ ...confirmation, lines: [{ ...lines[0], imageSrc }] }).html).not.toContain('<img src="' + imageSrc)
+    }
+    // the Emails tab's own preview may use a path on this app
+    expect(confirmationEmail({ ...confirmation, preview: true, lines: [{ ...lines[0], imageSrc: '/images/a.png' }] }).html).toContain('<img src="/images/a.png" alt=""')
+  })
+
+  test('a hostile wordmark address falls back to the default; this app\'s own path is kept', () => {
+    expect(confirmationEmail({ ...confirmation, wordmarkUrl: 'javascript:alert(1)' }).html).toContain(`src="${WORDMARK_URL}"`)
+    expect(confirmationEmail({ ...confirmation, wordmarkUrl: 'https://x.test/"onload="y' }).html).toContain(`src="${WORDMARK_URL}"`)
+    expect(confirmationEmail({ ...confirmation, wordmarkUrl: '/images/email/wordmark.png' }).html).toContain('src="/images/email/wordmark.png"')
+  })
+
+  test('the shipped list is headed In your order, not In this shipment', () => {
+    const mail = shippedEmail(shipped)
+    expect(mail.html).toContain('In your order')
+    expect(mail.text).toContain('In your order')
+    expect(mail.html + mail.text).not.toContain('In this shipment')
+  })
+})
