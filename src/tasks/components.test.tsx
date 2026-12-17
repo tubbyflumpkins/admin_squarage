@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import { addTask, completeTask, deleteTask, reopenTask, updateTask } from './actions'
 import type { TaskRow } from './groups'
-import QuickAdd from './QuickAdd'
 import TaskDialog from './TaskDialog'
 import TaskList from './TaskList'
 
@@ -140,35 +139,78 @@ test('Escape with nothing changed closes at once', async () => {
   expect(screen.queryByText('You have unsaved changes.')).toBeNull()
 })
 
-test('Enter in QuickAdd adds the task with its defaults and clears the line', async () => {
+test('Add task opens the dialog empty with the place\'s owner and project, and Save adds everything set there', async () => {
   vi.mocked(addTask).mockResolvedValue({ ok: true, data: { id: 'n1' } })
-  render(<QuickAdd defaults={{ ownerId: 'u1', projectId: 'p1' }} />)
-  const line = screen.getByLabelText('New task')
-  await userEvent.type(line, 'Order the plywood{Enter}')
-  expect(addTask).toHaveBeenCalledWith({ title: 'Order the plywood', ownerId: 'u1', projectId: 'p1' })
-  expect(line).toHaveValue('')
+  renderList([], { addDefaults: { ownerId: 'u1', projectId: 'p1' } })
+  expect(screen.queryByLabelText('New task')).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Add task' }))
+  const dialog = screen.getByRole('dialog', { name: 'New task' })
+  const inside = within(dialog)
+  expect(inside.getByLabelText('Title')).toHaveValue('')
+  expect(inside.getByLabelText('Owner')).toHaveValue('u1')
+  expect(inside.getByLabelText('Project')).toHaveValue('p1')
+  expect(inside.queryByRole('button', { name: 'Delete' })).toBeNull()
+  await userEvent.type(inside.getByLabelText('Title'), 'Order the plywood')
+  await userEvent.type(inside.getByLabelText('Due'), '2026-12-11')
+  await userEvent.type(inside.getByLabelText('Notes'), 'Baltic birch')
+  await userEvent.click(inside.getByRole('button', { name: 'Save' }))
+  expect(addTask).toHaveBeenCalledWith({ title: 'Order the plywood', ownerId: 'u1', dueDay: '2026-12-11', notes: 'Baltic birch', projectId: 'p1', repeat: null })
+  expect(updateTask).not.toHaveBeenCalled()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(await screen.findByText('Task added.')).toBeInTheDocument()
 })
 
-test('a blank line adds nothing', async () => {
-  render(<QuickAdd defaults={{}} />)
-  await userEvent.type(screen.getByLabelText('New task'), '   {Enter}')
-  expect(addTask).not.toHaveBeenCalled()
-})
-
-test('a failed add shows a Notice and gives the words back', async () => {
-  vi.mocked(addTask).mockResolvedValue({ ok: false, message: 'You cannot do that.' })
-  render(<QuickAdd defaults={{}} />)
-  const line = screen.getByLabelText('New task')
-  await userEvent.type(line, 'Order the plywood{Enter}')
-  expect(await screen.findByRole('alert')).toHaveTextContent('You cannot do that.')
-  expect(line).toHaveValue('Order the plywood')
-})
-
-test('a refused owner or project says which, since the one line marks no field', async () => {
+test('a failed add keeps the dialog open with what was typed and says why', async () => {
   vi.mocked(addTask).mockResolvedValue({ ok: false, message: 'Check the marked fields.', fields: { ownerId: 'Pick someone from the list.' } })
-  render(<QuickAdd defaults={{ ownerId: 'gone' }} />)
-  await userEvent.type(screen.getByLabelText('New task'), 'Order the plywood{Enter}')
-  expect(await screen.findByRole('alert')).toHaveTextContent('Pick someone from the list.')
+  renderList([], { addDefaults: {} })
+  await userEvent.click(screen.getByRole('button', { name: 'Add task' }))
+  await userEvent.type(screen.getByLabelText('Title'), 'Order the plywood')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect((await screen.findByText('Check the marked fields.')).closest('[role=alert]')).not.toBeNull()
+  expect(screen.getByText('Pick someone from the list.')).toBeInTheDocument()
+  expect(screen.getByLabelText('Title')).toHaveValue('Order the plywood')
+})
+
+test('the added task is marked in the list once the page brings it, and the mark goes after a moment', async () => {
+  vi.mocked(addTask).mockResolvedValue({ ok: true, data: { id: 'n1' } })
+  const props = { today: '2026-12-09', people, projects, canOpenOrders: false, empty: { title: 'Nothing to do.' }, addDefaults: { ownerId: 'u1' } }
+  const { container, rerender } = render(
+    <ToastProvider>
+      <TaskList rows={[task()]} {...props} />
+    </ToastProvider>,
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Add task' }))
+  await userEvent.type(screen.getByLabelText('Title'), 'Order the plywood')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(container.querySelector('[data-marked]')).toBeNull()
+  vi.useFakeTimers()
+  try {
+    rerender(
+      <ToastProvider>
+        <TaskList rows={[task(), task({ id: 'n1', title: 'Order the plywood', dueDay: null })]} {...props} />
+      </ToastProvider>,
+    )
+    expect(container.querySelector('[data-marked]')).toHaveTextContent('Order the plywood')
+    act(() => vi.advanceTimersByTime(4000))
+    expect(container.querySelector('[data-marked]')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a task added for someone else on Mine says where it went', async () => {
+  vi.mocked(addTask).mockResolvedValue({ ok: true, data: { id: 'n1' } })
+  renderList([], { addDefaults: { ownerId: 'u1' } })
+  await userEvent.click(screen.getByRole('button', { name: 'Add task' }))
+  await userEvent.type(screen.getByLabelText('Title'), 'Draw the poster')
+  await userEvent.selectOptions(screen.getByLabelText('Owner'), 'u2')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByText('Task added for Mateo.')).toBeInTheDocument()
+})
+
+test('a list with no addDefaults has no Add task button', () => {
+  renderList([task()])
+  expect(screen.queryByRole('button', { name: 'Add task' })).toBeNull()
 })
 
 function renderList(rows: TaskRow[], over: Partial<Parameters<typeof TaskList>[0]> = {}) {

@@ -15,7 +15,6 @@ import { monthSales } from '@/orders/numbers'
 import { listPaidLines, listToBuild } from '@/orders/queries'
 import { listProjectNames } from '@/projects/queries'
 import { listOpenTasks, listPeople } from '@/tasks/queries'
-import QuickAdd from '@/tasks/QuickAdd'
 import TaskList from '@/tasks/TaskList'
 import WhoSwitch from '@/tasks/WhoSwitch'
 
@@ -57,9 +56,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
             href={everyone ? '/tasks?who=everyone' : '/tasks'}
             action={<WhoSwitch who={everyone ? 'everyone' : 'mine'} path="/" />}
           >
-            <div className="mb-4">
-              <QuickAdd key={everyone ? 'everyone' : 'mine'} defaults={everyone ? {} : { ownerId: user.id }} />
-            </div>
             <TaskList
               rows={rows}
               today={today}
@@ -70,6 +66,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               showProject
               dense
               empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }}
+              addDefaults={everyone ? {} : { ownerId: user.id }}
             />
           </Card>
         </div>
