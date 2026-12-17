@@ -81,6 +81,13 @@ describe('the address of a label', () => {
     expect(labelAddressProblem(parseShipTo({ ...stored, address: { ...stored.address, state: 'California' } }), 'Pat')).toMatch(/state/)
     expect(labelAddressProblem(parseShipTo({ ...stored, address: { ...stored.address, postal_code: '9001' } }), 'Pat')).toMatch(/ZIP/)
   })
+  test('a country that is set and is not the US gets no label: "Milano, MI 20121" is not Michigan (review 2, m3)', () => {
+    const italy = { ...stored, address: { ...stored.address, city: 'Milano', state: 'MI', postal_code: '20121', country: 'IT' } }
+    expect(labelAddressProblem(parseShipTo(italy), 'Pat')).toBe('A label needs a US address. Use Change address.')
+    // US in any case, or no country at all (an address typed in the office), is fine
+    for (const country of ['US', 'us', ' US ', '']) expect(labelAddressProblem(parseShipTo({ ...stored, address: { ...stored.address, country } }), 'Pat')).toBeNull()
+    expect(labelAddressProblem(parseShipTo({ ...stored, address: { line1: '2 Test Ave', city: 'Austin', state: 'TX', postal_code: '78701' } }), 'Pat')).toBeNull()
+  })
   test('the change form takes a name, street, city, a two-letter state and a ZIP; the state is upper-cased', () => {
     const good = { name: ' Pat ', line1: '2 Test Ave', line2: '', city: 'Austin', state: 'tx', postalCode: '78701' }
     expect(addressFormSchema.parse(good)).toEqual({ name: 'Pat', line1: '2 Test Ave', line2: '', city: 'Austin', state: 'TX', postalCode: '78701' })
