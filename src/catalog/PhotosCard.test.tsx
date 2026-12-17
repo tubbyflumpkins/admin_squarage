@@ -280,20 +280,22 @@ describe('a box for each colour (a product the website gives a slideshow a colou
     expect(placePhoto).toHaveBeenCalledWith({ id: 'c', before: 'a', box: { variantId: 'birch' } })
   })
 
-  test('dragged into another box it belongs to that colour: shown there at once; into Every colour it belongs to none', async () => {
+  test("dragged into another box it belongs to that colour and keeps its place in the product's order: no place is sent, and it shows there at once where that place puts it", async () => {
     let finish: (result: { ok: true; data: undefined }) => void = () => {}
     vi.mocked(placePhoto).mockImplementation(() => new Promise((resolve) => (finish = resolve)))
     shelf()
+    // dropped on a tile of the other box all the same: the box as a whole, never a place in it
     await drag('Birch side', tileOf('Oak front'))
-    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'c', before: 'b', box: { variantId: 'oak' } })
-    expect(tileNames(region('Oak'))).toEqual(['Birch side', 'Oak front'])
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'c', box: { variantId: 'oak' } })
+    // Birch side is third of the product's photos and Oak front second: it is after it in Oak's slideshow
+    expect(tileNames(region('Oak'))).toEqual(['Oak front', 'Birch side'])
     expect(tileNames(region('Birch'))).toEqual(['Birch front'])
     await act(async () => finish({ ok: true, data: undefined }))
     vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
     await drag('Birch front', region('Every colour'))
-    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'a', before: null, box: { variantId: null } })
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'a', box: { variantId: null } })
     await drag('Being made', region(/Teal/))
-    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'd', before: null, box: { variantId: 'teal' } })
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'd', box: { variantId: 'teal' } })
   })
 
   test('the drawing does not drag, and nothing is dropped in its box', async () => {
@@ -316,10 +318,10 @@ describe('a box for each colour (a product the website gives a slideshow a colou
     await userEvent.click(screen.getByRole('button', { name: 'Move Oak front' }))
     expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Move to Birch', 'Move to Teal', 'Move to Every colour'])
     await userEvent.click(screen.getByRole('menuitem', { name: 'Move to Teal' }))
-    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'b', before: null, box: { variantId: 'teal' } })
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'b', box: { variantId: 'teal' } })
     await userEvent.click(screen.getByRole('button', { name: 'Move Being made' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Move to Birch' }))
-    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'd', before: null, box: { variantId: 'birch' } })
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'd', box: { variantId: 'birch' } })
   })
 
   describe('a box is by what a photo shows, as the website files it', () => {

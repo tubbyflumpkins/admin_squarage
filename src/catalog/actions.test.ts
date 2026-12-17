@@ -793,44 +793,58 @@ describe('savePhoto', () => {
 })
 
 describe('placePhoto', () => {
-  test("the product's lock found from the photo, then one statement that puts it before another by id and numbers the photos again", async () => {
+  // Whether a photo is in a variant's box, or every option's, in SQL: by what it shows, never by variant_id
+  const IN_VARIANT_BOX = (row: string) => `\\(jsonb_array_length\\(${row}\\.option_values\\) > 0 and coalesce\\(\\(select \\(.*\\) from catalog_variants bv where bv\\.id = \\$\\d+\\), false\\)\\)`
+  const IN_EVERY_BOX = (row: string) => `\\(jsonb_array_length\\(${row}\\.option_values\\) = 0 or not exists \\(select 1 from catalog_variants bv where bv\\.product_id = ${row}\\.product_id and \\(.*\\)\\)\\)`
+
+  test("the product's lock found from the photo, then one statement that puts it before another by id among the photos it shares places with, and numbers them again", async () => {
     fake.results = [[rows({ id: 'p1' }), rows({ found: 1, placed: 1, written: 2 })]]
     expect(await placePhoto({ id: 'ph1', before: 'ph3' })).toEqual({ ok: true, data: undefined })
     const [lock, place] = batchSql()
     expect(lock).toBe(LOCK_OF_PHOTO)
     expect(place).toMatch(/^with me as \( select ph\.id, ph\.product_id, \(\$\d+::boolean and not .*\) as changes_box from catalog_photos ph where ph\.id = \$\d+ and /)
-    // where it goes is found by id among the product's own photos, never by a place the page counted
-    expect(place).toMatch(/when \$\d+::text is not null then \(select o\.at from ordered o where o\.id = \$\d+ and o\.id <> me\.id\)/)
-    // with no box, last is last of all
-    expect(place).toMatch(/else coalesce\(\(select max\(o\.at\) \+ 1 from ordered o where o\.id <> me\.id and true\), \(select count\(\*\)::int from ordered\)\)/)
+    // with no box every photo of the product shares places: the classic take out and put before
+    expect(place).toMatch(/members as \( select o\.id, o\.at from ordered o, me where o\.id = me\.id or true \)/)
+    // where it goes is found by id among them, never by a place the page counted
+    expect(place).toMatch(/when \$\d+::text is not null then \(select o\.nth from others o where o\.id = \$\d+\) else \(select count\(\*\)::int from others\) end as nth from me where \$\d+::boolean/)
+    // they take, in their new order, the places they held
+    expect(place).toMatch(/coalesce\(\(select p\.at from lined l join places p on p\.nth = l\.nth where l\.id = o\.id\), o\.at\) as position/)
     expect(place).toMatch(/update catalog_photos p set position = placed\.position, /)
-    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'ph3', false, null]))
+    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'ph3', false, true, null]))
   })
 
-  test("into a box: only while the variant is its own product's and it is not the drawing; a box is by what a photo shows; in another box it takes that box's variant and values", async () => {
+  test("to another box with no place: only while the variant is its own product's and it is not the drawing; nothing is lined up, so no place changes; it takes that box's variant and values", async () => {
     fake.results = [[rows({ id: 'p1' }), rows({ found: 1, placed: 1, written: 1 })]]
-    expect(await placePhoto({ id: 'ph1', before: null, box: { variantId: 'v2' } })).toEqual({ ok: true, data: undefined })
+    expect(await placePhoto({ id: 'ph1', box: { variantId: 'v2' } })).toEqual({ ok: true, data: undefined })
     const place = batchSql()[1]
-    expect(place).toMatch(/\(\$\d+::text is null or \(not ph\.is_dimensions and exists \(select 1 from catalog_variants v where v\.id = \$\d+ and v\.product_id = ph\.product_id\)\)\)/)
-    // a variant's box: the photos that show its values, tied or not (never by variant_id)
-    const IN_VARIANT_BOX = (row: string) => `\\(jsonb_array_length\\(${row}\\.option_values\\) > 0 and coalesce\\(\\(select \\(.*\\) from catalog_variants bv where bv\\.id = \\$\\d+\\), false\\)\\)`
-    expect(place).toMatch(new RegExp(`where o\\.id <> me\\.id and not o\\.is_dimensions and ${IN_VARIANT_BOX('o')}\\), \\(select count`))
-    expect(place).not.toMatch(/variant_id is not distinct from/)
+    // the drawing is in no box, and the variant must be the photo's own product's
+    expect(place).toMatch(/and \(not \$\d+::boolean or \(not ph\.is_dimensions and \(\$\d+::text is null or exists \(select 1 from catalog_variants v where v\.id = \$\d+ and v\.product_id = ph\.product_id\)\)\)\)/)
     // it changes box only when it is not already in that one
     expect(place).toMatch(new RegExp(`\\(\\$\\d+::boolean and not ${IN_VARIANT_BOX('ph')}\\) as changes_box`))
+    expect(place).not.toMatch(/variant_id is not distinct from/)
     expect(place).toMatch(/\(o\.id = me\.id and me\.changes_box\) as boxed/)
     expect(place).toMatch(/variant_id = case when placed\.boxed then \$\d+::text else p\.variant_id end, option_values = case when placed\.boxed then coalesce\(\(select v\.option_values from catalog_variants v where v\.id = \$\d+\), '\[\]'::jsonb\) else p\.option_values end/)
-    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'v2', true]))
-    // every option: no variant, no values
+    // no place asked: spot is empty (its last parameter is false), so lined is empty and every photo keeps the place it has
+    expect(place).toMatch(/end as nth from me where \$\d+::boolean \), lined as \(.*where \(select nth from spot\) is not null \)/)
+    expect(place).toMatch(/from ordered o, me where not \$\d+::boolean or \(select nth from spot\) is not null/)
+    const params = batchParams(1)
+    expect(params).toEqual(expect.arrayContaining(['ph1', 'v2', true, false]))
+    // and a place is never taken from a box with none sent
+    expect((await placePhoto({ id: 'ph1' })).ok).toBe(false)
+  })
+
+  test("a place in a box: among that box's photos only, by what they show; every option's box is the photos that show nothing or values no variant has", async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ found: 1, placed: 1, written: 2 })]]
+    expect(await placePhoto({ id: 'ph1', before: null, box: { variantId: 'v2' } })).toEqual({ ok: true, data: undefined })
+    expect(batchSql()[1]).toMatch(new RegExp(`members as \\( select o\\.id, o\\.at from ordered o, me where o\\.id = me\\.id or \\(not o\\.is_dimensions and ${IN_VARIANT_BOX('o')}\\) \\)`))
     fake.calls = []
     fake.results = [[rows({ id: 'p1' }), rows({ found: 1, placed: 1, written: 1 })]]
-    expect(await placePhoto({ id: 'ph1', before: null, box: { variantId: null } })).toEqual({ ok: true, data: undefined })
-    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', true, null]))
-    expect(batchParams(1)).not.toContain('v2')
-    // every option's box: the photos that show nothing, or values no variant of the product has
+    expect(await placePhoto({ id: 'ph1', before: 'ph2', box: { variantId: null } })).toEqual({ ok: true, data: undefined })
     const every = batchSql()[1]
-    expect(every).toMatch(/not \(jsonb_array_length\(ph\.option_values\) = 0 or not exists \(select 1 from catalog_variants bv where bv\.product_id = ph\.product_id and \(.*\)\)\)\) as changes_box/)
-    expect(every).toMatch(/and not o\.is_dimensions and \(jsonb_array_length\(o\.option_values\) = 0 or not exists \(select 1 from catalog_variants bv where bv\.product_id = o\.product_id and /)
+    expect(every).toMatch(new RegExp(`\\(\\$\\d+::boolean and not ${IN_EVERY_BOX('ph')}\\) as changes_box`))
+    expect(every).toMatch(new RegExp(`where o\\.id = me\\.id or \\(not o\\.is_dimensions and ${IN_EVERY_BOX('o')}\\) \\)`))
+    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'ph2', true, null]))
+    expect(batchParams(1)).not.toContain('v2')
   })
 
   test('a move with no box writes places only: nothing about what the photo is tied to or shows can change', async () => {

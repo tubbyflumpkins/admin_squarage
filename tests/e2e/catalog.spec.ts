@@ -1039,17 +1039,22 @@ test("a shelf's photos: a box for each finish with its slideshow, a box for ever
   await expect(box('Birch').getByRole('heading').locator('[data-swatch="image"]')).toHaveCount(1)
   await expect(box(/^Teal/).getByRole('heading').locator('[data-swatch="none"]')).toHaveCount(1)
 
-  // Dragged into another box, before its photo: it belongs to that finish, shows its values, and leads its slideshow
+  // Dragged into another box (onto its photo all the same): it belongs to that finish and shows its values, and
+  // keeps its place in the product's order, so it is after Oak's own photo there. One row is written
   await tilesIn('Birch').nth(1).dragTo(tilesIn('Oak').nth(0), { targetPosition: { x: 6, y: 30 } })
-  await expect(tilesIn('Oak')).toHaveText(['E2E birch side', 'E2E oak front'])
+  await expect(tilesIn('Oak')).toHaveText(['E2E oak front', 'E2E birch side'])
   await expect(tilesIn('Birch')).toHaveText(['E2E birch front'])
   await expect.poll(() => slideshowOf(id)).toEqual([
     { alt: 'E2E birch front', variant: birch, shows: ['Birch'], position: 0 },
-    { alt: 'E2E birch side', variant: oak, shows: ['Oak'], position: 1 },
-    { alt: 'E2E oak front', variant: oak, shows: ['Oak'], position: 2 },
+    { alt: 'E2E oak front', variant: oak, shows: ['Oak'], position: 1 },
+    { alt: 'E2E birch side', variant: oak, shows: ['Oak'], position: 2 },
     { alt: 'E2E being made', variant: null, shows: [], position: 3 },
     { alt: 'E2E sizes', variant: null, shows: [], position: 4 },
   ])
+  // Then dragged to the front of its new box: the two trade the places Oak's photos hold, and it leads the slideshow
+  await tilesIn('Oak').nth(1).dragTo(tilesIn('Oak').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Oak')).toHaveText(['E2E birch side', 'E2E oak front'])
+  await expect.poll(async () => (await slideshowOf(id)).map((p) => p.alt)).toEqual(['E2E birch front', 'E2E birch side', 'E2E oak front', 'E2E being made', 'E2E sizes'])
   // The options list follows: Oak's photo is now the one that leads its slideshow
   const list = card(page, 'Options and prices').getByRole('group', { name: 'Options list' })
   await expect(list.getByRole('img', { name: 'The photo for Oak' })).toHaveAttribute('src', '/images/kit/table.svg')
@@ -1163,6 +1168,78 @@ test("a shelf's photos are boxed by what they show, and a move inside a box neve
   expect(errors).toEqual([])
 })
 
+test("every photo move on a shelf is undone from the page, and every row is then as it was: to another box and back, within a box and back, Choose photo and back", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  // As the real rack is: two photos for every option first, then one for each finish and size
+  const { id, variantIds } = await makeProduct('Undo', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small']])
+  const [birchSmall, birchLarge, oakSmall] = variantIds
+  await database()`update catalog_products set collection_id = ${await shelfCollection()} where id = ${id}`
+  await insertTiedPhoto(id, 'chair', 0, 'E2E every one', null, [])
+  await insertTiedPhoto(id, 'stool', 1, 'E2E every two', null, [])
+  await insertTiedPhoto(id, 'table', 2, 'E2E birch small', birchSmall, ['Birch', 'Small'])
+  await insertTiedPhoto(id, 'chair', 3, 'E2E birch large', birchLarge, ['Birch', 'Large'])
+  await insertTiedPhoto(id, 'stool', 4, 'E2E oak small', oakSmall, ['Oak', 'Small'])
+  /** Every row of the product's photos, whole: what a move and its reverse must leave as it was. */
+  const rowsNow = async () =>
+    (await database()`select id, position, alt, variant_id, option_values, is_dimensions, url from catalog_photos where product_id = ${id} order by id`).map((p) => ({ ...p }))
+  const start = await rowsNow()
+  const differing = async () => (await rowsNow()).filter((row, at) => JSON.stringify(row) !== JSON.stringify(start[at])).map((row) => row.alt)
+  await page.goto(`/products/${id}`)
+  const photos = card(page, 'Photos')
+  const box = (name: string | RegExp) => photos.getByRole('region', { name })
+  const tilesIn = (name: string | RegExp) => box(name).getByRole('button', { name: /^E2E / })
+  const menu = async (photo: string, item: string) => {
+    await photos.getByRole('button', { name: `Move ${photo}`, exact: true }).click()
+    await page.getByRole('menuitem', { name: item, exact: true }).click()
+  }
+
+  // 1. The only photo of a box dragged to another box, and brought back from the menu. Only its own row changed
+  await tilesIn('Birch / Small').nth(0).dragTo(tilesIn('Birch / Large').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Birch / Large')).toHaveText(['E2E birch small', 'E2E birch large'])
+  await expect.poll(differing).toEqual(['E2E birch small'])
+  await menu('E2E birch small', 'Move to Birch / Small')
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E birch small'])
+  await expect.poll(differing).toEqual([])
+
+  // 2. From the menu to Every option (it shows where its place puts it: last there), and dragged back
+  await menu('E2E oak small', 'Move to Every option')
+  await expect(tilesIn('Every option')).toHaveText(['E2E every one', 'E2E every two', 'E2E oak small'])
+  await expect.poll(differing).toEqual(['E2E oak small'])
+  await tilesIn('Every option').nth(2).dragTo(box('Oak / Small'))
+  await expect(tilesIn('Oak / Small')).toHaveText(['E2E oak small'])
+  await expect.poll(differing).toEqual([])
+  // and the first of all the photos to a box and back: it is still the first (the Products page leads with it)
+  await menu('E2E every one', 'Move to Birch / Large')
+  await expect(tilesIn('Birch / Large')).toHaveText(['E2E every one', 'E2E birch large'])
+  await expect.poll(differing).toEqual(['E2E every one'])
+  await menu('E2E every one', 'Move to Every option')
+  await expect.poll(differing).toEqual([])
+
+  // 3. Within a box, by dragging, and back from the menu
+  await tilesIn('Every option').nth(1).dragTo(tilesIn('Every option').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Every option')).toHaveText(['E2E every two', 'E2E every one'])
+  await expect.poll(async () => (await differing()).sort()).toEqual(['E2E every one', 'E2E every two'])
+  await menu('E2E every two', 'Move later')
+  await expect(tilesIn('Every option')).toHaveText(['E2E every one', 'E2E every two'])
+  await expect.poll(differing).toEqual([])
+
+  // 4. Choose photo: Oak's photo made the first of Birch / Small's. It and the one it went before trade the places
+  // that box holds. Back in two moves in the Photos card: later within the box, then to its own box
+  const list = card(page, 'Options and prices').getByRole('group', { name: 'Options list' })
+  await list.getByRole('button', { name: 'Choose photo for Birch / Small' }).click()
+  await page.getByRole('dialog', { name: 'Photo for Birch / Small' }).getByRole('button', { name: 'E2E oak small' }).click()
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E oak small', 'E2E birch small'])
+  await expect.poll(async () => (await differing()).sort()).toEqual(['E2E birch small', 'E2E oak small'])
+  await menu('E2E oak small', 'Move later')
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E birch small', 'E2E oak small'])
+  await menu('E2E oak small', 'Move to Oak / Small')
+  await expect(tilesIn('Oak / Small')).toHaveText(['E2E oak small'])
+  await expect.poll(differing).toEqual([])
+  expect(await rowsNow()).toEqual(start)
+  expect(errors).toEqual([])
+})
+
 test("the database moves a photo by placePhotoIn's own rule: sixty moves of every kind, the rows equal to the page's each time", async () => {
   const { id, variantIds } = await makeProduct('moves', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small']])
   const [birchSmall, birchLarge, oakSmall] = variantIds
@@ -1204,36 +1281,42 @@ test("the database moves a photo by placePhotoIn's own rule: sixty moves of ever
     seed = (seed * 1103515245 + 12345) & 0x7fffffff
     return list[seed % list.length]
   }
-  const boxes: PhotoPlace['box'][] = [undefined, undefined, { variantId: null }, { variantId: birchSmall }, { variantId: birchLarge }, { variantId: oakSmall }]
+  const boxes: PhotoPlace['box'][] = [undefined, { variantId: null }, { variantId: null }, { variantId: birchSmall }, { variantId: birchLarge }, { variantId: oakSmall }]
   let model = await stored()
   let kept = 0
   let boxed = 0
+  let refused = 0
   for (let move = 0; move < 60; move++) {
     const me = pick(model)
-    const before = pick([null, null, ...model.map((p) => p.id)])
     const box = pick(boxes)
-    const place: PhotoPlace = box === undefined ? { before } : { before, box }
-    const said = `move ${move}`
+    // with a box: no place (it keeps its own), last of the box, or before any photo (one of another box is refused)
+    const before = pick(box === undefined ? [null, ...model.map((p) => p.id)] : [undefined, undefined, undefined, null, null, ...model.map((p) => p.id)])
+    const place: PhotoPlace = { ...(before === undefined ? {} : { before }), ...(box === undefined ? {} : { box }) }
+    const said = `move ${move}: ${JSON.stringify(place)}`
     const [, [answer]] = (await send([lockProductOfPhoto(me.id), placePhotoRow({ id: me.id, ...place })])) as Record<string, unknown>[][]
     const after = await stored()
-    // The drawing is never put in a variant's box (the page offers no such move): refused, nothing written
-    if (me.isDimensions && box?.variantId) {
+    const expected = placePhotoIn(model, me.id, place, variants)
+    // The drawing is in no box (the page offers no such move): refused, nothing written
+    if (me.isDimensions && box !== undefined) {
       expect({ found: Number(answer.found), written: Number(answer.written) }, said).toEqual({ found: 0, written: 0 })
+      expect(expected, said).toBeNull()
       expect(told(after), said).toEqual(told(model))
       continue
     }
-    const expected = placePhotoIn(model, me.id, place, variants)
     expect(Number(answer.found), said).toBe(1)
     expect(Number(answer.placed), said).toBe(expected === null ? 0 : 1)
     expect(told(after), said).toEqual(told(expected ?? model))
     const mine = (photos: readonly ProductPhoto[]) => photos.find((p) => p.id === me.id)!
-    if (JSON.stringify(told([mine(after)])) === JSON.stringify(told([mine(model)]))) kept++
+    if (expected === null) refused++
+    else if (JSON.stringify(told([mine(after)])) === JSON.stringify(told([mine(model)]))) kept++
     else boxed++
     model = after
   }
-  // both happen among the sixty: moves that keep what the photo shows, and moves that change its box
-  expect(kept).toBeGreaterThan(10)
-  expect(boxed).toBeGreaterThan(10)
+  // all three happen among the sixty: moves that keep what the photo shows, moves that change its box, and
+  // moves refused because the photo to go before is not one of that box's
+  expect(kept).toBeGreaterThan(5)
+  expect(boxed).toBeGreaterThan(5)
+  expect(refused).toBeGreaterThan(5)
   // and the order is numbered once, with no gap and no tie
   expect((await database()`select position from catalog_photos where product_id = ${id} order by position, id`).map((p) => p.position)).toEqual(shapes.map((_, at) => at))
 })
@@ -1263,13 +1346,10 @@ test('two photo moves at once, both held at the lock: both land, one after the o
   // Every photo once, numbered 0 to 3 with no gap and no tie, whichever ran first
   expect(after.map((p) => p.position)).toEqual([0, 1, 2, 3])
   expect(after.map((p) => p.alt).sort()).toEqual(['E2E a', 'E2E b', 'E2E c', 'E2E d'])
-  // a is Oak's, shows Oak, and is last (Oak's box was empty). d went just before a wherever a then was: the
-  // front if its move ran first, the end if a's did. Either way it is one of the two orders, never a mix
-  expect(after.find((p) => p.alt === 'E2E a')).toMatchObject({ variant: variantIds[1], shows: ['Oak'], position: 3 })
-  expect([
-    ['E2E d', 'E2E b', 'E2E c', 'E2E a'],
-    ['E2E b', 'E2E c', 'E2E d', 'E2E a'],
-  ]).toContainEqual(after.map((p) => p.alt))
+  // a is Oak's and shows Oak, where it was in the order (a move into a box with no other photo changes no place).
+  // d went just before a. Whichever ran first the rows are the same: neither move was lost or half done
+  expect(after.find((p) => p.alt === 'E2E a')).toMatchObject({ variant: variantIds[1], shows: ['Oak'], position: 1 })
+  expect(after.map((p) => p.alt)).toEqual(['E2E d', 'E2E a', 'E2E b', 'E2E c'])
 })
 
 test('the upload token route: refused to a creator and to nobody signed in, and for a pathname that is not a product\'s', async ({ page, context, baseURL }) => {

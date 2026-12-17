@@ -38,9 +38,11 @@ const swatch = (look: SwatchLook | null | undefined, size: 'sm' | 'md' = 'md') =
  * A product the website gives one slideshow (a chair, a tiled table) has one grid. A product whose slideshow
  * differs by colour (the website's Warped page) has a box for each of its variants, each that one's slideshow in
  * order, and a box for the photos every colour shows; a photo dragged to another box then belongs to that colour
- * and shows its values. A box is by what a photo SHOWS (its option values, `boxVariantOf`), as the website files
- * it, never by what it is tied to; one with every colour that still shows something (a finish alone) says so on
- * its tile. A move inside a box changes the order and nothing else. The dimensions drawing sits apart there: it
+ * and shows its values, and keeps its place in the product's one order (so moved back, every row is as it was; it
+ * shows in the new box where that place puts it, and a drag inside the box does the rest). A box is by what a
+ * photo SHOWS (its option values, `boxVariantOf`), as the website files it, never by what it is tied to; one with
+ * every colour that still shows something (a finish alone) says so on its tile. A move inside a box rearranges
+ * that box's photos among the places they hold and changes nothing else. The dimensions drawing sits apart there: it
  * is in no slideshow.
  *
  * A drag shows at once and is saved behind it (`placePhoto`: rows only, never a file), said by the photos' ids so
@@ -126,7 +128,12 @@ export default function PhotosCard({
 
   function dropped(key: string, to: SortDrop) {
     if (to.box === DRAWING_BOX) return
-    move(key, boxed ? { before: to.before, box: { variantId: to.box === EVERY_BOX ? null : to.box } } : { before: to.before })
+    if (!boxed) return move(key, { before: to.before })
+    const box = { variantId: to.box === EVERY_BOX ? null : to.box }
+    const from = byVariant.find((one) => one.photos.some((photo) => photo.id === key))
+    // Inside its box: a place among that box's photos. Into another box: what it belongs to changes, its place in
+    // the product's order does not (so moving it back puts every row back)
+    move(key, from?.key === to.box ? { before: to.before, box } : { box })
   }
 
   function menuOf(photo: ProductPhoto): { label: string; items: MenuItem[] } | undefined {
@@ -141,7 +148,7 @@ export default function PhotosCard({
       ...(earlier ? [{ label: 'Move earlier', onSelect: () => move(photo.id, { ...earlier, ...within }) }] : []),
       ...(later ? [{ label: 'Move later', onSelect: () => move(photo.id, { ...later, ...within }) }] : []),
       ...(list.length > 2 && list[0].id !== photo.id && list[1].id !== photo.id ? [{ label: 'Move to the front', onSelect: () => move(photo.id, { before: list[0].id, ...within }) }] : []),
-      ...(home ? byVariant.filter((box) => box.key !== home.key).map((box) => ({ label: `Move to ${labelOf(box.variantId)}`, onSelect: () => move(photo.id, { before: null, box: { variantId: box.variantId } }) })) : []),
+      ...(home ? byVariant.filter((box) => box.key !== home.key).map((box) => ({ label: `Move to ${labelOf(box.variantId)}`, onSelect: () => move(photo.id, { box: { variantId: box.variantId } }) })) : []),
     ]
     return items.length > 0 ? { label: `Move ${name}`, items } : undefined
   }
@@ -176,7 +183,7 @@ export default function PhotosCard({
           <>
             <Text size="sm" tone="muted">
               {boxed
-                ? 'Each box is the slideshow the website shows for that one, in this order. Drag a photo to reorder it, or into another box to change what it belongs to.'
+                ? 'Each box is the slideshow the website shows for that one, in this order. Drag a photo to reorder it, or into another box to change what it belongs to. Moved back, it is where it was.'
                 : 'Drag a photo to reorder. This is the order the website shows.'}
             </Text>
             <SortGrid
@@ -200,6 +207,7 @@ export default function PhotosCard({
               menuOf={menuOf}
               onSelect={(photo) => setOpenId(photo.id)}
               onMove={dropped}
+              across={boxed ? 'box' : 'place'}
             />
             <Text size="sm" tone="muted">
               The first photo that is not the drawing leads on the Products page.

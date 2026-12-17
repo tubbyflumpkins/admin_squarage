@@ -6,8 +6,14 @@ import { sameValues } from './rules'
 // page's side of a move: the boxes it draws, and what a move does, said the same way the database does it
 // (placePhotoRow in statements.ts), so the page can show a drag at once and be right when the save comes back. Pure.
 
-/** Where a photo is put: just before another photo, or last (`before: null`); and, with `box`, which variant it then belongs to (null: every option). */
-export type PhotoPlace = { before: string | null; box?: { variantId: string | null } }
+/**
+ * Where a photo is put.
+ * - With no `box` (a product with one grid): just before another photo (`before`), or last (`before: null`).
+ * - With `box` (a product with a box for each variant; null: every option's): it goes in that box. With no
+ *   `before` it keeps its place in the product's order: only what it belongs to changes. With `before` it is also
+ *   given a place among that box's photos: just before one of them, or last of them (null).
+ */
+export type PhotoPlace = { before?: string | null; box?: { variantId: string | null } }
 
 /** The key of the box for the photos that belong to every option. */
 export const EVERY_BOX = 'every'
@@ -64,36 +70,45 @@ export function variantPhoto(photos: readonly ProductPhoto[], variantId: string)
 }
 
 /**
- * The photos after one is put somewhere, as the database does it: taken out, then put just before `before`, or
- * with none after the last photo of its box (the last of all when it has no box, or the box is empty). With a
- * box that is not the one it is in (`boxVariantOf`), it then belongs to that variant and shows its values, or
- * belongs to every option and shows none. Put in the box it is already in, only its place changes: what it is
- * tied to and what it shows are kept, so a reorder never changes which slideshow the website files it in.
- * Positions are numbered again from 0. Null when the photo, or the one to go before, is not there.
+ * The photos after one is put somewhere, as the database does it (placePhotoRow). Null when the photo, or the one
+ * to go before, is not there to be moved so. Positions are numbered again from 0.
+ *
+ * With no box (one grid): taken out, then put just before `before`, or last.
+ *
+ * With a box, two rules that make every move one the page can undo exactly:
+ * - **A move to another box never changes a photo's place in the product's order.** It then belongs to that
+ *   variant and shows its values (every option: none of either), and that is all that is written. Moved back, every
+ *   row is as it was.
+ * - **A place among a box's photos rearranges that box's photos among the places they already hold.** No photo of
+ *   another box moves. So a reorder is undone by the reverse reorder, whatever lies between the box's photos.
+ * Put in the box it is already in (`boxVariantOf`), what it is tied to and what it shows are kept, so a reorder
+ * never changes which slideshow the website files it in. The drawing is in no box: null.
  */
 export function placePhotoIn(photos: readonly ProductPhoto[], id: string, place: PhotoPlace, variants: readonly BoxVariant[]): ProductPhoto[] | null {
   const me = photos.find((photo) => photo.id === id)
   if (!me) return null
-  const others = photos.filter((photo) => photo.id !== id)
-  let at = others.length
-  if (place.before !== null) {
-    at = others.findIndex((photo) => photo.id === place.before)
-    if (at === -1) return null
-  } else if (place.box) {
-    const variantId = place.box.variantId
-    for (let i = others.length - 1; i >= 0; i--) {
-      if (!others[i].isDimensions && boxVariantOf(others[i], variants) === variantId) {
-        at = i + 1
-        break
-      }
-    }
+  const numbered = (list: readonly ProductPhoto[]) => list.map((photo, position) => (photo.position === position ? photo : { ...photo, position }))
+  if (place.box === undefined) {
+    if (place.before === undefined) return null
+    const others = photos.filter((photo) => photo.id !== id)
+    const at = place.before === null ? others.length : others.findIndex((photo) => photo.id === place.before)
+    return at === -1 ? null : numbered([...others.slice(0, at), me, ...others.slice(at)])
   }
-  const target = place.box?.variantId
+  if (me.isDimensions) return null
+  const target = place.box.variantId
   const moved: ProductPhoto =
-    target === undefined || boxVariantOf(me, variants) === target
-      ? me
-      : { ...me, variantId: target, optionValues: target === null ? [] : [...(variants.find((variant) => variant.id === target)?.optionValues ?? [])] }
-  return [...others.slice(0, at), moved, ...others.slice(at)].map((photo, position) => (photo.position === position ? photo : { ...photo, position }))
+    boxVariantOf(me, variants) === target ? me : { ...me, variantId: target, optionValues: target === null ? [] : [...(variants.find((variant) => variant.id === target)?.optionValues ?? [])] }
+  const list = photos.map((photo) => (photo.id === id ? moved : photo))
+  if (place.before === undefined) return numbered(list)
+  // The box's photos with this one, in the product's order, and the places they hold
+  const places = list.flatMap((photo, at) => (photo.id === id || (!photo.isDimensions && boxVariantOf(photo, variants) === target) ? [at] : []))
+  const others = places.map((at) => list[at]).filter((photo) => photo.id !== id)
+  const rank = place.before === null ? others.length : others.findIndex((photo) => photo.id === place.before)
+  if (rank === -1) return null
+  const order = [...others.slice(0, rank), moved, ...others.slice(rank)]
+  const next = [...list]
+  places.forEach((at, nth) => (next[at] = order[nth]))
+  return numbered(next)
 }
 
 /**

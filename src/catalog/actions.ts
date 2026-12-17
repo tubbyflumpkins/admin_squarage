@@ -106,8 +106,11 @@ const savePhotoSchema = z.object({
   isDimensions: z.boolean(),
 })
 
-// Where a photo is put (photoOrder.ts): before another photo or last, and with `box` the variant it then belongs to
-const placePhotoSchema = z.object({ id, before: id.nullable(), box: z.object({ variantId: id.nullable() }).optional() })
+// Where a photo is put (PhotoPlace, photoOrder.ts): with no box before another photo or last; with `box` in that box,
+// keeping its place unless `before` gives it one among that box's photos. A place or a box, or there is nothing to do
+const placePhotoSchema = z
+  .object({ id, before: id.nullable().optional(), box: z.object({ variantId: id.nullable() }).optional() })
+  .refine((place) => place.before !== undefined || place.box !== undefined)
 const variantPhotoSchema = z.object({ variantId: id, photoId: id.nullable() })
 
 const CHECK = 'Check the marked fields.'
@@ -657,10 +660,12 @@ export async function savePhoto(input: unknown): Promise<ActionResult> {
 }
 
 /**
- * Puts a photo somewhere in its product's order: just before another photo, or last; and with `box` says which
- * variant it then belongs to (null: every option), which is what a drag from one colour's box to another does.
- * Said by ids, so a move from a page that is behind lands where it was meant or is refused (`before` gone: The
- * photos have changed.). One statement behind the product's lock; rows only, never a file.
+ * Puts a photo somewhere (PhotoPlace, photoOrder.ts). With no `box`: just before another photo of its product, or
+ * last. With `box` (a variant, or null for every option): into that box, where a move to another box changes what
+ * the photo belongs to and never its place, and `before` gives it a place among that box's photos by rearranging
+ * them among the places they hold. So every move can be undone exactly from the page. Said by ids, so a move from
+ * a page that is behind lands where it was meant or is refused (`before` gone, or not in that box: The photos have
+ * changed.). One statement behind the product's lock; rows only, never a file.
  */
 export async function placePhoto(input: unknown): Promise<ActionResult> {
   try {
