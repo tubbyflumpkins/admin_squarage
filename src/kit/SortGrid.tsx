@@ -36,11 +36,21 @@ function stays<T>(box: SortBox<T>, from: { key: string; box: string }, to: SortD
 }
 
 /**
+ * How wide a box is drawn: as wide as its tiles side by side (10rem each, the gaps and the box's own edge), one
+ * tile's width while it is empty, and never wider than the row. So boxes of one photo sit side by side.
+ */
+function boxWidth(tiles: number): string {
+  const count = Math.max(1, tiles)
+  return `min(100%, ${count * 10 + (count - 1) * 0.75 + 1.625}rem)`
+}
+
+/**
  * Tiles with photos that are rearranged by dragging, in one grid or in several boxes: a product's photos, in
  * the order the website shows them, one box a colour. A tile is dragged to another place in its box, or into
  * another box; a green line shows where it will land (the box turns green for its end), and letting go hands the
  * tile's key and the place to `onMove`. The page holds the order and saves it: the grid only draws what it is
- * given. A tile dropped where it already is calls nothing.
+ * given. A tile dropped where it already is calls nothing. Boxes are as wide as their tiles and sit side by
+ * side, wrapping to the next row.
  *
  * Dragging needs a mouse. The same moves are in each tile's small menu (`menuOf`: Move earlier, Move later, Move
  * to…), which works by keyboard and by touch: give every grid one. A tile itself is a button named by its title
@@ -143,7 +153,7 @@ export default function SortGrid<T>({
   }
 
   return (
-    <div role="group" aria-label={label} className="flex flex-col gap-3">
+    <div role="group" aria-label={label} className={lone ? 'flex flex-col gap-3' : 'flex flex-wrap gap-3'}>
       {boxes.map((box, boxAt) => {
         const hot = over !== null && over.box === box.key
         const headingId = `${id}-${boxAt}-label`
@@ -239,7 +249,8 @@ export default function SortGrid<T>({
             data-sort-box={box.key}
             aria-labelledby={box.label === undefined ? undefined : headingId}
             {...drops}
-            className={`rounded-2xl border p-3 transition-colors ${hot ? 'border-squarage-green/60 bg-squarage-green/[0.04]' : 'border-gray-200 bg-squarage-black/[0.015]'}`}
+            style={{ flexBasis: boxWidth(box.items.length) }}
+            className={`max-w-full shrink-0 grow-0 rounded-2xl border p-3 transition-colors ${hot ? 'border-squarage-green/60 bg-squarage-green/[0.04]' : 'border-gray-200 bg-squarage-black/[0.015]'}`}
           >
             {box.label !== undefined && (
               <h4 id={headingId} className="mb-2.5 flex items-center gap-2 text-[13px] font-medium text-squarage-black">
