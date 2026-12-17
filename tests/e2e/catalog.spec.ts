@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { sql } from 'drizzle-orm'
+import type { ProductPhoto } from '@/catalog/catalog'
+import { placePhotoIn, type PhotoPlace } from '@/catalog/photoOrder'
 import { lineTitle, sameValues } from '@/catalog/rules'
-import { sameValuesSql } from '@/catalog/statements'
+import { lockProductOfPhoto, placePhotoRow, sameValuesSql } from '@/catalog/statements'
 import { lineTitleOf } from '@/orders/statements'
 import { E2E_PHOTO_HOST } from '../../scripts/e2eEnv'
 import { E2E_DESIGN, deleteCollectionsNamed, deleteE2EDesigns, deleteProductsNamed, e2eDatabase as database, insertE2EDesign } from './database'
@@ -966,7 +968,7 @@ test("a photo for each colour: the options list shows the photo the website swit
   // Choose photo: the product's photos but the drawing, each with what it belongs to now
   await list.getByRole('button', { name: 'Choose photo for Blue' }).click()
   const chooser = page.getByRole('dialog', { name: 'Photo for Blue' })
-  await expect(chooser.getByText('The page switches to this photo when the colour is picked. The cart shows it too.')).toBeVisible()
+  await expect(chooser.getByText('The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none.')).toBeVisible()
   await expect(chooser.getByRole('group', { name: 'Photos' }).getByRole('button')).toHaveText(['E2E main viewEvery colour', 'E2E in blackBlack'])
   await expect(chooser.getByRole('button', { name: 'No photo' })).toHaveCount(0)
   await chooser.getByRole('button', { name: 'E2E main view' }).click()
@@ -1090,6 +1092,150 @@ test("a shelf's photos: a box for each finish with its slideshow, a box for ever
   expect((await slideshowOf(id)).filter((p) => p.variant === birch).map((p) => p.shows)).toEqual([['Maple'], ['Maple'], ['Maple']])
   expect((await slideshowOf(id)).map((p) => p.position)).toEqual([0, 1, 2, 3, 4])
   expect(errors).toEqual([])
+})
+
+test("a shelf's photos are boxed by what they show, and a move inside a box never changes it: only another box does", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const { id, variantIds } = await makeProduct('Rack', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small']])
+  const [birchSmall, birchLarge, oakSmall] = variantIds
+  await database()`update catalog_products set collection_id = ${await shelfCollection()} where id = ${id}`
+  // Rows of each shape. The website files a photo by what it shows (option_values), tied or not: one that shows
+  // the finish alone is in every Birch size's slideshow there
+  await insertTiedPhoto(id, 'chair', 0, 'E2E birch alone', null, ['Birch'])
+  await insertTiedPhoto(id, 'stool', 1, 'E2E being made', null, [])
+  await insertTiedPhoto(id, 'table', 2, 'E2E small tied', birchSmall, ['Birch', 'Small'])
+  await insertTiedPhoto(id, 'chair', 3, 'E2E small untied', null, ['birch', 'small'])
+  const shown = async (alt: string) => {
+    const row = (await slideshowOf(id)).find((p) => p.alt === alt)!
+    return { variant: row.variant, shows: row.shows }
+  }
+  await page.goto(`/products/${id}`)
+  const photos = card(page, 'Photos')
+  const box = (name: string | RegExp) => photos.getByRole('region', { name })
+  const tilesIn = (name: string | RegExp) => box(name).getByRole('button', { name: /^E2E / })
+
+  // An untied photo that shows a variant's values is in that variant's box; one that shows a finish alone is with
+  // every option, and its tile says what the website will file it by
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E small tied', 'E2E small untied'])
+  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website', 'E2E being made'])
+  await expect(box('Birch / Large').getByText('No photos yet. Drag one here.')).toBeVisible()
+  // The options list shows the photo that leads the slideshow, tied or not
+  const list = card(page, 'Options and prices').getByRole('group', { name: 'Options list' })
+  await expect(list.getByRole('img', { name: 'The photo for Birch / Small' })).toHaveAttribute('src', '/images/kit/table.svg')
+
+  // Reordered inside Every option, from the menu and by dragging: its place changes, what it shows does not
+  await photos.getByRole('button', { name: 'Move E2E birch alone', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Move later' }).click()
+  await expect(tilesIn('Every option')).toHaveText(['E2E being made', 'E2E birch aloneShows Birch on the website'])
+  await expect.poll(async () => (await slideshowOf(id)).filter((p) => p.variant === null && p.alt !== 'E2E small untied').map((p) => p.alt)).toEqual(['E2E being made', 'E2E birch alone'])
+  expect(await shown('E2E birch alone')).toEqual({ variant: null, shows: ['Birch'] })
+  await tilesIn('Every option').nth(1).dragTo(tilesIn('Every option').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website', 'E2E being made'])
+  await expect.poll(async () => (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E birch alone') < (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E being made')).toBe(true)
+  expect(await shown('E2E birch alone')).toEqual({ variant: null, shows: ['Birch'] })
+
+  // Reordered inside a variant's box: the untied one stays untied and keeps its own spelling; the tied one its tie
+  await tilesIn('Birch / Small').nth(1).dragTo(tilesIn('Birch / Small').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E small untied', 'E2E small tied'])
+  await expect.poll(async () => (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E small untied') < (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E small tied')).toBe(true)
+  expect(await shown('E2E small untied')).toEqual({ variant: null, shows: ['birch', 'small'] })
+  expect(await shown('E2E small tied')).toEqual({ variant: birchSmall, shows: ['Birch', 'Small'] })
+  await expect(list.getByRole('img', { name: 'The photo for Birch / Small' })).toHaveAttribute('src', '/images/kit/chair.svg')
+
+  // Into another box: it belongs to that variant and shows its values, never none
+  await tilesIn('Birch / Small').nth(1).dragTo(box('Birch / Large'))
+  await expect(tilesIn('Birch / Large')).toHaveText(['E2E small tied'])
+  await expect.poll(() => shown('E2E small tied')).toEqual({ variant: birchLarge, shows: ['Birch', 'Large'] })
+  // Into Every option: it belongs to none and shows none, the only move that empties what a photo shows
+  await tilesIn('Birch / Large').nth(0).dragTo(box('Every option'))
+  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website', 'E2E being made', 'E2E small tied'])
+  await expect.poll(() => shown('E2E small tied')).toEqual({ variant: null, shows: [] })
+  // Out of Every option, from the menu: the finish it showed alone becomes that variant's values
+  await photos.getByRole('button', { name: 'Move E2E birch alone', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Move to Oak / Small' }).click()
+  await expect(tilesIn('Oak / Small')).toHaveText(['E2E birch alone'])
+  await expect.poll(() => shown('E2E birch alone')).toEqual({ variant: oakSmall, shows: ['Oak', 'Small'] })
+  // Nothing else was touched on the way, and the order is numbered once
+  expect(await shown('E2E small untied')).toEqual({ variant: null, shows: ['birch', 'small'] })
+  expect(await shown('E2E being made')).toEqual({ variant: null, shows: [] })
+  expect((await slideshowOf(id)).map((p) => p.position)).toEqual([0, 1, 2, 3])
+  expect(errors).toEqual([])
+})
+
+test("the database moves a photo by placePhotoIn's own rule: sixty moves of every kind, the rows equal to the page's each time", async () => {
+  const { id, variantIds } = await makeProduct('moves', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small']])
+  const [birchSmall, birchLarge, oakSmall] = variantIds
+  const variants = [
+    { id: birchSmall, optionValues: ['Birch', 'Small'] },
+    { id: birchLarge, optionValues: ['Birch', 'Large'] },
+    { id: oakSmall, optionValues: ['Oak', 'Small'] },
+  ]
+  // Rows of every shape, at places with gaps and a tie as old rows may have: tied and showing its variant, untied
+  // and showing a variant, untied and showing a finish alone, showing nothing, tied and showing nothing, tied to
+  // one variant and showing another, showing values no variant has, and the drawing
+  const shapes: [number, string | null, string[], boolean][] = [
+    [0, null, [], false],
+    [3, birchSmall, ['Birch', 'Small'], false],
+    [3, null, [' birch', 'SMALL'], false],
+    [5, null, ['Birch'], false],
+    [9, oakSmall, [], false],
+    [10, oakSmall, ['Birch', 'Large'], false],
+    [11, null, [], true],
+    [12, null, ['Cherry', 'Small'], false],
+    [12, birchLarge, ['Birch', 'Large'], false],
+  ]
+  for (const [position, variantId, shows, isDimensions] of shapes) await insertTiedPhoto(id, 'chair', position, `E2E ${position}`, variantId, shows, isDimensions)
+  const stored = async (): Promise<ProductPhoto[]> =>
+    (await database()`select id, url, alt, position, is_dimensions, variant_id, option_values from catalog_photos where product_id = ${id} order by position, id`).map((p, at) => ({
+      id: String(p.id),
+      url: String(p.url),
+      alt: String(p.alt),
+      // the page is handed the photos in order; a move numbers them again from 0
+      position: at,
+      isDimensions: Boolean(p.is_dimensions),
+      variantId: p.variant_id === null ? null : String(p.variant_id),
+      optionValues: p.option_values as string[],
+    }))
+  const told = (photos: readonly ProductPhoto[]) => photos.map((p) => ({ id: p.id, variantId: p.variantId, optionValues: p.optionValues }))
+  // The same sixty every run: a failure names its move
+  let seed = 20261217
+  const pick = <T>(list: readonly T[]): T => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    return list[seed % list.length]
+  }
+  const boxes: PhotoPlace['box'][] = [undefined, undefined, { variantId: null }, { variantId: birchSmall }, { variantId: birchLarge }, { variantId: oakSmall }]
+  let model = await stored()
+  let kept = 0
+  let boxed = 0
+  for (let move = 0; move < 60; move++) {
+    const me = pick(model)
+    const before = pick([null, null, ...model.map((p) => p.id)])
+    const box = pick(boxes)
+    const place: PhotoPlace = box === undefined ? { before } : { before, box }
+    const said = `move ${move}`
+    const [, [answer]] = (await send([lockProductOfPhoto(me.id), placePhotoRow({ id: me.id, ...place })])) as Record<string, unknown>[][]
+    const after = await stored()
+    // The drawing is never put in a variant's box (the page offers no such move): refused, nothing written
+    if (me.isDimensions && box?.variantId) {
+      expect({ found: Number(answer.found), written: Number(answer.written) }, said).toEqual({ found: 0, written: 0 })
+      expect(told(after), said).toEqual(told(model))
+      continue
+    }
+    const expected = placePhotoIn(model, me.id, place, variants)
+    expect(Number(answer.found), said).toBe(1)
+    expect(Number(answer.placed), said).toBe(expected === null ? 0 : 1)
+    expect(told(after), said).toEqual(told(expected ?? model))
+    const mine = (photos: readonly ProductPhoto[]) => photos.find((p) => p.id === me.id)!
+    if (JSON.stringify(told([mine(after)])) === JSON.stringify(told([mine(model)]))) kept++
+    else boxed++
+    model = after
+  }
+  // both happen among the sixty: moves that keep what the photo shows, and moves that change its box
+  expect(kept).toBeGreaterThan(10)
+  expect(boxed).toBeGreaterThan(10)
+  // and the order is numbered once, with no gap and no tie
+  expect((await database()`select position from catalog_photos where product_id = ${id} order by position, id`).map((p) => p.position)).toEqual(shapes.map((_, at) => at))
 })
 
 test('two photo moves at once, both held at the lock: both land, one after the other, and the order is still numbered once', async ({ page, context, baseURL }) => {
