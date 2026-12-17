@@ -12,6 +12,9 @@ import {
   defaultRate,
   encodeLabels,
   isLive,
+  refundMeaning,
+  refundViewOf,
+  reencode,
   labelNotice,
   orderMark,
   shipmentMatches,
@@ -124,10 +127,10 @@ describe('a stored label', () => {
     expect(encodeLabels(['https://a.test/1.pdf'], ['t1'])).toBe('https://a.test/1.pdf')
     const many = encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'], 2)!
     expect(JSON.parse(many)).toEqual({ labels: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactions: ['t1', 't2'], boxes: 2 })
-    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false })
-    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [], settled: false, released: null, found: false })
-    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false })
-    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false })
+    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null })
+    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null })
+    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null })
+    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null })
     expect(encodeLabels([], [])).toBeNull()
     expect(encodeLabels([], ['t1'])).toBeNull()
   })
@@ -233,5 +236,31 @@ describe('what the shipments say of an order', () => {
       const state = orderStateOf({ cancelled: false, paidCents: 100, refundedCents: null, shipments })
       expect(shipStateOf(shipments), JSON.stringify(shipments)).toBe(state === 'paid' ? null : state)
     }
+  })
+})
+
+describe('what Shippo\'s words for a refund mean (S-N1)', () => {
+  test('only REFUNDED is final; pending and queued are asked; a rejection or an error is a rejection; anything else is another word', () => {
+    expect(refundMeaning('REFUNDED')).toBe('refunded')
+    for (const word of ['REFUNDPENDING', 'QUEUED', 'PENDING']) expect(refundMeaning(word)).toBe('asked')
+    for (const word of ['REFUNDREJECTED', 'REFUNDERROR', 'ERROR']) expect(refundMeaning(word)).toBe('rejected')
+    for (const word of ['SUCCESS', 'WHATEVER', '']) expect(refundMeaning(word)).toBe('other')
+  })
+
+  test('the view: settled is refunded; a rejection never becomes asked or refunded; 14 days on is overdue', () => {
+    const base = decodeLabels(null, 't1')
+    const now = new Date('2026-12-16T00:00:00Z')
+    expect(refundViewOf({ ...base, settled: true }, now).kind).toBe('refunded')
+    expect(refundViewOf({ ...base, refundWord: 'REFUNDREJECTED', askedAt: '2026-12-15T00:00:00Z' }, now).kind).toBe('rejected')
+    expect(refundViewOf({ ...base, askedAt: '2026-12-15T00:00:00Z' }, now).kind).toBe('asked')
+    expect(refundViewOf({ ...base, askedAt: '2026-11-30T00:00:00Z' }, now).kind).toBe('overdue')
+    expect(refundViewOf({ ...base, refundWord: 'ODD' }, now)).toMatchObject({ kind: 'other', word: 'ODD' })
+  })
+
+  test('re-encoding changes only what is named: a released mark, found and the ask day survive a settle', () => {
+    const released = { at: '2026-12-16T10:00:00.000Z', by: 'u1' }
+    const first = encodeLabels(['https://a.test/1.pdf'], ['t1'], 1, [], false, released, true, { askedAt: '2026-12-16T11:00:00.000Z' })!
+    const next = decodeLabels(reencode(decodeLabels(first, 't1'), { settled: true }), 't1')
+    expect(next).toMatchObject({ settled: true, released, found: true, askedAt: '2026-12-16T11:00:00.000Z', urls: ['https://a.test/1.pdf'] })
   })
 })

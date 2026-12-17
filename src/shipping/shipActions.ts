@@ -9,12 +9,12 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { HANDOFF, MAX_LABEL_BOXES, encodeLabels, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
+import { HANDOFF, MAX_LABEL_BOXES, reencode, refundMeaning, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
-import { addByHand, changeAddress, deliverShipment, handOff, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, voidShipment } from './shipStatements'
+import { addByHandBatch, changeAddress, deliverShipment, handOff, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, voidShipment } from './shipStatements'
 import { ShippoError, failureClass, getTransaction, quoteLabel, refundLabel } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
@@ -280,7 +280,7 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     }
     if (done.size < ids.length) {
       if (done.size > stored.refunded.length) {
-        const remembered = encodeLabels(stored.urls, ids, stored.boxes, [...done], stored.settled, stored.released, stored.found)
+        const remembered = reencode(stored, { transactionIds: ids, refunded: [...done] })
         if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered))
       }
       revalidateOffice()
@@ -288,10 +288,13 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
       return fail(`${said}${trouble.join(' ')}`.trim())
     }
     if (releasedFound) {
-      const remembered = encodeLabels(stored.urls, ids, stored.boxes, [...done], stored.settled, stored.released, stored.found)
+      const remembered = reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString() })
       if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered))
     } else {
       await batch(voidShipment(shipment.orderId, shipment.id))
+      // When the refund was asked: the card says "Refund asked <day>", and after 14 days that it is overdue
+      const asked = reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString() })
+      if (asked !== null) await database().execute(rememberSettled(shipment.id, asked))
     }
     revalidateOffice()
     return ok()
@@ -329,17 +332,23 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       const stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
       if (stored.transactionIds.length === 0) return fail('This shipment has no label to check.')
       if (stored.settled) return ok({ message: 'The refund is final.' })
+      let words: string[]
       try {
-        const held = await Promise.all(stored.transactionIds.map((one) => getTransaction(one)))
-        if (!held.every((one) => one.word === 'REFUNDED')) return ok({ message: 'Refund asked. Shippo has not settled it yet.' })
+        words = (await Promise.all(stored.transactionIds.map((one) => getTransaction(one)))).map((one) => one.word)
       } catch (error) {
         logFailure('refund', error)
         return fail(SHIPPO_DOWN)
       }
-      const settled = encodeLabels(stored.urls, stored.transactionIds, stored.boxes, stored.refunded, true, stored.released, stored.found)
-      if (settled !== null) await database().execute(rememberSettled(shipment.id, settled))
+      const meanings = words.map(refundMeaning)
+      // Shippo's own words, read for what they mean: only REFUNDED on every label is final; a rejection or a word we do not know is never shown as success
+      const problem = words.find((word, at) => meanings[at] === 'rejected' || meanings[at] === 'other') ?? null
+      const final = meanings.every((one) => one === 'refunded')
+      const next = reencode(stored, { settled: final, refundWord: final ? null : problem })
+      if (next !== null && (final || problem !== stored.refundWord)) await database().execute(rememberSettled(shipment.id, next))
       revalidateOffice()
-      return ok({ message: 'The refund is final.' })
+      if (final) return ok({ message: 'The refund is final.' })
+      if (problem !== null) return ok({ message: refundMeaning(problem) === 'rejected' ? 'Shippo did not refund this label. Look at it in Shippo.' : `Shippo's word for the refund: ${problem}.` })
+      return ok({ message: 'Refund asked. Shippo has not settled it yet.' })
     }
     if (shipment.status === 'buying') return fail('This shipment has no tracking to refresh.')
     if (shipment.transactionId === null) return fail('This one was added by hand. Mark it delivered when it arrives.')
@@ -390,7 +399,8 @@ export async function addTrackingByHand(input: unknown): Promise<ActionResult> {
     if (order.refunded) return fail('This order was refunded. Tracking cannot be added.')
     if (!order.paid || order.cancelled || order.delivery !== 'shipping') return fail('Tracking can be added to a paid order that ships by carrier.')
     const emailId = data.emailCustomer ? crypto.randomUUID() : null
-    const [answer] = (await database().execute(addByHand({ id: crypto.randomUUID(), orderId: data.orderId, carrier: data.carrier, trackingNumber: data.trackingNumber, trackingUrl: data.trackingUrl === '' ? null : data.trackingUrl, emailId }))).rows
+    const answers = await batch(addByHandBatch({ id: crypto.randomUUID(), orderId: data.orderId, carrier: data.carrier, trackingNumber: data.trackingNumber, trackingUrl: data.trackingUrl === '' ? null : data.trackingUrl, emailId }))
+    const [answer] = answers[1].rows
     revalidateOffice()
     if (Number(answer?.added) !== 1) return fail('Tracking with that number is added already, or one was added a moment ago. Look at the shipments first.')
     if (Number(answer?.queued) === 1) sendAfterResponse(emailId)

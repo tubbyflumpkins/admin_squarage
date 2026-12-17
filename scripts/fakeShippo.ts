@@ -14,7 +14,7 @@
  * - GET /rates/<id>: that rate, 404 when it was never given.
  * - POST /transactions/ `{ rate, async, label_file_type, metadata }`: a purchase. One transaction a parcel, all of the rate; the answer is the
  *   first (SUCCESS, a tracking number, an https label and tracking address, `metadata` as sent). No Authorization: 401.
- * - GET /transactions/<id>, and GET /transactions/?rate=&results=&page=: transactions, `{ next, results }`.
+ * - GET /transactions/<id>, and GET /transactions/?rate=&results=&page=: transactions, `{ next, results }`. As Shippo's real list does, a row's `rate` is the rate's id (a STRING), where a single transaction's is an object.
  * - POST /refunds/ `{ transaction }`: `{ status: QUEUED }` and the transaction becomes REFUNDPENDING.
  * - /__fake/purchase `{ mode, delayMs? }` steers the next purchases (ok; `declined`: a transaction in ERROR with a message; `rejected`: 400;
  *   `error`: 500 and nothing made; `lostafter`: the transaction is made and the connection dropped; `lostbefore`: connection dropped, nothing made;
@@ -212,7 +212,7 @@ async function labelCalls(state: State, request: IncomingMessage, response: Serv
     const page = Math.max(1, Number(url.searchParams.get('page') ?? 1))
     const all = state.transactions.filter((one) => rate === null || one.rate === rate)
     const slice = all.slice((page - 1) * size, page * size)
-    return reply(response, 200, { next: page * size < all.length ? `${url.origin}/transactions/?page=${page + 1}&results=${size}` : null, previous: null, results: slice.map((one) => wholeAnswer(one, state)) })
+    return reply(response, 200, { next: page * size < all.length ? `${url.origin}/transactions/?page=${page + 1}&results=${size}` : null, previous: null, results: slice.map((one) => ({ ...wholeAnswer(one, state), rate: one.rate })) })
   }
 
   if (path === '/refunds/' && request.method === 'POST') {

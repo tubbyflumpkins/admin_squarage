@@ -63,7 +63,7 @@ function ShipFromForm({ shipFrom }: { shipFrom: ShipFrom | null }) {
           <TextField label="Email" name="email" type="email" value={form.email} onChange={set('email')} autoComplete="email" error={fields.email} />
         </div>
         <Text size="sm" tone="muted">
-          The phone is sent to the carrier with each rate request, so it should be a number they can call. The email is optional. USPS needs it on a label. It is never shown to customers.
+          The phone is sent to the carrier with each rate request, so it should be a number they can call. The email is optional. USPS needs it on a label.
         </Text>
         {save.message && <Notice tone="danger">{save.message}</Notice>}
         <div>

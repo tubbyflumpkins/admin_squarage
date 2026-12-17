@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { E2E_STORE_API_SECRET } from '../../scripts/e2eEnv'
 import { todayInStudio } from '@/kit/days'
 import { RELEASE_AFTER_MS } from '@/shipping/labels'
-import { beginBuying } from '@/shipping/shipStatements'
+import { addByHandBatch, beginBuying } from '@/shipping/shipStatements'
 import { deleteOrdersNamed, deleteProductsNamed, e2eDatabase as database } from './database'
 import { fakeShippo } from './fakeShippo'
 import { card, callAction, errorsOf, send, whileRowLocked } from './orders'
@@ -304,14 +304,14 @@ test.describe('buying a label', () => {
 
     // the list cannot be read: the owner's press releases nothing
     await fakeShippo.list('error')
-    await old.getByRole('button', { name: 'Shippo has no record of this label. Release it' }).click()
+    await old.getByRole('button', { name: 'Release this attempt' }).click()
     await old.getByRole('button', { name: 'Release it for good?' }).click()
     await expect(old.getByText('We could not confirm this label. Check again.').first()).toBeVisible()
     expect(await shipmentsOf(order.id)).toHaveLength(1)
 
     // the whole list read, none with its mark, and the owner presses twice: released
     await fakeShippo.list('ok')
-    await old.getByRole('button', { name: 'Shippo has no record of this label. Release it' }).click()
+    await old.getByRole('button', { name: 'Release this attempt' }).click()
     await old.getByRole('button', { name: 'Release it for good?' }).click()
     // the row is KEPT, as a voided record with its mark; the order is free
     await expect.poll(async () => (await shipmentsOf(order.id)).map((row) => row.status)).toEqual(['voided'])
@@ -332,7 +332,7 @@ test.describe('buying a label', () => {
     await expect(shipping.getByText('We could not confirm this label. Check again.').first()).toBeVisible()
     await database()`update shipments set created_at = now() - ${`${Math.ceil(RELEASE_AFTER_MS / 1000) + 600} seconds`}::interval where order_id = ${order.id}`
     await page.reload()
-    await card(page, 'Shipping').getByRole('button', { name: 'Shippo has no record of this label. Release it' }).click()
+    await card(page, 'Shipping').getByRole('button', { name: 'Release this attempt' }).click()
     await card(page, 'Shipping').getByRole('button', { name: 'Release it for good?' }).click()
     await expect(card(page, 'Shipping').getByText(/Released attempt, Today\./)).toBeVisible()
     // never shown to the customer, and the order waits
@@ -613,6 +613,33 @@ test.describe('giving a label back, tracking, by hand', () => {
     await shot(page, 'card-address-changed-after-label')
   })
 
+  test('two by-hand presses at once behind the order lock make one row and one email', async () => {
+    const order = await seed()
+    const input = (number: string) => ({ id: crypto.randomUUID(), orderId: order.id, carrier: 'Freight Co', trackingNumber: number, trackingUrl: null, emailId: crypto.randomUUID() })
+    await whileRowLocked(
+      'orders',
+      order.id,
+      () => Promise.all([send(addByHandBatch(input('A-1'))), send(addByHandBatch(input('A-2')))]),
+      async (settled) => expect(settled()).toBe(false),
+      2,
+    )
+    expect(await shipmentsOf(order.id)).toHaveLength(1)
+    expect(await emailsOf(order.id)).toHaveLength(1)
+  })
+
+  test('a cancelled order with a live label shows no Shipped badge in the order page\'s header, where the list shows none either', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    await database()`insert into shipments (id, order_id, carrier, service, tracking_number, status, shipped_at, created_at, updated_at) values (${crypto.randomUUID()}, ${order.id}, 'UPS', 'Ground', 'CX1', 'shipped', now(), now(), now())`
+    await page.goto(`/orders/${order.id}`)
+    const header = page.locator('header').filter({ has: page.getByRole('heading', { level: 1 }) })
+    await expect(header.getByText('Shipped', { exact: true })).toHaveCount(1)
+    await database()`update orders set cancelled_at = now() where id = ${order.id}`
+    await page.reload()
+    await expect(header.getByText('Shipped', { exact: true })).toHaveCount(0)
+    await expect(header.getByText('Arrived', { exact: true })).toHaveCount(0)
+  })
+
   test('a by-hand repeat is refused: the same number, or a second hand row a moment later', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()
@@ -623,6 +650,35 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect(await act('FRT-1')).toContain('added already')
     expect(await act('FRT-2')).toContain('added already')
     expect(await shipmentsOf(order.id)).toHaveLength(1)
+    // outside the 60 seconds a different number is accepted
+    await database()`update shipments set created_at = now() - interval '5 minutes' where order_id = ${order.id}`
+    expect(await act('FRT-2')).toContain('"ok":true')
+    expect(await shipmentsOf(order.id)).toHaveLength(2)
+  })
+
+  test('a refund Shippo rejects is shown as a warning, never as money back; Check refund reads Shippo\'s own word', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    await fakeShippo.refund('refunderror')
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+    await expect(shipping.getByText('Voided').first()).toBeVisible()
+    await shipping.getByRole('button', { name: 'Check refund' }).click()
+    await expect(shipping.getByText('Shippo did not refund this label. Look at it in Shippo.').first()).toBeVisible()
+    await expect(shipping.getByText(/, refunded/)).toHaveCount(0)
+    await shot(page, 'card-refund-rejected')
+  })
+
+  test('a refund Shippo rejects: a refused refund is not a void', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    await fakeShippo.refund('refused')
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+    await expect(shipping.getByText('Shippo refused the refund. The label may have been used.')).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].status).toBe('shipped')
   })
 
   test('a refund Shippo refuses (the label was used) leaves the shipment as it was, with Shippo\'s state', async ({ page, context, baseURL }) => {

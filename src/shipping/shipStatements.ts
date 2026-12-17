@@ -232,3 +232,8 @@ export function recordFound(id: string, labelUrl: string, transactionId: string)
 export function rememberSettled(id: string, labelUrl: string): SQL {
   return sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status = 'voided' returning id`
 }
+
+/** Tracking by hand behind the order's row lock, as a buy is: two presses at once make one row and one email (the second finds the first's row and is refused). */
+export function addByHandBatch(input: Parameters<typeof addByHand>[0]): [SQL, SQL] {
+  return [lockOrder(input.orderId), addByHand(input)]
+}

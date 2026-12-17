@@ -25,7 +25,7 @@ beforeEach(() => vi.clearAllMocks())
 const TODAY = '2026-12-16'
 const shipTo = { name: 'Pat Q. Customer', address: { line1: '2 Test Ave', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }
 const view = (over: Partial<OrderShippingView> = {}): OrderShippingView => ({
-  orderId: 'o1', delivery: 'shipping', paid: true, cancelled: false, refunded: false, state: (over.shipments ?? []).some((one) => one.status !== 'voided') ? 'shipped' : null, labelBeforeChange: false, labelTo: 'Pat Q. Customer', addressProblem: null, liveCount: (over.shipments ?? []).filter((one) => one.status !== 'voided').length, service: 'UPS Ground', shippingCents: 1500,
+  orderId: 'o1', delivery: 'shipping', paid: true, cancelled: false, refunded: false, state: (over.shipments ?? []).some((one) => one.status !== 'voided') ? 'shipped' : null, labelBeforeChange: false, trackingBeforeChange: false, labelTo: 'Pat Q. Customer', addressProblem: null, liveCount: (over.shipments ?? []).filter((one) => one.status !== 'voided').length, service: 'UPS Ground', shippingCents: 1500,
   chosen: { label: 'UPS Ground', carrier: 'UPS', serviceToken: 'ups_ground' }, shipTo, addressText: '2 Test Ave\nAustin, TX 78701', customerName: 'Pat Q. Customer',
   hasEmail: true, shipFromSet: true, boxes: [{ length: '40', width: '20', height: '8', weight: '35' }], boxesNote: null, unsettled: null, shipments: [], ...over,
 })
@@ -241,7 +241,7 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
     vi.mocked(releaseLabelAttempt).mockResolvedValue({ ok: true, data: { message: 'Released. You can get label prices again.' } })
     draw(view({ unsettled: shipment({ id: 'b1', status: 'buying', throughShippo: false, labelUrls: [], createdMs: Date.now() - 31 * 60_000 }) }))
     expect(screen.getByText('Only do this if no label arrived. If one shows up later in Shippo, void it there.')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Shippo has no record of this label. Release it' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Release this attempt' }))
     expect(releaseLabelAttempt).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Release it for good?' }))
     expect(releaseLabelAttempt).toHaveBeenCalledWith({ shipmentId: 'b1' })
@@ -272,7 +272,7 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
 
 describe('what the card tells the office (screens review)', () => {
   test('a voided shipment whose email was sent says the customer holds that tracking, and that the refund is only asked; its day and live number are not shown', () => {
-    draw(view({ shipments: [shipment({ status: 'voided', refund: 'asked', email: { state: 'sent', words: 'Emailed', action: null } })] }))
+    draw(view({ shipments: [shipment({ status: 'voided', refund: { kind: 'asked', day: new Date().toISOString(), word: null }, email: { state: 'sent', words: 'Emailed', action: null } })] }))
     expect(screen.getByText('The customer was emailed this tracking before the label was voided. Tell them.')).toBeInTheDocument()
     expect(screen.getByText(/refund asked/)).toBeInTheDocument()
     expect(screen.queryByText('Shipped')).toBeNull()
@@ -281,7 +281,7 @@ describe('what the card tells the office (screens review)', () => {
   })
 
   test('a voided shipment whose email never went says nothing of it; once Shippo says the refund is final it reads refunded', () => {
-    draw(view({ shipments: [shipment({ status: 'voided', refund: 'done' })] }))
+    draw(view({ shipments: [shipment({ status: 'voided', refund: { kind: 'refunded', day: null, word: null } })] }))
     expect(screen.queryByText(/was emailed this tracking/)).toBeNull()
     expect(screen.getByText(/, refunded/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Check refund' })).toBeNull()
@@ -289,7 +289,7 @@ describe('what the card tells the office (screens review)', () => {
 
   test('Check refund is offered while the refund is only asked', async () => {
     vi.mocked(refreshTracking).mockResolvedValue({ ok: true, data: { message: 'The refund is final.' } })
-    draw(view({ shipments: [shipment({ status: 'voided', refund: 'asked' })] }))
+    draw(view({ shipments: [shipment({ status: 'voided', refund: { kind: 'asked', day: null, word: null } })] }))
     await userEvent.click(screen.getByRole('button', { name: 'Check refund' }))
     expect(refreshTracking).toHaveBeenCalledWith({ shipmentId: 's1' })
   })
@@ -306,9 +306,21 @@ describe('what the card tells the office (screens review)', () => {
   })
 
   test('the header reads the order\'s state, not the first shipment\'s', () => {
-    draw(view({ state: 'shipped', shipments: [shipment({ status: 'delivered', deliveredDay: '2026-12-16' }), shipment({ id: 's2', status: 'in_transit' })] }))
-    expect(screen.getAllByText('Shipped').length).toBeGreaterThan(0)
-    expect(screen.queryByText('Delivered', { selector: 'span' })).not.toBeNull()
+    // the first shipment says delivered, the order says shipped: the pill must say Shipped (the block's own pill says Delivered, and its day rows are left out)
+    draw(view({ state: 'shipped', shipments: [shipment({ status: 'delivered', shippedDay: null, deliveredDay: null }), shipment({ id: 's2', status: 'in_transit', shippedDay: null })] }))
+    expect(screen.getAllByText('Shipped')).toHaveLength(1)
+    expect(screen.queryByText('Arrived')).toBeNull()
+  })
+
+  test('a delivered order\'s pill says Arrived, the word the order page and the list use', () => {
+    draw(view({ state: 'delivered', shipments: [shipment({ status: 'delivered', shippedDay: null })] }))
+    expect(screen.getByText('Arrived')).toBeInTheDocument()
+  })
+
+  test('a tracking added by hand before the address changed says so in its own words, with no void talk', () => {
+    draw(view({ trackingBeforeChange: true, shipments: [shipment({ throughShippo: false, labelUrls: [] })] }))
+    expect(screen.getByText('This tracking was added before the address changed.')).toBeInTheDocument()
+    expect(screen.queryByText(/Void it and buy again/)).toBeNull()
   })
 
   test('an order with no address data says so up front and cannot ask for prices', () => {
@@ -327,6 +339,46 @@ describe('what the card tells the office (screens review)', () => {
     const group = screen.getByRole('group', { name: 'UPS Ground' })
     const buy = screen.getByRole('button', { name: 'Buy another label' })
     expect(group.compareDocumentPosition(buy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
+
+describe('a voided label\'s refund, by Shippo\'s words (S-N1)', () => {
+  const voidedWith = (refund: ShipmentView['refund']) => draw(view({ shipments: [shipment({ status: 'voided', refund })] }))
+  const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+
+  test('REFUNDED: refunded, and no Check refund', () => {
+    voidedWith({ kind: 'refunded', day: ago(2), word: null })
+    expect(screen.getByText(/Label \$12\.10, refunded/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Check refund' })).toBeNull()
+  })
+
+  test('pending or queued: refund asked, with the day, and Check refund', () => {
+    voidedWith({ kind: 'asked', day: ago(3), word: null })
+    expect(screen.getByText(/refund asked [A-Z][a-z]{2} \d+/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check refund' })).toBeInTheDocument()
+  })
+
+  test('asked today reads "refund asked today"', () => {
+    voidedWith({ kind: 'asked', day: new Date().toISOString(), word: null })
+    expect(screen.getByText(/refund asked/)).toBeInTheDocument()
+  })
+
+  test('asked more than 14 days ago and not refunded: Ask Shippo', () => {
+    voidedWith({ kind: 'overdue', day: ago(20), word: null })
+    expect(screen.getByText(/not refunded after 14 days\. Ask Shippo\./)).toBeInTheDocument()
+  })
+
+  test('rejected: a warning, and the cost line never says refunded or asked', () => {
+    voidedWith({ kind: 'rejected', day: ago(1), word: 'REFUNDREJECTED' })
+    expect(screen.getByText('Shippo did not refund this label. Look at it in Shippo.')).toBeInTheDocument()
+    expect(screen.queryByText(/refunded|refund asked/)).toBeNull()
+    expect(screen.getByText('Label $12.10')).toBeInTheDocument()
+  })
+
+  test('any other word is shown as Shippo\'s word, never as success', () => {
+    voidedWith({ kind: 'other', day: null, word: 'SOMETHINGNEW' })
+    expect(screen.getByText(/Shippo's word for the refund: SOMETHINGNEW/)).toBeInTheDocument()
+    expect(screen.queryByText(/, refunded/)).toBeNull()
   })
 })
 

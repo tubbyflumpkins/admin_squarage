@@ -2,7 +2,7 @@ import { dayOfInstant, type Day } from '@/kit/days'
 import type { Delivery } from '@/orders/order'
 import { HELD_PREFIX } from '@/mail/marks'
 import { stateOf } from '@/mail/states'
-import { decodeLabels, isLive, labelNotice, shipStateOf, type ChosenService, type ShipState, type StoredShipTo } from './labels'
+import { decodeLabels, isLive, labelNotice, refundViewOf, shipStateOf, type RefundView, type ChosenService, type ShipState, type StoredShipTo } from './labels'
 
 // What the order page's Shipping card and the Shipping page are given: plain data, built from rows here (pure, so a
 // test builds it from invented rows). Never a status token, a payment, a Shippo id or a key.
@@ -28,7 +28,7 @@ export type ShipmentView = {
   /** When the row was made (ms): a `buying` row can be released 30 minutes on */
   createdMs: number
   /** For a voided shipment: the refund was asked (Shippo may take days to settle it) or Shippo's word says it is final; null otherwise */
-  refund: 'asked' | 'done' | null
+  refund: RefundView | null
   /** The owner released this attempt (a kept record): the day, and Shippo's word if a transaction was kept */
   released: { day: Day; word: string | null } | null
   /** After the release a label turned up in Shippo for this attempt, and not every label is refunded: say so loudly and offer Void label */
@@ -49,8 +49,10 @@ export type OrderShippingView = {
   refunded: boolean
   /** What the order's live shipments say: the header pill reads this, not the first shipment */
   state: ShipState | null
-  /** A live shipment was made before the address was last changed: its label went to the old address */
+  /** A live shipment with a Shippo label was made before the address was last changed: its label went to the old address */
   labelBeforeChange: boolean
+  /** The same for a tracking added by hand (it has no label to void) */
+  trackingBeforeChange: boolean
   /** The name the label goes to (`ship_to.name`, else the customer's), shown with the address */
   labelTo: string
   /** Why no label can be priced yet (no address data, no name, a state or ZIP a carrier refuses), said up front, or null */
@@ -133,7 +135,7 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     released: stored.released === null ? null : { day: dayOfInstant(new Date(stored.released.at)), word: stored.released.word ?? null },
     releasedFound: row.status === 'voided' && stored.released !== null && stored.found && stored.refunded.length < stored.transactionIds.length,
     removed: row.status === 'voided' && stored.released === null && stored.transactionIds.length === 0,
-    refund: row.status !== 'voided' ? null : stored.settled ? 'done' : 'asked',
+    refund: row.status !== 'voided' || stored.transactionIds.length === 0 ? null : refundViewOf(stored, now),
     removable: stored.transactionIds.length > 0 || stored.urls.length > 0 || row.status === 'buying' ? null : row.carrier === null && (row.service === 'Local delivery' || row.service === 'Pickup') ? 'Undo delivered' : 'Remove tracking',
     email: emailLineOf(email, hasAddress, row.status, now),
   }

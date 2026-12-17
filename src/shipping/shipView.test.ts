@@ -46,9 +46,14 @@ describe('a released attempt and a removed tracking', () => {
 })
 
 describe('the refund of a voided shipment', () => {
-  test('asked until Shippo\'s word says final; nothing for a live shipment', () => {
-    expect(shipmentViewOf(row({ status: 'voided' }), null, true, NOW).refund).toBe('asked')
-    expect(shipmentViewOf(row({ status: 'voided', labelUrl: JSON.stringify({ labels: ['https://l.test/1.pdf'], transactions: ['tx1'], settled: true }) }), null, true, NOW).refund).toBe('done')
+  const stored = (extra: object) => JSON.stringify({ labels: ['https://l.test/1.pdf'], transactions: ['tx1'], ...extra })
+  test('asked until Shippo\'s word says final; rejected and other words are never success; overdue after 14 days; nothing for a live shipment', () => {
+    expect(shipmentViewOf(row({ status: 'voided' }), null, true, NOW).refund).toMatchObject({ kind: 'asked' })
+    expect(shipmentViewOf(row({ status: 'voided', labelUrl: stored({ settled: true }) }), null, true, NOW).refund).toMatchObject({ kind: 'refunded' })
+    expect(shipmentViewOf(row({ status: 'voided', labelUrl: stored({ refundWord: 'REFUNDREJECTED' }) }), null, true, NOW).refund).toMatchObject({ kind: 'rejected', word: 'REFUNDREJECTED' })
+    expect(shipmentViewOf(row({ status: 'voided', labelUrl: stored({ refundWord: 'NEWWORD' }) }), null, true, NOW).refund).toMatchObject({ kind: 'other', word: 'NEWWORD' })
+    expect(shipmentViewOf(row({ status: 'voided', labelUrl: stored({ askedAt: '2026-11-20T00:00:00.000Z' }) }), null, true, NOW).refund).toMatchObject({ kind: 'overdue' })
+    expect(shipmentViewOf(row({ status: 'voided', labelUrl: stored({ askedAt: '2026-12-10T00:00:00.000Z' }) }), null, true, NOW).refund).toMatchObject({ kind: 'asked' })
     expect(shipmentViewOf(row(), null, true, NOW).refund).toBeNull()
   })
   test('a shipment with no Shippo label can be removed (words by kind); one with a label cannot', () => {

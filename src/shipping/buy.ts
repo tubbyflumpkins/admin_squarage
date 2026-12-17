@@ -1,6 +1,6 @@
 import type { ExpectedTo } from './shipStatements'
 import { ShippoError, type Found, type LabelRate, type Purchase, type ShippoShipment, type Transaction } from './shippo'
-import { RELEASE_AFTER_MS, decodeLabels, encodeLabels, orderMark, plainName, shipmentMatches, type ExpectedShipment } from './labels'
+import { RELEASE_AFTER_MS, decodeLabels, encodeLabels, reencode, orderMark, plainName, shipmentMatches, type ExpectedShipment } from './labels'
 
 // THE BUY RULE: a label that was paid for is never lost and never bought twice. Pure of the database and of Shippo
 // (both are handed in), so every test stands them in and the rule is read here, in one place.
@@ -356,7 +356,7 @@ export async function checkReleased(shipmentId: string, deps: BuyDeps): Promise<
   const made = seen.transactions.filter((one) => one.state === 'success')
   if (made.length === 0) return { ok: false, message: 'Shippo has a record of this attempt but no label that can be used.', shipmentId }
   const stored = decodeLabels(row.labelUrl ?? null, row.shippoTransactionId)
-  const labelUrl = encodeLabels(made.flatMap((one) => (one.labelUrl === null ? [] : [one.labelUrl])), made.map((one) => one.id), null, [], false, stored.released, true)!
+  const labelUrl = reencode(stored, { urls: made.flatMap((one) => (one.labelUrl === null ? [] : [one.labelUrl])), transactionIds: made.map((one) => one.id), refunded: [], found: true })!
   try {
     await deps.store.recordFound(row.id, labelUrl, made[0].id)
   } catch {

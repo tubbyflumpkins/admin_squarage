@@ -19,7 +19,7 @@ import Toggle from '@/kit/Toggle'
 import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
 import { DELIVERY_LABELS } from '@/orders/order'
-import { formatDay, type Day } from '@/kit/days'
+import { dayOfInstant, formatDay, type Day } from '@/kit/days'
 import { HANDOFF, MAX_LABEL_BOXES, RELEASE_AFTER_MS, statusWord } from './labels'
 import {
   addTrackingByHand,
@@ -44,6 +44,8 @@ const FIELD_TEXT: Record<BoxField, keyof BoxText> = { lengthIn: 'length', widthI
 const FIELD_UNIT: Record<BoxField, string> = { lengthIn: 'in', widthIn: 'in', heightIn: 'in', weightLb: 'lb' }
 const FIELD_UNIT_NAME: Record<BoxField, string> = { lengthIn: 'inches', widthIn: 'inches', heightIn: 'inches', weightLb: 'pounds' }
 
+/** A day inside a phrase: "asked today", not "asked Today". */
+const inPhrase = (day: string) => (/^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day)
 const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 
 /**
@@ -87,7 +89,7 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
         )}
       </>
     ) : null
-  const pill = view.unsettled ? <Pill tone="orange">Label not confirmed</Pill> : view.state ? <Pill tone={view.state === 'delivered' ? 'green' : 'blue'}>{view.state === 'delivered' ? 'Delivered' : 'Shipped'}</Pill> : null
+  const pill = view.unsettled ? <Pill tone="orange">Label not confirmed</Pill> : view.state ? <Pill tone={view.state === 'delivered' ? 'green' : 'blue'}>{view.state === 'delivered' ? 'Arrived' : 'Shipped'}</Pill> : null
   return (
     <Card title="Shipping" action={pill}>
       <div className="flex flex-col gap-5">
@@ -122,6 +124,7 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
         />
 
         {view.labelBeforeChange && <Notice tone="danger">A label was bought for the old address. Void it and buy again.</Notice>}
+        {!view.labelBeforeChange && view.trackingBeforeChange && <Notice tone="neutral">This tracking was added before the address changed.</Notice>}
         {view.unsettled && <Unsettled shipment={view.unsettled} />}
         {live.length > 0 && shipments}
         {buying}
@@ -311,7 +314,7 @@ function Unsettled({ shipment }: { shipment: ShipmentView }) {
           <Button size="sm" busy={check.busy} onClick={() => void check.run({ shipmentId: shipment.id })}>
             Check again
           </Button>
-          {old && <ConfirmButton label="Shippo has no record of this label. Release it" confirmLabel="Release it for good?" busy={release.busy} onConfirm={() => void release.run({ shipmentId: shipment.id })} />}
+          {old && <ConfirmButton label="Release this attempt" confirmLabel="Release it for good?" busy={release.busy} onConfirm={() => void release.run({ shipmentId: shipment.id })} />}
         </span>
         {old && <span>Only do this if no label arrived. If one shows up later in Shippo, void it there.</span>}
         {(check.message ?? release.message) && <span>{check.message ?? release.message}</span>}
@@ -337,6 +340,24 @@ function HandOff({ orderId, delivery }: { orderId: string; delivery: 'local_deli
 // ---------------------------------------------------------------------------------------------------------
 // One shipment
 
+/** What the cost line says of a voided label's refund. A rejected or unknown refund never reads as money back. */
+function refundWords(shipment: ShipmentView, today: Day): string {
+  const refund = shipment.refund
+  if (refund === null) return ''
+  switch (refund.kind) {
+    case 'refunded':
+      return ', refunded'
+    case 'asked':
+      return refund.day ? `, refund asked ${inPhrase(formatDay(dayOfInstant(new Date(refund.day)), today))}` : ', refund asked'
+    case 'overdue':
+      return ', not refunded after 14 days. Ask Shippo.'
+    case 'rejected':
+      return ''
+    case 'other':
+      return `, Shippo's word for the refund: ${refund.word ?? 'unknown'}`
+  }
+}
+
 function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day }) {
   const toast = useToast()
   const refresh = useAction(refreshTracking, { onDone: (data) => toast.show(data.message) })
@@ -356,7 +377,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
         {shipment.costCents !== null && (
           <Text size="sm" tone="muted" numeric>
             Label {money(shipment.costCents)}
-            {shipment.refund === 'asked' ? ', refund asked' : shipment.refund === 'done' ? ', refunded' : ''}
+            {refundWords(shipment, today)}
           </Text>
         )}
       </div>
@@ -386,7 +407,8 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           </div>
         </div>
       )}
-      {isVoided && !shipment.released && shipment.throughShippo && shipment.refund === 'asked' && (
+      {isVoided && shipment.refund?.kind === 'rejected' && <Notice tone="danger">Shippo did not refund this label. Look at it in Shippo.</Notice>}
+      {isVoided && !shipment.released && shipment.throughShippo && shipment.refund !== null && shipment.refund.kind !== 'refunded' && (
         <div>
           <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>
             Check refund

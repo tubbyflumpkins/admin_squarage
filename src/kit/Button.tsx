@@ -49,7 +49,8 @@ export default function Button({
 }) {
   const className = `relative inline-flex items-center justify-center ${heights[size]} ${sized(looks[variant], size)}`
   // A link cannot be disabled, so a disabled or busy one is drawn as a disabled button
-  if (href && external) {
+  // Disabled or busy, an external link is no live link: it falls through to the disabled button below
+  if (href && external && !disabled && !busy) {
     const safe = safeHttpUrl(href)
     if (safe !== null) {
       return (

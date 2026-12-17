@@ -19,11 +19,11 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('next/server', () => ({ after: vi.fn() }))
 vi.mock('@/mail/orderMailLive', () => ({ sendRow: vi.fn() }))
 vi.mock('@/settings/queries', () => ({ getShippingSettings: vi.fn(async () => ({ shipFrom: { name: 'Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555 010 0100' }, localDelivery: null, handling: { cents: 0 } })) }))
-const live = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[][], executed: [] as unknown[], batches: [] as unknown[] }))
+const live = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[][], executed: [] as unknown[], batches: [] as unknown[], batchAnswers: [] as { rows: Record<string, unknown>[] }[][] }))
 vi.mock('./shipLive', () => ({
   // each query takes the next queued answer
   database: vi.fn(() => ({ execute: async (statement: unknown) => (live.executed.push(statement), { rows: live.rows.shift() ?? [] }) })),
-  batch: vi.fn(async (statements: unknown) => (live.batches.push(statements), [])),
+  batch: vi.fn(async (statements: unknown) => (live.batches.push(statements), live.batchAnswers.shift() ?? [])),
   ensureShippedEmail: vi.fn(),
   liveBuyDeps: vi.fn(() => ({})),
   sendAfterResponse: vi.fn(),
@@ -42,6 +42,7 @@ beforeEach(() => {
   live.rows = []
   live.executed = []
   live.batches = []
+  live.batchAnswers = []
   buyDeps.calls = []
 })
 
@@ -220,6 +221,8 @@ describe('giving a label back', () => {
     expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
     expect(refundLabel).toHaveBeenCalledWith('tx-1')
     expect(live.batches).toHaveLength(1)
+    // the day the refund was asked is kept in the stored labels, for "refund asked <day>" and the 14 days
+    expect(JSON.stringify(live.executed.at(-1))).toContain('askedAt')
   })
 
   test('a refund Shippo refuses (the label was used) voids nothing and shows its words', async () => {
@@ -353,6 +356,34 @@ describe('a released attempt (N2)', () => {
     live.rows = [row(kept({ transactions: ['tx-1'] }), 'voided', 'tx-1')]
     expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
     expect(refundLabel).not.toHaveBeenCalled()
+  })
+})
+
+describe('refund words read for what they mean (S-N1)', () => {
+  const voided = () => [{ id: 's1', order_id: 'o1', status: 'voided', shippo_transaction_id: 'tx-1', label_url: null }]
+  test.each([
+    ['REFUNDREJECTED', 'Shippo did not refund this label. Look at it in Shippo.', true],
+    ['SOMETHINGNEW', "Shippo's word for the refund: SOMETHINGNEW.", true],
+    ['REFUNDPENDING', 'Refund asked. Shippo has not settled it yet.', false],
+  ])('%s says what it means and is remembered only when it is a problem', async (word, message, remembered) => {
+    live.rows = [voided()]
+    vi.mocked(getTransaction).mockResolvedValue(tx({ word, state: 'refunded' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message } })
+    expect(live.executed.length).toBe(remembered ? 2 : 1)
+    if (remembered) expect(JSON.stringify(live.executed.at(-1))).toContain(word)
+  })
+})
+
+describe('tracking by hand behind the order lock (S-N3)', () => {
+  test('one batch: the order locked, then the insert; its own answer decides', async () => {
+    live.rows = [[{ delivery: 'shipping', paid: true, cancelled: false, refunded: false, customer_name: 'P', ship_to: null, shipping_service: null, checkout_id: null }]]
+    live.batchAnswers = [[{ rows: [] }, { rows: [{ added: 1, queued: 0 }] }]]
+    expect(await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })).toEqual({ ok: true, data: undefined })
+    expect(live.batches).toHaveLength(1)
+    expect((live.batches[0] as unknown[]).length).toBe(2)
+    live.rows = [[{ delivery: 'shipping', paid: true, cancelled: false, refunded: false, customer_name: 'P', ship_to: null, shipping_service: null, checkout_id: null }]]
+    live.batchAnswers = [[{ rows: [] }, { rows: [{ added: 0, queued: 0 }] }]]
+    expect((await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })).ok).toBe(false)
   })
 })
 

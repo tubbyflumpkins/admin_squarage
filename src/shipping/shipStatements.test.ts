@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, addByHand, addressIs, keepReleased, recordFound, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -147,6 +147,12 @@ describe('giving a label back, and the rest', () => {
     expect(sql).toContain("s.status <> 'voided' and s.tracking_number = $")
     expect(sql).toContain('s.shippo_transaction_id is null and s.label_url is null and s.created_at > now() - make_interval')
     expect(params).toContain('F1')
+  })
+
+  test('by hand takes the order lock first, as a buy does (one row and one email for two presses at once)', () => {
+    const [lock, insert] = addByHandBatch({ id: 's1', orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: null, emailId: null })
+    expect(q(lock).sql).toContain('for update')
+    expect(q(insert).sql).toContain('insert into shipments')
   })
 
   test('the refund rule is one fragment, and the refund is settled only on a voided shipment', () => {

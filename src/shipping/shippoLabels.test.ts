@@ -300,6 +300,42 @@ describe('a rate tied to its order, and what Shippo holds for it (C1, I2)', () =
   })
 })
 
+describe('what the real list looks like: a row\'s rate is a string id (S-N1)', () => {
+  test('the mark path, the sibling match by rate and the rate guard all work when the list says rate as a string; the cost comes from the rate then', async () => {
+    const rate = await priced(two)
+    await control('purchase', { mode: 'lostafter' })
+    await expect(purchaseLabel({ rateId: rate.rateId, shipmentId: 's-str', parcelCount: 2 }, opts())).rejects.toBeInstanceOf(ShippoError)
+    // the fake's list rows carry `rate` as a string, as Shippo's do
+    const raw = (await (await fetch(`${base}/transactions/?results=100`, { headers: { Authorization: `ShippoToken ${TEST}` } })).json()) as { results: { rate: unknown }[] }
+    expect(raw.results.every((row) => typeof row.rate === 'string')).toBe(true)
+    const found = await findPurchase('s-str', new Date(), opts())
+    expect(found.kind).toBe('found')
+    if (found.kind !== 'found') return
+    expect(found.transactions).toHaveLength(2)
+    // a string rate carries no amount: the cost is read from the rate by the rule (buy.ts), not guessed here
+    expect(found.transactions.every((t) => t.rateId === rate.rateId && t.amountCents === null)).toBe(true)
+    expect((await listRateTransactions(rate.rateId, opts())).map((t) => t.id).sort()).toEqual(found.transactions.map((t) => t.id).sort())
+  })
+})
+
+describe('refund words (S-N1)', () => {
+  test('a refund Shippo answers ERROR is refused, never accepted; QUEUED, PENDING and SUCCESS are accepted; any other word throws (never success)', async () => {
+    for (const [word, want] of [['QUEUED', 'accepted'], ['PENDING', 'accepted'], ['SUCCESS', 'accepted'], ['ERROR', 'refused']] as const) {
+      const fake = (async () => Response.json({ status: word, messages: [] })) as unknown as typeof fetch
+      expect((await refundLabel('tx', { env: { SHIPPO_API_KEY: TEST }, fetch: fake })).kind).toBe(want)
+    }
+    const odd = (async () => Response.json({ status: 'REFUNDREJECTED' })) as unknown as typeof fetch
+    await expect(refundLabel('tx', { env: { SHIPPO_API_KEY: TEST }, fetch: odd })).rejects.toMatchObject({ kind: 'malformed' })
+  })
+
+  test('a transaction\'s own refund words are kept as Shippo wrote them', async () => {
+    for (const word of ['REFUNDED', 'REFUNDPENDING', 'REFUNDREJECTED']) {
+      const fake = (async () => Response.json({ object_id: 'tx', status: word })) as unknown as typeof fetch
+      expect((await getTransaction('tx', { env: { SHIPPO_API_KEY: TEST }, fetch: fake })).word).toBe(word)
+    }
+  })
+})
+
 describe('finding a purchase again', () => {
   test('a purchase whose answer was lost is found by its mark, with its labels', async () => {
     const rate = await priced(two)
