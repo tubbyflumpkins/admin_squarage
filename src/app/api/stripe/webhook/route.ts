@@ -1,4 +1,7 @@
 // public: Stripe's webhook; no session can sign in here, so Stripe's signature over the raw body is the gate
+import { after } from 'next/server'
+import { afterPayment } from '@/mail/orderMail'
+import { sendRow, waitingConfirmations } from '@/mail/orderMailLive'
 import { eventReader } from '@/payments/stripe'
 import { handleWebhook, MAX_WEBHOOK_BYTES, readRawBody } from '@/payments/webhook'
 
@@ -13,7 +16,10 @@ export async function POST(request: Request) {
   if (!reader) return answer((await handleWebhook('', '', null)).status)
   const body = await readRawBody(request, MAX_WEBHOOK_BYTES)
   if (body === null) return answer(413)
-  const { status } = await handleWebhook(body, request.headers.get('stripe-signature') ?? '', reader)
+  const { status, paidOrderNumber } = await handleWebhook(body, request.headers.get('stripe-signature') ?? '', reader)
+  // After the answer is on its way and the batch has committed, never inside it: the customer's confirmation.
+  // afterPayment never rejects, so a mail that fails can never change what Stripe was told.
+  if (paidOrderNumber !== undefined) after(afterPayment(paidOrderNumber, waitingConfirmations, sendRow))
   return answer(status)
 }
 

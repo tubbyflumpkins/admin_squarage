@@ -81,7 +81,7 @@ const cleanLogs = () => {
 
 test('a paid session naming a checkout: the row is locked, guarded by its marker, the event recorded, then the order; one batch', async () => {
   const { deps, sent, reads } = stand(() => ({ row: row(), projectId: 'project-unit' }))
-  expect(await post(deps)).toEqual({ status: 200 })
+  expect(await post(deps)).toEqual({ status: 200, paidOrderNumber: 41 })
   expect(reads).toEqual(['checkout-unit'])
   expect(sent).toHaveLength(1)
   const [lock, guard, record, project, order] = sent[0].map(textOf)
@@ -118,7 +118,7 @@ test('the row changed between the read and the batch (the guard\'s code): read a
       return statements.map((_, i) => (i === 2 ? [{ outcome: 'paid' }] : i === statements.length - 1 ? [{ number: 7 }] : []))
     },
   )
-  expect(await post(deps)).toEqual({ status: 200 })
+  expect(await post(deps)).toEqual({ status: 200, paidOrderNumber: 7 })
   expect(reads).toHaveLength(2)
   expect(textOf(sent[0][1]).params[0]).toBe('marker-1')
   expect(textOf(sent[1][1]).params[0]).toBe('marker-2')
@@ -190,7 +190,7 @@ test('a paid session whose core cannot be read: recorded unreadable with a task 
 test('a paid session with a part that cannot be read still makes its order', async () => {
   for (const over of [{ total_details: 'x' }, { shipping_cost: 'x' }, { collected_information: 'x' }, { customer_details: 'x' }, { amount_subtotal: 'x' }]) {
     const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
-    expect(await post(deps, body('checkout.session.completed', session(over)))).toEqual({ status: 200 })
+    expect(await post(deps, body('checkout.session.completed', session(over)))).toEqual({ status: 200, paidOrderNumber: 41 })
     expect(sent[0].map((statement) => textOf(statement).sql).some((text) => text.includes('insert into orders')), JSON.stringify(over)).toBe(true)
   }
 })
@@ -211,7 +211,7 @@ test('a checkout that does not exist: the event recorded no_checkout with a task
 test('a session event with no checkout_id takes the old path: the checkout is never read and the statements are the old ones', async () => {
   const { deps, sent, reads } = stand(() => 'none', (statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'paid', number: 12 }] : [])))
   const old = body('checkout.session.completed', session({ metadata: { order_id: 'order-unit' } }))
-  expect(await post(deps, old)).toEqual({ status: 200 })
+  expect(await post(deps, old)).toEqual({ status: 200, paidOrderNumber: 12 })
   expect(reads).toEqual([])
   const [lock, record, set, task, pay] = sent[0].map(textOf)
   expect(lock.sql).toContain('select id from orders where id =')

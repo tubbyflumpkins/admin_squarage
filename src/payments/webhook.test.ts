@@ -97,7 +97,7 @@ test('a forged, changed, missing or stale signature: 400, and nothing sent to th
 test('a paid session: one batch, through the order\'s lock, paid via stripe on the event\'s day, due after the lead time', async () => {
   const { stand, sent } = deps()
   const payload = body()
-  expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+  expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
   expect(sent).toHaveLength(1)
   const [lock, record, set, task, pay] = sent[0].map(textOf)
   expect(lock.sql).toContain('for update')
