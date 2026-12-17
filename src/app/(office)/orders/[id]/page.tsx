@@ -5,6 +5,8 @@ import { confirmationLine } from '@/mail/states'
 import { readConfirmation } from '@/mail/queries'
 import { listCollections, listPickable } from '@/catalog/queries'
 import { formatDay, todayInStudio } from '@/kit/days'
+import Card from '@/kit/Card'
+import Text from '@/kit/Text'
 import PageHeader from '@/kit/PageHeader'
 import Pill from '@/kit/Pill'
 import CustomerCard from '@/orders/CustomerCard'
@@ -23,6 +25,8 @@ import ProjectNotes from '@/projects/ProjectNotes'
 import ProjectTasks from '@/projects/ProjectTasks'
 import { getProject, listProjectNames } from '@/projects/queries'
 import { getStripeSettings } from '@/settings/queries'
+import OrderShippingCard from '@/shipping/OrderShippingCard'
+import { getOrderShipping } from '@/shipping/shipQueries'
 import { countDoneTasks, listOpenTasks, listPeople } from '@/tasks/queries'
 
 export const metadata: Metadata = { title: 'Order · Squarage Admin' }
@@ -42,7 +46,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   if (!order) notFound()
   const today = todayInStudio()
   const connected = payments() !== null
-  const [project, rows, doneCount, people, projects, pickable, collections, stripeSettings, payLink, confirmation] = await Promise.all([
+  const [project, rows, doneCount, people, projects, pickable, collections, stripeSettings, payLink, confirmation, shipping] = await Promise.all([
     getProject(order.projectId),
     listOpenTasks({ viewer: user.role, projectId: order.projectId }),
     countDoneTasks(order.projectId),
@@ -54,6 +58,8 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
     connected ? payLinkOf(order.id) : null,
     // A read that fails leaves the order standing: the line is simply not there
     readConfirmation(order.id).catch(() => null),
+    // The Shipping card's own read: one that fails leaves the order standing, and the card says it could not be read
+    getOrderShipping(order.id).catch(() => null),
   ])
   if (!project) notFound()
   const status = orderStatus(order)
@@ -78,7 +84,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
         Placed {formatDay(order.placedDay, today)}
       </PageHeader>
       <div className="mb-6 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-start gap-6">
-        <CustomerCard customer={order} confirmation={confirmationLine(confirmation, new Date())} />
+        <CustomerCard customer={order} addressIsData={shipping?.shipTo != null} confirmation={confirmationLine(confirmation, new Date())} />
         <ItemsCard
           orderId={order.id}
           items={order.items}
@@ -99,6 +105,19 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
           />
         </div>
       </div>
+      {order.paidDay !== null && (
+        <div className="mb-6">
+          {shipping ? (
+            <OrderShippingCard view={shipping} today={today} />
+          ) : (
+            <Card title="Shipping">
+              <Text size="sm" tone="muted">
+                Shipping could not be read. Reload to try again.
+              </Text>
+            </Card>
+          )}
+        </div>
+      )}
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">
         <ProjectTasks
           projectId={order.projectId}

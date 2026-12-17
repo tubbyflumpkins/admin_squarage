@@ -1,3 +1,4 @@
+import Button from '@/kit/Button'
 import PageHeader from '@/kit/PageHeader'
 import Tabs from '@/kit/Tabs'
 import NewOrderButton from './NewOrderButton'
@@ -12,7 +13,15 @@ const ORDER_TABS = [
 export default function OrdersHeader({ current }: { current: '/orders' | '/orders/schedule' | '/orders/numbers' }) {
   return (
     <>
-      <PageHeader title="Orders" actions={<NewOrderButton />} />
+      <PageHeader
+        title="Orders"
+        actions={
+          <>
+            <Button href="/orders/shipping">Shipping</Button>
+            <NewOrderButton />
+          </>
+        }
+      />
       <div className="mb-6">
         <Tabs label="Orders, schedule or numbers" tabs={ORDER_TABS} current={current} />
       </div>
