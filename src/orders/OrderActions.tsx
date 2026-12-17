@@ -24,7 +24,7 @@ function ConfirmDelete({ orderId, onClose, guard }: { orderId: string; onClose: 
   return (
     <>
       <DialogBody>
-        <Text>Its items, to-dos, links and notes go with it.</Text>
+        <Text>Its items and its to-dos go with it.</Text>
         {remove.message && <Notice tone="danger">{remove.message}</Notice>}
       </DialogBody>
       <DialogActions>
