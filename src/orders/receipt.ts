@@ -102,8 +102,13 @@ export function sameDraft(a: Draft, b: Draft): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-/** What saveOrderReceipt takes: the form as it stands. An empty shipping or tax is zero; an empty quantity or price is sent as it is and refused there, on its field. */
-export function receiptInput(orderId: string, draft: Draft) {
+/**
+ * What saveOrderReceipt takes: the form as it stands, and the order as the form opened with it (`start`, and
+ * whether it was paid then), so a save over an order that changed in between is refused rather than putting the
+ * old values back. An empty shipping or tax is zero; an empty quantity or price is sent as it is and refused
+ * there, on its field.
+ */
+export function receiptInput(orderId: string, draft: Draft, start: Draft, paid: boolean) {
   return {
     id: orderId,
     lines: draft.lines.map((line) => ({
@@ -118,6 +123,14 @@ export function receiptInput(orderId: string, draft: Draft) {
     removed: draft.removed,
     shippingCents: draft.shippingCents ?? 0,
     taxCents: draft.taxCents ?? 0,
+    opened: {
+      lines: start.lines.flatMap((line) =>
+        line.id === null ? [] : [{ id: line.id, title: line.title, collection: line.collection, quantity: line.quantity ?? 0, unitCents: line.unitCents ?? 0, fromStock: line.fromStock }],
+      ),
+      shippingCents: start.shippingCents ?? 0,
+      taxCents: start.taxCents ?? 0,
+      paid,
+    },
   }
 }
 

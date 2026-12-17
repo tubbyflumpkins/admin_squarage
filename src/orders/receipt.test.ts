@@ -58,9 +58,9 @@ test('sameDraft tells a changed form from one put back as it was', () => {
   expect(sameDraft(start, withoutLine(start, 'i2'))).toBe(false)
 })
 
-test('the save is handed the form as it stands: stored lines by id, new ones with none, a picked one with its variant', () => {
+test('the save is handed the form as it stands (stored lines by id, new ones with none, a picked one with its variant) and the order as the form opened with it', () => {
   const draft = { ...withoutLine(draftOf(order), 'i2'), lines: [draftOf(order).lines[0], pickedLine('new-1', [chuck], 'v1')!, { ...typedLine('new-2'), title: 'Typed', unitCents: 700 }], shippingCents: null, taxCents: 7_125 }
-  expect(receiptInput('o1', draft)).toEqual({
+  expect(receiptInput('o1', draft, draftOf(order), true)).toEqual({
     id: 'o1',
     lines: [
       { id: 'i1', variantId: null, title: 'Chuck', collection: 'Tiled', quantity: 2, unitCents: 45_000, fromStock: false },
@@ -70,7 +70,18 @@ test('the save is handed the form as it stands: stored lines by id, new ones wit
     removed: ['i2'],
     shippingCents: 0,
     taxCents: 7_125,
+    // every stored line it opened with, the removed one too, as they were; never a line the form added
+    opened: {
+      lines: [
+        { id: 'i1', title: 'Chuck', collection: 'Tiled', quantity: 2, unitCents: 45_000, fromStock: false },
+        { id: 'i2', title: 'Lamp', collection: '', quantity: 1, unitCents: 9_000, fromStock: true },
+      ],
+      shippingCents: 4_500,
+      taxCents: 7_125,
+      paid: true,
+    },
   })
+  expect(receiptInput('o1', draft, draftOf({ items: [], shippingCents: 0, taxCents: 0 }), false).opened).toEqual({ lines: [], shippingCents: 0, taxCents: 0, paid: false })
 })
 
 describe('stripeWarning', () => {

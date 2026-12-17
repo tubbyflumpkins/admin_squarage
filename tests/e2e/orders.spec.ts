@@ -837,15 +837,79 @@ test('a line picked from a product keeps its title, collection and price: the pr
   // Its variant gone, a receipt that still asks for it adds a line as it was typed, pointing at no product
   const [first, second] = await database()`select id, title, collection, quantity, unit_cents, from_stock from order_items where order_id = ${order.id} order by position`
   const kept = [first, second].map((row) => ({ id: row.id, variantId: null, title: row.title, collection: row.collection, quantity: row.quantity, unitCents: row.unit_cents, fromStock: row.from_stock }))
+  // What a form opening now would hold: the save is refused when the order is no longer this (the next test)
+  const opened = { lines: kept.map((line) => ({ id: line.id, title: line.title, collection: line.collection, quantity: line.quantity, unitCents: line.unitCents, fromStock: line.fromStock })), shippingCents: 0, taxCents: 0, paid: true }
   const late = { id: null, variantId: yellow, title: `${PREFIX}Late pick`, collection: '', quantity: 1, unitCents: 100, fromStock: true }
-  const again = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, late], removed: [], shippingCents: 0, taxCents: 0 })
+  const again = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, late], removed: [], shippingCents: 0, taxCents: 0, opened })
   expect(again).toContain('"ok":true')
   expect((await lines())[2]).toEqual({ title: late.title, collection: '', quantity: 1, cents: 100, product: null, variant: null })
   // A line that is no longer the order's stops the whole save: nothing is written
-  const gone = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, { ...kept[0], id: crypto.randomUUID(), title: `${PREFIX}Never` }], removed: [], shippingCents: 9_900, taxCents: 0 })
+  const never = crypto.randomUUID()
+  const gone = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, { ...kept[0], id: never, title: `${PREFIX}Never` }], removed: [], shippingCents: 9_900, taxCents: 0, opened: { ...opened, lines: [...opened.lines, { ...opened.lines[0], id: never }] } })
   expect(gone).toContain('An item on this order was removed. Close this and open it again.')
   expect(await lines()).toHaveLength(3)
   expect((await database()`select shipping_cents from orders where id = ${order.id}`)[0].shipping_cents).toBe(0)
+  expect(errors).toEqual([])
+})
+
+test('a Receipt form saved over an order that changed while it was open is refused and writes nothing: another tab\'s save, and a payment in between', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const sql = database()
+  const today = todayInStudio()
+  const STALE = 'This order changed. Close this and open it again.'
+  const order = await makeOrder(`${PREFIX}Stale Stella`)
+  const chuck = crypto.randomUUID()
+  await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${chuck}, ${order.id}, 0, ${`${PREFIX}Chuck`}, 1, 45000)`
+  await sql`update orders set shipping_cents = 1000 where id = ${order.id}`
+  const stored = async () => {
+    const [row] = await sql`select o.shipping_cents, o.tax_cents, (select unit_cents from order_items where id = ${chuck}) as price from orders o where o.id = ${order.id}`
+    return { shipping: row.shipping_cents, tax: row.tax_cents, price: row.price }
+  }
+
+  // TWO TABS. Both open the form on $450; the second raises the price and saves
+  await page.goto(`/orders/${order.id}`)
+  await card(page, 'Receipt').getByRole('button', { name: 'Edit' }).click()
+  const form = page.getByRole('dialog', { name: 'Receipt' })
+  const other = await context.newPage()
+  await other.goto(`/orders/${order.id}`)
+  await card(other, 'Receipt').getByRole('button', { name: 'Edit' }).click()
+  const otherForm = other.getByRole('dialog', { name: 'Receipt' })
+  await otherForm.getByLabel('Price each').fill('500')
+  await otherForm.getByRole('button', { name: 'Save' }).click()
+  await expect(otherForm).toBeHidden()
+  expect(await stored()).toEqual({ shipping: 1000, tax: 0, price: 50000 })
+  await other.close()
+  // The first, still showing $450, changes only shipping: refused in the form, and the other tab's price stands
+  await expect(form.getByLabel('Price each')).toHaveValue('$450')
+  await form.getByLabel('Shipping').fill('25')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form.getByText(STALE, { exact: true })).toBeVisible()
+  expect(await stored()).toEqual({ shipping: 1000, tax: 0, price: 50000 })
+  // Closed and opened again it shows what is there, and saves
+  await form.getByRole('button', { name: 'Cancel' }).click()
+  await form.getByRole('button', { name: 'Discard' }).click()
+  await card(page, 'Receipt').getByRole('button', { name: 'Edit' }).click()
+  await expect(form.getByLabel('Price each')).toHaveValue('$500')
+  await form.getByLabel('Shipping').fill('25')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form).toBeHidden()
+  expect(await stored()).toEqual({ shipping: 2500, tax: 0, price: 50000 })
+
+  // A PAYMENT IN BETWEEN. The form is open on the unpaid order; it is paid, and the payment sets its tax; the form's old tax is not written back
+  await card(page, 'Receipt').getByRole('button', { name: 'Edit' }).click()
+  await sql`update orders set paid_day = ${today}, paid_via = 'stripe', due_day = ${addDays(today, 30)}, tax_cents = 4331, stripe_paid_cents = 56831, stripe_paid_at = now() where id = ${order.id}`
+  await form.getByLabel('Shipping').fill('30')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form.getByText(STALE, { exact: true })).toBeVisible()
+  expect(await stored()).toEqual({ shipping: 2500, tax: 4331, price: 50000 })
+  // Opened again, the form knows Stripe paid it: the warning the design promises is shown before the save
+  await form.getByRole('button', { name: 'Cancel' }).click()
+  await form.getByRole('button', { name: 'Discard' }).click()
+  await card(page, 'Receipt').getByRole('button', { name: 'Edit' }).click()
+  await expect(form.getByLabel('Tax')).toHaveValue('$43.31')
+  await form.getByLabel('Shipping').fill('30')
+  await expect(form.getByText('Stripe took $568.31. This makes the total $573.31. Nothing is charged or refunded here.')).toBeVisible()
   expect(errors).toEqual([])
 })
 

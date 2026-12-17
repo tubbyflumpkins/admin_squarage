@@ -267,8 +267,33 @@ test('one Save writes the whole receipt: a line changed, one removed, one added,
     removed: ['i2'],
     shippingCents: 8_000,
     taxCents: 7_125,
+    // what the form opened with, so a save over an order that changed in between is refused
+    opened: {
+      lines: [
+        { id: 'i1', title: 'Chuck', collection: 'Tiled', quantity: 2, unitCents: 45_000, fromStock: false },
+        { id: 'i2', title: 'Lamp', collection: '', quantity: 1, unitCents: 6_050, fromStock: true },
+      ],
+      shippingCents: 8_000,
+      taxCents: 0,
+      paid: false,
+    },
   })
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('what the form opened with stays what it opened with: a page refreshed under the open form (the order paid meanwhile) does not change what the save says it saw', async () => {
+  vi.mocked(saveOrderReceipt).mockResolvedValue({ ok: false, message: 'This order changed. Close this and open it again.' })
+  const view = render(card())
+  await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
+  // The page reads the order again: paid now, its tax set by the payment
+  view.rerender(card({ order: paid({ taxCents: 7_125 }) }))
+  const dialog = screen.getByRole('dialog', { name: 'Receipt' })
+  await userEvent.clear(within(dialog).getByLabelText('Shipping'))
+  await userEvent.type(within(dialog).getByLabelText('Shipping'), '90')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(vi.mocked(saveOrderReceipt).mock.calls[0][0]).toMatchObject({ shippingCents: 9_000, taxCents: 0, opened: { shippingCents: 8_000, taxCents: 0, paid: false } })
+  // Refused: the form stays, with the words
+  expect(await within(dialog).findByText('This order changed. Close this and open it again.')).toBeInTheDocument()
 })
 
 test('From products takes the dialog over; a product picked comes back as a line filled from it, still to change before the save', async () => {
@@ -300,6 +325,7 @@ test('From products takes the dialog over; a product picked comes back as a line
     removed: [],
     shippingCents: 8_000,
     taxCents: 0,
+    opened: { lines: [], shippingCents: 8_000, taxCents: 0, paid: false },
   })
 })
 

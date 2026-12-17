@@ -46,8 +46,9 @@ const FORM_WIDTH = 'w-[min(94vw,860px)]'
  * what it all comes to as it is typed. One Save writes all of it at once (saveOrderReceipt), or none of it.
  * Picking from the products takes the dialog over and hands back a line filled from the product, which can
  * still be changed before the save. A paid order keeps at least one line, so its last one cannot be removed.
- * On an order Stripe paid, a total other than what Stripe took is said before the save (stripeWarning). While
- * anything differs from what it opened with, closing asks first.
+ * On an order Stripe paid, a total other than what Stripe took is said before the save (stripeWarning). The save
+ * carries what the form opened with, and is refused when the order is no longer that ("This order changed.
+ * Close this and open it again."). While anything differs from what it opened with, closing asks first.
  */
 function ReceiptForm({
   order,
@@ -66,6 +67,8 @@ function ReceiptForm({
   guard: CloseGuard
 }) {
   const [start] = useState<Draft>(() => draftOf(order))
+  // Whether it was paid when the form opened, kept with `start`: the page may refresh the order under an open form
+  const [paidAtOpen] = useState(() => order.paidDay !== null)
   const [draft, setDraft] = useState(start)
   const [picking, setPicking] = useState(false)
   const made = useRef(0)
@@ -86,7 +89,7 @@ function ReceiptForm({
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    void save.run(receiptInput(order.id, draft))
+    void save.run(receiptInput(order.id, draft, start, paidAtOpen))
   }
 
   if (picking) {

@@ -76,8 +76,22 @@ test('saving hands over every field, the address as its fields', async () => {
   expect(saveOrderDetails).toHaveBeenCalledWith({
     id: 'o1', customerName: 'Sam Example', customerEmail: 'sam@example.com', customerPhone: '', delivery: 'shipping', channel: 'Website',
     shipName: 'Sam Example', line1: '99 Other Road', line2: '', city: 'Austin', state: 'TX', postalCode: '78701',
+    // what the form opened with, so a save over an order that changed in between is refused
+    opened: {
+      customerName: 'Sam Example', customerEmail: 'sam@example.com', customerPhone: '512-555-0100', delivery: 'shipping', channel: 'Website',
+      shipName: 'Sam Example', line1: '12 Invented Street', line2: 'Apt 4', city: 'Austin', state: 'TX', postalCode: '78701',
+    },
   })
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('a save refused because the order changed while the form was open stays in the form, with the words', async () => {
+  vi.mocked(saveOrderDetails).mockResolvedValue({ ok: false, message: 'This order changed. Close this and open it again.' })
+  const dialog = await openForm(website)
+  await userEvent.type(within(dialog).getByLabelText('Phone'), '9')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(await within(dialog).findByText('This order changed. Close this and open it again.')).toBeInTheDocument()
+  expect(screen.getByRole('dialog')).toBeInTheDocument()
 })
 
 test('the name the address goes to follows the customer\'s name while they are the same, and stays once it is its own', async () => {

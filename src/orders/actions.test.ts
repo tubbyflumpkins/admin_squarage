@@ -82,7 +82,10 @@ const TOO_MUCH = 'That is more than an order can hold.'
 
 const NO_ADDRESS = { shipName: '', line1: '', line2: '', city: '', state: '', postalCode: '' }
 const details = { id: 'o1', customerName: 'Sarah K.', customerEmail: '', customerPhone: '', delivery: 'shipping', channel: '', ...NO_ADDRESS }
-const receipt = { id: 'o1', lines: [{ id: 'i1', variantId: null, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false }], removed: [] as string[], shippingCents: 0, taxCents: 0 }
+// What the receipt's form opened with: the order's stored lines, shipping, tax, and whether it was paid
+const openedLine = (id: string) => ({ id, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false })
+const opened = { lines: [openedLine('i1'), openedLine('i2')], shippingCents: 0, taxCents: 0, paid: false }
+const receipt = { id: 'o1', lines: [{ id: 'i1', variantId: null, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false }], removed: [] as string[], shippingCents: 0, taxCents: 0, opened }
 const item = { id: 'i1', title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false }
 
 /** Every statement handed to the database, in order, as its text on one line and its values. */
@@ -258,7 +261,15 @@ test.each([
 
 // What the details action reads first: the email and delivery as stored (the open session was made with them),
 // and the address as stored (to tell one the form changed from one it sent back as it opened with it)
-const storedRow = (over: Record<string, unknown> = {}) => [{ customerName: 'Sarah K.', customerEmail: '', delivery: 'shipping', address: '', shipTo: null, cancelledAt: null, ...over }]
+// The order's customer fields as the save reads them first; `shipToText` is `ship_to::text`, which the save holds the row to
+const storedRow = (over: Record<string, unknown> = {}) => [
+  { customerName: 'Sarah K.', customerEmail: '', customerPhone: null, delivery: 'shipping', channel: '', address: '', shipTo: null, shipToText: over.shipTo ? JSON.stringify(over.shipTo) : null, cancelledAt: null, ...over },
+]
+/** A details save's answers: the lock's, the check that the row is still as read, then each statement's rows. */
+const detailAnswers = (...rows: Record<string, unknown>[][]) => answers([{ as_read: 1 }], ...rows)
+// Stops the transaction (a division by zero, as the session's guard) when the customer fields are not what was read
+const AS_READ =
+  "select 1 / (case when (o.customer_name, o.customer_email, coalesce(o.customer_phone, ''), o.delivery::text, o.channel, o.address, o.ship_to::text, o.cancelled_at is not null) is not distinct from ($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::boolean) then 1 else 0 end) as as_read from orders o where o.id = $9"
 const storedDetails = storedRow()
 const SAVE_DETAILS =
   "with saved as (update orders set customer_name = $1, customer_email = $2, customer_phone = nullif($3, ''), delivery = $4, channel = $5, updated_at = now() where id = $6 returning project_id, number, customer_name), named as (update projects set name = 'Order #' || lpad(saved.number::text, greatest(4, length(saved.number::text)), '0') || ' · ' || saved.customer_name, updated_at = now() from saved where projects.id = saved.project_id and projects.name is distinct from 'Order #' || lpad(saved.number::text, greatest(4, length(saved.number::text)), '0') || ' · ' || saved.customer_name returning projects.id) select project_id from saved"
@@ -267,17 +278,20 @@ const CHANGE_ADDRESS =
   "update orders set ship_to = coalesce(ship_to, '{}'::jsonb) || jsonb_build_object('name', $1::text, 'address', $2::jsonb) || case when paid_day is not null then jsonb_build_object('changedAt', $3::text) else '{}'::jsonb end, address = $4, updated_at = now() where id = $5 and cancelled_at is null returning id"
 const AUSTIN = { shipName: 'Sam Example', line1: '12 Invented Street', line2: 'Apt 4', city: 'Austin', state: 'tx', postalCode: '78701' }
 const AUSTIN_DATA = { name: 'Sam Example', address: { line1: '12 Invented Street', line2: 'Apt 4', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }
-/** What a details save sent: behind the order's lock, the save, then the address when it changed. */
-function detailsWritten() {
+/** What a details save sent: behind the order's lock, the check that the row is still as it was read (`read`), the save, then the address when it changed. */
+function detailsWritten(was: Record<string, unknown>[] = storedDetails) {
+  const [row] = was
+  const read = [row.customerName, row.customerEmail, row.customerPhone ?? '', row.delivery, row.channel, row.address, row.shipToText, row.cancelledAt !== null]
   expect(transactions()).toBe(1)
-  const [lock, save, ...more] = executed()
+  const [lock, asRead, save, ...more] = executed()
   expect(lock).toEqual({ text: LOCK, params: ['o1'] })
+  expect(asRead).toEqual({ text: AS_READ, params: [...read, 'o1'] })
   expect(save.text).toBe(SAVE_DETAILS)
   return { save, more }
 }
 
 test('details save behind the order\'s lock, in one statement that renames the project too; an empty email or phone is fine, and no address typed writes none', async () => {
-  fake.results = [storedDetails, answers([{ project_id: 'p1' }])]
+  fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }])]
   expect(await saveOrderDetails({ ...details, customerEmail: ' ', customerPhone: ' 512-555-0100 ', channel: 'Flea' })).toEqual({ ok: true, data: undefined })
   const { save, more } = detailsWritten()
   expect(save.params).toEqual(['Sarah K.', '', '512-555-0100', 'shipping', 'Flea', 'o1'])
@@ -288,7 +302,7 @@ test('details save behind the order\'s lock, in one statement that renames the p
 test('an address typed is written as data and as text together, by the shipping\'s own statement, in the same transaction', async () => {
   vi.useFakeTimers({ now: new Date('2026-12-10T20:00:00Z'), toFake: ['Date'] })
   try {
-    fake.results = [storedDetails, answers([{ project_id: 'p1' }], [{ id: 'o1' }])]
+    fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
     expect(await saveOrderDetails({ ...details, ...AUSTIN })).toEqual({ ok: true, data: undefined })
     const { more } = detailsWritten()
     expect(more).toEqual([
@@ -300,7 +314,7 @@ test('an address typed is written as data and as text together, by the shipping\
 })
 
 test('with no name typed for the address it goes to the customer; with no second line the data has none', async () => {
-  fake.results = [storedDetails, answers([{ project_id: 'p1' }], [{ id: 'o1' }])]
+  fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
   expect((await saveOrderDetails({ ...details, ...AUSTIN, shipName: '', line2: '' })).ok).toBe(true)
   const [change] = detailsWritten().more
   expect(change.params[0]).toBe('Sarah K.')
@@ -311,19 +325,22 @@ test('with no name typed for the address it goes to the customer; with no second
 test('an address sent back as the form opened with it is not written, nor checked: a stored one a label would refuse does not stop a change to the phone', async () => {
   // as data, with a state the label rules refuse
   const odd = { name: 'Sam Example', address: { line1: '12 Invented Street', city: 'Austin', state: 'Texas', postal_code: '78701' } }
-  fake.results = [storedRow({ shipTo: odd, address: '12 Invented Street\nAustin, Texas 78701' }), answers([{ project_id: 'p1' }])]
+  const oddRow = storedRow({ shipTo: odd, address: '12 Invented Street\nAustin, Texas 78701' })
+  fake.results = [oddRow, detailAnswers([{ project_id: 'p1' }])]
   expect(await saveOrderDetails({ ...details, customerPhone: '512-555-0100', shipName: 'Sam Example', line1: '12 Invented Street', line2: '', city: 'Austin', state: 'Texas', postalCode: '78701' })).toEqual({ ok: true, data: undefined })
-  expect(detailsWritten().more).toEqual([])
+  expect(detailsWritten(oddRow).more).toEqual([])
   // an older order's text the form read as an address: sent back untouched, it stays text
   again()
-  fake.results = [storedRow({ address: '12 Invented Street\nAustin, TX 78701' }), answers([{ project_id: 'p1' }])]
+  const textRow = storedRow({ address: '12 Invented Street\nAustin, TX 78701' })
+  fake.results = [textRow, detailAnswers([{ project_id: 'p1' }])]
   expect((await saveOrderDetails({ ...details, shipName: 'Sarah K.', line1: '12 Invented Street', line2: '', city: 'Austin', state: 'TX', postalCode: '78701' })).ok).toBe(true)
-  expect(detailsWritten().more).toEqual([])
+  expect(detailsWritten(textRow).more).toEqual([])
   // one part changed: written
   again()
-  fake.results = [storedRow({ shipTo: AUSTIN_DATA }), answers([{ project_id: 'p1' }], [{ id: 'o1' }])]
+  const dataRow = storedRow({ shipTo: AUSTIN_DATA })
+  fake.results = [dataRow, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
   expect((await saveOrderDetails({ ...details, ...AUSTIN, state: 'TX', postalCode: '78702' })).ok).toBe(true)
-  expect(detailsWritten().more).toHaveLength(1)
+  expect(detailsWritten(dataRow).more).toHaveLength(1)
 })
 
 test.each([
@@ -339,9 +356,10 @@ test.each([
 })
 
 test('a pickup has no address: whatever the form still holds of one is left out', async () => {
-  fake.results = [storedRow({ delivery: 'pickup' }), answers([{ project_id: 'p1' }])]
+  const pickup = storedRow({ delivery: 'pickup' })
+  fake.results = [pickup, detailAnswers([{ project_id: 'p1' }])]
   expect((await saveOrderDetails({ ...details, delivery: 'pickup', ...AUSTIN, state: 'nowhere' })).ok).toBe(true)
-  expect(detailsWritten().more).toEqual([])
+  expect(detailsWritten(pickup).more).toEqual([])
 })
 
 test('a cancelled order keeps its address: a changed one is refused before anything is written; the rest still saves', async () => {
@@ -350,15 +368,60 @@ test('a cancelled order keeps its address: a changed one is refused before anyth
   expect(await saveOrderDetails({ ...details, ...AUSTIN })).toEqual({ ok: false, message: 'This order is cancelled.' })
   expect(transactions() + executed().length).toBe(0)
   expect(revalidatePath).toHaveBeenCalled()
-  fake.results = [cancelled, answers([{ project_id: 'p1' }])]
+  fake.results = [cancelled, detailAnswers([{ project_id: 'p1' }])]
   expect((await saveOrderDetails({ ...details, channel: 'Flea' })).ok).toBe(true)
+})
+
+// What the Customer form opened with, for the stored row of storedDetails: every field as the form showed it
+const OPENED = { customerName: 'Sarah K.', customerEmail: '', customerPhone: '', delivery: 'shipping', channel: '', shipName: 'Sarah K.', line1: '', line2: '', city: '', state: '', postalCode: '' }
+
+test('the form says what it opened with, and a save over an order that still reads so goes ahead', async () => {
+  fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }])]
+  expect(await saveOrderDetails({ ...details, channel: 'Flea', opened: OPENED })).toEqual({ ok: true, data: undefined })
+  detailsWritten()
+  // a stored address the form showed as its fields is the same order
+  again()
+  const row = storedRow({ shipTo: AUSTIN_DATA, customerPhone: '512-555-0100', channel: 'Website' })
+  fake.results = [row, detailAnswers([{ project_id: 'p1' }])]
+  const opened = { ...OPENED, customerPhone: '512-555-0100', channel: 'Website', shipName: 'Sam Example', line1: '12 Invented Street', line2: 'Apt 4', city: 'Austin', state: 'TX', postalCode: '78701' }
+  expect((await saveOrderDetails({ ...details, customerPhone: '512-555-0100', channel: 'Website', ...AUSTIN, state: 'TX', opened })).ok).toBe(true)
+  expect(detailsWritten(row).more).toEqual([])
+})
+
+test.each([
+  ['the name, in another tab', { customerName: 'Sarah King' }],
+  ['the email', { customerEmail: 'sarah@example.com' }],
+  ['the phone', { customerPhone: '512-555-0100' }],
+  ['the delivery', { delivery: 'pickup' }],
+  ['the channel', { channel: 'Website' }],
+  ['the address, by the label\'s Change address or another tab', { shipTo: AUSTIN_DATA, address: '12 Invented Street\nApt 4\nAustin, TX 78701' }],
+  ['an old order\'s address text', { address: '12 Invented Street\nAustin, TX 78701' }],
+])('saved over an order that changed while the form was open (%s): refused with the words, before Stripe is asked anything, and nothing is written', async (_, change) => {
+  vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: 'cs_open' })
+  fake.results = [storedRow(change)]
+  // the form changes only the phone, and would put every other field back as it opened with it
+  expect(await saveOrderDetails({ ...details, customerPhone: '512-555-0199', opened: OPENED })).toEqual({ ok: false, message: 'This order changed. Close this and open it again.' })
+  expect(transactions() + executed().length).toBe(0)
+  expect(storedSessionOf).not.toHaveBeenCalled()
+  expect(revalidatePath).toHaveBeenCalled()
+})
+
+test('the row changed between the read and the write (the check inside the transaction stopped it): it says the order changed, and nothing is written', async () => {
+  fake.results = [storedDetails, Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('division by zero'), { code: '22012' }) }))]
+  ;(fake.results[1] as Promise<unknown>).catch(() => {})
+  expect(await saveOrderDetails({ ...details, channel: 'Flea', opened: OPENED })).toEqual({ ok: false, message: 'This order changed. Try again.' })
+  // any other failure is not swallowed as that
+  fake.results = [storedDetails, Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('boom'), { code: '08006' }) }))]
+  ;(fake.results[1] as Promise<unknown>).catch(() => {})
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  expect(await saveOrderDetails({ ...details, channel: 'Flea', opened: OPENED })).toEqual({ ok: false, message: 'That did not save. Try again.' })
 })
 
 test('details for an order that is gone say so, read first or gone by the write', async () => {
   fake.results = [[]]
   expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
   expect(transactions() + executed().length).toBe(0)
-  fake.results = [storedDetails, answers([])]
+  fake.results = [storedDetails, detailAnswers([])]
   expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
 })
 
@@ -888,7 +951,9 @@ describe('lines', () => {
 // The Schedule's write: a line's state, and its build task with it
 
 describe('saveOrderReceipt', () => {
-  const SAVED = [{ saved: 1, missing: 0, over: false, last: false }]
+  const SAVED = [{ saved: 1, missing: 0, changed: 0, over: false, last: false }]
+  /** The lines as the statement was handed them (the second JSON list: what the form opened with is the first). */
+  const linesOf = (save: { params: unknown[] }) => JSON.parse(save.params[1] as string) as Record<string, unknown>[]
   const typed = { id: null, variantId: null, title: 'Speaker stand', collection: '', quantity: 2, unitCents: 15_000, fromStock: true }
 
   test('the whole receipt is one statement in the order\'s one transaction: the lock, the session\'s guard, the save, the reconcile, then the step following the lines', async () => {
@@ -896,7 +961,7 @@ describe('saveOrderReceipt', () => {
     expect(await saveOrderReceipt({ ...receipt, lines: [...receipt.lines, typed, { ...typed, variantId: 'v1', title: 'The Chuck, Green' }], removed: ['i2'], shippingCents: 4_500, taxCents: 7_125 })).toEqual({ ok: true, data: undefined })
     const save = written('o1', 'u-build', { closed: null }, true)
     // The lines go in as one JSON list, in the form's order; a new line's id is made here; the removed ids as another
-    const lines = JSON.parse(save.params[0] as string) as Record<string, unknown>[]
+    const lines = linesOf(save)
     expect(lines.map((one) => Object.fromEntries(Object.entries(one).filter(([key]) => key !== 'id')))).toEqual([
       { isNew: false, variantId: null, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false },
       { isNew: true, variantId: null, title: 'Speaker stand', collection: '', quantity: 2, unitCents: 15_000, fromStock: true },
@@ -913,9 +978,17 @@ describe('saveOrderReceipt', () => {
     expect(save.params.filter((param) => param === 7_125)).toHaveLength(2)
     expect(save.params.filter((param) => param === 999_999_999)).toHaveLength(2)
     expect(save.params.filter((param) => param === 'o1')).toHaveLength(1)
-    expect(save.text).toMatch(/^with input as \(select e\.n, e\.line ->> 'id' as id, \(e\.line ->> 'isNew'\)::boolean as is_new, /)
+    expect(save.text).toMatch(/^with opened as \(select e\.line ->> 'id' as id, e\.line ->> 'title' as title, /)
+    expect(save.text).toContain("), input as (select e.n, e.line ->> 'id' as id, (e.line ->> 'isNew')::boolean as is_new, ")
+    // what the form opened with goes in as it was sent, and the statement compares it with the stored rows itself
+    expect(JSON.parse(save.params[0] as string)).toEqual(opened.lines)
+    expect(save.text).toContain(
+      'from opened w join order_items it on it.id = w.id and it.order_id = o.id where (it.title, it.collection, it.quantity, it.unit_cents, it.from_stock) is distinct from (w.title, w.collection, w.quantity, w.unit_cents, w.from_stock))::int',
+    )
+    expect(save.text).toMatch(/\+ \(o\.shipping_cents <> \$\d+::int\)::int \+ \(o\.tax_cents <> \$\d+::int\)::int \+ \(\(o\.paid_day is not null\) <> \$\d+::boolean\)::int as changed/)
+    expect(save.params).toContain(false)
     // it takes all of it or none: every write reads `ok`, which is the order only when nothing stops it
-    expect(save.text).toContain('ok as (select id from facts where missing = 0 and total <= $')
+    expect(save.text).toContain('ok as (select id from facts where missing = 0 and changed = 0 and total <= $')
     expect(save.text).toContain('and (paid_day is null or lines_after > 0))')
     for (const part of ['delete from order_items it using ok where', 'from input i, ok where not i.is_new and it.id = i.id and it.order_id = ok.id', 'from input i cross join ok left join catalog_variants v on v.id = i.variant_id where i.is_new', 'from ok where o.id = ok.id returning o.id']) {
       expect(save.text).toContain(part)
@@ -937,13 +1010,13 @@ describe('saveOrderReceipt', () => {
     fake.results = [closedAnswers(SAVED)]
     expect((await saveOrderReceipt({ ...receipt, lines: [{ ...receipt.lines[0], variantId: 'v9' }] })).ok).toBe(true)
     const save = written('o1', 'u-build', { closed: null }, true)
-    expect(JSON.parse(save.params[0] as string)).toEqual([{ id: 'i1', isNew: false, variantId: null, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false }])
+    expect(linesOf(save)).toEqual([{ id: 'i1', isNew: false, variantId: null, title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false }])
   })
 
   test('the text is trimmed; an order emptied of its lines is fine to send (the statement refuses it on a paid order)', async () => {
     fake.results = [closedAnswers(SAVED)]
     expect((await saveOrderReceipt({ ...receipt, lines: [{ ...typed, title: '  Speaker stand ', collection: ' Tiled ' }], removed: ['i1'] })).ok).toBe(true)
-    const [only] = JSON.parse(written('o1', 'u-build', { closed: null }, true).params[0] as string) as Record<string, unknown>[]
+    const [only] = linesOf(written('o1', 'u-build', { closed: null }, true))
     expect([only.title, only.collection]).toEqual(['Speaker stand', 'Tiled'])
     again()
     fake.results = [closedAnswers(SAVED)]
@@ -982,10 +1055,13 @@ describe('saveOrderReceipt', () => {
   })
 
   test.each([
-    ['a listed line is no longer the order\'s', { saved: 0, missing: 1, over: false, last: false }, 'An item on this order was removed. Close this and open it again.'],
-    ['the total would pass what an order holds', { saved: 0, missing: 0, over: true, last: false }, TOO_MUCH],
-    ['it would leave a paid order with no line', { saved: 0, missing: 0, over: false, last: true }, 'A paid order keeps at least one item.'],
-    ['nothing says why', { saved: 0, missing: 0, over: false, last: false }, 'That did not save. Try again.'],
+    ['a listed line is no longer the order\'s', { saved: 0, missing: 1, changed: 0, over: false, last: false }, 'An item on this order was removed. Close this and open it again.'],
+    ['the order is not what the form opened with (another tab saved, or it was paid meanwhile)', { saved: 0, missing: 0, changed: 2, over: false, last: false }, 'This order changed. Close this and open it again.'],
+    ['a line is gone and others changed: the line is said first', { saved: 0, missing: 1, changed: 1, over: false, last: false }, 'An item on this order was removed. Close this and open it again.'],
+    ['it changed, and the old total would also be too much: that it changed is said', { saved: 0, missing: 0, changed: 1, over: true, last: true }, 'This order changed. Close this and open it again.'],
+    ['the total would pass what an order holds', { saved: 0, missing: 0, changed: 0, over: true, last: false }, TOO_MUCH],
+    ['it would leave a paid order with no line', { saved: 0, missing: 0, changed: 0, over: false, last: true }, 'A paid order keeps at least one item.'],
+    ['nothing says why', { saved: 0, missing: 0, changed: 0, over: false, last: false }, 'That did not save. Try again.'],
   ])('the statement took nothing because %s: said so', async (_, answer, message) => {
     fake.results = [closedAnswers([answer])]
     expect(await saveOrderReceipt(receipt)).toEqual({ ok: false, message })
@@ -994,6 +1070,25 @@ describe('saveOrderReceipt', () => {
   test('an order that is gone answers no row: said so', async () => {
     fake.results = [closedAnswers([])]
     expect(await saveOrderReceipt(receipt)).toEqual({ ok: false, message: 'That order is gone.' })
+  })
+
+  test('the form says what it opened with, as it was stored: paid or not, its shipping and tax, each line it showed; what was stored is never trimmed or held to a new value\'s rules', async () => {
+    fake.results = [closedAnswers(SAVED)]
+    const was = { lines: [{ id: 'i1', title: ' Old  title ', collection: 'x'.repeat(150), quantity: 5000, unitCents: 45_000, fromStock: true }], shippingCents: 1_200, taxCents: 3_713, paid: true }
+    expect((await saveOrderReceipt({ ...receipt, shippingCents: 4_500, opened: was })).ok).toBe(true)
+    const save = written('o1', 'u-build', { closed: null }, true)
+    expect(JSON.parse(save.params[0] as string)).toEqual(was.lines)
+    for (const value of [1_200, 3_713, true]) expect(save.params).toContain(value)
+  })
+
+  test('a save that does not say what the form opened with, or keeps or removes a stored line the form never showed, is never sent', async () => {
+    expect(await saveOrderReceipt({ ...receipt, opened: undefined })).toMatchObject({ ok: false, message: CHECK })
+    expect(await saveOrderReceipt({ ...receipt, opened: { ...opened, lines: [] } })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+    expect(await saveOrderReceipt({ ...receipt, removed: ['i9'] })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+    expect(await saveOrderReceipt({ ...receipt, opened: { ...opened, lines: [openedLine('i1'), openedLine('i1')] } })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+    expect(await saveOrderReceipt({ ...receipt, opened: { ...opened, paid: 'yes' } })).toMatchObject({ ok: false, message: CHECK })
+    expect(fake.calls).toEqual([])
+    expect(storedSessionOf).not.toHaveBeenCalled()
   })
 })
 
@@ -1417,7 +1512,7 @@ describe('the open Stripe session is closed first', () => {
 
   // The open session was made with the order's email (Stripe's receipt goes there) and its delivery (the rate's
   // name, and whether an address is collected): a change to either closes it first, like the other writers
-  const SAVED_DETAILS = [{ rows: [{ id: 'o1' }] }, { rows: [{ unchanged: 1 }] }, { rows: [] }, { rows: [{ project_id: 'p1' }] }]
+  const SAVED_DETAILS = [{ rows: [{ id: 'o1' }] }, { rows: [{ unchanged: 1 }] }, { rows: [] }, { rows: [{ as_read: 1 }] }, { rows: [{ project_id: 'p1' }] }]
   test.each([
     ['the email', { customerEmail: 'sarah@example.com' }],
     ['the delivery', { delivery: 'pickup' }],
@@ -1430,8 +1525,9 @@ describe('the open Stripe session is closed first', () => {
     expect(transactions()).toBe(1)
     const [lock, ...after] = executed()
     expect(lock).toEqual({ text: LOCK, params: ['o1'] })
-    const [save, ...more] = guardedBy(after, 'o1', OPEN)
+    const [asRead, save, ...more] = guardedBy(after, 'o1', OPEN)
     expect(more).toEqual([])
+    expect(asRead.text).toBe(AS_READ)
     expect(save.text).toBe(SAVE_DETAILS)
   })
 
@@ -1457,7 +1553,7 @@ describe('the open Stripe session is closed first', () => {
     vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: OPEN })
     const expire = stripe('expired')
     // details with the email and delivery as stored: a name, phone, address or channel change asks Stripe nothing
-    fake.results = [storedDetails, answers([{ project_id: 'p1' }], [{ id: 'o1' }])]
+    fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
     expect((await saveOrderDetails({ ...details, customerName: 'Sarah King', customerPhone: '512-555-0100', ...AUSTIN, channel: 'Flea' })).ok).toBe(true)
     stored(paid())
     fake.results = [answers([{ id: 'o1' }])]

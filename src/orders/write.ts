@@ -89,6 +89,16 @@ export async function sendOrder(orderId: string, statements: SQL[]): Promise<Row
 }
 
 /**
+ * sendOrder for statements that carry a check of their own that may stop the transaction (a division by zero on
+ * purpose, as the session's guard: detailsAsRead). Each statement's rows, or null when a check stopped it:
+ * nothing was written, and the action answers ORDER_CHANGED.
+ */
+export async function sendCheckedOrder(orderId: string, statements: SQL[]): Promise<Row[][] | null> {
+  const answers = await sendGuarded(() => send([lockOrder(orderId), ...statements]))
+  return answers ? answers.slice(1).map((answer) => answer.rows) : null
+}
+
+/**
  * An answer worded from the read alone, with nothing written: the page that asked is showing something that is
  * no longer so (a second tab still offering Mark paid on a paid order), so the pages are refreshed before it is
  * told. Hands the answer back.

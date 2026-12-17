@@ -31,7 +31,8 @@ const orNone = (text: string) => (text.trim() === '' ? <Text as="span" tone="mut
  * website order's, as the customer typed it at checkout), or an older order's typed text read as an address when
  * it plainly is one. A text that is not is shown above the empty fields, to retype; left empty, it stays as it
  * is. A pickup has no address fields. The name it goes to follows the customer's name while the two are the
- * same. While anything differs from what it opened with, closing asks first.
+ * same. The save carries what the form opened with, and is refused when the order is no longer that. While
+ * anything differs from what it opened with, closing asks first.
  */
 function CustomerForm({ customer, onClose, guard }: { customer: Customer; onClose: () => void; guard: CloseGuard }) {
   const [start] = useState<Form>(() => ({
@@ -56,7 +57,8 @@ function CustomerForm({ customer, onClose, guard }: { customer: Customer; onClos
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    void save.run({ id: customer.id, ...form })
+    // With what it opened with: the save is refused when the order no longer reads so (another tab, a label's address change)
+    void save.run({ id: customer.id, ...form, opened: start })
   }
 
   // A value stored that the list lacks (an old tracker's channel) stays choosable

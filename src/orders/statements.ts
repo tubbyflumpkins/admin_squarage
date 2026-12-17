@@ -307,6 +307,27 @@ export function payOrder(order: { id: string; paidDay: Day; paidVia: PaidVia; du
     select count(*)::int as paid from paid`
 }
 
+/** The customer's fields of an order as an action read them, before it decided what to write. `shipTo` is `ship_to::text`. */
+export type DetailsRead = { customerName: string; customerEmail: string; customerPhone: string; delivery: string; channel: string; address: string; shipTo: string | null; cancelled: boolean }
+
+/**
+ * Fails the transaction it is in (a division by zero, on purpose, as the session's guard does: sessionUnchanged,
+ * src/payments/statements.ts) when the order's customer fields are no longer what the action read. The Customer
+ * save decides from that read what to write (whether the address moved, whether a Stripe session must be
+ * closed), and its form holds every field, so a row that changed in between (another tab, the label's address
+ * change) must stop the whole save: it would put old values back. The order's row is locked before this, so it
+ * cannot change after. An order that is gone has no row: this passes, and the save after it finds nothing.
+ */
+export function detailsAsRead(orderId: string, read: DetailsRead): SQL {
+  return sql`
+    select 1 / (case when
+      (o.customer_name, o.customer_email, coalesce(o.customer_phone, ''), o.delivery::text, o.channel, o.address, o.ship_to::text, o.cancelled_at is not null)
+      is not distinct from
+      (${read.customerName}::text, ${read.customerEmail}::text, ${read.customerPhone}::text, ${read.delivery}::text, ${read.channel}::text, ${read.address}::text, ${read.shipTo}::text, ${read.cancelled}::boolean)
+      then 1 else 0 end) as as_read
+    from orders o where o.id = ${orderId}`
+}
+
 /**
  * The order has no shipment row at all. ANY status counts as one: a label being bought, a live one, and one
  * voided or released, which is still the record of money that went to Shippo (and of a refund asked). An order
@@ -512,24 +533,41 @@ export type ReceiptLine = {
   fromStock: boolean
 }
 
+/** What the receipt's form opened with: each stored line it showed, shipping, tax, and whether the order was paid. */
+export type ReceiptOpened = {
+  lines: readonly { id: string; title: string; collection: string; quantity: number; unitCents: number; fromStock: boolean }[]
+  shippingCents: number
+  taxCents: number
+  paid: boolean
+}
+
 /**
  * The whole receipt, saved at once: every line listed takes what it now has, the lines in `removed` go, the new
  * ones are added last in the order given, and shipping and tax are set. One statement, so it takes all of it or
  * none. It takes nothing when a listed stored line is not this order's any more (`missing`: removed in another
- * tab), when the total would pass what an order can hold (`over`), or when it would leave a paid order with no
- * line (`last`); a line of the order that is neither listed nor removed (added in another tab) stays and is
- * counted. Each line's own rules are saveLine's and removeLine's, from the stored rows (change them together):
+ * tab), when the order is not what the form opened with (`changed`: a line the form showed now holds another
+ * title, collection, quantity, price or From stock; or shipping, tax, or whether it is paid differ from
+ * `opened`. The form holds every field, so saving it would put the old values back over a change made in another
+ * tab, or over the tax a payment set, without a word), when the total would pass what an order can hold
+ * (`over`), or when it would leave a paid order with no line (`last`); a line of the order that is neither
+ * listed nor removed (added in another tab) stays and is counted. A line's `updated_at` is not the version: a
+ * state set on the Schedule and a build task ticked change it, and neither is the receipt's. Each line's own rules are saveLine's and removeLine's, from the stored rows (change them together):
  * a line's state follows From stock (stateAfterStock), its open build task is retitled when its title or
  * quantity changed, and a removed line's open build task goes with it. A new line is to build, or ready when it
  * is from stock; picked from a variant it points at it and its product, and at nothing when the variant is gone
  * (its title, collection and price are the form's, never read again from the product). A line that did not
  * change is not written. Answers one row for an order that is there: `saved` 1 when it took, else which of
- * `missing`, `over`, `last` stopped it.
+ * `missing`, `changed`, `over`, `last` stopped it.
  */
-export function saveReceipt(receipt: { orderId: string; lines: readonly ReceiptLine[]; removed: readonly string[]; shippingCents: number; taxCents: number }): SQL {
+export function saveReceipt(receipt: { orderId: string; lines: readonly ReceiptLine[]; removed: readonly string[]; shippingCents: number; taxCents: number; opened: ReceiptOpened }): SQL {
   const removed = sql`(select jsonb_array_elements_text(${JSON.stringify(receipt.removed)}::jsonb))`
+  const { opened } = receipt
   return sql`
-    with input as (
+    with opened as (
+      select e.line ->> 'id' as id, e.line ->> 'title' as title, e.line ->> 'collection' as collection, (e.line ->> 'quantity')::int as quantity,
+        (e.line ->> 'unitCents')::int as unit_cents, (e.line ->> 'fromStock')::boolean as from_stock
+      from jsonb_array_elements(${JSON.stringify(opened.lines)}::jsonb) as e(line)
+    ), input as (
       select e.n, e.line ->> 'id' as id, (e.line ->> 'isNew')::boolean as is_new, e.line ->> 'variantId' as variant_id,
         e.line ->> 'title' as title, e.line ->> 'collection' as collection, (e.line ->> 'quantity')::int as quantity,
         (e.line ->> 'unitCents')::int as unit_cents, (e.line ->> 'fromStock')::boolean as from_stock
@@ -538,6 +576,10 @@ export function saveReceipt(receipt: { orderId: string; lines: readonly ReceiptL
       select o.id, o.paid_day,
         (select count(*) from input i where not i.is_new
           and not exists (select 1 from order_items it where it.id = i.id and it.order_id = o.id and it.id not in ${removed}))::int as missing,
+        (select count(*) from opened w join order_items it on it.id = w.id and it.order_id = o.id
+          where (it.title, it.collection, it.quantity, it.unit_cents, it.from_stock) is distinct from (w.title, w.collection, w.quantity, w.unit_cents, w.from_stock))::int
+          + (o.shipping_cents <> ${opened.shippingCents}::int)::int + (o.tax_cents <> ${opened.taxCents}::int)::int
+          + ((o.paid_day is not null) <> ${opened.paid}::boolean)::int as changed,
         (select count(*) from order_items it where it.order_id = o.id and it.id not in ${removed})::int
           + (select count(*) from input i where i.is_new)::int as lines_after,
         ${receipt.shippingCents}::bigint + ${receipt.taxCents}::bigint
@@ -546,7 +588,7 @@ export function saveReceipt(receipt: { orderId: string; lines: readonly ReceiptL
               where it.order_id = o.id and it.id not in ${removed} and not exists (select 1 from input i where i.id = it.id)) as total
       from orders o where o.id = ${receipt.orderId}
     ), ok as (
-      select id from facts where missing = 0 and total <= ${MAX_ORDER_CENTS} and (paid_day is null or lines_after > 0)
+      select id from facts where missing = 0 and changed = 0 and total <= ${MAX_ORDER_CENTS} and (paid_day is null or lines_after > 0)
     ), before as (
       select b.id, b.title, b.quantity from order_items b, ok where b.order_id = ok.id
     ), gone as (
@@ -585,7 +627,7 @@ export function saveReceipt(receipt: { orderId: string; lines: readonly ReceiptL
       from ok where o.id = ok.id
       returning o.id
     )
-    select (select count(*) from money)::int as saved, f.missing, f.total > ${MAX_ORDER_CENTS} as over, (f.paid_day is not null and f.lines_after = 0) as last
+    select (select count(*) from money)::int as saved, f.missing, f.changed, f.total > ${MAX_ORDER_CENTS} as over, (f.paid_day is not null and f.lines_after = 0) as last
     from facts f`
 }
 
