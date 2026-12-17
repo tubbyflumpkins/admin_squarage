@@ -52,4 +52,12 @@ test('delivery wording follows the link\'s shipping: the label for a fixed link,
   expect(render({}).text).toContain('Shipping')
   const pickup = render({ delivery: 'pickup', shippingCents: 0, shippingService: null, address: '', shipToName: null })
   expect(pickup.html).not.toContain('Invented Street')
+  expect(pickup.text).not.toContain('Invented Street')
+  expect(pickup.text).not.toContain('Austin')
+})
+
+test('a free link says Free in both versions', () => {
+  const free = render({ shippingCents: 0, shippingService: 'Free shipping', paidCents: 120_000 })
+  expect(free.html).toContain('Free')
+  expect(free.text).toContain('Free')
 })

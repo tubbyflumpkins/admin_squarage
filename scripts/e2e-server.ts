@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
 import { e2eDatabaseUrl } from './e2eDatabase'
-import { E2E_BACKUP_ENV, E2E_FAKE_SHIPPO_PORT, E2E_FAKE_STRIPE_PORT, E2E_NO_PUBLISHABLE_PORT, E2E_SHIPPO_ENV, E2E_STORE_ENV, E2E_STRIPE_ENV } from './e2eEnv'
+import { E2E_FAKE_SHIPPO_PORT, E2E_FAKE_STRIPE_PORT, E2E_NO_PUBLISHABLE_PORT, keylessServerEnv, mainServerEnv } from './e2eEnv'
 import { startFakeShippo } from './fakeShippo'
 import { startFakeStripe } from './fakeStripe'
 import { safeErrorLine } from './migrations'
@@ -41,7 +41,7 @@ try {
 }
 // The photo store stood out, an invented photo host and the fake Stripe (e2eEnv.ts): Next's reading of .env.local
 // keeps a variable already set, so the run never has the store's token or a real Stripe key
-const env = { ...process.env, ...E2E_STORE_ENV, ...E2E_STRIPE_ENV, ...E2E_SHIPPO_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: DIST, NEXTAUTH_URL: `http://127.0.0.1:${E2E_PORT}` }
+const env = mainServerEnv(process.env, databaseUrl, DIST, E2E_PORT)
 
 function removeOutput() {
   rmSync(outDir, { recursive: true, force: true })
@@ -133,7 +133,7 @@ if (!(await portFree(E2E_NO_PUBLISHABLE_PORT))) failRun(`Port ${E2E_NO_PUBLISHAB
 keyless = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_NO_PUBLISHABLE_PORT)], {
   cwd: root,
   stdio: 'inherit',
-  env: { ...env, ...E2E_BACKUP_ENV, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}` },
+  env: keylessServerEnv(env, E2E_NO_PUBLISHABLE_PORT),
 })
 // Ending at any time before the run stops fails the run, before the main server starts or after
 keyless.on('exit', (code, signal) => {

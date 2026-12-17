@@ -67,3 +67,16 @@ export const E2E_SHIPPO_ENV = { SHIPPO_API_KEY: E2E_SHIPPO_KEY, SHIPPO_API_BASE:
 
 /** The second server's own: the repo backup on, photo addresses on its own origin (the store spec's), and no rate source (the checkout spec's). */
 export const E2E_BACKUP_ENV = { PHOTO_BACKUP: 'on', STORE_PHOTO_ORIGIN: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`, STORE_TEST_FLAT_RATE_CENTS: '' }
+
+/**
+ * The environment the run's main server (and its build) is started with: the process's own, then the run's invented
+ * store, Stripe and Shippo values over it (so no key of the machine's reaches a server), the tests' database, the build folder, the port.
+ */
+export function mainServerEnv(base: NodeJS.ProcessEnv, databaseUrl: string, distDir: string, port: number): NodeJS.ProcessEnv {
+  return { ...base, ...E2E_STORE_ENV, ...E2E_STRIPE_ENV, ...E2E_SHIPPO_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: distDir, NEXTAUTH_URL: `http://127.0.0.1:${port}` }
+}
+
+/** The second server's: the main one's, with the repo backup on, no flat rate and no publishable key, at its own port. */
+export function keylessServerEnv(main: NodeJS.ProcessEnv, port: number): NodeJS.ProcessEnv {
+  return { ...main, ...E2E_BACKUP_ENV, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${port}` }
+}
