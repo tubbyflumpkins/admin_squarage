@@ -208,6 +208,22 @@ test('a task added for someone else on Mine says where it went', async () => {
   expect(await screen.findByText('Task added for Mateo.')).toBeInTheDocument()
 })
 
+test('a done project passes its name, so the Project field names it though no open list holds it', async () => {
+  renderList([], { addDefaults: { projectId: 'p-done', projectName: 'Last year' } })
+  await userEvent.click(screen.getByRole('button', { name: 'Add task' }))
+  const field = screen.getByLabelText('Project')
+  expect(field).toHaveValue('p-done')
+  expect(within(field).getByRole('option', { selected: true })).toHaveTextContent('Last year')
+})
+
+test('a default project on no list and with no name passed reads "This project", never "Unknown"', async () => {
+  renderList([], { addDefaults: { projectId: 'p-order' } })
+  await userEvent.click(screen.getByRole('button', { name: 'Add task' }))
+  const field = screen.getByLabelText('Project')
+  expect(within(field).getByRole('option', { selected: true })).toHaveTextContent('This project')
+  expect(within(field).queryByRole('option', { name: 'Unknown' })).toBeNull()
+})
+
 test('a list with no addDefaults has no Add task button', () => {
   renderList([task()])
   expect(screen.queryByRole('button', { name: 'Add task' })).toBeNull()

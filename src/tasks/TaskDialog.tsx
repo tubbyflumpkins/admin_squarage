@@ -159,8 +159,17 @@ export default function TaskDialog({
   )
 }
 
-/** A task not saved yet: the place's owner and project, nothing else. */
-function blankTask(defaults: { ownerId?: string; projectId?: string }, people: Option[], projects: Option[]): TaskRow {
+/** What a new task starts with: the place's owner and project, and the project's name when the place knows it. */
+export type NewTaskDefaults = { ownerId?: string; projectId?: string; projectName?: string }
+
+/** What the Project picker says for a default project that is on no list it was given (a done project, an order's). */
+const THIS_PROJECT = 'This project'
+
+/**
+ * A task not saved yet: the place's owner and project, nothing else. The project's name is the one the place
+ * passed, else the list's, else "This project" (a done project or an order's is not in the open list).
+ */
+function blankTask(defaults: NewTaskDefaults, people: Option[], projects: Option[]): TaskRow {
   const ownerId = defaults.ownerId ?? null
   const projectId = defaults.projectId ?? null
   return {
@@ -171,7 +180,7 @@ function blankTask(defaults: { ownerId?: string; projectId?: string }, people: O
     dueDay: null,
     notes: '',
     projectId,
-    projectName: projects.find((p) => p.id === projectId)?.name ?? null,
+    projectName: projectId === null ? null : (defaults.projectName ?? projects.find((p) => p.id === projectId)?.name ?? THIS_PROJECT),
     orderId: null,
     buildItemId: null,
     repeat: null,
@@ -193,7 +202,7 @@ export function NewTaskDialog({
   onAdded,
 }: {
   open: boolean
-  defaults: { ownerId?: string; projectId?: string }
+  defaults: NewTaskDefaults
   people: Option[]
   projects: Option[]
   onClose: () => void
