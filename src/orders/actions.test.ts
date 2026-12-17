@@ -355,6 +355,26 @@ test.each([
   expect(transactions() + executed().length).toBe(0)
 })
 
+test('a name to ship to, typed with no address typed or stored, is refused on its field and nothing is written; with a stored address, or the customer\'s own name, it is fine', async () => {
+  fake.results = [storedDetails]
+  expect(await saveOrderDetails({ ...details, shipName: 'Front desk' })).toEqual({ ok: false, message: CHECK, fields: { shipName: 'Add the street, city, state and ZIP.' } })
+  expect(transactions() + executed().length).toBe(0)
+  // the name follows the customer's: nothing typed for the address at all
+  fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }])]
+  expect((await saveOrderDetails({ ...details, customerName: 'Sarah King', shipName: 'Sarah King' })).ok).toBe(true)
+  // a pickup has no address, so no name is asked about
+  again()
+  const pickup = storedRow({ delivery: 'pickup' })
+  fake.results = [pickup, detailAnswers([{ project_id: 'p1' }])]
+  expect((await saveOrderDetails({ ...details, delivery: 'pickup', shipName: 'Front desk' })).ok).toBe(true)
+  // an order with an address: the name alone changed is a changed address, written with it
+  again()
+  const dataRow = storedRow({ shipTo: AUSTIN_DATA })
+  fake.results = [dataRow, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
+  expect((await saveOrderDetails({ ...details, ...AUSTIN, state: 'TX', shipName: 'Front desk' })).ok).toBe(true)
+  expect(detailsWritten(dataRow).more[0].params[0]).toBe('Front desk')
+})
+
 test('a pickup has no address: whatever the form still holds of one is left out', async () => {
   const pickup = storedRow({ delivery: 'pickup' })
   fake.results = [pickup, detailAnswers([{ project_id: 'p1' }])]

@@ -54,6 +54,7 @@ const ITEM_CHANGED = 'An item on this order was removed. Close this and open it 
 // A form saved over an order that is no longer what it opened with: nothing is written, and the form is opened again on what is there now
 const STALE = 'This order changed. Close this and open it again.'
 const TOO_MANY = 'Keep an order under 100 items.'
+const NAME_ALONE = 'Add the street, city, state and ZIP.'
 // A shipment's row is the record of a label (money at Shippo), so its order stays: it is cancelled, never unpaid or deleted
 const HAS_SHIPMENT = 'This order has a shipping record. Cancel it instead.'
 
@@ -180,7 +181,8 @@ export async function createOrder(input: unknown): Promise<ActionResult<{ id: st
  * (a street, a city, a two-letter state, a ZIP: addressFormSchema, the rules a label needs), and is written as
  * data and as text together by the shipping's own statement (changeAddress: `ship_to` and `address` in one
  * update, a paid order marked changed after payment), in the same transaction as the rest. So the order's
- * address is changed in one place, and the label reads what this form saved.
+ * address is changed in one place, and the label reads what this form saved. A name to ship to with no address
+ * typed or stored is refused on its field (NAME_ALONE), never dropped quietly.
  */
 export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
   try {
@@ -206,6 +208,10 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
       if ((Object.keys(now) as (keyof typeof now)[]).some((key) => data.opened![key] !== now[key])) return fromRead(fail(STALE))
     }
     const typed = data.delivery !== 'pickup' && !noAddress(data)
+    // A name to ship to, typed with no address to go with it (none typed, none stored as fields): it would be dropped without a word
+    if (data.delivery !== 'pickup' && !typed && noAddress(storedAddress) && data.shipName !== '' && data.shipName !== data.customerName) {
+      return fail(CHECK, { shipName: NAME_ALONE })
+    }
     // The name a label goes to is the customer's unless another was typed
     const sent = { shipName: data.shipName === '' ? data.customerName : data.shipName, line1: data.line1, line2: data.line2, city: data.city, state: data.state, postalCode: data.postalCode }
     const moved = typed && !sameFields(sent, storedAddress)
