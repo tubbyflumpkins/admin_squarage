@@ -56,3 +56,9 @@ test('while the design saves the dialog is held open, No design and Cancel wait,
   await userEvent.keyboard('{Escape}')
   expect(screen.queryByRole('dialog')).toBeNull()
 })
+
+test('under the design, one quiet line of what choosing a labs design does: nothing on the website', () => {
+  render(<DesignCard productId="p1" designId={null} design={null} designs={designs} />)
+  expect(screen.getByText('No labs design.')).toBeInTheDocument()
+  expect(screen.getByText('This ties the product to the labs design it is made from. Its drawing shows here and the design opens in labs. It changes nothing on the website.')).toBeInTheDocument()
+})

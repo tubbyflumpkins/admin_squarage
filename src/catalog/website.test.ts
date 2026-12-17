@@ -28,7 +28,7 @@ test('only the Warped page shows a slideshow for each colour', () => {
 test('every page says where each field shows and what the website keeps, in short lines with no em dash', () => {
   for (const page of ['table', 'shelf', 'chair'] as const) {
     const lines = [...Object.values(WHERE_SHOWN[page]), HELD_BY_WEBSITE[page]]
-    expect(Object.keys(WHERE_SHOWN[page]).sort()).toEqual(['alt', 'description', 'optionValues', 'productType', 'sizeText', 'tags', 'title'])
+    expect(Object.keys(WHERE_SHOWN[page]).sort()).toEqual(['alt', 'collection', 'description', 'optionValues', 'productType', 'sizeText', 'tags', 'title'])
     for (const line of lines) {
       expect(line).not.toMatch(/[—–]/)
       expect(line.trim().endsWith('.')).toBe(true)

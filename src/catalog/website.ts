@@ -46,9 +46,10 @@ export function slideshowPerColour(page: WebsitePage): boolean {
 }
 
 /** The fields of a product whose words the website shows or reads. */
-export type WebsiteField = 'title' | 'description' | 'sizeText' | 'productType' | 'tags' | 'alt' | 'optionValues'
+export type WebsiteField = 'title' | 'description' | 'sizeText' | 'productType' | 'tags' | 'collection' | 'alt' | 'optionValues'
 
 const SEARCH_ONLY = "Not shown. The search on the website's Products page reads it."
+const COLLECTION = "Sets which collection page lists it and which kind of page draws it. The website words the collection's name itself."
 
 /** Where each field appears on the website, for the page that draws the product. Short lines, shown beside the field. */
 export const WHERE_SHOWN: Readonly<Record<WebsitePage, Readonly<Record<WebsiteField, string>>>> = {
@@ -58,6 +59,7 @@ export const WHERE_SHOWN: Readonly<Record<WebsitePage, Readonly<Record<WebsiteFi
     sizeText: 'In the Dimensions section. Left empty, the page says Custom sizing available.',
     productType: SEARCH_ONLY,
     tags: SEARCH_ONLY,
+    collection: COLLECTION,
     alt: 'Read out for the photo, and shown if it cannot load.',
     optionValues: "The name on each colour's button.",
   },
@@ -67,6 +69,7 @@ export const WHERE_SHOWN: Readonly<Record<WebsitePage, Readonly<Record<WebsiteFi
     sizeText: 'In the Dimensions section. Left empty, the page says Custom sizing available.',
     productType: SEARCH_ONLY,
     tags: SEARCH_ONLY,
+    collection: COLLECTION,
     alt: 'Read out for the photo, and shown if it cannot load.',
     optionValues: "The name on each finish's button. The website knows Birch, Oak and Walnut.",
   },
@@ -76,6 +79,7 @@ export const WHERE_SHOWN: Readonly<Record<WebsitePage, Readonly<Record<WebsiteFi
     sizeText: 'In the Dimensions section, while this style is picked.',
     productType: SEARCH_ONLY,
     tags: SEARCH_ONLY,
+    collection: COLLECTION,
     alt: 'Read out for the photo in the cart.',
     optionValues: "Matched to the website's own nine colours by name. The website shows its own spelling.",
   },
