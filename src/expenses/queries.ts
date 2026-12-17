@@ -63,3 +63,31 @@ export async function listPaidBy(): Promise<string[]> {
   const rows = await database().select({ name: expensePaidBy.name }).from(expensePaidBy).orderBy(sql`lower(${expensePaidBy.name})`)
   return rows.map((r) => r.name)
 }
+
+/** A category or paid-by as the manage dialog reads it: its id, its name, and how many expenses store that name. */
+export type ExpenseLookup = { id: string; name: string; uses: number }
+
+/** Every category and paid-by, by name, each with how many expenses store its name. */
+export async function listExpenseLookups(): Promise<{ categories: ExpenseLookup[]; paidBy: ExpenseLookup[] }> {
+  const store = database()
+  const [categories, paidBy] = await Promise.all([
+    store
+      .select({
+        id: expenseCategories.id,
+        name: expenseCategories.name,
+        uses: sql<number>`(select count(*)::int from expenses e where e.category = expense_categories.name)`,
+      })
+      .from(expenseCategories)
+      .orderBy(sql`lower(${expenseCategories.name})`, expenseCategories.id),
+    store
+      .select({
+        id: expensePaidBy.id,
+        name: expensePaidBy.name,
+        uses: sql<number>`(select count(*)::int from expenses e where e.paid_by = expense_paid_by.name)`,
+      })
+      .from(expensePaidBy)
+      .orderBy(sql`lower(${expensePaidBy.name})`, expensePaidBy.id),
+  ])
+  const counted = (rows: ExpenseLookup[]) => rows.map((row) => ({ ...row, uses: Number(row.uses) }))
+  return { categories: counted(categories), paidBy: counted(paidBy) }
+}

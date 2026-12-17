@@ -5,7 +5,7 @@ import { summarize } from '@/expenses/expense'
 import ExpenseFilter from '@/expenses/ExpenseFilter'
 import ExpenseList from '@/expenses/ExpenseList'
 import { readFilter } from '@/expenses/filter'
-import { expenseYears, listExpenseCategories, listExpenses, listPaidBy } from '@/expenses/queries'
+import { expenseYears, listExpenseLookups, listExpenses } from '@/expenses/queries'
 import Card from '@/kit/Card'
 import { todayInStudio } from '@/kit/days'
 import { formatMoney } from '@/kit/money'
@@ -22,13 +22,15 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
   const today = todayInStudio()
   const thisYear = Number(today.slice(0, 4))
   const filter = readFilter(await searchParams, thisYear)
-  const [rows, stored, categories, paidBy] = await Promise.all([listExpenses(filter), expenseYears(), listExpenseCategories(), listPaidBy()])
+  const [rows, stored, lookups] = await Promise.all([listExpenses(filter), expenseYears(), listExpenseLookups()])
+  const categories = lookups.categories.map((l) => l.name)
+  const paidBy = lookups.paidBy.map((l) => l.name)
   // The figures come from the very rows the list shows
   const summary = summarize(rows)
   const years = [...new Set([thisYear, ...stored, ...(filter.year === null ? [] : [filter.year])])].sort((a, b) => b - a)
   return (
     <>
-      <PageHeader title="Expenses" actions={<ExpenseActions categories={categories} paidBy={paidBy} today={today} />} />
+      <PageHeader title="Expenses" actions={<ExpenseActions categories={categories} paidBy={paidBy} lookups={lookups} today={today} />} />
       <div className="mb-6">
         <ExpenseFilter filter={filter} years={years} categories={categories} paidBy={paidBy} thisYear={thisYear} />
       </div>

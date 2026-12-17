@@ -13,11 +13,13 @@ Thomas's and Dylan's record of money out and money in. Admins only: the page cal
 src/expenses/dates.ts          dayOfStoredDate, storedDateOfDay (pure)
 src/expenses/expense.ts        ExpenseRow, directionOf, signedCents, summarize, spendOf (pure, client-safe)
 src/expenses/filter.ts         ExpenseFilter, readFilter, filterHref: the filter in the address (pure)
-src/expenses/queries.ts        listExpenses(filter), listSpend(year), expenseYears, listExpenseCategories, listPaidBy
-src/expenses/actions.ts        saveExpense, deleteExpense, addExpenseCategory, addPaidBy (section expenses)
+src/expenses/queries.ts        listExpenses(filter), listSpend(year), expenseYears, listExpenseCategories, listPaidBy,
+                               listExpenseLookups() (each category and paid-by with its id and how many expenses use it)
+src/expenses/actions.ts        saveExpense, deleteExpense, addExpenseCategory, addPaidBy, renameExpenseLookup, removeExpenseLookup (section expenses)
 src/expenses/ExpenseList.tsx   the List; a row opens the dialog; its menu's Delete asks first in a small dialog
 src/expenses/ExpenseDialog.tsx the form (formOf): name, vendor, category, paid by, Money out or in, date, amount; guarded by useCloseGuard
-src/expenses/ExpenseActions.tsx  the header: Add expense, and a menu for New category and New paid by
+src/expenses/ExpenseActions.tsx  the header: Add expense, and a menu: Categories, Paid by
+src/expenses/ExpenseLookups.tsx  the one dialog per kind: each name with its count, Rename and Remove in its row menu, a line to add one
 src/expenses/ExpenseFilter.tsx year, month, category, paid by: Selects that write the address
 src/expenses/Amount.tsx        a cost as the list shows it
 src/app/(office)/expenses/page.tsx
@@ -26,6 +28,7 @@ scripts/addExpenses.ts         runAddExpenses(args, deps): the run, with its dat
 scripts/addExpensesDatabase.ts loadLookups, insertExpenses (one transaction), databaseDeps(url)
 scripts/expenseRows.ts         checkRows, rowsToAdd, formatTable (pure)
 tests/e2e/expenses.spec.ts
+tests/e2e/expense-lookups.spec.ts  add, rename, move and remove its own categories
 tests/e2e/add-expenses.spec.ts no browser: the script's own --apply on the copy, and a refused batch adding nothing
 ```
 
@@ -56,7 +59,15 @@ tests/e2e/add-expenses.spec.ts no browser: the script's own --apply on the copy,
 
 ## Categories and paid-by
 
-The `category` and `paid_by` columns hold the lookup's **name**, not its id. So names are add-only here: no rename, no delete (a rename would orphan every expense that stores the old name). `addExpenseCategory` and `addPaidBy` are one statement each that inserts only when no name matches without case, with colour `#6b7280` (the column is required; this app shows no colours) and a UUID id. `saveExpense` refuses a category or paid-by not in its lookup (`fields.category`, `fields.paidBy`), except that an edit may keep the row's own stored value even when it has gone from the lookup (the old admin can delete lookup rows), so an old row's amount can be fixed without recategorizing it. A new expense always needs lookup values. The dialog keeps a row's own category and paid-by in its pickers for the same reason.
+The `category` and `paid_by` columns hold the lookup's **name**, not its id (the old admin's shape, kept). So a rename or a removal has to change the expenses with the lookup, and each is **one statement** (a CTE: the Neon HTTP driver has no interactive transactions, and one statement is atomic):
+
+- `renameExpenseLookup({ kind, id, name })` renames the row and sets every expense storing its old name to the new one. A name another row has, compared without case, is `fields.name` "That name is there already."; a row gone is "That name is gone.". The expenses' `updated_at` is not touched: a rename is not an edit of the expense.
+- `removeExpenseLookup({ kind, id, moveToId? })` deletes an unused row at once. A used one goes only with `moveToId` (another row of the same kind): its expenses take that name in the same statement, then it goes. Without one nothing is written and the answer is "Move its 12 expenses first."; a bad target is `fields.moveToId`. One already gone is ok.
+- The table and column come from a fixed map in `actions.ts` (`LOOKUP_TABLES`), never from the caller.
+- The page's menu has Categories and Paid by; each opens `ExpenseLookupsDialog`: the names with "12 expenses" or "Unused", a row menu (Rename, Remove; Remove asks "Move its 12 expenses to" with the others in a Select, or says "No expense uses it."), and a line to add one. Counts come from `listExpenseLookups`, read with the page.
+- Expenses arriving some other way (the import script today, a bank feed later) store names too; a name with no lookup row is kept by the edit rule below and simply is not in the dialog.
+
+`addExpenseCategory` and `addPaidBy` are one statement each that inserts only when no name matches without case, with colour `#6b7280` (the column is required; this app shows no colours) and a UUID id. `saveExpense` refuses a category or paid-by not in its lookup (`fields.category`, `fields.paidBy`), except that an edit may keep the row's own stored value even when it has gone from the lookup (the old admin can delete lookup rows), so an old row's amount can be fixed without recategorizing it. A new expense always needs lookup values. The dialog keeps a row's own category and paid-by in its pickers for the same reason.
 
 Old ids are 7-character random strings or UUIDs; new ones are `crypto.randomUUID()`. `created_at` and `updated_at` are set from here; an edit sets only `updated_at`.
 
@@ -71,7 +82,7 @@ When Dylan or Thomas hands over a bank or card statement:
 
 ## Traps
 
-- The 89 expenses on the copy are real and Dylan reads them. The e2e spec names its rows `E2E expenses: …`, deletes them by that prefix (`deleteExpensesNamed`) after each test, pass or fail, adds no category or paid-by, and works out its expectations from what the page showed first.
+- The 89 expenses on the copy are real and Dylan reads them. The e2e spec names its rows `E2E expenses: …`, deletes them by that prefix (`deleteExpensesNamed`) after each test, pass or fail, adds no category or paid-by, and works out its expectations from what the page showed first. `tests/e2e/expense-lookups.spec.ts` makes its own categories, named `E2E expense lookups: …`, and deletes them (`deleteExpenseLookupsNamed`) after its expenses; it never renames, moves or removes a real one.
 - Never `--apply` the script in a test or while trying it out.
 - **The old admin saves its whole lookup list** and deletes the lookup rows its open page does not know (its expenses save syncs categories and paid-by the way its quick links save does). So whenever both apps write the same database (before the swap of 2026-12-15, or after a rollback), a category or paid-by added here can vanish on the old admin's next save. Expenses that store that name keep it (the edit rule above lets them be saved); add the name again here if it is needed.
 - `ExpenseRow`, `directionOf` and `summarize` are in `expense.ts`, client-safe; client code imports from a `queries.ts` with `import type` only (erased at build, so no database code reaches the browser), and never imports the schema.
