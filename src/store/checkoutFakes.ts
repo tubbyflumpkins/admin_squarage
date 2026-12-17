@@ -1,5 +1,5 @@
 import type { ElementsSessionRequest, ElementsUpdate, TaxSettings } from '@/payments/elementsSession'
-import { SessionNotOpen, type CheckoutPayments, type ElementsSession } from '@/payments/stripe'
+import { LinesHashNotKept, SessionNotOpen, type CheckoutPayments, type ElementsSession } from '@/payments/stripe'
 import type { RateSource } from '@/shipping/rates'
 import type { CheckoutDeps } from './checkoutCore'
 import type { CheckoutChange, CheckoutRow, CheckoutRows, NewCheckout } from './checkoutRows'
@@ -184,6 +184,8 @@ export function fakeStripe() {
     taxRate: 0.1,
     /** Makes an update answer one rate fewer than it was sent. */
     dropRate: false,
+    /** Stripe applies an update's lines and not its metadata: the adapter then refuses the answer (LinesHashNotKept). */
+    dropHash: false,
     open: () => [...sessions].filter(([, session]) => session.status === 'open').map(([id]) => id),
     of: <Op extends StripeCall['op']>(op: Op) => calls.filter((call): call is Extract<StripeCall, { op: Op }> => call.op === op),
   }
@@ -222,7 +224,8 @@ export function fakeStripe() {
       if (session.status !== 'open') throw new SessionNotOpen(session.status)
       if (state.refuseAddress && 'collected_information' in update) throw addressRefusal()
       if ('line_items' in update) session.lines = linesOf(update.line_items)
-      // As Stripe: an update's metadata is merged into the session's
+      // As Stripe: an update's metadata is merged into the session's (dropHash: the lines above were taken, the hash is not, and the adapter refuses the answer)
+      if ('metadata' in update && state.dropHash) throw new LinesHashNotKept()
       if ('metadata' in update) session.linesHash = linesHashOf(update.metadata) ?? session.linesHash
       if ('collected_information' in update) {
         session.hasAddress = true

@@ -616,6 +616,49 @@ describe('the session is checked against its row on every reuse', () => {
     expectCleanLogs(deps)
   })
 
+  test('Stripe takes a line update and answers without the hash sent: the session is never kept or handed back, it is replaced by a new one that holds the lines and their hash', async () => {
+    const { ask, deps, first, id, row } = await begun(NINE_OAK)
+    const old = row().sessionId!
+    deps.stripe.dropHash = true
+    const answer = await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))
+    expect(answer.status).toBe(200)
+    // A new session, never the one whose lines and hash may disagree
+    expect(body(answer).clientSecret).not.toBe(first.clientSecret)
+    expect(deps.stripe.sessions.get(old)!.status).toBe('expired')
+    expect(deps.stripe.open()).toEqual([row().sessionId])
+    expect(row().sessionId).not.toBe(old)
+    const made = deps.stripe.sessions.get(row().sessionId!)!
+    expect(row().lines.map((line) => [line.variantId, line.quantity])).toEqual([['v-birch', 10]])
+    expect(made.lines).toEqual([{ amount: 18_000, quantity: 10 }])
+    expect(made.linesHash).toBe(linesHash(row().lines))
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'update', 'expire', 'create'])
+    expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: Stripe updated session …${old.slice(-6)} without the lines' hash. The session is replaced.`])
+    // and the same call again is steady: the new session holds what the row holds
+    deps.stripe.calls.length = 0
+    expect((await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))).status).toBe(200)
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read'])
+  })
+
+  test('the hash not kept and the old session cannot be closed: retry, and the row keeps the NEW lines, so it never agrees with a session that may hold them under the old hash', async () => {
+    const { ask, deps, first, id, row } = await begun(NINE_OAK)
+    const old = row().sessionId!
+    const session = deps.stripe.sessions.get(old)!
+    deps.stripe.dropHash = true
+    deps.stripe.failNext = 'expire'
+    expect(await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(row().sessionId).toBe(old)
+    expect(row().lines.map((line) => [line.variantId, line.quantity])).toEqual([['v-birch', 10]])
+    // The fake applied the lines and not the hash: one subtotal, two hashes
+    expect(session.lines).toEqual([{ amount: 18_000, quantity: 10 }])
+    expect(session.linesHash).not.toBe(linesHash(row().lines))
+    // The next call does not hand it back: it writes again, and with Stripe keeping the hash this time the same session stands
+    deps.stripe.dropHash = false
+    const again = await ask(deps, cart(TEN_BIRCH, { checkoutId: id }))
+    expect(again.status).toBe(200)
+    expect(body(again).clientSecret).toBe(first.clientSecret)
+    expect(session.linesHash).toBe(linesHash(row().lines))
+  })
+
   test('a line update of the same price Stripe applied and never answered (the row put back): the next call with the OLD cart writes it back', async () => {
     const { ask, deps, id, row } = await begun(NINE_OAK)
     const session = deps.stripe.sessions.get(row().sessionId!)!

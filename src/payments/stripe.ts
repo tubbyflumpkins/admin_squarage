@@ -111,6 +111,18 @@ export class SessionNotOpen extends Error {
   }
 }
 
+/**
+ * An update that carried the lines' hash (`metadata.lines_hash`) and whose answer does not carry that hash: Stripe
+ * took the call, so the session may hold the new lines under the old hash, or none. Such a session is never kept:
+ * the start call replaces it with a new one, whose hash is written when it is made.
+ */
+export class LinesHashNotKept extends Error {
+  constructor() {
+    super('Stripe answered an update without the hash of the lines it was sent.')
+    this.name = 'LinesHashNotKept'
+  }
+}
+
 /** The website checkout's Stripe (own-page sessions, `ui_mode: 'elements'`): the four calls it makes. */
 export interface CheckoutPayments {
   /** Makes an own-page Checkout Session; its id and the client secret the site's page mounts the payment fields with. */
@@ -324,8 +336,9 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
       }
       const params: Stripe.Checkout.SessionUpdateParams = update
       const stripe = client(env)
+      let session: Stripe.Checkout.Session
       try {
-        return updatedOf(await stripe.checkout.sessions.update(id, params))
+        session = await stripe.checkout.sessions.update(id, params)
       } catch (error) {
         if (isMissing(error)) throw new SessionNotOpen('gone')
         if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
@@ -341,6 +354,9 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
         if (status === 'open') throw error
         throw new SessionNotOpen(status === 'complete' ? 'complete' : 'expired')
       }
+      // The lines and their hash go in one call: an answer without the hash sent means the session cannot be trusted to say which lines it holds
+      if ('metadata' in update && linesHashOf(session.metadata) !== update.metadata.lines_hash) throw new LinesHashNotKept()
+      return updatedOf(session)
     },
 
     expireSession: (id) => base.expireSession(id),

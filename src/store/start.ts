@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { MIN_CHARGE_CENTS } from '@/payments/payment'
 import { linesPart, shippingPart, type ElementsSessionRequest, type ElementsUpdate, type ShippingPart, type TaxSettings } from '@/payments/elementsSession'
 import { refusesAddress } from '@/payments/refusal'
-import { SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
+import { LinesHashNotKept, SessionNotOpen, type CheckoutPayments, type ElementsSession, type UpdatedSession } from '@/payments/stripe'
 import type { OfferDraft } from '@/shipping/rates'
 import { bearerMatches } from './auth'
 import { CHECKOUT_ID, publicOption, type AnswerLine, type Delivery, type ShippingMode, type ShipTo, type StoredOffers } from './checkout'
@@ -363,6 +363,17 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       // again. Never a retry that repeats until the row expires.
       if (part !== null && refusesAddress(error)) {
         const replaced = await replaceSession({ ...open, marker: claimed }, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact }, settings, deps, now)
+        if (!replaced.ok) return replaced.answer
+        return started({ ...view, clientSecret: replaced.clientSecret, expiresAt: replaced.expiresAt, shipTo: null, offers: null, selectedId: null })
+      }
+      // Stripe took the call and its answer does not carry the hash sent (LinesHashNotKept): the session may hold
+      // the new lines under the old hash, so it is never kept, and never handed back. It is replaced by a new one
+      // (its hash is written when it is made), as for a refused address. The row passed holds the NEW lines, so a
+      // replacement that fails leaves a row that disagrees with the session's hash, and the next call repairs it.
+      if (error instanceof LinesHashNotKept) {
+        deps.log(`Store checkout ${named(id)}: Stripe updated session ${named(sessionId)} without the lines' hash. The session is replaced.`)
+        const held = { ...open, marker: claimed, lines: frozen.lines, subtotalCents: frozen.subtotalCents }
+        const replaced = await replaceSession(held, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact }, settings, deps, now)
         if (!replaced.ok) return replaced.answer
         return started({ ...view, clientSecret: replaced.clientSecret, expiresAt: replaced.expiresAt, shipTo: null, offers: null, selectedId: null })
       }
