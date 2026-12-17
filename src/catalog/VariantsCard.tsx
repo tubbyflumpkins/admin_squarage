@@ -19,13 +19,13 @@ import { moveVariant, savePrices } from './actions'
 import type { ProductPhoto, Variant } from './catalog'
 import { swatchOf } from './colours'
 import OptionsDialog from './OptionsDialog'
-import { variantPhoto } from './photoOrder'
+import { slideshowPhoto, variantPhoto } from './photoOrder'
 import PriceDialog, { type PriceOpening } from './PriceDialog'
 import { pricesBy, priceShape, type PriceRow, type PriceShape } from './pricing'
 import { variantTitle } from './rules'
 import VariantDialog, { type VariantOpening } from './VariantDialog'
 import VariantPhotoDialog from './VariantPhotoDialog'
-import { WHERE_SHOWN, type WebsitePage } from './website'
+import { WHERE_SHOWN, slideshowPerColour, type WebsitePage } from './website'
 
 /**
  * The product's one price: a field and Save, which sets every variant's price. Keyed by the stored price, so a
@@ -195,7 +195,8 @@ export default function VariantsCard({
           trailing={(v) => {
             const at = variants.findIndex((other) => other.id === v.id)
             const title = variantTitle(v.optionValues)
-            const shown = variantPhoto(photos, v.id)
+            // The photo the website shows first for this one: the first of its slideshow where it has one, else the one tied to it
+            const shown = slideshowPerColour(page) ? slideshowPhoto(photos, variants, v.id) : variantPhoto(photos, v.id)
             return (
               <span className="flex items-center gap-2">
                 {optionNames.length > 0 && (

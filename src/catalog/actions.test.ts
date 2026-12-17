@@ -798,7 +798,7 @@ describe('placePhoto', () => {
     expect(await placePhoto({ id: 'ph1', before: 'ph3' })).toEqual({ ok: true, data: undefined })
     const [lock, place] = batchSql()
     expect(lock).toBe(LOCK_OF_PHOTO)
-    expect(place).toMatch(/^with me as \( select ph\.id, ph\.product_id from catalog_photos ph where ph\.id = \$\d+ and /)
+    expect(place).toMatch(/^with me as \( select ph\.id, ph\.product_id, \(\$\d+::boolean and not .*\) as changes_box from catalog_photos ph where ph\.id = \$\d+ and /)
     // where it goes is found by id among the product's own photos, never by a place the page counted
     expect(place).toMatch(/when \$\d+::text is not null then \(select o\.at from ordered o where o\.id = \$\d+ and o\.id <> me\.id\)/)
     // with no box, last is last of all
@@ -807,13 +807,19 @@ describe('placePhoto', () => {
     expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'ph3', false, null]))
   })
 
-  test('into a box: it belongs to that variant only while it is its own product\'s and it is not the drawing, shows its values, and last is last of that box', async () => {
+  test("into a box: only while the variant is its own product's and it is not the drawing; a box is by what a photo shows; in another box it takes that box's variant and values", async () => {
     fake.results = [[rows({ id: 'p1' }), rows({ found: 1, placed: 1, written: 1 })]]
     expect(await placePhoto({ id: 'ph1', before: null, box: { variantId: 'v2' } })).toEqual({ ok: true, data: undefined })
     const place = batchSql()[1]
     expect(place).toMatch(/\(\$\d+::text is null or \(not ph\.is_dimensions and exists \(select 1 from catalog_variants v where v\.id = \$\d+ and v\.product_id = ph\.product_id\)\)\)/)
-    expect(place).toMatch(/where o\.id <> me\.id and not o\.is_dimensions and o\.variant_id is not distinct from \$\d+::text\)/)
-    expect(place).toMatch(/option_values = case when \$\d+::boolean and p\.id = \$\d+ then coalesce\(\(select v\.option_values from catalog_variants v where v\.id = \$\d+\), '\[\]'::jsonb\) else p\.option_values end/)
+    // a variant's box: the photos that show its values, tied or not (never by variant_id)
+    const IN_VARIANT_BOX = (row: string) => `\\(jsonb_array_length\\(${row}\\.option_values\\) > 0 and coalesce\\(\\(select \\(.*\\) from catalog_variants bv where bv\\.id = \\$\\d+\\), false\\)\\)`
+    expect(place).toMatch(new RegExp(`where o\\.id <> me\\.id and not o\\.is_dimensions and ${IN_VARIANT_BOX('o')}\\), \\(select count`))
+    expect(place).not.toMatch(/variant_id is not distinct from/)
+    // it changes box only when it is not already in that one
+    expect(place).toMatch(new RegExp(`\\(\\$\\d+::boolean and not ${IN_VARIANT_BOX('ph')}\\) as changes_box`))
+    expect(place).toMatch(/\(o\.id = me\.id and me\.changes_box\) as boxed/)
+    expect(place).toMatch(/variant_id = case when placed\.boxed then \$\d+::text else p\.variant_id end, option_values = case when placed\.boxed then coalesce\(\(select v\.option_values from catalog_variants v where v\.id = \$\d+\), '\[\]'::jsonb\) else p\.option_values end/)
     expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'v2', true]))
     // every option: no variant, no values
     fake.calls = []
@@ -821,6 +827,18 @@ describe('placePhoto', () => {
     expect(await placePhoto({ id: 'ph1', before: null, box: { variantId: null } })).toEqual({ ok: true, data: undefined })
     expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', true, null]))
     expect(batchParams(1)).not.toContain('v2')
+    // every option's box: the photos that show nothing, or values no variant of the product has
+    const every = batchSql()[1]
+    expect(every).toMatch(/not \(jsonb_array_length\(ph\.option_values\) = 0 or not exists \(select 1 from catalog_variants bv where bv\.product_id = ph\.product_id and \(.*\)\)\)\) as changes_box/)
+    expect(every).toMatch(/and not o\.is_dimensions and \(jsonb_array_length\(o\.option_values\) = 0 or not exists \(select 1 from catalog_variants bv where bv\.product_id = o\.product_id and /)
+  })
+
+  test('a move with no box writes places only: nothing about what the photo is tied to or shows can change', async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ found: 1, placed: 1, written: 2 })]]
+    await placePhoto({ id: 'ph1', before: 'ph3' })
+    // changes_box is false with no box sent (the first parameter of its expression), and the two columns are written only when it is true
+    expect(batchSql()[1]).toMatch(/\(\$1::boolean and not /)
+    expect(batchParams(1)[0]).toBe(false)
   })
 
   test('the photo to go before is gone (a page that is behind): nothing written, The photos have changed.', async () => {

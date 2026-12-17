@@ -17,7 +17,7 @@ import type { ProductPhoto, Variant } from './catalog'
 import { everyLabel, swatchOf, type SwatchLook } from './colours'
 import PhotoDialog from './PhotoDialog'
 import { UPLOADS_PAUSED } from './photoDisplay'
-import { EVERY_BOX, photoBoxes, placePhotoIn, stepBefore, type PhotoPlace } from './photoOrder'
+import { EVERY_BOX, photoBoxes, placePhotoIn, shownApart, stepBefore, type PhotoPlace } from './photoOrder'
 import { PHOTO_TYPES, variantTitle } from './rules'
 import { sendPhotos, type Failure } from './upload'
 import { slideshowPerColour, type WebsitePage } from './website'
@@ -37,8 +37,11 @@ const swatch = (look: SwatchLook | null | undefined, size: 'sm' | 'md' = 'md') =
  *
  * A product the website gives one slideshow (a chair, a tiled table) has one grid. A product whose slideshow
  * differs by colour (the website's Warped page) has a box for each of its variants, each that one's slideshow in
- * order, and a box for the photos every colour shows; a photo dragged to another box then belongs to that colour.
- * The dimensions drawing sits apart there: it is in no slideshow.
+ * order, and a box for the photos every colour shows; a photo dragged to another box then belongs to that colour
+ * and shows its values. A box is by what a photo SHOWS (its option values, `boxVariantOf`), as the website files
+ * it, never by what it is tied to; one with every colour that still shows something (a finish alone) says so on
+ * its tile. A move inside a box changes the order and nothing else. The dimensions drawing sits apart there: it
+ * is in no slideshow.
  *
  * A drag shows at once and is saved behind it (`placePhoto`: rows only, never a file), said by the photos' ids so
  * a move from a page that is behind lands where it was meant or is refused; a refusal is a toast and the photos
@@ -69,9 +72,8 @@ export default function PhotosCard({
   const [progress, setProgress] = useState<{ at: number; total: number } | null>(null)
   const [failures, setFailures] = useState<Failure[]>([])
   const [openId, setOpenId] = useState<string | null>(null)
-  const valuesOf = (variantId: string) => variants.find((variant) => variant.id === variantId)?.optionValues
   // What is drawn: the stored photos with the moves still being saved already made, the way the database makes them
-  const [shown, moveShown] = useOptimistic(photos, (now: ProductPhoto[], move: { id: string; place: PhotoPlace }) => placePhotoIn(now, move.id, move.place, valuesOf) ?? now)
+  const [shown, moveShown] = useOptimistic(photos, (now: ProductPhoto[], move: { id: string; place: PhotoPlace }) => placePhotoIn(now, move.id, move.place, variants) ?? now)
   const opened = shown.find((photo) => photo.id === openId) ?? null
   const titles = new Map(variants.map((variant) => [variant.id, variantTitle(variant.optionValues)]))
   // With no options there is nothing a photo belongs to: no option on a tile, none in its dialog
@@ -183,9 +185,15 @@ export default function PhotosCard({
               itemKey={(photo) => photo.id}
               photoOf={(photo) => photo.url}
               titleOf={(photo) => photo.alt || `Photo ${numberOf.get(photo.id)}`}
-              metaOf={(photo) => (hasOptions && !boxed ? labelOf(photo.variantId) : undefined)}
+              metaOf={(photo) => {
+                if (!hasOptions) return undefined
+                if (!boxed) return labelOf(photo.variantId)
+                // With every option, yet it shows something: the website files it by that all the same
+                const apart = shownApart(photo, variants)
+                return apart ? `Shows ${variantTitle(apart)} on the website` : undefined
+              }}
               markOf={(photo) => {
-                const variant = variants.find((one) => one.id === photo.variantId)
+                const variant = boxed ? undefined : variants.find((one) => one.id === photo.variantId)
                 return variant ? swatch(swatchOf(page, optionNames, variant.optionValues), 'sm') : undefined
               }}
               pillOf={(photo) => (photo.isDimensions && !boxed ? <Pill>Dimensions</Pill> : undefined)}

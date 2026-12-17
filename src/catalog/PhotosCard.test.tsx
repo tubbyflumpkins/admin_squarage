@@ -322,6 +322,56 @@ describe('a box for each colour (a product the website gives a slideshow a colou
     expect(placePhoto).toHaveBeenLastCalledWith({ id: 'd', before: null, box: { variantId: 'birch' } })
   })
 
+  describe('a box is by what a photo shows, as the website files it', () => {
+    const sized: Variant[] = [
+      { id: 'ws', optionValues: ['Walnut', 'Small'], priceCents: 35000, weightLb: null, forSale: true },
+      { id: 'wl', optionValues: ['Walnut', 'Large'], priceCents: 55000, weightLb: null, forSale: true },
+    ]
+    const row = (id: string, alt: string, position: number, variantId: string | null, optionValues: string[]): ProductPhoto => ({ id, url: '/images/kit/shelf.svg', alt, position, isDimensions: false, variantId, optionValues })
+    const rows = [
+      row('t', 'Tied small', 0, 'ws', ['Walnut', 'Small']),
+      row('u', 'Untied small', 1, null, ['walnut', 'small']),
+      row('f', 'Walnut alone', 2, null, ['Walnut']),
+      row('n', 'Being made', 3, null, []),
+    ]
+    const rack = () => shelf({ optionNames: ['Color', 'Size'], variants: sized, photos: rows })
+
+    test('an untied photo that shows a variant is in its box; one that shows a finish alone is with every option and says what it shows', () => {
+      rack()
+      expect(tileNames(region('Walnut / Small'))).toEqual(['Tied small', 'Untied small'])
+      expect(tileNames(region('Walnut / Large'))).toEqual([])
+      expect(tileNames(region('Every option'))).toEqual(['Walnut alone', 'Being made'])
+      const alone = screen.getByRole('button', { name: 'Walnut alone' })
+      expect(document.getElementById(alone.getAttribute('aria-describedby')!)?.textContent).toBe('Shows Walnut on the website')
+      expect(screen.getByRole('button', { name: 'Being made' })).not.toHaveAttribute('aria-describedby')
+      expect(screen.getByRole('button', { name: 'Untied small' })).not.toHaveAttribute('aria-describedby')
+    })
+
+    test('reordered inside Every option it still says what it shows: the page changes its place and nothing else', async () => {
+      let finish: (result: { ok: true; data: undefined }) => void = () => {}
+      vi.mocked(placePhoto).mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+      rack()
+      await userEvent.click(screen.getByRole('button', { name: 'Move Walnut alone' }))
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Move later' }))
+      expect(placePhoto).toHaveBeenLastCalledWith({ id: 'f', before: null, box: { variantId: null } })
+      // shown at once, while the save is still out
+      expect(tileNames(region('Every option'))).toEqual(['Being made', 'Walnut alone'])
+      const alone = screen.getByRole('button', { name: 'Walnut alone' })
+      expect(document.getElementById(alone.getAttribute('aria-describedby')!)?.textContent).toBe('Shows Walnut on the website')
+      await act(async () => finish({ ok: true, data: undefined }))
+    })
+
+    test('reordered inside a variant\'s box an untied photo stays in it', async () => {
+      let finish: (result: { ok: true; data: undefined }) => void = () => {}
+      vi.mocked(placePhoto).mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+      rack()
+      await drag('Untied small', tileOf('Tied small'))
+      expect(placePhoto).toHaveBeenLastCalledWith({ id: 'u', before: 't', box: { variantId: 'ws' } })
+      expect(tileNames(region('Walnut / Small'))).toEqual(['Untied small', 'Tied small'])
+      await act(async () => finish({ ok: true, data: undefined }))
+    })
+  })
+
   test('a shelf with no options has nothing to box by: one grid', () => {
     shelf({ optionNames: [], variants: [{ id: 'v0', optionValues: [], priceCents: 1, weightLb: null, forSale: true }], photos: [shot('d', 'Being made', 0, null)] })
     expect(screen.queryAllByRole('region')).toHaveLength(0)

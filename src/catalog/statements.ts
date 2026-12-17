@@ -262,31 +262,49 @@ export function updatePhoto(photo: { id: string; alt: string; variantId: string 
     returning p.id`
 }
 
-/** A photo and where it is put (PhotoPlace, photoOrder.ts): just before another photo, or last; and, with `box`, the variant it then belongs to (null: every option). */
+/** A photo and where it is put (PhotoPlace, photoOrder.ts): just before another photo, or last; and, with `box`, the box it is put in (a variant's, or null: every option). */
 export type PhotoPlacing = PhotoPlace & { id: string }
 
 /**
- * Puts a photo somewhere in its product's order, and with `box` says what it belongs to, in one statement. It is
- * taken out and put just before `before`; with no `before`, after the last photo of its box (the photos tied to
- * that variant, or to none, the drawing never counted), or last of all when it has no box or the box is empty.
- * The photos are then numbered 0, 1, 2… and only rows that change are written. Said by ids, never by places, so
- * a move made from a page that is behind lands where it was meant, or not at all: `before` gone writes nothing.
- * With a box the photo belongs to that variant, only while it is its own product's and the photo is not the
- * drawing, and shows that variant's values; with null it belongs to every option and shows none. Answers `found`
- * (1: the photo is there and may go in that box), `placed` (1: where it goes was found) and `written` (rows changed).
+ * Whether a photo (its `option_values` and `product_id`, as SQL) is in a box: boxVariantOf (photoOrder.ts) in SQL.
+ * A variant's box: the photo shows some values and they are that variant's (sameValuesSql). Every option's (null):
+ * it shows none, or values no variant of its product has. Never by `variant_id`: the website's page with a
+ * slideshow for each files a photo by what it shows. Change both together: the browser spec holds them equal.
+ */
+function inBoxSql(values: SQL, productId: SQL, variantId: string | null): SQL {
+  if (variantId !== null) {
+    return sql`(jsonb_array_length(${values}) > 0 and coalesce((select ${sameValuesSql(sql`bv.option_values`, values)} from catalog_variants bv where bv.id = ${variantId}), false))`
+  }
+  return sql`(jsonb_array_length(${values}) = 0 or not exists (select 1 from catalog_variants bv where bv.product_id = ${productId} and ${sameValuesSql(sql`bv.option_values`, values)}))`
+}
+
+/**
+ * Puts one photo somewhere in its product's order, in one statement (run behind the product's lock). The photo is
+ * taken out and put just before `before`; with no `before`, after the last photo of its box (`inBoxSql`, the
+ * drawing never counted), or last of all when it has no box or the box is empty. The photos are then numbered
+ * 0, 1, 2… and only rows that change are written. Said by ids, never by places, so a move made from a page that
+ * is behind lands where it was meant, or not at all: `before` gone writes nothing.
+ *
+ * With a box the photo is put in that variant's box, only while the variant is its own product's and the photo
+ * is not the drawing, or with null in every option's. A photo put in the box it is ALREADY in keeps what it is
+ * tied to and what it shows: a reorder changes places only, never which slideshow the website files it in (its
+ * `option_values`). Put in another box it belongs to that variant and shows its values, or belongs to every
+ * option and shows none. Answers `found` (1: the photo is there and may go in that box), `placed` (1: where it
+ * goes was found) and `written` (rows changed).
  */
 export function placePhotoRow(place: PhotoPlacing): SQL {
   const setBox = place.box !== undefined
   const variantId = place.box?.variantId ?? null
   const values = valuesOfVariant(variantId)
-  const inBox = setBox ? sql`not o.is_dimensions and o.variant_id is not distinct from ${variantId}::text` : sql`true`
+  const inBox = setBox ? sql`not o.is_dimensions and ${inBoxSql(sql`o.option_values`, sql`o.product_id`, variantId)}` : sql`true`
   return sql`
     with me as (
-      select ph.id, ph.product_id from catalog_photos ph
+      select ph.id, ph.product_id, (${setBox}::boolean and not ${inBoxSql(sql`ph.option_values`, sql`ph.product_id`, variantId)}) as changes_box
+      from catalog_photos ph
       where ph.id = ${place.id}
         and (${variantId}::text is null or (not ph.is_dimensions and exists (select 1 from catalog_variants v where v.id = ${variantId} and v.product_id = ph.product_id)))
     ), ordered as (
-      select o.id, o.position, o.variant_id, o.is_dimensions, (row_number() over (order by o.position, o.id))::int - 1 as at
+      select o.id, o.position, o.product_id, o.option_values, o.is_dimensions, (row_number() over (order by o.position, o.id))::int - 1 as at
       from catalog_photos o join me on o.product_id = me.product_id
     ), slot as (
       select case
@@ -295,20 +313,20 @@ export function placePhotoRow(place: PhotoPlacing): SQL {
       end as at
       from me
     ), placed as (
-      select o.id, o.position as was,
-        (row_number() over (order by (case when o.id = ${place.id} then s.at - 0.5 else o.at end), o.id))::int - 1 as position
-      from ordered o, slot s
+      select o.id, o.position as was, (o.id = me.id and me.changes_box) as boxed,
+        (row_number() over (order by (case when o.id = me.id then s.at - 0.5 else o.at end), o.id))::int - 1 as position
+      from ordered o, slot s, me
       where s.at is not null
     ), written as (
       update catalog_photos p set
         position = placed.position,
-        variant_id = case when ${setBox}::boolean and p.id = ${place.id} then ${variantId}::text else p.variant_id end,
-        option_values = case when ${setBox}::boolean and p.id = ${place.id} then ${values} else p.option_values end,
+        variant_id = case when placed.boxed then ${variantId}::text else p.variant_id end,
+        option_values = case when placed.boxed then ${values} else p.option_values end,
         updated_at = now()
       from placed
       where p.id = placed.id
         and (placed.position <> placed.was
-          or (${setBox}::boolean and p.id = ${place.id} and (p.variant_id is distinct from ${variantId}::text or p.option_values <> ${values})))
+          or (placed.boxed and (p.variant_id is distinct from ${variantId}::text or p.option_values <> ${values})))
       returning p.id
     )
     select (select count(*)::int from me) as found, (select count(*)::int from slot where at is not null) as placed, (select count(*)::int from written) as written`

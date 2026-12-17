@@ -256,7 +256,11 @@ describe('a photo for each colour', () => {
   test("on a product with a slideshow a colour the photo joins that one's slideshow, first; there is no No photo", async () => {
     vi.mocked(placePhoto).mockResolvedValue(ok)
     const shelf = { optionNames: ['Color'], variants: [v('birch', ['Birch']), v('oak', ['Oak'])], page: 'shelf' as const }
-    card({ ...shelf, photos: [photo('p1', 'Birch front', 0, 'birch'), photo('p2', 'Birch side', 1, 'birch'), photo('p3', 'Being made', 2, null)] })
+    // a slideshow is by what its photos show, tied or not: the one that leads Birch's here is not tied to it
+    const shows = (one: ProductPhoto, ...optionValues: string[]): ProductPhoto => ({ ...one, optionValues })
+    card({ ...shelf, photos: [shows(photo('p1', 'Birch front', 0, null), 'Birch'), shows(photo('p2', 'Birch side', 1, 'birch'), 'Birch'), photo('p3', 'Being made', 2, null)] })
+    expect(screen.getByRole('img', { name: 'The photo for Birch' })).toHaveAttribute('src', '/images/kit/p1.svg')
+    expect(screen.getByRole('img', { name: 'No photo for Oak' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Choose photo for Birch' }))
     let dialog = screen.getByRole('dialog', { name: 'Photo for Birch' })
     expect(within(dialog).getByText("It becomes the first photo of this one's slideshow. The cart shows it too.")).toBeInTheDocument()

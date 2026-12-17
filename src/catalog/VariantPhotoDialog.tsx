@@ -9,14 +9,17 @@ import { useAction } from '@/lib/useAction'
 import { placePhoto, setVariantPhoto } from './actions'
 import type { ProductPhoto, Variant } from './catalog'
 import { everyLabel } from './colours'
-import { variantPhoto } from './photoOrder'
+import { boxVariantOf, slideshowPhoto, variantPhoto } from './photoOrder'
 import { variantTitle } from './rules'
 import { COLOUR_PHOTO_USE, slideshowPerColour, type WebsitePage } from './website'
 
 function Chooser({ variant, variants, photos, optionNames, page, onClose }: { variant: Variant; variants: readonly Variant[]; photos: readonly ProductPhoto[]; optionNames: readonly string[]; page: WebsitePage; onClose: () => void }) {
   const set = useAction(setVariantPhoto, { onDone: onClose })
   const place = useAction(placePhoto, { onDone: onClose })
-  const current = variantPhoto(photos, variant.id)
+  const slideshows = slideshowPerColour(page)
+  // The photo this one has now: with a slideshow for each, the first of its slideshow (by what the photos show); else the one tied to it
+  const current = slideshows ? slideshowPhoto(photos, variants, variant.id) : variantPhoto(photos, variant.id)
+  const homeOf = (photo: ProductPhoto) => (slideshows ? boxVariantOf(photo, variants) : photo.variantId)
   const choices = photos.filter((photo) => !photo.isDimensions)
   const busy = set.busy || place.busy
   const titles = new Map(variants.map((v) => [v.id, variantTitle(v.optionValues)]))
@@ -28,7 +31,7 @@ function Chooser({ variant, variants, photos, optionNames, page, onClose }: { va
     set.clear()
     place.clear()
     // A slideshow for each colour: the photo joins this one's and goes first in it. One photo a colour: it is this colour's alone
-    if (slideshowPerColour(page)) void place.run({ id: photo.id, before: current?.id ?? null, box: { variantId: variant.id } })
+    if (slideshows) void place.run({ id: photo.id, before: current?.id ?? null, box: { variantId: variant.id } })
     else void set.run({ variantId: variant.id, photoId: photo.id })
   }
 
@@ -45,7 +48,7 @@ function Chooser({ variant, variants, photos, optionNames, page, onClose }: { va
           itemKey={(photo) => photo.id}
           photoOf={(photo) => photo.url}
           titleOf={(photo) => photo.alt || 'No alt text'}
-          metaOf={(photo) => (photo.variantId !== null && titles.has(photo.variantId) ? titles.get(photo.variantId)! : every)}
+          metaOf={(photo) => titles.get(homeOf(photo) ?? '') ?? every}
           selected={current?.id ?? null}
           onSelect={choose}
           empty={{ title: 'No photos yet.', hint: 'Add photos in the Photos card below.' }}
@@ -53,7 +56,7 @@ function Chooser({ variant, variants, photos, optionNames, page, onClose }: { va
         {failure && <Notice tone="danger">{failure}</Notice>}
       </DialogBody>
       <DialogActions>
-        {!slideshowPerColour(page) && current && (
+        {!slideshows && current && (
           <div className="mr-auto">
             <Button onClick={() => void set.run({ variantId: variant.id, photoId: null })} busy={set.busy} disabled={place.busy}>
               No photo
