@@ -28,9 +28,11 @@ export const liveBuyStore: BuyStore = {
   async begin(input) {
     const answers = await batch(beginBuying(input))
     if (answers[1].rows.length > 0) return 'began'
-    // Not taken: another press holds the turn, or the order cannot get a label now
-    const [busy] = (await database().execute(sql`select 1 as yes from shipments where order_id = ${input.orderId} and status = 'buying' limit 1`)).rows
-    return busy === undefined ? 'ineligible' : 'busy'
+    // Not taken: another press holds the turn (or made a shipment a moment ago), or the order cannot get a label now
+    const [eligible] = (
+      await database().execute(sql`select 1 as yes from orders o where o.id = ${input.orderId} and o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping'`)
+    ).rows
+    return eligible === undefined ? 'ineligible' : 'busy'
   },
   async release(id) {
     await database().execute(releaseBuying(id))

@@ -1,0 +1,39 @@
+import { emailLineOf, shipmentViewOf, type ShipmentRow } from './shipView'
+
+const NOW = new Date('2026-12-16T12:00:00Z')
+const row = (over: Partial<ShipmentRow> = {}): ShipmentRow => ({
+  id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: 'T1', trackingUrl: 'https://c.test/T1', labelUrl: 'https://l.test/1.pdf', shippoTransactionId: 'tx1', costCents: 1210, status: 'shipped', shippedDay: '2026-12-16', deliveredDay: null, ...over,
+})
+
+describe('the email line of a shipment', () => {
+  test('no row yet: Email not sent with Send now; no address on the order: nothing to send', () => {
+    expect(emailLineOf(null, true, 'shipped', NOW)).toEqual({ state: 'none', words: 'Email not sent', action: 'Send now' })
+    expect(emailLineOf(null, false, 'shipped', NOW)).toEqual({ state: 'no_address', words: 'No email on this order', action: null })
+  })
+
+  test('a row is waiting, held on this machine (the guard\'s own words, with Send now), sent, or failed (Send again)', () => {
+    expect(emailLineOf({ id: 'e', status: 'queued', error: null }, true, 'shipped', NOW)).toMatchObject({ state: 'waiting', action: 'Send now' })
+    expect(emailLineOf({ id: 'e', status: 'queued', error: 'Held: this machine mails only the one allowed address.' }, true, 'shipped', NOW)).toEqual({ state: 'held', words: 'Held: this machine mails only the one allowed address.', action: 'Send now' })
+    expect(emailLineOf({ id: 'e', status: 'sent', error: null }, true, 'shipped', NOW)).toEqual({ state: 'sent', words: 'Emailed', action: null })
+    expect(emailLineOf({ id: 'e', status: 'failed', error: 'x' }, true, 'shipped', NOW)).toMatchObject({ state: 'failed', action: 'Send again' })
+    expect(emailLineOf({ id: 'e', status: 'queued', error: 'sending 2026-12-16T11:59:00.000Z' }, true, 'shipped', NOW)).toMatchObject({ state: 'sending', action: null })
+  })
+
+  test('a voided shipment has no email line at all, whatever its row says', () => {
+    expect(emailLineOf({ id: 'e', status: 'queued', error: null }, true, 'voided', NOW)).toEqual({ state: 'none', words: '', action: null })
+    expect(emailLineOf(null, true, 'buying', NOW)).toEqual({ state: 'none', words: '', action: null })
+  })
+})
+
+describe('a shipment as the card is given it', () => {
+  test('one label is one address; several are listed; a shipment with a transaction can be refreshed and voided, one by hand cannot', () => {
+    expect(shipmentViewOf(row(), null, true, NOW)).toMatchObject({ labelUrls: ['https://l.test/1.pdf'], throughShippo: true })
+    const many = JSON.stringify({ labels: ['https://l.test/1.pdf', 'https://l.test/2.pdf'], transactions: ['tx1', 'tx2'] })
+    expect(shipmentViewOf(row({ labelUrl: many }), null, true, NOW).labelUrls).toHaveLength(2)
+    expect(shipmentViewOf(row({ labelUrl: null, shippoTransactionId: null }), null, true, NOW)).toMatchObject({ labelUrls: [], throughShippo: false })
+  })
+
+  test('it never carries a Shippo id: the transaction is read for whether there is one, and no more', () => {
+    expect(JSON.stringify(shipmentViewOf(row(), null, true, NOW))).not.toContain('tx1')
+  })
+})

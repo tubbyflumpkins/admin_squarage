@@ -11,11 +11,14 @@ import type { StoredShipTo } from './labels'
 /** An order a label can be bought for: paid, not cancelled, a carrier delivery. */
 const buyable = sql`o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping'`
 
+/** A label bought, or being bought, less than this long ago holds the turn too: a stale tab or a double press a few seconds later must not buy the same label again. */
+export const COOLDOWN_SECONDS = 60
+
 /**
  * THE BUY RULE'S FIRST STEP, before Shippo is called: a `buying` row for the order, written only if the order has no
- * other `buying` one. Two statements in one transaction: the order's row locked (so a second press, tab or user
- * waits here and then reads what the first committed), then the insert whose `not exists` is that read. The answer
- * of the second statement has a row only for the press that took the turn.
+ * other `buying` one and no live shipment made in the last COOLDOWN_SECONDS. Two statements in one transaction: the
+ * order's row locked (so a second press, tab or user waits here and then reads what the first committed), then the
+ * insert whose `not exists` is that read. The answer of the second statement has a row only for the press that took the turn.
  */
 export function beginBuying(input: { id: string; orderId: string; carrier: string; service: string }): [SQL, SQL] {
   return [
@@ -26,6 +29,7 @@ export function beginBuying(input: { id: string; orderId: string; carrier: strin
       from orders o
       where o.id = ${input.orderId} and ${buyable}
         and not exists (select 1 from shipments s where s.order_id = o.id and s.status = 'buying')
+        and not exists (select 1 from shipments s where s.order_id = o.id and s.status <> 'voided' and s.created_at > now() - make_interval(secs => ${COOLDOWN_SECONDS}))
       returning id`,
   ]
 }

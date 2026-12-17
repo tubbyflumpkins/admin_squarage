@@ -21,7 +21,7 @@ import { encodeLabels } from './labels'
 // has a `buying` row (two presses, two tabs, two users: one row). The purchase is marked (`metadata`) with the row's
 // id so it can be found again. A row is released only on Shippo's plain word, never on a guess.
 
-export const BUSY = 'A label is being bought for this order. Check it first.'
+export const BUSY = 'A label was bought, or is being bought, for this order a moment ago. Look at its shipments first.'
 export const NOT_SET_UP = 'Shippo is not set up on this machine.'
 export const NO_ANSWER = 'We could not confirm this label. Check again.'
 export const PRICE_CHANGED = 'The price changed. Get label prices again.'

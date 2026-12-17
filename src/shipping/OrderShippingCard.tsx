@@ -133,7 +133,8 @@ function Buying({ view }: { view: OrderShippingView }) {
   const quote = useAction(getLabelPrices, {
     onDone: (data) => {
       setPrices({ for: key, data })
-      setRateId(data.defaultRateId ?? data.rates[0]?.rateId ?? null)
+      // The customer's service when today's rates have it; otherwise none is picked for the person: they choose, and see the price on the button
+      setRateId(data.defaultRateId)
     },
   })
   const buy = useAction(buyShippingLabel, {

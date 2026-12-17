@@ -1,0 +1,116 @@
+import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from 'drizzle-orm'
+import { COOLDOWN_SECONDS, addByHand, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
+
+// The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
+
+const dialect = new PgDialect()
+const q = (statement: SQL) => {
+  const { sql, params } = dialect.sqlToQuery(statement)
+  return { sql: sql.replace(/\s+/g, ' ').trim(), params }
+}
+
+describe('the first step of a purchase', () => {
+  const [lock, insert] = beginBuying({ id: 's1', orderId: 'o1', carrier: 'UPS', service: 'Ground' })
+
+  test('the order\'s row is locked first, then a `buying` row is written only if none is buying and no shipment was made a moment ago', () => {
+    expect(q(lock).sql).toBe('select id from orders where id = $1 for update')
+    const { sql, params } = q(insert)
+    expect(sql).toContain("insert into shipments (id, order_id, carrier, service, status, created_at, updated_at)")
+    expect(sql).toContain("'buying'")
+    expect(sql).toContain("not exists (select 1 from shipments s where s.order_id = o.id and s.status = 'buying')")
+    expect(sql).toContain("s.status <> 'voided' and s.created_at > now() - make_interval(secs =>")
+    expect(sql).toContain('returning id')
+    expect(params).toContain('s1')
+    expect(params).toContain('o1')
+    expect(params).toContain(COOLDOWN_SECONDS)
+  })
+
+  test('only a paid order that is not cancelled and ships by carrier takes a label', () => {
+    const { sql } = q(insert)
+    expect(sql).toContain("o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping'")
+  })
+
+  test('a row released goes only while it is still buying', () => {
+    expect(q(releaseBuying('s1')).sql).toBe("delete from shipments where id = $1 and status = 'buying' returning id")
+    expect(q(keepPending('s1', 'tx')).sql).toContain("status = 'buying' and shippo_transaction_id is null")
+  })
+})
+
+describe('a purchase made', () => {
+  const base = { id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: 'T1', trackingUrl: 'https://c.test/T1', labelUrl: 'https://l.test/1.pdf', transactionId: 'tx1', costCents: 1210 }
+
+  test('the row becomes shipped only while buying, with the cost, and the email row is written in the same statement', () => {
+    const { sql, params } = q(completeBought({ ...base, emailId: 'e1' }))
+    expect(sql).toContain("update shipments set status = 'shipped'")
+    expect(sql).toContain("where id = $")
+    expect(sql).toContain("and status = 'buying'")
+    expect(sql).toContain('shipped_at = now()')
+    expect(sql).toContain("insert into order_emails (id, order_id, shipment_id, kind, to_email, status)")
+    expect(sql).toContain("'shipped'")
+    expect(sql).toContain("o.customer_email <> ''")
+    expect(sql).toContain('from done d join orders o')
+    expect(params).toContain(1210)
+    expect(params).toContain('e1')
+  })
+
+  test('unticked: the email id is null, and the same statement queues nothing', () => {
+    const { sql, params } = q(completeBought({ ...base, emailId: null }))
+    expect(sql).toContain('is not null and o.customer_email')
+    expect(params).not.toContain('e1')
+    expect(params.filter((p) => p === null).length).toBeGreaterThanOrEqual(2)
+  })
+
+  test('a shipped email is queued for a shipment that counts only: never one being bought or voided', () => {
+    const { sql } = q(queueShippedEmail('e1', 's1'))
+    expect(sql).toContain("s.status not in ('buying', 'voided')")
+    expect(sql).toContain('on conflict do nothing')
+  })
+})
+
+describe('giving a label back, and the rest', () => {
+  test('void: the order locked first; only a live shipment; its waiting email ended with its reason, a sent one left alone', () => {
+    const [lock, voided, email] = voidShipment('o1', 's1')
+    expect(q(lock).sql).toContain('for update')
+    expect(q(voided).sql).toContain("update shipments set status = 'voided'")
+    expect(q(voided).sql).toContain("status not in ('voided', 'buying')")
+    expect(q(email).sql).toContain("set status = 'failed', error = 'Not sent: the label was voided.'")
+    expect(q(email).sql).toContain("status = 'queued'")
+  })
+
+  test('delivered by hand: a live shipment only; tracking never moves a delivered or given-back one', () => {
+    expect(q(deliverShipment('s1')).sql).toContain("status not in ('voided', 'buying')")
+    expect(q(trackShipment('s1', 'in_transit', null)).sql).toContain("status not in ('voided', 'buying', 'delivered')")
+  })
+
+  test('by hand: a shipped row with no label and no cost, only for a paid carrier delivery, and the email row when asked', () => {
+    const { sql } = q(addByHand({ id: 's1', orderId: 'o1', carrier: 'Freight Co', trackingNumber: 'F1', trackingUrl: null, emailId: 'e1' }))
+    expect(sql).toContain("'shipped'")
+    expect(sql).not.toContain('label_url')
+    expect(sql).not.toContain('cost_cents')
+    expect(sql).toContain("o.delivery = 'shipping'")
+    expect(sql).toContain('o.paid_day is not null and o.cancelled_at is null')
+    expect(sql).toContain("insert into order_emails")
+  })
+
+  test('a local delivery or a pickup done: one delivered row, no label, only while the order has no live shipment, and no email row at all', () => {
+    const { sql, params } = q(handOff({ id: 's1', orderId: 'o1', delivery: 'pickup', service: 'Pickup' }))
+    expect(sql).toContain("'delivered'")
+    expect(sql).toContain('o.delivery = $')
+    expect(params).toContain('pickup')
+    expect(sql).toContain("s.status not in ('voided', 'buying')")
+    expect(sql).not.toContain('order_emails')
+    expect(sql).not.toContain('label_url')
+  })
+
+  test('the address is written as data and as text in ONE statement, and a paid order is marked changed', () => {
+    const { sql, params } = q(changeAddress({ orderId: 'o1', name: 'Pat', address: { line1: '2 Test Ave', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' }, text: '2 Test Ave\nAustin, TX 78701', at: new Date('2026-12-16T10:00:00Z') }))
+    expect(sql.match(/update orders set/g)).toHaveLength(1)
+    expect(sql).toContain('ship_to = coalesce(ship_to')
+    expect(sql).toContain('address = $')
+    expect(sql).toContain("case when paid_day is not null then jsonb_build_object('changedAt'")
+    expect(params).toContain('2 Test Ave\nAustin, TX 78701')
+    expect(params).toContain('2026-12-16T10:00:00.000Z')
+    expect(params.some((p) => typeof p === 'string' && p.includes('"postal_code":"78701"'))).toBe(true)
+  })
+})
