@@ -308,6 +308,23 @@ export default function ListDemo() {
         </Card>
       </Part>
 
+      <Part name="List, a cell that wraps">
+        {/* A shipment's tracking number read whole: the cell wraps the long word instead of cutting it */}
+        <div className="max-w-sm">
+          <Card>
+            <List
+              columns={[
+                { key: 'carrier', render: (t: { id: string; carrier: string; tracking: string }) => t.carrier },
+                { key: 'tracking', wrap: true, render: (t: { id: string; carrier: string; tracking: string }) => t.tracking },
+              ]}
+              rows={[{ id: 's1', carrier: 'USPS', tracking: '9400111899223197428490123456' }]}
+              rowKey={(t) => t.id}
+              empty={{ title: 'No shipments yet' }}
+            />
+          </Card>
+        </div>
+      </Part>
+
       <Part name="List, empty">
         <Card>
           <List columns={orderColumns} rows={[]} rowKey={(o) => o.id} showHeader empty={{ title: 'No orders yet', hint: 'New orders show up here.' }} />

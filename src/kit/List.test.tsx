@@ -104,3 +104,4 @@ test('markedKey tints that one row and marks it; no key marks none', () => {
   expect(container.querySelector('[data-marked]')).toBeNull()
 })
 test('ListDemo shows a row just added', () => { render(<ListDemo />); expect(screen.getByRole('heading', { level: 2, name: 'List, a row just added' })).toBeInTheDocument() })
+test('ListDemo shows a cell that wraps', () => { render(<ListDemo />); expect(screen.getByRole('heading', { level: 2, name: 'List, a cell that wraps' })).toBeInTheDocument(); expect(screen.getByText('9400111899223197428490123456').closest('[role=cell]')!.className).toContain('[overflow-wrap:anywhere]') })
