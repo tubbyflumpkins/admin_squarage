@@ -45,6 +45,8 @@ export const USPS_NEEDS_EMAIL = "USPS needs the studio's email. Add it in Settin
 export const WRONG_ORDER = 'These prices were asked for another order. Get label prices again.'
 export const STALE = 'This order already has a label. Reload the page.'
 export const ALREADY_USED = 'This price was already used. Check again or get new prices.'
+/** The rate's only transactions are ones Shippo refused: nothing was made, so there is nothing to check. A rate is bought once, so new prices it is. */
+export const REFUSED_BEFORE = 'Shippo refused this price before. Get label prices again.'
 export const NOT_FOUND_YET = 'Shippo has no record of this label yet. Check again later.'
 export const NOT_FOUND_OLD = 'Shippo has no record of this label. You can release it.'
 export const TOO_YOUNG = 'This can be released only 30 minutes after it was tried.'
@@ -200,7 +202,8 @@ export async function buyLabel(input: BuyInput, deps: BuyDeps): Promise<BuyAnswe
   const difference = shipmentDifference(held, { mark: orderMark(input.orderId), to: input.expected.to, parcels: input.expected.parcels })
   if (difference !== null) return { ok: false, message: difference === 'order' ? WRONG_ORDER : difference === 'address' ? ADDRESS_CHANGED : BOXES_CHANGED }
   try {
-    if ((await deps.shippo.rateTransactions(input.rateId)).length > 0) return { ok: false, message: ALREADY_USED }
+    const used = await deps.shippo.rateTransactions(input.rateId)
+    if (used.length > 0) return { ok: false, message: used.every((one) => one.state === 'failed') ? REFUSED_BEFORE : ALREADY_USED }
   } catch {
     return { ok: false, message: asked }
   }

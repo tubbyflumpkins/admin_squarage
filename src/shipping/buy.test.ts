@@ -14,6 +14,7 @@ import {
   NOT_SET_UP,
   NO_ANSWER,
   PRICE_CHANGED,
+  REFUSED_BEFORE,
   RELEASE_AFTER_MS,
   STALE,
   TOO_YOUNG,
@@ -195,6 +196,16 @@ describe('buying', () => {
       const { deps, log } = setup({ shippo: { rateTransactions: async () => [tx()] } })
       expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: ALREADY_USED })
       expect(log).toEqual([])
+    })
+
+    test('a rate whose only transactions are ones Shippo refused (a carrier\'s plain refusal) has nothing to check: the words say to get prices again (review 2, m12)', async () => {
+      const { deps, log } = setup({ shippo: { rateTransactions: async () => [tx({ state: 'failed', word: 'ERROR', labelUrl: null, trackingNumber: null })] } })
+      expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: REFUSED_BEFORE })
+      expect(REFUSED_BEFORE).toBe('Shippo refused this price before. Get label prices again.')
+      expect(log).toEqual([])
+      // one made (or being made) among the refused ones is still "already used": that one is checked
+      const mixed = setup({ shippo: { rateTransactions: async () => [tx({ state: 'failed', word: 'ERROR' }), tx({ id: 'tx-2', state: 'waiting', word: 'WAITING' })] } })
+      expect(await buyLabel(press(), mixed.deps)).toEqual({ ok: false, message: ALREADY_USED })
     })
 
     test('Shippo not answering on the way buys nothing', async () => {
