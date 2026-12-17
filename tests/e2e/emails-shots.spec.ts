@@ -6,7 +6,7 @@ import { strangerAddresses } from '../../scripts/strangerAddresses'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { makeOrder } from './orders'
 import { sessionCookie } from './session'
-import { admin } from './users'
+import { admin, creator } from './users'
 
 // Screenshots of the Emails tab and the templates, for review. Skipped unless A7_SHOTS_DIR names a folder. The
 // spec arranges the pages so that only invented rows are on them (the "E2E emails-shots: " orders, and 25
@@ -20,7 +20,8 @@ test.skip(!DIR, 'A7_SHOTS_DIR is not set')
 
 /** Fails the spec if the text or markup holds an address that is not an invented one. Never prints the address. */
 function assertOnlyInvented(where: string, text: string) {
-  const strangers = strangerAddresses(text)
+  // The run's own two users are invented (users.ts): the signed-in one is in the page's markup, never in a picture
+  const strangers = strangerAddresses(text, [admin.email, creator.email])
   expect(strangers.length, `${where} holds ${strangers.length} address(es) that are not @example.test: no picture is taken`).toBe(0)
 }
 

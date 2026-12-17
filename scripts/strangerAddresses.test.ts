@@ -25,3 +25,9 @@ test("a font link's wght@400 and plain text are not addresses", () => {
 test('a real address next to an invented one is still found', () => {
   expect(strangerAddresses('a@example.test, real@person.com')).toEqual(['real@person.com'])
 })
+
+test('an address named as allowed (the run\'s own signed-in user) is let through, whole and in any case; its neighbours are not', () => {
+  expect(strangerAddresses('x e2e-admin@example.com y', ['E2E-Admin@Example.com'])).toEqual([])
+  expect(strangerAddresses('e2e-admin@example.com.evil.com', ['e2e-admin@example.com'])).toEqual(['e2e-admin@example.com.evil.com'])
+  expect(strangerAddresses('other@example.com', ['e2e-admin@example.com'])).toEqual(['other@example.com'])
+})

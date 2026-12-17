@@ -6,6 +6,8 @@
  */
 const ADDRESS = /[^\s@<>"'=:;,()]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/giu
 
-export function strangerAddresses(text: string): string[] {
-  return (text.match(ADDRESS) ?? []).filter((address) => !/@example\.test$/i.test(address))
+/** `allowed` adds whole addresses that are known to be invented, such as the run's own signed-in users. */
+export function strangerAddresses(text: string, allowed: readonly string[] = []): string[] {
+  const known = allowed.map((address) => address.toLowerCase())
+  return (text.match(ADDRESS) ?? []).filter((address) => !/@example\.test$/i.test(address) && !known.includes(address.toLowerCase()))
 }
