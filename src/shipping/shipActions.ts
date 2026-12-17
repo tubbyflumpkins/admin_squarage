@@ -80,10 +80,10 @@ async function readOrder(orderId: string): Promise<OrderRow | null> {
 async function readShipment(shipmentId: string) {
   const [row] = (
     await database().execute(sql`
-      select s.id, s.order_id, s.status, s.shippo_transaction_id, s.label_url
+      select s.id, s.order_id, s.status, s.shippo_transaction_id, s.label_url, (s.tracking_number is not null) as tracked
       from shipments s where s.id = ${shipmentId}`)
   ).rows
-  return row === undefined ? null : { id: String(row.id), orderId: String(row.order_id), status: String(row.status), transactionId: row.shippo_transaction_id === null ? null : String(row.shippo_transaction_id), labelUrl: row.label_url === null ? null : String(row.label_url) }
+  return row === undefined ? null : { id: String(row.id), orderId: String(row.order_id), status: String(row.status), transactionId: row.shippo_transaction_id === null ? null : String(row.shippo_transaction_id), labelUrl: row.label_url === null ? null : String(row.label_url), tracked: row.tracked === true }
 }
 
 /**
@@ -522,8 +522,10 @@ export async function markShipmentDelivered(input: unknown): Promise<ActionResul
 }
 
 /**
- * "Undo delivered" on a Shippo label: a wrong press of Mark delivered is taken back (the row is `shipped` again, with no delivered day), behind the order's
- * lock. Shippo is not asked; Refresh tracking then sets what the carrier says, and Void label shows again. A hand shipment has its own Undo (removeShipment).
+ * "Undo delivered": a wrong press of Mark delivered is taken back, behind the order's lock, with no delivered day. A Shippo label goes back to where the
+ * carrier says the parcel is (on its way, returned, failed) when the carrier can be asked and says one of those; otherwise to `shipped`, and Refresh
+ * tracking sets the rest. A carrier's "delivered" is not taken here: the press was to undo it, and Refresh tracking may set it again. Tracking added by
+ * hand goes back to `shipped` (nothing can be asked of it). Void label shows again. A local delivery or pickup done has its own Undo (removeShipment).
  */
 export async function undoShipmentDelivered(input: unknown): Promise<ActionResult> {
   try {
@@ -531,9 +533,19 @@ export async function undoShipmentDelivered(input: unknown): Promise<ActionResul
     const data = byShipment.parse(input)
     const shipment = await readShipment(data.shipmentId)
     if (!shipment) return fail(SHIPMENT_GONE)
-    if (shipment.transactionId === null) return fail('This one has no Shippo label. Use its own Undo or Remove.')
+    if (shipment.transactionId === null && !shipment.tracked) return fail('This one has no tracking. Use its own Undo.')
     if (shipment.status !== 'delivered') return fail('This shipment is not marked delivered.')
-    const answers = await batch(undoDelivered(shipment.orderId, shipment.id))
+    let to: 'shipped' | 'in_transit' | 'returned' | 'failure' = 'shipped'
+    if (shipment.transactionId !== null) {
+      try {
+        const said = trackedStatus((await getTransaction(shipment.transactionId)).trackingStatus)
+        if (said === 'in_transit' || said === 'returned' || said === 'failure') to = said
+      } catch (error) {
+        // The undo does not wait on the carrier: back to shipped, and Refresh tracking puts it right
+        logFailure('tracking', error)
+      }
+    }
+    const answers = await batch(undoDelivered(shipment.orderId, shipment.id, to))
     revalidateOffice()
     return answers[1].rows.length > 0 ? ok() : fail('Nothing changed. Look at the shipment again.')
   } catch (error) {

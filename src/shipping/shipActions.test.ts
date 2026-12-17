@@ -980,25 +980,45 @@ describe('tracking', () => {
 describe('Undo delivered on a Shippo label (review 2, I3)', () => {
   const row = (over: Record<string, unknown> = {}) => [{ id: 's1', order_id: 'o1', status: 'delivered', shippo_transaction_id: 'tx-1', label_url: null, ...over }]
 
-  test('a Shippo label marked delivered goes back to shipped: one batch behind the order lock, and Shippo is not asked', async () => {
+  test('a Shippo label marked delivered goes back to where the carrier says it is: on its way when the carrier says so, shipped otherwise; one batch behind the order lock, no list read, no refund (re-review R8)', async () => {
+    const undone = () => JSON.stringify(live.batches.at(-1))
+    for (const [word, want] of [['TRANSIT', 'in_transit'], ['RETURNED', 'returned'], ['FAILURE', 'failure'], ['PRE_TRANSIT', 'shipped'], ['UNKNOWN', 'shipped'], [null, 'shipped'], ['DELIVERED', 'shipped']] as const) {
+      live.rows = [row()]
+      live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }]]
+      vi.mocked(getTransaction).mockResolvedValue(tx({ trackingStatus: word }))
+      expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+      expect((live.batches.at(-1) as unknown[]).length).toBe(2)
+      expect(undone(), String(word)).toContain(`"${want}"`)
+      expect(undone()).toContain('delivered_at = null')
+    }
+    expect(live.batches).toHaveLength(7)
+    // the carrier cannot be asked: shipped, as before (Refresh tracking puts it right), and the undo still goes through
     live.rows = [row()]
     live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }]]
+    vi.mocked(getTransaction).mockRejectedValue(new ShippoError('timeout'))
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
-    expect(live.batches).toHaveLength(1)
-    expect((live.batches[0] as unknown[]).length).toBe(2)
-    expect(JSON.stringify(live.batches[0])).toContain("status = 'shipped', delivered_at = null")
-    expect(getTransaction).not.toHaveBeenCalled()
+    expect(undone()).toContain('"shipped"')
+    logged.mockRestore()
     expect(listLabelsOf).not.toHaveBeenCalled()
     expect(refundLabel).not.toHaveBeenCalled()
   })
 
-  test('refused in words, with nothing written: one that is not delivered, a hand shipment (it has its own Undo), a voided one, one gone', async () => {
+  test('tracking added by hand and marked delivered by mistake has the same Undo: back to shipped, and Shippo is not asked (re-review R8)', async () => {
+    live.rows = [row({ shippo_transaction_id: null, tracked: true })]
+    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }]]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(JSON.stringify(live.batches[0])).toContain('"shipped"')
+    expect(getTransaction).not.toHaveBeenCalled()
+  })
+
+  test('refused in words, with nothing written: one that is not delivered, a local delivery or pickup done (it has its own Undo), a voided one, one gone', async () => {
     live.rows = [row({ status: 'shipped' })]
     expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This shipment is not marked delivered.' })
     live.rows = [row({ status: 'voided' })]
     expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This shipment is not marked delivered.' })
-    live.rows = [row({ shippo_transaction_id: null })]
-    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This one has no Shippo label. Use its own Undo or Remove.' })
+    live.rows = [row({ shippo_transaction_id: null, tracked: false })]
+    expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This one has no tracking. Use its own Undo.' })
     live.rows = [[]]
     expect(await undoShipmentDelivered({ shipmentId: 's1' })).toEqual({ ok: false, message: 'That shipment is gone.' })
     expect(live.batches).toEqual([])

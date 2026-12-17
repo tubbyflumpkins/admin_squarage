@@ -39,7 +39,7 @@ export type ShipmentView = {
   removed: boolean
   /** A shipment with no Shippo label can be taken off: its button's words, or null */
   removable: 'Remove tracking' | 'Undo delivered' | null
-  /** A Shippo label marked delivered: the mark can be taken back (to shipped); a hand shipment's own Undo is `removable` */
+  /** A Shippo label, or tracking added by hand, marked delivered: the mark can be taken back; the Undo of a local delivery or pickup done is `removable` */
   undoDelivered: boolean
   email: EmailLine
 }
@@ -142,7 +142,7 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     removed: row.status === 'voided' && stored.released === null && stored.transactionIds.length === 0,
     refund: row.status !== 'voided' || stored.transactionIds.length === 0 ? null : refundViewOf(stored, now, row.shippedDay),
     removable: stored.transactionIds.length > 0 || stored.urls.length > 0 || row.status === 'buying' ? null : row.carrier === null && (row.service === 'Local delivery' || row.service === 'Pickup') ? 'Undo delivered' : 'Remove tracking',
-    undoDelivered: row.status === 'delivered' && row.shippoTransactionId !== null && stored.released === null,
+    undoDelivered: row.status === 'delivered' && (row.shippoTransactionId !== null || row.trackingNumber !== null) && stored.released === null,
     email: emailLineOf(email, hasAddress, row.status, now),
   }
 }

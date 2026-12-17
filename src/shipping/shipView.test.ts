@@ -87,8 +87,12 @@ describe('a shipment as the card is given it', () => {
     expect(shipmentViewOf(row({ status: 'delivered' }), null, true, NOW).undoDelivered).toBe(true)
     expect(shipmentViewOf(row(), null, true, NOW).undoDelivered).toBe(false)
     expect(shipmentViewOf(row({ status: 'voided' }), null, true, NOW).undoDelivered).toBe(false)
-    const hand = shipmentViewOf(row({ status: 'delivered', labelUrl: null, shippoTransactionId: null, carrier: null, service: 'Pickup' }), null, true, NOW)
+    const hand = shipmentViewOf(row({ status: 'delivered', labelUrl: null, shippoTransactionId: null, carrier: null, service: 'Pickup', trackingNumber: null }), null, true, NOW)
     expect(hand).toMatchObject({ undoDelivered: false, removable: 'Undo delivered' })
+    // tracking added by hand and marked delivered: the same Undo delivered as a label's, beside its Remove tracking (re-review R8)
+    const byHand = shipmentViewOf(row({ status: 'delivered', labelUrl: null, shippoTransactionId: null, carrier: 'Freight Co', trackingNumber: 'PRO123' }), null, true, NOW)
+    expect(byHand).toMatchObject({ undoDelivered: true, removable: 'Remove tracking' })
+    expect(shipmentViewOf(row({ labelUrl: null, shippoTransactionId: null, carrier: 'Freight Co', trackingNumber: 'PRO123' }), null, true, NOW).undoDelivered).toBe(false)
   })
 
   test('it never carries a Shippo id: the transaction is read for whether there is one, and no more', () => {

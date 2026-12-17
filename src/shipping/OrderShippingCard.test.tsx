@@ -574,6 +574,16 @@ describe('a shipment', () => {
     expect(voidLabel).toHaveBeenCalledWith({ shipmentId: 's1' })
   })
 
+  test('tracking added by hand and marked delivered has Undo delivered (the mark taken back) beside Remove tracking (the tracking taken off) (re-review R8)', async () => {
+    vi.mocked(undoShipmentDelivered).mockResolvedValue({ ok: true, data: undefined })
+    draw(view({ state: 'delivered', shipments: [shipment({ status: 'delivered', deliveredDay: '2026-12-16', throughShippo: false, labelUrls: [], removable: 'Remove tracking', undoDelivered: true })] }))
+    expect(screen.getByRole('button', { name: 'Remove tracking' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Undo delivered' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Undo it?' }))
+    expect(undoShipmentDelivered).toHaveBeenCalledWith({ shipmentId: 's1' })
+    expect(removeShipment).not.toHaveBeenCalled()
+  })
+
   test('a Shippo label marked delivered has Undo delivered (two presses) and no Void label or Mark delivered; one not delivered has no Undo (review 2, I3)', async () => {
     vi.mocked(undoShipmentDelivered).mockResolvedValue({ ok: true, data: undefined })
     const { unmount } = draw(view({ shipments: [shipment({ status: 'delivered', deliveredDay: '2026-12-16', undoDelivered: true })] }))

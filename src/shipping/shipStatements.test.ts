@@ -135,14 +135,15 @@ describe('giving a label back, and the rest', () => {
     expect(q(rememberLabels('s1', '{}', null)).params).toContain(null)
   })
 
-  test('Undo delivered on a Shippo label: the order locked first; only a delivered row with a Shippo transaction goes back to shipped, its delivered day cleared (review 2, I3)', () => {
+  test('Undo delivered: the order locked first; only a delivered row with a Shippo transaction or a tracking number goes back, to shipped or to where the carrier says it is, its delivered day cleared (review 2, I3; re-review R8)', () => {
     const [lock, undo] = undoDelivered('o1', 's1')
     expect(undoDelivered('o1', 's1')).toHaveLength(2)
     expect(q(lock).sql).toContain('for update')
-    expect(q(undo).sql).toContain("update shipments set status = 'shipped', delivered_at = null")
-    expect(q(undo).sql).toContain("status = 'delivered' and shippo_transaction_id is not null")
+    expect(q(undo).sql).toMatch(/update shipments set status = \$1, delivered_at = null/)
+    expect(q(undo).sql).toContain("status = 'delivered' and (shippo_transaction_id is not null or tracking_number is not null)")
     expect(q(undo).sql).toContain('returning id')
-    expect(q(undo).params).toEqual(['s1', 'o1'])
+    expect(q(undo).params).toEqual(['shipped', 's1', 'o1'])
+    expect(q(undoDelivered('o1', 's1', 'in_transit')[1]).params).toEqual(['in_transit', 's1', 'o1'])
   })
 
   test('removing a hand shipment keeps the row as voided (its email record would go with a delete) and ends a waiting email; never a row with a transaction or label', () => {

@@ -1102,10 +1102,18 @@ test.describe('giving a label back, tracking, by hand', () => {
     await shipping.getByRole('button', { name: 'Undo delivered' }).click()
     expect((await shipmentsOf(order.id))[0].status).toBe('delivered')
     await shipping.getByRole('button', { name: 'Undo it?' }).click()
-    await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'shipped', delivered: false })
+    // it goes back to where the carrier says the parcel is (on its way), not a step further back, with no delivered day (re-review R8)
+    await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'in_transit', delivered: false })
     expect((await statusOf(request, order.token)).state).toBe('shipped')
     await expect(shipping.getByRole('button', { name: 'Void label' })).toBeVisible()
     await expect(shipping.getByRole('button', { name: 'Undo delivered' })).toHaveCount(0)
+    // a carrier that says nothing yet: a second wrong press is undone to shipped
+    await fakeShippo.track('UNKNOWN')
+    await shipping.getByRole('button', { name: 'Mark delivered' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('delivered')
+    await shipping.getByRole('button', { name: 'Undo delivered' }).click()
+    await shipping.getByRole('button', { name: 'Undo it?' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'shipped', delivered: false })
     expect((await fakeShippo.calls()).filter((call) => call.path === '/refunds/')).toHaveLength(0)
     // the carrier may deliver it again
     await fakeShippo.track('DELIVERED')
@@ -1136,6 +1144,14 @@ test.describe('giving a label back, tracking, by hand', () => {
     // a hand shipment has no refresh and no void
     await expect(shipping.getByRole('button', { name: 'Refresh tracking' })).toHaveCount(0)
     await expect(shipping.getByRole('button', { name: 'Void label' })).toHaveCount(0)
+    // marked delivered by mistake, it has the same Undo delivered as a label: back to shipped, the tracking kept (re-review R8)
+    await shipping.getByRole('button', { name: 'Mark delivered' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('delivered')
+    await shipping.getByRole('button', { name: 'Undo delivered' }).click()
+    await shipping.getByRole('button', { name: 'Undo it?' }).click()
+    await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'shipped', delivered: false, tracking_number: 'FRT-1' })
+    await expect(shipping.getByRole('button', { name: 'Undo delivered' })).toHaveCount(0)
+    expect(await fakeShippo.calls()).toEqual([])
   })
 
   test('a local delivery and a pickup have no label path: one button each, no email, and the order is delivered', async ({ page, context, baseURL, request }) => {
