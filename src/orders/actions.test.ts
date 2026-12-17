@@ -120,8 +120,9 @@ const LINE_TARGET = (step: string) =>
 // The days after a move: earlier steps keep theirs, later ones lose it, the step keeps its own or takes the studio's today
 const DAYS_AFTER = (step: string) =>
   `(case when ${step} = 'placed' then '{}'::jsonb else (select coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) from jsonb_each(coalesce(o.step_days, '{}'::jsonb)) e where ${RANK('e.key')} < ${RANK(step)}) || jsonb_build_object(${step}, coalesce(o.step_days ->> ${step}, to_char(now() at time zone 'America/Los_Angeles', 'YYYY-MM-DD'))) end)`
-// What ends a write that changes a line: while a paid order has not shipped, its lines to make decide the step
-const FOLLOW = `update orders o set step = said.step, step_days = ${DAYS_AFTER('said.step')} from (select (case when bool_and(it.state in ('ready', 'delivered')) then 'built' when bool_or(it.state <> 'to_build') then 'in_production' else 'placed' end)::text as step from order_items it where it.order_id = $1 and not it.from_stock having count(*) > 0) said where o.id = $2 and o.paid_day is not null and o.cancelled_at is null and ${RANK('o.step')} <= 2 and said.step <> coalesce(o.step, 'placed') returning o.step`
+// What ends a write that changes a line: while a paid order has not shipped, its lines decide the step (handed over once every line is delivered, else what its lines to make say)
+const RANK_FOR = (step: string) => `(case when o.delivery = 'local_delivery' and ${RANK(step)} = 3 then 2 else ${RANK(step)} end)`
+const FOLLOW = `update orders o set step = said.step, step_days = ${DAYS_AFTER('said.step')} from (select (case when bool_and(it.state = 'delivered') then (select case ord.delivery when 'pickup' then 'picked_up' else 'delivered' end from orders ord where ord.id = $1) when count(*) filter (where not it.from_stock) = 0 then null when bool_and(it.state in ('ready', 'delivered')) filter (where not it.from_stock) then 'built' when bool_or(it.state <> 'to_build') filter (where not it.from_stock) then 'in_production' else 'placed' end)::text as step from order_items it where it.order_id = $2 having count(*) > 0) said where o.id = $3 and o.paid_day is not null and o.cancelled_at is null and ${RANK_FOR('o.step')} <= 2 and said.step is not null and said.step <> coalesce(o.step, 'placed') returning o.step`
 
 /**
  * The one transaction an order write is, checked whole: the order `orderId` locked, the guard for the Stripe
@@ -133,7 +134,7 @@ function written(orderId = 'o1', owner: string | null = 'u-build', guard: { clos
   expect(transactions()).toBe(1)
   const [lock, ...after] = executed()
   const [write, remove, make, ...more] = guard === 'unguarded' ? after : guardedBy(after, orderId, guard.closed)
-  expect(more).toEqual(followed ? [{ text: FOLLOW, params: [orderId, orderId] }] : [])
+  expect(more).toEqual(followed ? [{ text: FOLLOW, params: [orderId, orderId, orderId] }] : [])
   expect(lock).toEqual({ text: LOCK, params: [orderId] })
   expect(remove).toEqual({ text: REMOVE, params: [orderId] })
   expect(make).toEqual({ text: MAKE, params: [orderId, owner] })

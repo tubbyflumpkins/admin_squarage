@@ -91,9 +91,11 @@ function followsTheLines(more: { sql: string; params: unknown[] }[], taskId = 't
   expect(more).toHaveLength(1)
   const text = flat(more[0].sql)
   expect(text).toMatch(/^update orders o set step = said\.step, step_days = /)
-  expect(text).toContain('from order_items it where it.order_id = (select line.order_id from order_items line where line.task_id = $1) and not it.from_stock having count(*) > 0')
-  expect(text).toContain('where o.id = (select line.order_id from order_items line where line.task_id = $2) and o.paid_day is not null and o.cancelled_at is null')
-  expect(more[0].params).toEqual([taskId, taskId])
+  // every line of the order is read (all delivered is handed over), the lines to make decide the rest
+  expect(text).toContain('from orders ord where ord.id = (select line.order_id from order_items line where line.task_id = $1)')
+  expect(text).toContain('from order_items it where it.order_id = (select line.order_id from order_items line where line.task_id = $2) having count(*) > 0')
+  expect(text).toContain('where o.id = (select line.order_id from order_items line where line.task_id = $3) and o.paid_day is not null and o.cancelled_at is null')
+  expect(more[0].params).toEqual([taskId, taskId, taskId])
 }
 
 const someone = { id: 'u1', name: 'Dylan', email: 'd@example.com', role: 'admin' as const }

@@ -1,7 +1,7 @@
 import { DELIVERIES, ORDER_STEPS, orderNumber, type ItemState } from './order'
 import {
   CUSTOMER_STEP_LABELS, STEPS_FOR, STEP_LABELS, STEP_RANK, isDone, lineStateFor, nextStep, stepAfterLines, stepDaysAfter, stepDaysOf, stepFromLines, stepOf,
-  stepProblem, trackerOf, asksFirst, stepEmailOf, STEP_EMAILS } from './steps'
+  stepProblem, trackerOf, asksFirst, stepEmailOf, STEP_EMAILS, stepOfLines, lastStepOf } from './steps'
 
 const made = (state: ItemState) => ({ fromStock: false, state })
 const stock = (state: ItemState) => ({ fromStock: true, state })
@@ -84,15 +84,15 @@ test('the lines to make say placed, in production or built; lines from stock say
 
 test('a line moves the step only on a paid order that is not cancelled and has not shipped', () => {
   const lines = [made('ready')]
-  expect(stepAfterLines({ step: 'placed', paid: true, cancelled: false }, lines)).toBe('built')
-  expect(stepAfterLines({ step: 'built', paid: true, cancelled: false }, [made('building')])).toBe('in_production')
-  expect(stepAfterLines({ step: 'in_production', paid: true, cancelled: false }, [made('to_build')])).toBe('placed')
-  expect(stepAfterLines({ step: 'placed', paid: false, cancelled: false }, lines)).toBe('placed')
-  expect(stepAfterLines({ step: 'placed', paid: true, cancelled: true }, lines)).toBe('placed')
-  expect(stepAfterLines({ step: 'shipped', paid: true, cancelled: false }, [made('building')])).toBe('shipped')
-  expect(stepAfterLines({ step: 'picked_up', paid: true, cancelled: false }, [made('to_build')])).toBe('picked_up')
+  expect(stepAfterLines({ delivery: 'shipping', step: 'placed', paid: true, cancelled: false }, lines)).toBe('built')
+  expect(stepAfterLines({ delivery: 'shipping', step: 'built', paid: true, cancelled: false }, [made('building')])).toBe('in_production')
+  expect(stepAfterLines({ delivery: 'shipping', step: 'in_production', paid: true, cancelled: false }, [made('to_build')])).toBe('placed')
+  expect(stepAfterLines({ delivery: 'shipping', step: 'placed', paid: false, cancelled: false }, lines)).toBe('placed')
+  expect(stepAfterLines({ delivery: 'shipping', step: 'placed', paid: true, cancelled: true }, lines)).toBe('placed')
+  expect(stepAfterLines({ delivery: 'shipping', step: 'shipped', paid: true, cancelled: false }, [made('building')])).toBe('shipped')
+  expect(stepAfterLines({ delivery: 'shipping', step: 'picked_up', paid: true, cancelled: false }, [made('to_build')])).toBe('picked_up')
   // nothing to make: the step is whatever it was set to
-  expect(stepAfterLines({ step: 'in_production', paid: true, cancelled: false }, [stock('ready')])).toBe('in_production')
+  expect(stepAfterLines({ delivery: 'shipping', step: 'in_production', paid: true, cancelled: false }, [stock('ready')])).toBe('in_production')
 })
 
 test('the days after a move: earlier steps keep theirs, later ones go, the step keeps its own or takes today', () => {
@@ -160,4 +160,37 @@ test('the steps that offer an email: in production, built and ready for pickup; 
   expect([...STEP_EMAILS]).toEqual(['in_production', 'built', 'ready_for_pickup'])
   for (const step of STEP_EMAILS) expect(stepEmailOf(step)).toBe(step)
   for (const step of ['placed', 'shipped', 'delivered', 'picked_up'] as const) expect(stepEmailOf(step)).toBeNull()
+})
+
+test('every line delivered, from stock included, is handed over: the delivery\'s last step; one line short of it is not', () => {
+  expect(lastStepOf('shipping')).toBe('delivered')
+  expect(lastStepOf('pickup')).toBe('picked_up')
+  expect(lastStepOf('local_delivery')).toBe('delivered')
+  expect(stepOfLines('shipping', [made('delivered'), stock('delivered')])).toBe('delivered')
+  expect(stepOfLines('pickup', [made('delivered')])).toBe('picked_up')
+  expect(stepOfLines('local_delivery', [stock('delivered')])).toBe('delivered')
+  // a stock line still here: the lines to make say built, no more
+  expect(stepOfLines('shipping', [made('delivered'), stock('ready')])).toBe('built')
+  expect(stepOfLines('shipping', [made('delivered'), made('ready')])).toBe('built')
+  expect(stepOfLines('shipping', [])).toBeNull()
+})
+
+test('an order of stock items only says nothing until it is handed over: it stays where it is', () => {
+  expect(stepOfLines('shipping', [stock('ready'), stock('ready')])).toBeNull()
+  for (const step of ['placed', 'in_production', 'built'] as const) {
+    expect(stepAfterLines({ delivery: 'shipping', step, paid: true, cancelled: false }, [stock('ready')])).toBe(step)
+    expect(stepAfterLines({ delivery: 'pickup', step, paid: true, cancelled: false }, [stock('delivered')])).toBe('picked_up')
+  }
+})
+
+test('stepAfterLines: every line delivered moves an order at Built or below to its last step; one shipped or later, not paid or cancelled stays', () => {
+  const all = [made('delivered'), stock('delivered')]
+  for (const step of ['placed', 'in_production', 'built'] as const) {
+    expect(stepAfterLines({ delivery: 'shipping', step, paid: true, cancelled: false }, all)).toBe('delivered')
+    expect(stepAfterLines({ delivery: 'pickup', step, paid: true, cancelled: false }, all)).toBe('picked_up')
+    expect(stepAfterLines({ delivery: 'local_delivery', step, paid: true, cancelled: false }, all)).toBe('delivered')
+    expect(stepAfterLines({ delivery: 'shipping', step, paid: false, cancelled: false }, all)).toBe(step)
+    expect(stepAfterLines({ delivery: 'shipping', step, paid: true, cancelled: true }, all)).toBe(step)
+  }
+  expect(stepAfterLines({ delivery: 'shipping', step: 'shipped', paid: true, cancelled: false }, all)).toBe('shipped')
 })

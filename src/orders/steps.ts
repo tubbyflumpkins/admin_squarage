@@ -94,14 +94,30 @@ export function stepFromLines(items: readonly { fromStock: boolean; state: ItemS
   return made.some((item) => item.state !== 'to_build') ? 'in_production' : 'placed'
 }
 
+/** The last step of a delivery: delivered, or picked up. */
+export const lastStepOf = (delivery: Delivery): OrderStep => STEPS_FOR[delivery][STEPS_FOR[delivery].length - 1]
+
+/**
+ * What the lines alone say of an order: handed over (the delivery's last step) once EVERY line, from stock
+ * included, is delivered; else what the lines to make say (stepFromLines), which is nothing (null) for an order
+ * with no line to make. So a paid order of stock items only says nothing until it is handed over: it stays where
+ * it is (placed, when new) until a label, a handover or a person moves it. THE one rule: a line write
+ * (stepAfterLines) and the one-time backfill (scripts/backfillOrderSteps.ts) both read the lines with it.
+ */
+export function stepOfLines(delivery: Delivery, items: readonly { fromStock: boolean; state: ItemState }[]): OrderStep | null {
+  if (items.length > 0 && items.every((item) => item.state === 'delivered')) return lastStepOf(delivery)
+  return stepFromLines(items)
+}
+
 /**
  * The step after a line changed (a build to-do ticked or reopened, a state set on the Schedule, a line added or
- * removed): while a paid order that is not cancelled has not shipped, its lines decide between placed, in
- * production and built. From shipped on, and on an order not paid, a line moves nothing. (stepFollowsLines, in SQL.)
+ * removed): while a paid order that is not cancelled has not shipped, its lines decide (stepOfLines): placed, in
+ * production or built, or handed over once every line is delivered. From shipped on, and on an order not paid,
+ * a line moves nothing. (stepFollowsLines, in SQL.)
  */
-export function stepAfterLines(order: { step: OrderStep; paid: boolean; cancelled: boolean }, items: readonly { fromStock: boolean; state: ItemState }[]): OrderStep {
+export function stepAfterLines(order: { delivery: Delivery; step: OrderStep; paid: boolean; cancelled: boolean }, items: readonly { fromStock: boolean; state: ItemState }[]): OrderStep {
   if (!order.paid || order.cancelled || STEP_RANK[order.step] > 2) return order.step
-  return stepFromLines(items) ?? order.step
+  return stepOfLines(order.delivery, items) ?? order.step
 }
 
 /**

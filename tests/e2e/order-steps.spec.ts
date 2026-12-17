@@ -73,7 +73,7 @@ test('set by hand, an order ends as the rules say: every delivery, from every st
                 else if (item.taskId !== null) expect([what, item.taskOpen]).toEqual([what, false])
               }
               expect(planBuildTasks(stored)).toEqual({ create: [], remove: [] })
-              expect([what, stepAfterLines({ step: to, paid: true, cancelled: false }, stored.items)]).toEqual([what, to])
+              expect([what, stepAfterLines({ delivery, step: to, paid: true, cancelled: false }, stored.items)]).toEqual([what, to])
             }
           } else if (!paid) expect([what, after.step]).toEqual([what, from])
         }
@@ -106,11 +106,25 @@ test('the step follows the lines as stepAfterLines says: every pair of line stat
             await send([lockOrder(order.id), stepFollowsLines(order.id)])
             const after = await stepOfOrder(order.id)
             const before = stepOf('shipping', step)
-            const want = stepAfterLines({ step: before, paid, cancelled: false }, lines)
+            const want = stepAfterLines({ delivery: 'shipping', step: before, paid, cancelled: false }, lines)
             expect([what, stepOf('shipping', after.step)]).toEqual([what, want])
             if (want !== before) expect([what, after.days]).toEqual([what, stepDaysAfter({}, want, today)])
           }
         }
+      }
+    }
+  }
+  // every line delivered, from stock included, is handed over: the delivery's own last step, from Built or below, never from an order not paid
+  for (const delivery of DELIVERIES) {
+    for (const step of [null, 'in_production', 'built'] as const) {
+      for (const stockOnly of [true, false]) {
+        const what = `${delivery} ${step}: every line delivered${stockOnly ? ', stock only' : ''}`
+        const lines: Line[] = [{ fromStock: stockOnly, state: 'delivered', task: null }, { fromStock: true, state: 'delivered', task: null }]
+        const order = await orderAt(`Step follows ${what}`, { delivery, paid: true, step }, lines)
+        await send([lockOrder(order.id), stepFollowsLines(order.id)])
+        const want = stepAfterLines({ delivery, step: stepOf(delivery, step), paid: true, cancelled: false }, lines)
+        expect([what, want]).toEqual([what, delivery === 'pickup' ? 'picked_up' : 'delivered'])
+        expect([what, (await stepOfOrder(order.id)).step]).toEqual([what, want])
       }
     }
   }
@@ -208,7 +222,8 @@ test('through the actions: the first line started makes the order In production,
 
   // reopened, the order is in production again and the built day is gone
   expect(await taskAct(page, baseURL, 'reopenTask', { id: String(chairsLine.task) })).toContain('"ok":true')
-  expect(await stepOfOrder(order.id)).toMatchObject({ step: 'in_production', days: { in_production: today } })
+  expect((await stepOfOrder(order.id)).step).toBe('in_production')
+  expect((await stepOfOrder(order.id)).days).toEqual({ in_production: today })
 
   // by hand to Shipped: both lines ready, both tasks ticked
   expect(await orderAct(page, baseURL, 'setOrderStep', { id: order.id, step: 'shipped' })).toContain('"ok":true')

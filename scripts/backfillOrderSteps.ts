@@ -1,6 +1,6 @@
 import type { Day } from '@/kit/days'
 import { orderNumber, type Delivery, type ItemState, type OrderStep, type StepDays } from '@/orders/order'
-import { STEPS_FOR, STEP_LABELS, STEP_RANK, isStep, stepFromLines } from '@/orders/steps'
+import { STEPS_FOR, STEP_LABELS, STEP_RANK, isStep, lastStepOf, stepOfLines } from '@/orders/steps'
 import { isLive } from '@/shipping/labels'
 
 // The plan of the order step backfill (migration 0006): for each order with no step stored, the step it has
@@ -39,14 +39,17 @@ const earlier = (days: (Day | null)[]): Day | null => days.reduce<Day | null>((b
 export function stepOfRows(order: StepRows['orders'][number], items: StepRows['items'], shipments: StepRows['shipments']): OrderStep {
   if (!order.paid) return 'placed'
   const steps = STEPS_FOR[order.delivery]
-  const last = steps[steps.length - 1]
+  const last = lastStepOf(order.delivery)
   const live = shipments.filter((one) => isLive(one.status))
   if (live.length > 0 && live.every((one) => one.deliveredDay !== null || one.status === 'delivered')) return last
-  if (items.length > 0 && items.every((line) => line.state === 'delivered')) return last
+  // The lines' own word, by the one rule a line write uses (stepOfLines): every line delivered is handed over,
+  // whatever is still out; an order of stock items only says nothing, and is placed until something moves it
+  const lines = stepOfLines(order.delivery, items)
+  if (lines === last) return last
   // A local delivery has no step between built and delivered
   const out = steps.find((step) => STEP_RANK[step] === 3)
   if (live.length > 0 && out) return out
-  return stepFromLines(items) ?? 'placed'
+  return lines ?? 'placed'
 }
 
 /** The days that are known for the steps up to `step`: built from the build tasks, shipped and delivered from the shipments. Never a guess. */

@@ -32,6 +32,18 @@ export function lockOrderOfTask(taskId: string): SQL {
 }
 
 /**
+ * The row of the order a shipment belongs to, locked until the transaction ends: the first statement of a
+ * shipping write that knows only its shipment (a purchase completed, the carrier's word, Mark delivered). The
+ * same lock as lockOrder, first. A shipment that is gone finds no order and locks nothing.
+ */
+export function lockOrderOfShipment(shipmentId: string): SQL {
+  return sql`select o.id from orders o where o.id = ${orderOfShipment(shipmentId)} for update`
+}
+
+/** The id of the order a shipment belongs to, as an expression (null when the shipment is gone). */
+export const orderOfShipment = (shipmentId: string): SQL => sql`(select s.order_id from shipments s where s.id = ${shipmentId})`
+
+/**
  * An order's project's name from its row, aliased `alias`: "Order #0023 · Sarah K." (orderLabel, in SQL: change
  * both together). The one copy: createOrder and saveOrderDetails name the project with it, and so does the
  * sales carry-over (scripts/carryOverDatabase.ts).
@@ -117,6 +129,13 @@ export function reconcileBuildTasks(orderId: string, ownerId: string | null): [S
 export const stepRankOf = (step: SQL): SQL =>
   sql`(case coalesce(${step}, 'placed') when 'placed' then 0 when 'in_production' then 1 when 'built' then 2 when 'shipped' then 3 when 'ready_for_pickup' then 3 else 4 end)`
 
+/**
+ * The rank of a stored step as its order's delivery reads it (stepOf, in SQL): a local delivery has no step
+ * between built and delivered, so a `shipped` or `ready_for_pickup` left on one (its delivery was changed after)
+ * is built. For the other two deliveries a step the delivery lacks reads as its own at the same rank.
+ */
+export const stepRankFor = (delivery: SQL, step: SQL): SQL => sql`(case when ${delivery} = 'local_delivery' and ${stepRankOf(step)} = 3 then 2 else ${stepRankOf(step)} end)`
+
 /** The studio's today, in SQL, as 'YYYY-MM-DD' text. */
 const STUDIO_TODAY = sql.raw(`to_char(now() at time zone '${STUDIO_TIME_ZONE}', 'YYYY-MM-DD')`)
 
@@ -144,7 +163,7 @@ const stepList = (delivery: Delivery) => sql.raw(STEPS_FOR[delivery].map((step) 
  * day as they are now) when it is to build or building. An order not paid has no build tasks and its lines wait:
  * they follow the step when it is paid (payOrder). Answers the step, in one row, when the order moved.
  */
-function moveStep(orderId: string, to: SQL, options: { when?: SQL; forwardOnly?: boolean } = {}): SQL {
+function moveStep(orderId: string | SQL, to: SQL, options: { when?: SQL; forwardOnly?: boolean } = {}): SQL {
   const target = lineTargetOf(sql`moved.step`)
   const forward = options.forwardOnly ? sql` and ${stepRankOf(sql`target.step`)} > ${stepRankOf(sql`o.step`)}` : sql``
   return sql`
@@ -188,8 +207,10 @@ export function setStep(orderId: string, step: OrderStep): SQL {
  * pickup marked done, tracking refreshed): the order goes FORWARD to what its live shipments say, and never back.
  * Every live shipment arrived: delivered (picked up for a pickup). Else one is live: shipped (a pickup's is ready
  * for pickup; a local delivery has no such step and stays). One statement, for a batch that holds the order's lock.
+ * `orderId` is the order's id, or an expression that finds it (orderOfShipment). A shipment being bought, voided
+ * or released is not live, so an attempt that made no label moves nothing.
  */
-export function stepAfterShipment(orderId: string): SQL {
+export function stepAfterShipment(orderId: string | SQL): SQL {
   const live = sql`s.order_id = o.id and s.status not in ('buying', 'voided')`
   const to = sql`case
     when not exists (select 1 from shipments s where ${live}) then null
@@ -203,14 +224,15 @@ export function stepAfterShipment(orderId: string): SQL {
  * shipped or arrived and has no live shipment left is built again. One with a live shipment left, or one not yet
  * shipped, stays. One statement, for a batch that holds the order's lock.
  */
-export function stepAfterUnshipment(orderId: string): SQL {
+export function stepAfterUnshipment(orderId: string | SQL): SQL {
   return moveStep(orderId, sql`'built'`, { when: sql`${stepRankOf(sql`o.step`)} >= 3 and not exists (select 1 from shipments s where s.order_id = o.id and s.status not in ('buying', 'voided'))` })
 }
 
 /**
- * stepAfterLines, in SQL: while a paid order that is not cancelled has not shipped, its lines to make decide the
- * step: placed while none is started, built once every one is ready (or delivered), in production between. An
- * order with no line to make keeps its step, and so does one shipped or later. `orderId` is the order's id, or
+ * stepAfterLines, in SQL: while a paid order that is not cancelled has not shipped, its lines decide the step
+ * (stepOfLines): handed over (delivered, or picked up) once EVERY line, from stock included, is delivered; else
+ * its lines to make say placed while none is started, built once every one is ready, in production between. An
+ * order with no line to make keeps its step until every line is delivered, and so does one shipped or later. `orderId` is the order's id, or
  * an expression that finds it (stepFollowsLinesOfTask). Run again, it changes nothing. It ends every
  * transaction that changes a line's state or which lines an order has (a line added, saved, removed or set on
  * the Schedule, a step set by hand, a build task ticked or reopened), behind the order's lock: a new writer of
@@ -221,12 +243,17 @@ export function stepFollowsLines(orderId: string | SQL): SQL {
   return sql`
     update orders o set step = said.step, step_days = ${daysAfter(sql`o.step_days`, sql`said.step`)}
     from (
-      select (case when bool_and(it.state in ('ready', 'delivered')) then 'built' when bool_or(it.state <> 'to_build') then 'in_production' else 'placed' end)::text as step
-      from order_items it where it.order_id = ${id} and not it.from_stock
+      select (case
+        when bool_and(it.state = 'delivered') then (select case ord.delivery when 'pickup' then 'picked_up' else 'delivered' end from orders ord where ord.id = ${id})
+        when count(*) filter (where not it.from_stock) = 0 then null
+        when bool_and(it.state in ('ready', 'delivered')) filter (where not it.from_stock) then 'built'
+        when bool_or(it.state <> 'to_build') filter (where not it.from_stock) then 'in_production'
+        else 'placed' end)::text as step
+      from order_items it where it.order_id = ${id}
       having count(*) > 0
     ) said
     where o.id = ${id} and o.paid_day is not null and o.cancelled_at is null
-      and ${stepRankOf(sql`o.step`)} <= 2 and said.step <> coalesce(o.step, 'placed')
+      and ${stepRankFor(sql`o.delivery`, sql`o.step`)} <= 2 and said.step is not null and said.step <> coalesce(o.step, 'placed')
     returning o.step`
 }
 

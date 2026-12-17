@@ -1,3 +1,4 @@
+import { DELIVERIES, ITEM_STATES } from '@/orders/order'
 import { stepAfterLines } from '@/orders/steps'
 import { knownDays, planSteps, stepOfRows, summaryLines, type StepRows } from './backfillOrderSteps'
 
@@ -13,10 +14,35 @@ describe('the step an order has reached, from its rows', () => {
   test('a paid order with nothing shipped is what its lines to make say, as a line write would leave it', () => {
     for (const states of [['to_build', 'to_build'], ['building', 'to_build'], ['ready', 'to_build'], ['ready', 'ready']] as const) {
       const items = states.map((state) => line({ state }))
-      expect(stepOfRows(order(), items, [])).toBe(stepAfterLines({ step: 'placed', paid: true, cancelled: false }, items))
+      expect(stepOfRows(order(), items, [])).toBe(stepAfterLines({ delivery: 'shipping', step: 'placed', paid: true, cancelled: false }, items))
     }
     expect(stepOfRows(order(), [line({ state: 'ready' }), line({ state: 'building' })], [])).toBe('in_production')
     expect(stepOfRows(order(), [line({ state: 'ready' }), line({ fromStock: true, state: 'ready' })], [])).toBe('built')
+  })
+
+  test('THE SHARED TABLE: with nothing shipped, the backfill reads the lines exactly as a line write leaves a new paid order, for every delivery and every one or two lines', () => {
+    // a line from stock is never to build or being built
+    const shapes = [false, true].flatMap((fromStock) => ITEM_STATES.filter((state) => !fromStock || state === 'ready' || state === 'delivered').map((state) => ({ fromStock, state })))
+    const sets = [[], ...shapes.map((one) => [one]), ...shapes.flatMap((one) => shapes.map((two) => [one, two]))]
+    let compared = 0
+    for (const delivery of DELIVERIES) {
+      for (const set of sets) {
+        const items = set.map((one) => line(one))
+        const live = stepAfterLines({ delivery, step: 'placed', paid: true, cancelled: false }, items)
+        expect([delivery, set, stepOfRows(order({ delivery }), items, [])]).toEqual([delivery, set, live])
+        compared++
+      }
+    }
+    expect(compared).toBe(3 * (1 + 6 + 36))
+  })
+
+  test('a paid order of stock items only is placed, in the backfill as live, until a label, a handover or a person moves it; handed over once every one is delivered', () => {
+    const ready = [line({ fromStock: true, state: 'ready' }), line({ fromStock: true, state: 'ready' })]
+    expect(stepOfRows(order(), ready, [])).toBe('placed')
+    expect(stepAfterLines({ delivery: 'shipping', step: 'placed', paid: true, cancelled: false }, ready)).toBe('placed')
+    const gone = [line({ fromStock: true, state: 'delivered' })]
+    expect(stepOfRows(order({ delivery: 'pickup' }), gone, [])).toBe('picked_up')
+    expect(stepAfterLines({ delivery: 'pickup', step: 'placed', paid: true, cancelled: false }, gone)).toBe('picked_up')
   })
 
   test('only lines from stock, or no lines: placed', () => {
