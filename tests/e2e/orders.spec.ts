@@ -78,9 +78,11 @@ test('an order: made, two lines, shipping, the total on the page and the list, t
   await expect(card(page, 'Money').getByText('$1,040.50')).toBeVisible()
 
   // A to-do on the order's own line
-  const quick = page.getByLabel('New task')
-  await quick.fill(taskTitle)
-  await quick.press('Enter')
+  await page.getByRole('button', { name: 'Add task', exact: true }).click()
+  const adding = page.getByRole('dialog', { name: 'New task' })
+  await adding.getByLabel('Title').fill(taskTitle)
+  await adding.getByRole('button', { name: 'Save' }).click()
+  await expect(adding).toBeHidden()
   await expect(page.getByRole('button', { name: taskTitle, exact: true })).toBeVisible()
 
   // The list: under Unpaid, with its lines and total
