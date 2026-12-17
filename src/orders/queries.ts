@@ -299,6 +299,12 @@ export async function getReceiptLink(orderId: string): Promise<ReceiptLink> {
   return receiptLinkFrom(row?.token, storeOrigin(process.env.STORE_SITE_URL))
 }
 
+/** Whether the order has a shipment row, whatever its status: the words of a refusal to mark it not paid or delete it (the writes hold the rule themselves). */
+export async function orderHasShipment(orderId: string): Promise<boolean> {
+  const [row] = await database().select({ id: shipments.id }).from(shipments).where(eq(shipments.orderId, orderId)).limit(1)
+  return row !== undefined
+}
+
 /** Every year a paid order that is not cancelled was paid in, newest first. */
 export async function orderYears(): Promise<number[]> {
   const rows = await database()

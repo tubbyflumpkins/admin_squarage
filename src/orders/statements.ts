@@ -308,17 +308,26 @@ export function payOrder(order: { id: string; paidDay: Day; paidVia: PaidVia; du
 }
 
 /**
+ * The order has no shipment row at all. ANY status counts as one: a label being bought, a live one, and one
+ * voided or released, which is still the record of money that went to Shippo (and of a refund asked). An order
+ * with one is never marked not paid and never deleted: it is cancelled, and keeps its record.
+ */
+export const noShipments = (orderId: SQL): SQL => sql`not exists (select 1 from shipments s where s.order_id = ${orderId})`
+
+/**
  * Not paid after all: clears the paid day, how and the due day, only while nothing has started (unpayProblem,
  * in SQL: change both together) and Stripe holds none of the order's money (stripeHolds, src/payments/rules.ts:
  * all it took refunded). The Stripe columns stay: a late event of a payment refunded in full must still find it
- * (`already_paid`), and a new payment replaces them whole (src/payments/statements.ts). Returns the order's id
- * when it took.
+ * (`already_paid`), and a new payment replaces them whole (src/payments/statements.ts). Never an order that has
+ * a shipment row, whatever its status (noShipments): not paid, it could be deleted, and its shipments would go
+ * with it. Returns the order's id when it took.
  */
 export function unpayOrder(orderId: string): SQL {
   return sql`
     update orders o set paid_day = null, paid_via = null, due_day = null, updated_at = now()
     where o.id = ${orderId} and o.paid_day is not null and o.cancelled_at is null
       and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0)
+      and ${noShipments(sql`o.id`)}
       and not exists (
         select 1 from order_items it left join tasks t on t.id = it.task_id
         where it.order_id = o.id
@@ -338,14 +347,17 @@ export const stripePaymentWaiting = sql<boolean>`(stripe_payment_intent_id is no
  * Deletes an order that is not paid (its lines cascade), then its project (its tasks and links cascade) only
  * if no order points at it. Not while Stripe holds a payment for it: a bank payment clearing, a payment that has
  * taken nothing yet (one someone stopped waiting for), or money taken and not all refunded (stripeKeepsOrder,
- * src/payments/rules.ts: change both together), or its record would go and the payment match no order.
+ * src/payments/rules.ts: change both together), or its record would go and the payment match no order. And
+ * never an order that has a shipment row (noShipments): `shipments.order_id` cascades, so the record of a label
+ * (money spent at Shippo, live there until it is voided) would go with the order.
  * The first answers the order's id when it went.
  */
 export function deleteOrderRows(orderId: string, projectId: string): [SQL, SQL] {
   return [
     sql`delete from orders where id = ${orderId} and paid_day is null and payment_pending_at is null
       and not ${stripePaymentWaiting}
-      and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0) returning id`,
+      and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0)
+      and ${noShipments(sql`orders.id`)} returning id`,
     sql`delete from projects where id = ${projectId} and not exists (select 1 from orders o where o.project_id = ${projectId})`,
   ]
 }

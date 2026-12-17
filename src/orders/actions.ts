@@ -15,7 +15,7 @@ import { changeAddress } from '@/shipping/shipStatements'
 import { addressFieldsOf, noAddress, sameFields } from './address'
 import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
 import { DELIVERIES, ITEM_STATES, ORDER_STEPS, type Delivery, type ItemState, type OrderStep } from './order'
-import { getBuildOrder, type BuildOrder } from './queries'
+import { getBuildOrder, orderHasShipment, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
 import { addLine, cancelOrderRow, deleteOrderRows, linesOf, newOrderRows, payOrder, projectNameOf, removeLine, saveLine, saveReceipt, setDueDay, setLineState, setStep, stepFollowsLines, stripePaymentWaiting, unpayOrder } from './statements'
 import { stepOf, stepProblem } from './steps'
@@ -52,6 +52,8 @@ const LAST_ITEM = 'A paid order keeps at least one item.'
 const SAVE_FAILED = 'That did not save. Try again.'
 const ITEM_CHANGED = 'An item on this order was removed. Close this and open it again.'
 const TOO_MANY = 'Keep an order under 100 items.'
+// A shipment's row is the record of a label (money at Shippo), so its order stays: it is cancelled, never unpaid or deleted
+const HAS_SHIPMENT = 'This order has a shipping record. Cancel it instead.'
 
 const id = z.string().min(1).max(255)
 const customerName = z
@@ -444,11 +446,14 @@ export async function markOrderUnpaid(input: unknown): Promise<ActionResult> {
     const problem = unpayRefusal(order)
     if (!order || problem) return fromRead(fail(problem ?? GONE))
     if (order.paidDay === null) return fromRead(ok())
+    if (await orderHasShipment(order.id)) return fromRead(fail(HAS_SHIPMENT))
     const unpaid = await writeOrder(order.id, unpayOrder(order.id))
     if (unpaid.length === 0) {
       const now = await getBuildOrder({ orderId: data.id })
       const refusal = unpayRefusal(now)
       if (refusal) return fail(refusal)
+      // A label bought in the meantime: the write's own WHERE refused it
+      if (now && now.paidDay !== null && (await orderHasShipment(order.id))) return fail(HAS_SHIPMENT)
       if (now?.paidDay !== null) return fail(SAVE_FAILED)
     }
     return ok()
@@ -613,6 +618,8 @@ export async function deleteOrder(input: unknown): Promise<ActionResult> {
     if (!order) return fromRead(fail(GONE))
     if (order.paidDay !== null) return fromRead(fail(PAID))
     if (stripeKeepsOrder(order)) return fromRead(fail(STRIPE_HOLDS_ORDER))
+    // Before the Stripe session is closed: an order with a shipment is not deleted, so nothing of it is touched
+    if (await orderHasShipment(data.id)) return fromRead(fail(HAS_SHIPMENT))
     const shut = await closeFirst(data.id)
     if ('refusal' in shut) return fail(shut.refusal)
     const answers = await sendClosedOrder(data.id, deleteOrderRows(data.id, order.projectId), shut.closed)
@@ -623,7 +630,8 @@ export async function deleteOrder(input: unknown): Promise<ActionResult> {
       const [still] = await read()
       if (!still) return fail(GONE)
       if (still.paidDay !== null) return fail(PAID)
-      return fail(stripeKeepsOrder(still) ? STRIPE_HOLDS_ORDER : SAVE_FAILED)
+      if (stripeKeepsOrder(still)) return fail(STRIPE_HOLDS_ORDER)
+      return fail((await orderHasShipment(data.id)) ? HAS_SHIPMENT : SAVE_FAILED)
     }
     return ok()
   } catch (error) {

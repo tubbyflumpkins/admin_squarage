@@ -2,7 +2,8 @@ import { expect, test, type Page } from '@playwright/test'
 import { addDays, formatDay, todayInStudio } from '@/kit/days'
 import { planBuildTasks } from '@/orders/buildTasks'
 import { DELIVERIES, ITEM_STATES, ORDER_STEPS, orderNumber, type Delivery, type ItemState, type OrderStep } from '@/orders/order'
-import { lockOrder, orderWrite, payOrder, setStep, stepAfterShipment, stepAfterUnshipment, stepFollowsLines } from '@/orders/statements'
+import { deleteOrderRows, lockOrder, orderWrite, payOrder, setStep, stepAfterShipment, stepAfterUnshipment, stepFollowsLines, unpayOrder } from '@/orders/statements'
+import { SHIPMENT_STATUSES } from '@/shipping/labels'
 import { STEPS_FOR, lineStateFor, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
 import { e2eDatabase as database } from './database'
 import { PREFIX, addTwoLines, callAction, card, errorsOf, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
@@ -249,6 +250,35 @@ test('an unpaid order can be set to any of its steps by hand: the step is stored
   expect(await orderAct(page, baseURL, 'setOrderStep', { id: order.id, step: 'built' })).toContain('"ok":true')
   expect((await stepOfOrder(order.id)).step).toBe('built')
   expect((await linesOf(order.id)).map((line) => [line.state, line.task])).toEqual([['to_build', null], ['to_build', null]])
+})
+
+test('an order with a shipment row, whatever its status, is never marked not paid and never deleted: the shipment is the record of a label', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const sql = database()
+  const words = 'This order has a shipping record. Cancel it instead.'
+  for (const status of SHIPMENT_STATUSES) {
+    // paid, nothing started: Mark not paid would take it, but for the shipment
+    const paid = await orderAt(`Kept paid ${status}`, { delivery: 'shipping', paid: true, step: null }, [{ fromStock: false, state: 'to_build', task: 'open' }])
+    await sql`insert into shipments (id, order_id, status) values (${crypto.randomUUID()}, ${paid.id}, ${status})`
+    expect(await orderAct(page, baseURL, 'markOrderUnpaid', { id: paid.id })).toContain(words)
+    expect((await send([lockOrder(paid.id), unpayOrder(paid.id)]))[1]).toEqual([])
+    // not paid: Delete would take it, but for the shipment
+    const unpaid = await orderAt(`Kept unpaid ${status}`, { delivery: 'shipping', paid: false, step: null }, [{ fromStock: false, state: 'to_build', task: null }])
+    await sql`insert into shipments (id, order_id, status) values (${crypto.randomUUID()}, ${unpaid.id}, ${status})`
+    expect(await orderAct(page, baseURL, 'deleteOrder', { id: unpaid.id })).toContain(words)
+    expect((await send([lockOrder(unpaid.id), ...deleteOrderRows(unpaid.id, unpaid.projectId)]))[1]).toEqual([])
+    const [kept] = await sql`select (select count(*)::int from orders where id = ${unpaid.id}) as orders, (select count(*)::int from shipments where order_id = ${unpaid.id}) as shipments, (select paid_day from orders where id = ${paid.id}) as paid_day`
+    expect(kept).toMatchObject({ orders: 1, shipments: 1 })
+    expect(kept.paid_day).not.toBeNull()
+    // Cancel stays allowed, and keeps the record
+    expect(await orderAct(page, baseURL, 'cancelOrder', { id: unpaid.id })).toContain('"ok":true')
+    expect((await sql`select count(*)::int as n from shipments where order_id = ${unpaid.id}`)[0].n).toBe(1)
+  }
+  // With no shipment both go through as before
+  const free = await orderAt('Kept none', { delivery: 'shipping', paid: true, step: null }, [{ fromStock: false, state: 'to_build', task: 'open' }])
+  expect(await orderAct(page, baseURL, 'markOrderUnpaid', { id: free.id })).toContain('"ok":true')
+  expect(await orderAct(page, baseURL, 'deleteOrder', { id: free.id })).toContain('"ok":true')
+  expect(await sql`select id from orders where id = ${free.id}`).toEqual([])
 })
 
 // The list (/orders)

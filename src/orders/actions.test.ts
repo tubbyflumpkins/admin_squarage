@@ -10,7 +10,7 @@ import {
   saveOrderReceipt, setItemState, setOrderDueDay, setOrderStep, updateOrderItem,
 } from './actions'
 import type { BuildItem } from './buildTasks'
-import { getBuildOrder, type BuildOrder } from './queries'
+import { getBuildOrder, orderHasShipment, type BuildOrder } from './queries'
 
 vi.mock('@/auth/access', () => {
   class AccessError extends Error {
@@ -23,7 +23,7 @@ vi.mock('@/auth/access', () => {
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 // What the actions read before they write: the order (only to word a refusal, and for a line's order), the lead
 // time, and who build tasks go to. Each test says what is there
-vi.mock('./queries', () => ({ getBuildOrder: vi.fn() }))
+vi.mock('./queries', () => ({ getBuildOrder: vi.fn(), orderHasShipment: vi.fn() }))
 vi.mock('@/settings/queries', () => ({ getLeadTimeDays: vi.fn(), getBuildOwnerId: vi.fn() }))
 // The order's stored Stripe session (none, unless a test says), and Stripe itself: off unless a test stands it in
 vi.mock('@/payments/queries', () => ({ storedSessionOf: vi.fn() }))
@@ -174,6 +174,7 @@ beforeEach(() => {
   vi.mocked(requireSectionForAction).mockResolvedValue(admin)
   stored(unpaid())
   vi.mocked(getLeadTimeDays).mockReset().mockResolvedValue(30)
+  vi.mocked(orderHasShipment).mockReset().mockResolvedValue(false)
   vi.mocked(getBuildOwnerId).mockReset().mockResolvedValue('u-build')
   vi.mocked(storedSessionOf).mockReset().mockResolvedValue({ sessionId: null })
   vi.mocked(payments).mockReset().mockReturnValue(null)
@@ -518,7 +519,7 @@ test('an unpaid order is deleted with its project in one transaction, behind its
   expect(lock).toEqual({ text: LOCK, params: ['o1'] })
   expect(guardedBy(after, 'o1', null)).toEqual([
     {
-      text: 'delete from orders where id = $1 and paid_day is null and payment_pending_at is null and not (stripe_payment_intent_id is not null and stripe_paid_cents is null) and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0) returning id',
+      text: 'delete from orders where id = $1 and paid_day is null and payment_pending_at is null and not (stripe_payment_intent_id is not null and stripe_paid_cents is null) and coalesce(stripe_paid_cents, 0) <= coalesce(refunded_cents, 0) and not exists (select 1 from shipments s where s.order_id = orders.id) returning id',
       params: ['o1'],
     },
     { text: 'delete from projects where id = $1 and not exists (select 1 from orders o where o.project_id = $2)', params: ['p1', 'p1'] },
@@ -550,6 +551,20 @@ test('an order whose Stripe payment was refunded in full is deleted', async () =
 test('a bank payment started while it was being deleted: kept, and says so', async () => {
   fake.results = [[deletable()], closedAnswers([], []), [deletable({ paymentPendingAt: new Date('2026-12-10T15:00:00Z') })]]
   expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: false, message: 'Stripe holds a payment for this order. Cancel it instead.' })
+})
+
+test('an order with a shipping record is not deleted: refused before its Stripe session is touched, and nothing is written', async () => {
+  vi.mocked(orderHasShipment).mockResolvedValue(true)
+  fake.results = [[deletable()]]
+  expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: false, message: 'This order has a shipping record. Cancel it instead.' })
+  expect(orderHasShipment).toHaveBeenCalledWith('o1')
+  expect(fake.calls.map((c) => c.chain[0])).toEqual(['select'])
+})
+
+test('a label bought while the order was being deleted: the delete itself refuses, and it says why', async () => {
+  vi.mocked(orderHasShipment).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  fake.results = [[deletable()], closedAnswers([], []), [deletable()]]
+  expect(await deleteOrder({ id: 'o1' })).toEqual({ ok: false, message: 'This order has a shipping record. Cancel it instead.' })
 })
 
 test('deleting an order that is gone says so', async () => {
@@ -661,7 +676,7 @@ describe('markOrderUnpaid', () => {
     expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: true, data: undefined })
     const update = written('o1', 'u-build', 'unguarded')
     expect(update.text).toBe(
-      "update orders o set paid_day = null, paid_via = null, due_day = null, updated_at = now() where o.id = $1 and o.paid_day is not null and o.cancelled_at is null and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0) and not exists (select 1 from order_items it left join tasks t on t.id = it.task_id where it.order_id = o.id and (not (it.state = 'to_build' or (it.from_stock and it.state = 'ready')) or t.completed_at is not null)) returning o.id",
+      "update orders o set paid_day = null, paid_via = null, due_day = null, updated_at = now() where o.id = $1 and o.paid_day is not null and o.cancelled_at is null and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0) and not exists (select 1 from shipments s where s.order_id = o.id) and not exists (select 1 from order_items it left join tasks t on t.id = it.task_id where it.order_id = o.id and (not (it.state = 'to_build' or (it.from_stock and it.state = 'ready')) or t.completed_at is not null)) returning o.id",
     )
     expect(update.params).toEqual(['o1'])
   })
@@ -703,6 +718,21 @@ describe('markOrderUnpaid', () => {
     stored(paid({ items: [line({ taskId: 't1', taskOpen: true })] }), paid({ items: [line({ taskId: 't1', taskOpen: false })] }))
     fake.results = [answers([])]
     expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Work has started. Cancel the order instead.' })
+  })
+
+  test('an order with a shipping record is not marked not paid (it could then be deleted, and the record with it): refused, nothing written', async () => {
+    vi.mocked(orderHasShipment).mockResolvedValue(true)
+    stored(paid())
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'This order has a shipping record. Cancel it instead.' })
+    expect(orderHasShipment).toHaveBeenCalledWith('o1')
+    expect(fake.calls).toEqual([])
+  })
+
+  test('a label bought in the meantime: the write took nothing, and it says why', async () => {
+    vi.mocked(orderHasShipment).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    stored(paid(), paid())
+    fake.results = [answers([])]
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'This order has a shipping record. Cancel it instead.' })
   })
 
   test('gone and cancelled say so; one not paid is already what was asked', async () => {
