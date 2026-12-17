@@ -2,6 +2,7 @@ import 'server-only'
 import Stripe from 'stripe'
 import type { ElementsSessionRequest, ElementsUpdate } from './elementsSession'
 import { FINGERPRINT_KEY } from './fingerprint'
+import { linesHashOf } from '@/store/linesHash'
 import type { SessionRequest } from './session'
 
 // The one file that talks to Stripe, and the only importer of the `stripe` package (scripts/stripeImports.ts
@@ -30,9 +31,11 @@ export class BadSignature extends Error {
 
 /**
  * An event, as the event reader hands it on: the handler checks `data.object` itself (with zod) before reading a
- * field. `livemode`: Stripe's own word on whether it is a live event (Event.livemode).
+ * field. `livemode`: Stripe's own word on whether it is a live event (Event.livemode). `apiVersion`: the API version
+ * its `data.object` was rendered at (Event.api_version: the endpoint's own, chosen when the endpoint was made), or
+ * null when the event names none; the webhook says so when it is not STRIPE_API_VERSION (webhook.ts).
  */
-export type StripeEvent = { id: string; type: string; created: number; livemode: boolean; data: { object: unknown } }
+export type StripeEvent = { id: string; type: string; created: number; livemode: boolean; apiVersion?: string | null; data: { object: unknown } }
 
 /** Reads a webhook body. Needs only the signing secret, never the API key. */
 export interface EventReader {
@@ -73,12 +76,14 @@ export interface Payments {
  * fingerprint in its metadata, and the shipping rate chosen on it now (the first of the last update, or the
  * customer's own pick since; null with none). And what a checkout's row is checked against (the row is the
  * truth, a session that disagrees is repaired): the lines' subtotal (`amount_subtotal`, null when Stripe gave
- * none), whether an address is on it, and the ids of its shipping options, in order.
+ * none), the hash of the lines it was last written with (`metadata.lines_hash`, src/store/linesHash.ts; null on a
+ * session made before the hash was written), whether an address is on it, and the ids of its shipping options, in order.
  */
 export type ElementsSession = {
   status: 'open' | 'complete' | 'expired' | 'gone'
   clientSecret: string | null
   fingerprint: string | null
+  linesHash: string | null
   selectedRateId: string | null
   subtotalCents: number | null
   hasShipTo: boolean
@@ -103,6 +108,18 @@ export class SessionNotOpen extends Error {
   constructor(readonly status: 'complete' | 'expired' | 'gone') {
     super('The Checkout Session is not open.')
     this.name = 'SessionNotOpen'
+  }
+}
+
+/**
+ * An update that carried the lines' hash (`metadata.lines_hash`) and whose answer does not carry that hash: Stripe
+ * took the call, so the session may hold the new lines under the old hash, or none. Such a session is never kept:
+ * the start call replaces it with a new one, whose hash is written when it is made.
+ */
+export class LinesHashNotKept extends Error {
+  constructor() {
+    super('Stripe answered an update without the hash of the lines it was sent.')
+    this.name = 'LinesHashNotKept'
   }
 }
 
@@ -294,7 +311,7 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
       try {
         session = await client(env).checkout.sessions.retrieve(id)
       } catch (error) {
-        if (isMissing(error)) return { status: 'gone', clientSecret: null, fingerprint: null, selectedRateId: null, subtotalCents: null, hasShipTo: false, rateIds: [] }
+        if (isMissing(error)) return { status: 'gone', clientSecret: null, fingerprint: null, linesHash: null, selectedRateId: null, subtotalCents: null, hasShipTo: false, rateIds: [] }
         throw error
       }
       // A status this API version does not name counts as expired: never handed back, never taken as paid
@@ -303,6 +320,7 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
         status,
         clientSecret: session.ui_mode === 'elements' ? session.client_secret : null,
         fingerprint: session.metadata?.[FINGERPRINT_KEY] ?? null,
+        linesHash: linesHashOf(session.metadata),
         selectedRateId: rateIdOf(session.shipping_cost?.shipping_rate),
         subtotalCents: typeof session.amount_subtotal === 'number' ? session.amount_subtotal : null,
         hasShipTo: session.collected_information?.shipping_details != null,
@@ -318,8 +336,9 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
       }
       const params: Stripe.Checkout.SessionUpdateParams = update
       const stripe = client(env)
+      let session: Stripe.Checkout.Session
       try {
-        return updatedOf(await stripe.checkout.sessions.update(id, params))
+        session = await stripe.checkout.sessions.update(id, params)
       } catch (error) {
         if (isMissing(error)) throw new SessionNotOpen('gone')
         if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
@@ -335,6 +354,9 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
         if (status === 'open') throw error
         throw new SessionNotOpen(status === 'complete' ? 'complete' : 'expired')
       }
+      // The lines and their hash go in one call: an answer without the hash sent means the session cannot be trusted to say which lines it holds
+      if ('metadata' in update && linesHashOf(session.metadata) !== update.metadata.lines_hash) throw new LinesHashNotKept()
+      return updatedOf(session)
     },
 
     expireSession: (id) => base.expireSession(id),
@@ -447,10 +469,10 @@ export function eventReader(env: Env = process.env): EventReader | null {
       } catch {
         throw new BadSignature()
       }
-      const { id, type, created, livemode, data } = (event ?? {}) as Partial<StripeEvent>
+      const { id, type, created, livemode, data, api_version: apiVersion } = (event ?? {}) as Partial<StripeEvent> & { api_version?: unknown }
       if (typeof id !== 'string' || typeof type !== 'string' || typeof created !== 'number' || typeof livemode !== 'boolean') throw new BadSignature()
       if (!data || typeof data !== 'object' || !('object' in data)) throw new BadSignature()
-      return { id, type, created, livemode, data: { object: data.object } }
+      return { id, type, created, livemode, apiVersion: typeof apiVersion === 'string' && apiVersion !== '' ? apiVersion : null, data: { object: data.object } }
     },
   }
 }

@@ -17,7 +17,7 @@ async function cleanUp() {
 test.beforeAll(cleanUp)
 test.afterEach(cleanUp)
 
-const CARDS = ['This week', 'Quick links', 'Notes']
+const CARDS = ['Quick links', 'This week', 'Notes']
 
 /** A card on the page, by its title. */
 function card(page: Page, title: string | RegExp) {
@@ -68,6 +68,9 @@ for (const [who, user] of [
     await expect(card(page, 'This week').getByRole('link', { name: 'This week' })).toHaveAttribute('href', '/calendar')
     const widths = await Promise.all([todo, ...CARDS.map((title) => card(page, title))].map(async (c) => (await c.boundingBox())!.width))
     for (const width of widths.slice(1)) expect(widths[0]).toBeGreaterThan(width * 1.8)
+    // The side column: Quick links first, This week below where Quick links was, Notes last
+    const tops = await Promise.all(CARDS.map(async (title) => (await card(page, title).boundingBox())!.y))
+    expect(tops).toEqual([...tops].sort((a, b) => a - b))
     expect(errors).toEqual([])
   })
 }
@@ -78,11 +81,19 @@ test('a task added on Home shows on /tasks; Everyone is in the address', async (
   const title = `${PREFIX}task`
   await page.goto('/')
   const todo = card(page, 'My to-do')
-  const line = todo.getByLabel('New task')
-  await line.fill(title)
-  await line.press('Enter')
-  await expect(line).toHaveValue('')
-  await expect(todo.getByText(title, { exact: true })).toBeVisible()
+  await expect(todo.getByLabel('New task')).toHaveCount(0)
+  await todo.getByRole('button', { name: 'Add task', exact: true }).click()
+  const adding = page.getByRole('dialog', { name: 'New task' })
+  await expect(adding.getByLabel('Owner')).not.toHaveValue('')
+  await adding.getByLabel('Title').fill(title)
+  await adding.getByLabel('Due').fill(todayInStudio())
+  await adding.getByRole('button', { name: 'Save' }).click()
+  await expect(adding).toBeHidden()
+  // Under Today, marked for a moment
+  const today = todo.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: 'Today', exact: true }) })
+  await expect(today.getByText(title, { exact: true })).toBeVisible()
+  await expect(todo.locator('[data-marked]')).toContainText(title)
+  await expect(todo.locator('[data-marked]')).toHaveCount(0, { timeout: 8000 })
 
   await page.getByRole('button', { name: 'Everyone' }).click()
   await expect(page).toHaveURL(/\/\?who=everyone$/)

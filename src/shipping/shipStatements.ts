@@ -27,12 +27,20 @@ export const COOLDOWN_SECONDS = 60
 /** The address the press compared with Shippo's shipment, tested again inside the insert (after the lock), so a Change address that lands in between buys nothing. */
 export type ExpectedTo = { name: string; street1: string; street2: string; city: string; state: string; zip: string }
 
+/**
+ * Every character JavaScript's `String.trim()` strips (white space and line ends), as one text. Postgres' `btrim` strips spaces alone unless it is told
+ * which characters, and the address the press compares was trimmed by JavaScript (zod's `.trim()`): a stored value ending in a tab, a line end or a
+ * non-breaking space would never equal itself, and every buy would answer "The address changed." A test holds this list equal to what `trim()` strips.
+ */
+export const JS_TRIM = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+
 /** SQL: the order's address as it is now equals `to` (trimmed, exact; the state upper-cased), the name being `ship_to.name` else the customer's. */
 export function addressIs(to: ExpectedTo): SQL {
   // Trimmed text compared EXACTLY (no case folding on either side: the database's lower() and JavaScript's toLowerCase() can differ on a non-ASCII street and would refuse an honest buy for ever); the state alone is upper-cased, and a state is two ASCII letters
-  const same = (column: SQL, want: string) => sql`btrim(coalesce(${column}, '')) = ${want.trim()}`
-  const state = (column: SQL, want: string) => sql`upper(btrim(coalesce(${column}, ''))) = ${want.trim().toUpperCase()}`
-  return sql`${same(sql`coalesce(nullif(btrim(o.ship_to ->> 'name'), ''), o.customer_name)`, to.name)}
+  const trimmed = (column: SQL) => sql`btrim(coalesce(${column}, ''), ${JS_TRIM})`
+  const same = (column: SQL, want: string) => sql`${trimmed(column)} = ${want.trim()}`
+  const state = (column: SQL, want: string) => sql`upper(${trimmed(column)}) = ${want.trim().toUpperCase()}`
+  return sql`${same(sql`coalesce(nullif(${trimmed(sql`o.ship_to ->> 'name'`)}, ''), o.customer_name)`, to.name)}
     and ${same(sql`o.ship_to #>> '{address,line1}'`, to.street1)} and ${same(sql`o.ship_to #>> '{address,line2}'`, to.street2)}
     and ${same(sql`o.ship_to #>> '{address,city}'`, to.city)} and ${state(sql`o.ship_to #>> '{address,state}'`, to.state)} and ${same(sql`o.ship_to #>> '{address,postal_code}'`, to.zip)}`
 }
@@ -140,6 +148,18 @@ export function deliverShipment(id: string): SQL {
     where id = ${id} and status not in ('voided', 'buying') returning id`
 }
 
+/**
+ * "Undo delivered" on a Shippo label marked delivered (a wrong press of Mark delivered): back to `shipped`, its delivered day cleared. Only a delivered row
+ * that has a Shippo transaction (a hand shipment has its own Undo: removeHandShipment). A carrier's later word may deliver it again (trackShipment). One
+ * transaction: the order's row locked first, as its neighbours do.
+ */
+export function undoDelivered(orderId: string, id: string): [SQL, SQL] {
+  return [
+    lockOrder(orderId),
+    sql`update shipments set status = 'shipped', delivered_at = null, updated_at = now() where id = ${id} and order_id = ${orderId} and status = 'delivered' and shippo_transaction_id is not null returning id`,
+  ]
+}
+
 /** The carrier's tracking said more: a live shipment that is not already delivered moves to the status (and the day, when delivered). */
 export function trackShipment(id: string, status: string, deliveredAt: Date | null): SQL {
   return sql`
@@ -181,6 +201,11 @@ export function handOff(input: { id: string; orderId: string; delivery: 'local_d
     returning id`
 }
 
+/** The hand-off behind the order's row lock, as a buy and tracking by hand are: of two presses at once the second finds the first's row and writes nothing. */
+export function handOffBatch(input: Parameters<typeof handOff>[0]): [SQL, SQL] {
+  return [lockOrder(input.orderId), handOff(input)]
+}
+
 /**
  * The address as data and as text, together (`ship_to` and `address`). The phone stays; the name and address are replaced; a paid order's `ship_to`
  * carries `changedAt`, which the card shows as "Changed after payment". One statement, so the two can never disagree.
@@ -195,9 +220,23 @@ export function changeAddress(input: { orderId: string; name: string; address: S
     returning id`
 }
 
-/** Which labels of a shipment have been given back so far, remembered in the stored labels (a partial void). Only a live shipment. */
-export function rememberRefunded(id: string, labelUrl: string): SQL {
-  return sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status <> 'buying' returning id`
+/**
+ * Which labels of a shipment have been given back so far, remembered in the stored labels (a partial void). Only a LIVE shipment: a late answer from a
+ * second void, pressed in another tab, must not write its shorter list over the record of the void that finished. `voided` is for the one voided row
+ * that still has something to give back (a released attempt whose label turned up in Shippo): then only a voided row.
+ */
+export function rememberRefunded(id: string, labelUrl: string, voided = false): SQL {
+  return voided
+    ? sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status = 'voided' returning id`
+    : sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status not in ('buying', 'voided') returning id`
+}
+
+/**
+ * What a fresh read of Shippo's own list added to a shipment's labels (a purchase saved with fewer labels than boxes). Compare and set: written only
+ * while the stored labels are still what this press read (`was`), so a void or a refund check written in between is never undone. Never a row still being bought.
+ */
+export function rememberLabels(id: string, labelUrl: string, was: string | null): SQL {
+  return sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status <> 'buying' and label_url is not distinct from ${was}::text returning id`
 }
 
 /**

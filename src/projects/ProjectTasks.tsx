@@ -3,13 +3,12 @@ import type { Day } from '@/kit/days'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
 import type { TaskRow } from '@/tasks/groups'
-import QuickAdd from '@/tasks/QuickAdd'
 import TaskList from '@/tasks/TaskList'
 
 type Option = { id: string; name: string }
 
 /**
- * A project's to-dos, as a card: one line to add a task to it, its open tasks with owner and date, and a link
+ * A project's to-dos, as a card: an Add task button (the task dialog, the project set), its open tasks with owner and date, and a link
  * to the ones done. No hooks, so a server page renders it with what it read.
  */
 export default function ProjectTasks({
@@ -20,8 +19,11 @@ export default function ProjectTasks({
   people,
   projects,
   canOpenOrders,
+  projectName,
 }: {
   projectId: string
+  /** The project's name, for the Add task dialog's Project field (a done project is on no open list). */
+  projectName?: string
   rows: TaskRow[]
   doneCount: number
   today: Day
@@ -32,7 +34,6 @@ export default function ProjectTasks({
   return (
     <Card title="To-do">
       <div className="flex flex-col gap-3">
-        <QuickAdd defaults={{ projectId }} />
         <TaskList
           rows={rows}
           today={today}
@@ -44,6 +45,7 @@ export default function ProjectTasks({
           grouped={false}
           dense
           empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }}
+          addDefaults={{ projectId, projectName }}
         />
         {doneCount > 0 && (
           <Text size="sm">

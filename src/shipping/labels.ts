@@ -102,12 +102,15 @@ export function parseShipTo(stored: unknown): StoredShipTo | null {
   return found.success ? found.data : null
 }
 
-/** What a label needs of an address: the carriers take a US two-letter state and a 5 or 9 digit ZIP. Said in words, or null. */
+/** What a label needs of an address: the carriers take a US two-letter state and a 5 or 9 digit ZIP, and the country, when the address names one, is the US. Said in words, or null. */
 export function labelAddressProblem(to: StoredShipTo | null, customerName: string): string | null {
   if (to === null) return 'This order has no address as data. Use Change address, then try again.'
   if ((to.name || customerName).trim() === '') return 'A label needs a name. Use Change address.'
   if (!/^[A-Za-z]{2}$/.test(to.address.state)) return 'A label needs the two-letter state. Use Change address.'
   if (!/^\d{5}(-\d{4})?$/.test(to.address.postal_code)) return 'A label needs a 5 digit ZIP. Use Change address.'
+  // Every label goes out as a US address (shippo.ts sends `country: 'US'`): an address that says another country must not be priced or bought as a US one
+  const country = (to.address.country ?? '').trim().toUpperCase()
+  if (country !== '' && country !== 'US') return 'A label needs a US address. Use Change address.'
   return null
 }
 
@@ -214,30 +217,39 @@ export function decodeLabels(labelUrl: string | null, primaryTransactionId: stri
 }
 
 /** The stored labels written again with some of their parts changed: everything not named stays (so no writer drops what another remembered). */
-export function reencode(stored: StoredLabels, patch: Partial<Pick<StoredLabels, 'refunded' | 'settled' | 'found' | 'askedAt' | 'refundWord' | 'urls' | 'transactionIds'>>): string | null {
+export function reencode(stored: StoredLabels, patch: Partial<Pick<StoredLabels, 'refunded' | 'settled' | 'found' | 'askedAt' | 'refundWord' | 'urls' | 'transactionIds'>> = {}): string | null {
   const now = { ...stored, ...patch }
   return encodeLabels(now.urls, now.transactionIds, now.boxes, now.refunded, now.settled, now.released, now.found, { askedAt: now.askedAt, refundWord: now.refundWord })
 }
 
-/** What Shippo's word for a refunded label means: `refunded` (final), `asked` (queued or pending), `rejected` (it will not be refunded), `other` (a word we do not know, shown as Shippo's). */
-export function refundMeaning(word: string): 'refunded' | 'asked' | 'rejected' | 'other' {
+/**
+ * What Shippo's word for a refunded label means: `refunded` (final), `asked` (queued or pending), `rejected` (it will not be refunded), `standing` (a
+ * plain SUCCESS: the label is still good, so the refund that was asked never registered, and it is asked again), `other` (a word we do not know, shown
+ * as Shippo's).
+ */
+export function refundMeaning(word: string): 'refunded' | 'asked' | 'rejected' | 'standing' | 'other' {
   if (word === 'REFUNDED') return 'refunded'
   if (word === 'REFUNDPENDING' || word === 'QUEUED' || word === 'PENDING') return 'asked'
   if (word === 'REFUNDREJECTED' || word === 'REFUNDERROR' || word === 'ERROR') return 'rejected'
+  if (word === 'SUCCESS') return 'standing'
   return 'other'
 }
+
+/** Said of a voided shipment whose label Shippo still shows as good, on the card and by Check refund. */
+export const LABEL_STANDS = 'Shippo shows this label as still good. The refund did not register. Void it again, or look at it in Shippo.'
 
 /** How long a refund may stay pending before the office is told to ask Shippo (Shippo's own words: up to 14 days). */
 export const REFUND_OVERDUE_DAYS = 14
 
 /** What a card says of a voided label's refund. */
-export type RefundView = { kind: 'refunded' | 'asked' | 'rejected' | 'other' | 'overdue'; day: string | null; word: string | null }
+export type RefundView = { kind: 'refunded' | 'asked' | 'rejected' | 'standing' | 'other' | 'overdue'; day: string | null; word: string | null }
 /** `since`: a voided row made before the ask day was kept counts from its shipped day (an ISO day), the earliest the refund can have been asked. */
 export function refundViewOf(stored: StoredLabels, now: Date, since: string | null = null): RefundView {
   const day = stored.askedAt
   if (stored.settled) return { kind: 'refunded', day, word: null }
   const meaning = stored.refundWord === null ? 'asked' : refundMeaning(stored.refundWord)
   if (meaning === 'rejected') return { kind: 'rejected', day, word: stored.refundWord }
+  if (meaning === 'standing') return { kind: 'standing', day, word: stored.refundWord }
   if (meaning === 'other') return { kind: 'other', day, word: stored.refundWord }
   if (meaning === 'refunded') return { kind: 'refunded', day, word: null }
   const from = day ?? (since === null ? null : `${since}T00:00:00Z`)
@@ -245,12 +257,45 @@ export function refundViewOf(stored: StoredLabels, now: Date, since: string | nu
   return { kind: old ? 'overdue' : 'asked', day, word: null }
 }
 
-/** What a card says of a shipment's labels, in words, or null when there is nothing to say: fewer labels than boxes, or some given back and not all. */
+/** What a card says of a shipment's labels when some were given back and not all, or null. (Fewer labels than boxes is `labelsShort`.) */
 export function labelNotice(stored: StoredLabels): string | null {
   const made = stored.transactionIds.length
   if (stored.refunded.length > 0 && stored.refunded.length < made) return `${stored.refunded.length} of ${made} labels refunded. Void again to finish.`
-  if (stored.boxes !== null && made > 0 && made < stored.boxes) return `${made} of ${stored.boxes} labels were made. Check Shippo.`
   return null
+}
+
+/**
+ * FEWER LABELS ON RECORD THAN THE SHIPMENT HAS BOXES: how many were read and how many boxes there are; null when the list is whole (or the number of
+ * boxes is not known). A purchase whose one read of the other labels failed or came back short is saved this way, and every label of it was paid for. So
+ * whatever acts on "the labels of this shipment" (a void, Refresh tracking, the card's Read labels again) reads Shippo's own list of the rate first.
+ */
+export function labelsShort(stored: StoredLabels): { read: number; boxes: number } | null {
+  const read = stored.transactionIds.length
+  return stored.boxes !== null && read > 0 && read < stored.boxes ? { read, boxes: stored.boxes } : null
+}
+
+/** A label as Shippo's own list of a rate holds it (shippo.ts' Transaction, the parts the record needs). */
+export type ListedLabel = { id: string; state: string; labelUrl: string | null }
+
+const stands = (state: string) => state === 'success' || state === 'refund_rejected'
+
+/**
+ * The stored labels with Shippo's own list of the rate written in: every listed label that was made (standing, given back already, or in a state we do not know) and
+ * is not on record is added after the ones on record. One still being made and a failed one (Shippo made no label) are NOT added, so the record stays
+ * short and says so. The files to print are the standing labels not given back. Everything else the record remembered stays. A list that adds nothing
+ * gives back the same record.
+ */
+export function withShippoList(stored: StoredLabels, listed: readonly ListedLabel[]): StoredLabels {
+  const have = new Set(stored.transactionIds)
+  const more = listed.filter((one) => one.state !== 'waiting' && one.state !== 'failed' && !have.has(one.id))
+  if (more.length === 0) return stored
+  const ids = [...stored.transactionIds, ...more.map((one) => one.id)]
+  const byId = new Map(listed.map((one) => [one.id, one]))
+  const back = new Set(stored.refunded)
+  const file = (one: ListedLabel) => (stands(one.state) && !back.has(one.id) && one.labelUrl !== null ? [one.labelUrl] : [])
+  // Every label on record is in Shippo's list: the files are read from it, in the record's order. If not, the files on record stay and the new ones follow
+  const urls = ids.every((id) => byId.has(id)) ? ids.flatMap((id) => file(byId.get(id)!)) : [...stored.urls, ...more.flatMap(file).filter((url) => !stored.urls.includes(url))]
+  return { ...stored, transactionIds: ids, urls, boxes: stored.boxes === null ? null : Math.max(stored.boxes, ids.length), settled: false }
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import BarChart from '../BarChart'
+import ShareBars from '../ShareBars'
 import Button from '../Button'
 import Card from '../Card'
 import Divider from '../Divider'
@@ -365,6 +366,23 @@ export default function DisplayDemo() {
             format={(cents) => formatMoney(cents)}
           />
         </Card>
+      </Part>
+
+      <Part name="Share bars">
+        <div className="max-w-xl">
+          <Card title="By category">
+            <ShareBars
+              label="Money out by category"
+              rows={[
+                { label: 'Materials', value: 412_300 },
+                { label: 'Tools and a very long category name', value: 98_000 },
+                { label: 'Shipping', value: 41_250 },
+                { label: 'Snacks', value: 1_200 },
+              ]}
+              format={(cents) => formatMoney(Math.round(cents / 100) * 100)}
+            />
+          </Card>
+        </div>
       </Part>
 
       <Part name="Receipt">

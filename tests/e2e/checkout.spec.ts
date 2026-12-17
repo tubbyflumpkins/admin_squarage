@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { E2E_NO_PUBLISHABLE_PORT, E2E_STORE_API_SECRET, E2E_STORE_SITE_URL, E2E_TAX_PICKUP_LOCATION, E2E_TEST_FLAT_RATE_CENTS } from '../../scripts/e2eEnv'
 import { deleteCollectionsNamed, deleteProductsNamed, e2eDatabase as database } from './database'
+import { linesHash } from '@/store/linesHash'
 import { fakeStripe, formOf } from './fakeStripe'
 
 // The website checkout's two calls (src/store/start.ts, shipping.ts) through the run's server, on the tests' own
@@ -131,6 +132,8 @@ test('a cart is priced and frozen, its session made, an address priced, the cart
     expect(made).toMatchObject({
       ui_mode: 'elements', mode: 'payment', 'permissions[update_shipping_details]': 'server_only', 'shipping_address_collection[allowed_countries][0]': 'US',
       return_url: `${E2E_STORE_SITE_URL}/checkout/done?t=${statusToken}`, client_reference_id: row.order_id, 'metadata[order_id]': row.order_id, 'metadata[checkout_id]': checkoutId,
+      // the hash of the lines it is made with, in the session's own metadata (never the payment's)
+      'metadata[lines_hash]': linesHash(row.lines),
       'line_items[0][price_data][unit_amount]': '12300', 'line_items[0][quantity]': '2', 'line_items[0][price_data][product_data][name]': `${PREFIX}Shelf, Oak`,
       'excluded_payment_method_types[0]': 'us_bank_account', 'wallet_options[link][display]': 'never',
     })
@@ -180,7 +183,13 @@ test('a cart is priced and frozen, its session made, an address priced, the cart
     expect(calls[2][1]).toMatchObject({
       'line_items[0][price_data][unit_amount]': '12300', 'line_items[0][quantity]': '1', 'line_items[1][price_data][unit_amount]': '9900', 'line_items[1][price_data][product_data][name]': `${PREFIX}Shelf, Birch`,
       'collected_information[shipping_details][address][postal_code]': '78701', 'shipping_options[0][shipping_rate_data][fixed_amount][amount]': '1500',
+      // the hash moves with the lines, in the same update
+      'metadata[lines_hash]': linesHash((await rowOf(checkoutId)).lines),
     })
+    expect(calls[2][1]['metadata[lines_hash]']).not.toBe(calls[0][1]['metadata[lines_hash]'])
+    expect(Object.keys(calls[0][1]).filter((key) => key.startsWith('payment_intent_data[metadata]')).sort()).toEqual(['payment_intent_data[metadata][checkout_id]', 'payment_intent_data[metadata][order_id]'])
+    // the address update before it carried no lines, so no hash
+    expect(Object.keys(calls[1][1]).filter((key) => key.startsWith('metadata'))).toEqual([])
     expect(await rowOf(checkoutId)).toMatchObject({ session, subtotal_cents: 22_200, offers: { options: changed.body.options, totals: { subtotalCents: 22_200, shippingCents: 1_500, taxCents: 0, totalCents: 23_700 } } })
 
     // another address that cannot be priced, now that one is stored: the session is expired and replaced on the
@@ -221,6 +230,37 @@ test('a cart is priced and frozen, its session made, an address priced, the cart
     await database()`update checkouts set status = 'completed', updated_at = now() where id = ${checkoutId}`
     expect((await start(request, { checkoutId, source: { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 5 }] }, delivery: 'ship' })).body).toEqual({ problem: 'closed', statusToken })
     expect(await address(request, checkoutId, TEXAS)).toMatchObject({ status: 409, body: { problem: 'closed' } })
+  })
+})
+
+test('a row that holds another cart of the SAME price than its session is never handed back as it is: the next call writes the row\'s lines and their hash to the session', async ({ request }) => {
+  const ids = await catalog()
+  await withTax(false, async () => {
+    // 33 in oak at $123 and 41 in birch at $99 are both $4,059: the subtotal cannot tell the two carts apart
+    const oak = { source: { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 33 }] }, delivery: 'pickup' }
+    const birch = { source: { kind: 'cart', lines: [{ variantId: ids.birch, quantity: 41 }] }, delivery: 'pickup' }
+    const first = await start(request, oak)
+    const other = await start(request, birch)
+    expect([first.body.subtotalCents, other.body.subtotalCents]).toEqual([405_900, 405_900])
+    const id = first.body.checkoutId
+    const session = (await rowOf(id)).session as string
+    // As a line update Stripe never took and a put-back that failed leave them: the row holds the birch, its session the oak
+    const oakLines = (await rowOf(id)).lines
+    const birchLines = (await rowOf(other.body.checkoutId)).lines
+    expect(linesHash(birchLines)).not.toBe(linesHash(oakLines))
+    await database()`update checkouts set lines = ${JSON.stringify(birchLines)}::jsonb, updated_at = clock_timestamp() where id = ${id}`
+
+    const before = (await writes()).length
+    const again = await start(request, { ...birch, checkoutId: id })
+    expect(again.status).toBe(200)
+    expect(again.body).toMatchObject({ checkoutId: id, clientSecret: first.body.clientSecret, subtotalCents: 405_900 })
+    const calls = await writes()
+    expect(calls.slice(before).map(([what]) => what)).toEqual(['update'])
+    expect(calls.at(-1)![1]).toMatchObject({ 'line_items[0][price_data][unit_amount]': '9900', 'line_items[0][quantity]': '41', 'metadata[lines_hash]': linesHash(birchLines) })
+    expect((await rowOf(id)).session).toBe(session)
+    // and now the two agree: the same call writes nothing more at Stripe
+    expect((await start(request, { ...birch, checkoutId: id })).status).toBe(200)
+    expect((await writes()).length).toBe(calls.length)
   })
 })
 

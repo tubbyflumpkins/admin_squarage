@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import Card from '../Card'
 import CheckCircle from '../CheckCircle'
+import LinkCard from '../LinkCard'
 import LinkTiles, { type LinkTile } from '../LinkTiles'
 import MediaCard from '../MediaCard'
 import List, { type ListColumn, type ListGroup } from '../List'
@@ -400,6 +401,30 @@ export default function ListDemo() {
         </Card>
       </Part>
 
+      <Part name="List, a row just added">
+        {/* A task just saved from the Add task dialog: its row tinted for a moment where its day puts it */}
+        <Card>
+          <List columns={taskColumns} rows={taskGroups[1].rows} rowKey={(t) => t.id} markedKey={taskGroups[1].rows[0]?.id} empty={{ title: 'Nothing to do' }} />
+        </Card>
+      </Part>
+
+      <Part name="List, a cell that wraps">
+        {/* A shipment's tracking number read whole: the cell wraps the long word instead of cutting it */}
+        <div className="max-w-sm">
+          <Card>
+            <List
+              columns={[
+                { key: 'carrier', render: (t: { id: string; carrier: string; tracking: string }) => t.carrier },
+                { key: 'tracking', wrap: true, render: (t: { id: string; carrier: string; tracking: string }) => t.tracking },
+              ]}
+              rows={[{ id: 's1', carrier: 'USPS', tracking: '9400111899223197428490123456' }]}
+              rowKey={(t) => t.id}
+              empty={{ title: 'No shipments yet' }}
+            />
+          </Card>
+        </div>
+      </Part>
+
       <Part name="List, empty">
         <Card>
           <List columns={orderColumns} rows={[]} rowKey={(o) => o.id} showHeader empty={{ title: 'No orders yet', hint: 'New orders show up here.' }} />
@@ -431,6 +456,22 @@ export default function ListDemo() {
           <Card>
             <PickGrid label="Products" items={[]} itemKey={(d: Design) => d.id} photoOf={(d) => d.drawing} titleOf={(d) => d.name} selected={null} onSelect={() => {}} empty={{ title: 'No products yet.', hint: 'Add one on the Products page.' }} />
           </Card>
+        </div>
+      </Part>
+
+      <Part name="Link cards">
+        {/* The Projects page: three across, each card one link, plain words under the title */}
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+          <LinkCard href="/kit" title="Holiday pop-up">
+            <Text size="sm" tone="muted">Coming up</Text>
+            <Text size="sm">Dec 20 · Load-in at the market</Text>
+          </LinkCard>
+          <LinkCard href="/kit" title="Spring launch">
+            <Text size="sm" tone="danger">Dec 1 · Order the plywood</Text>
+          </LinkCard>
+          <LinkCard href="/kit" title="Shop shelves">
+            <Text size="sm" tone="muted">Nothing coming up.</Text>
+          </LinkCard>
         </div>
       </Part>
 

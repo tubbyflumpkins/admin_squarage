@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { elementsFingerprint, elementsFingerprinted, FINGERPRINT_KEY } from './fingerprint'
-import { elementsLineItems, elementsSessionRequest, returnUrl, shippingOption, shippingPart, type ElementsCheckout } from './elementsSession'
+import { linesHash } from '@/store/linesHash'
+import { elementsLineItems, elementsSessionRequest, linesPart, returnUrl, shippingOption, shippingPart, type ElementsCheckout } from './elementsSession'
 import { INTEGRATION_IDENTIFIER, PRODUCT_NAME_MAX } from './session'
 
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345'
@@ -16,8 +17,8 @@ const checkout: ElementsCheckout = {
   statusToken: TOKEN,
   delivery: 'ship',
   lines: [
-    { title: 'Side table', variantTitle: 'Oak / Large', quantity: 2, unitCents: 12_000 },
-    { title: 'Stool', variantTitle: 'Default Title', quantity: 1, unitCents: 4_500 },
+    { variantId: 'variant-1', productId: 'product-1', title: 'Side table', variantTitle: 'Oak / Large', quantity: 2, unitCents: 12_000 },
+    { variantId: 'variant-2', productId: 'product-2', title: 'Stool', variantTitle: 'Default Title', quantity: 1, unitCents: 4_500 },
   ],
   expiresAt: EXPIRES,
 }
@@ -34,13 +35,14 @@ test('a delivery with tax on, field by field: the design\'s shape, with no shipp
       { price_data: { currency: 'usd', unit_amount: 4_500, tax_behavior: 'exclusive', product_data: { name: 'Stool', tax_code: 'txcd_99999999' } }, quantity: 1 },
     ],
     automatic_tax: { enabled: true },
+    adaptive_pricing: { enabled: false },
     shipping_address_collection: { allowed_countries: ['US'] },
     permissions: { update_shipping_details: 'server_only' },
     excluded_payment_method_types: ['us_bank_account'],
     wallet_options: { link: { display: 'never' } },
     return_url: `https://www.example.com/checkout/done?t=${TOKEN}`,
     client_reference_id: 'order-1',
-    metadata: { order_id: 'order-1', checkout_id: 'checkout-1' },
+    metadata: { order_id: 'order-1', checkout_id: 'checkout-1', lines_hash: linesHash(checkout.lines) },
     payment_intent_data: { metadata: { order_id: 'order-1', checkout_id: 'checkout-1' } },
     expires_at: Math.floor(EXPIRES.getTime() / 1000),
   })
@@ -66,12 +68,13 @@ test('a pickup with tax on, field by field: no address, no permissions, one $0 P
       { price_data: { currency: 'usd', unit_amount: 4_500, tax_behavior: 'exclusive', product_data: { name: 'Stool', tax_details: { tax_code: 'txcd_99999999', performance_location: LOCATION } } }, quantity: 1 },
     ],
     automatic_tax: { enabled: true },
+    adaptive_pricing: { enabled: false },
     shipping_options: [{ shipping_rate_data: { type: 'fixed_amount', display_name: 'Pickup', fixed_amount: { amount: 0, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000' } }],
     excluded_payment_method_types: ['us_bank_account'],
     wallet_options: { link: { display: 'never' } },
     return_url: `https://www.example.com/checkout/done?t=${TOKEN}`,
     client_reference_id: 'order-1',
-    metadata: { order_id: 'order-1', checkout_id: 'checkout-1' },
+    metadata: { order_id: 'order-1', checkout_id: 'checkout-1', lines_hash: linesHash(checkout.lines) },
     payment_intent_data: { metadata: { order_id: 'order-1', checkout_id: 'checkout-1' } },
     expires_at: Math.floor(EXPIRES.getTime() / 1000),
   })
@@ -84,6 +87,15 @@ test('a pickup with tax off: the Pickup option and the lines carry no tax field'
   expect(request.line_items[0]).toEqual({ price_data: { currency: 'usd', unit_amount: 12_000, product_data: { name: 'Side table, Oak / Large' } }, quantity: 2 })
   expect(request.shipping_address_collection).toBeUndefined()
   expect(request.permissions).toBeUndefined()
+})
+
+test('Adaptive Pricing is switched off on every shape, so the Dashboard never decides the currency a customer pays in', () => {
+  for (const settings of [on, off]) {
+    for (const shape of [checkout, pickup]) {
+      // Sent, and false: left out, Stripe falls back to the Dashboard's setting
+      expect(elementsSessionRequest(shape, settings, at).adaptive_pricing).toEqual({ enabled: false })
+    }
+  }
 })
 
 test('never in any shape: a list of payment methods, a receipt email, a customer email, or a shipping option on a delivery', () => {
@@ -156,12 +168,40 @@ test('an address is never built without an offer, nor with more than Stripe take
   expect(() => shippingPart(to, six, { tax: true })).toThrow('at most five')
 })
 
+describe('the lines\' hash', () => {
+  test('is in the session\'s metadata at creation, for the lines it is made with, on both shapes; never in the payment\'s', () => {
+    for (const one of [checkout, pickup]) {
+      const request = elementsSessionRequest(one, on, at)
+      expect(request.metadata.lines_hash).toBe(linesHash(one.lines))
+      expect(request.metadata.lines_hash).toMatch(/^[0-9a-f]{64}$/)
+      expect(request.payment_intent_data.metadata).toEqual({ order_id: 'order-1', checkout_id: 'checkout-1' })
+    }
+    const other = { ...checkout, lines: [{ ...checkout.lines[0], variantId: 'variant-other' }, checkout.lines[1]] }
+    expect(elementsSessionRequest(other, on, at).metadata.lines_hash).not.toBe(elementsSessionRequest(checkout, on, at).metadata.lines_hash)
+  })
+
+  test('an update of the lines is the lines and their hash together (linesPart): the same line items the session is made with', () => {
+    const part = linesPart(checkout.lines, 'ship', on)
+    expect(Object.keys(part).sort()).toEqual(['line_items', 'metadata'])
+    expect(part.line_items).toEqual(elementsSessionRequest(checkout, on, at).line_items)
+    expect(part.metadata).toEqual({ lines_hash: linesHash(checkout.lines) })
+    expect(linesPart(pickup.lines, 'pickup', on).line_items).toEqual(elementsSessionRequest(pickup, on, at).line_items)
+  })
+
+  test('is not in the fingerprint: it moves with the lines, which are updated in place', () => {
+    const V = '2026-11-18.endive'
+    const other = { ...checkout, lines: [{ variantId: 'variant-9', productId: 'product-9', title: 'Lamp', variantTitle: 'Red', quantity: 9, unitCents: 1 }] }
+    expect(elementsSessionRequest(other, on, at).metadata.lines_hash).not.toBe(elementsSessionRequest(checkout, on, at).metadata.lines_hash)
+    expect(elementsFingerprint(elementsSessionRequest(other, on, at), V)).toBe(elementsFingerprint(elementsSessionRequest(checkout, on, at), V))
+  })
+})
+
 describe('the fingerprint', () => {
   const V = '2026-11-18.endive'
   const base = elementsFingerprint(elementsSessionRequest(checkout, on, at), V)
 
   test('is the same whatever the lines, their prices and quantities, and the clock', () => {
-    const other = { ...checkout, lines: [{ title: 'Lamp', variantTitle: 'Red', quantity: 9, unitCents: 1 }], expiresAt: new Date('2027-01-01T00:00:00Z') }
+    const other = { ...checkout, lines: [{ variantId: 'variant-9', productId: 'product-9', title: 'Lamp', variantTitle: 'Red', quantity: 9, unitCents: 1 }], expiresAt: new Date('2027-01-01T00:00:00Z') }
     expect(elementsFingerprint(elementsSessionRequest(other, on, at), V)).toBe(base)
     expect(base).toMatch(/^[0-9a-f]{64}$/)
   })
@@ -184,7 +224,7 @@ describe('the fingerprint', () => {
   test('goes into the session\'s metadata only, and does not change itself', () => {
     const request = elementsSessionRequest(checkout, on, at)
     const sent = elementsFingerprinted(request, V)
-    expect(sent.metadata).toEqual({ order_id: 'order-1', checkout_id: 'checkout-1', [FINGERPRINT_KEY]: base })
+    expect(sent.metadata).toEqual({ order_id: 'order-1', checkout_id: 'checkout-1', lines_hash: linesHash(checkout.lines), [FINGERPRINT_KEY]: base })
     expect(sent.payment_intent_data.metadata).toEqual({ order_id: 'order-1', checkout_id: 'checkout-1' })
     expect(elementsFingerprint(sent, V)).toBe(base)
   })

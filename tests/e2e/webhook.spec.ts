@@ -2,13 +2,13 @@ import { expect, test } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
 import { cancelOrderRow, deleteOrderRows, orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
-import { personTaskTitle } from '@/payments/payment'
+import { REFUND_AHEAD_PREFIX, apiVersionTitle, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from '@/payments/payment'
 import { stopWaiting, storeSession } from '@/payments/statements'
 import { leadTimeDaysOf } from '@/settings/values'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { card, errorsOf, makeOrder, send } from './orders'
 import { sessionCookie } from './session'
-import { deliver, eventBody as eventBodyOf, sessionObject as sessionObjectOf, signed, unique, type Payment } from './stripeEvents'
+import { PINNED_API_VERSION, deliver, eventBody as eventBodyOf, sessionObject as sessionObjectOf, signed, unique, type Payment } from './stripeEvents'
 import { admin } from './users'
 
 // Stripe's webhook on the run's server, against the tests' database: every event is signed with the run's
@@ -27,16 +27,20 @@ const TOTAL = 125_000
 /** The id a wrong-mode event is recorded under (webhook.ts), so it never stands in for the right mode's delivery. */
 const WRONG_MODE = 'wrong-mode:'
 
+/** What the row of a refund kept ahead of its order starts with, for this spec's invented payments (payment.ts, refundAheadId). */
+const AHEAD = `${REFUND_AHEAD_PREFIX}pi_e2eWebhook`
+
 test.afterEach(async () => {
   await deleteOrdersNamed(PREFIX)
   await database()`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}
-    or left(id, length(${WRONG_MODE + EVENT_PREFIX})) = ${WRONG_MODE + EVENT_PREFIX}`
+    or left(id, length(${WRONG_MODE + EVENT_PREFIX})) = ${WRONG_MODE + EVENT_PREFIX}
+    or left(id, length(${AHEAD})) = ${AHEAD}`
 })
 
 const eventId = () => `${EVENT_PREFIX}${unique()}`
 
 /** An event's body as Stripe sends it, with an id of this spec's own when none is given. */
-const eventBody = (type: string, object: Record<string, unknown>, over: { id?: string; livemode?: boolean } = {}) => eventBodyOf(type, object, { ...over, id: over.id ?? eventId() })
+const eventBody = (type: string, object: Record<string, unknown>, over: { id?: string; livemode?: boolean; apiVersion?: string | null } = {}) => eventBodyOf(type, object, { ...over, id: over.id ?? eventId() })
 
 /** A Checkout Session as its events carry it. */
 const sessionObject = (pay: Payment, paymentStatus: 'paid' | 'unpaid', status = 'complete') => sessionObjectOf(pay, paymentStatus, { email: EMAIL, street: STREET }, status)
@@ -298,6 +302,107 @@ test('a dispute adds one task to the order it paid, however many times it comes'
   expect(await buildTasks(order.id)).toBe(2)
 })
 
+const disputeObject = (intent: string, id: string, status: string) => ({ id, object: 'dispute', currency: 'usd', amount: TOTAL, charge: 'ch_e2eWebhookX', payment_intent: intent, status })
+/** A dispute's two events, for one dispute id: its `created`, and its `closed` with how it ended (lost, won, warning_closed). */
+const disputeOf = (intent: string) => {
+  const id = `du_e2eWebhook${unique()}`
+  return { id, created: () => eventBody('charge.dispute.created', disputeObject(intent, id, 'needs_response')), closed: (status: string) => eventBody('charge.dispute.closed', disputeObject(intent, id, status)) }
+}
+/** The order's project's tasks titled so: open or finished, with their notes. */
+const tasksTitled = async (projectId: string, title: string) => (await database()`select completed_at is not null as done, notes from tasks where project_id = ${projectId} and title = ${title} order by created_at`).map((row) => ({ done: Boolean(row.done), notes: String(row.notes) }))
+
+test('a dispute lost: the open dispute task is finished and one task says what Stripe took back; the order and its money are as they were; sent again, nothing moves', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const dispute = disputeOf(order.pay.intent)
+  expect(await deliver(request, dispute.created().body)).toBe(200)
+  const number = order.number
+  expect(await tasksTitled(order.projectId, personTaskTitle('dispute', number))).toEqual([{ done: false, notes: '' }])
+  const before = await orderRow(order.id)
+
+  const lost = dispute.closed('lost')
+  expect(await deliver(request, lost.body)).toBe(200)
+  expect(await eventRow(lost.id)).toEqual({ type: 'charge.dispute.closed', object: dispute.id, order: order.id, outcome: 'dispute_lost' })
+  expect(await tasksTitled(order.projectId, personTaskTitle('dispute', number))).toEqual([{ done: true, notes: '' }])
+  expect(await tasksTitled(order.projectId, personTaskTitle('dispute_lost', number))).toEqual([{ done: false, notes: disputeLostNotes(TOTAL) }])
+  // A lost dispute is no refund: the order's own columns do not move (its marker too)
+  expect(await orderRow(order.id)).toEqual(before)
+  expect(await buildTasks(order.id)).toBe(2)
+
+  // The same event again, and Stripe's second event for the same closing: no second task
+  expect(await deliver(request, lost.body)).toBe(200)
+  expect(await deliver(request, dispute.closed('lost').body)).toBe(200)
+  expect(await tasksTitled(order.projectId, personTaskTitle('dispute_lost', number))).toHaveLength(1)
+})
+
+test('a dispute won, and an inquiry closed: the dispute task is finished and no task is raised', async ({ request }) => {
+  for (const [status, outcome] of [['won', 'dispute_won'], ['warning_closed', 'dispute_closed']] as const) {
+    const order = await orderToPay()
+    expect(await deliver(request, completed(order.pay).body)).toBe(200)
+    const dispute = disputeOf(order.pay.intent)
+    expect(await deliver(request, dispute.created().body)).toBe(200)
+    const closed = dispute.closed(status)
+    expect(await deliver(request, closed.body)).toBe(200)
+    expect(await eventRow(closed.id)).toMatchObject({ outcome, order: order.id })
+    expect(await tasksTitled(order.projectId, personTaskTitle('dispute', order.number))).toEqual([{ done: true, notes: '' }])
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('dispute', order.number)])
+  }
+})
+
+test('a dispute closed before its created event arrives: the late created is stale and raises no dispute task; a lost one still has its task', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const dispute = disputeOf(order.pay.intent)
+  expect(await deliver(request, dispute.closed('lost').body)).toBe(200)
+  const late = dispute.created()
+  expect(await deliver(request, late.body)).toBe(200)
+  expect(await eventRow(late.id)).toMatchObject({ outcome: 'stale', order: order.id })
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('dispute_lost', order.number)])
+})
+
+test('two disputes on one order: closing one leaves the mark while the other is open; closing the other clears it', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const [one, other] = [disputeOf(order.pay.intent), disputeOf(order.pay.intent)]
+  expect(await deliver(request, one.created().body)).toBe(200)
+  expect(await deliver(request, other.created().body)).toBe(200)
+  const mark = personTaskTitle('dispute', order.number)
+  expect(await tasksTitled(order.projectId, mark)).toEqual([{ done: false, notes: '' }])
+  expect(await deliver(request, one.closed('won').body)).toBe(200)
+  expect(await tasksTitled(order.projectId, mark)).toEqual([{ done: false, notes: '' }])
+  expect(await deliver(request, other.closed('won').body)).toBe(200)
+  expect(await tasksTitled(order.projectId, mark)).toEqual([{ done: true, notes: '' }])
+})
+
+test('a dispute with no order, then closed: lost finishes its task and raises one for the loss; won only finishes it; a status that closes nothing is ignored', async ({ request }) => {
+  const loose = async (title: string) => (await database()`select completed_at is not null as done, notes from tasks where title = ${title} and project_id is null`).map((row) => ({ done: Boolean(row.done), notes: String(row.notes) }))
+  const intents = [`pi_e2eWebhookLost${unique()}`, `pi_e2eWebhookWon${unique()}`]
+  try {
+    const [lost, won] = intents.map((intent) => ({ intent, dispute: disputeOf(intent) }))
+    for (const one of [lost, won]) {
+      // Old enough never to wait for a payment
+      expect(await deliver(request, madeAgo(one.dispute.created(), 2 * 60 * 60).body)).toBe(200)
+      expect(await loose(orphanDisputeTitle(one.intent))).toEqual([{ done: false, notes: '' }])
+    }
+    const open = lost.dispute.closed('needs_response')
+    expect(await deliver(request, open.body)).toBe(200)
+    expect(await eventRow(open.id)).toMatchObject({ outcome: 'ignored' })
+    expect(await loose(orphanDisputeTitle(lost.intent))).toEqual([{ done: false, notes: '' }])
+
+    const closedLost = lost.dispute.closed('lost')
+    expect(await Promise.all([deliver(request, closedLost.body), deliver(request, closedLost.body), deliver(request, lost.dispute.closed('lost').body)])).toEqual([200, 200, 200])
+    expect(await eventRow(closedLost.id)).toMatchObject({ outcome: 'no_order', order: null })
+    expect(await loose(orphanDisputeTitle(lost.intent))).toEqual([{ done: true, notes: '' }])
+    expect(await loose(orphanDisputeLostTitle(lost.intent))).toEqual([{ done: false, notes: disputeLostNotes(TOTAL) }])
+
+    expect(await deliver(request, won.dispute.closed('won').body)).toBe(200)
+    expect(await loose(orphanDisputeTitle(won.intent))).toEqual([{ done: true, notes: '' }])
+    expect(await loose(orphanDisputeLostTitle(won.intent))).toEqual([])
+  } finally {
+    await database()`delete from tasks where project_id is null and title = any(${intents.flatMap((intent) => [orphanDisputeTitle(intent), orphanDisputeLostTitle(intent)])}::text[])`
+  }
+})
+
 /** An event's body made `secondsAgo` before now (its `created`, which the server compares with its own clock); signed now. */
 const madeAgo = (event: { id: string; body: string }, secondsAgo: number) => {
   const parsed = JSON.parse(event.body) as { created: number }
@@ -352,19 +457,188 @@ test('a refund of a second payment on an order paid by another: matching no orde
   expect(await orderRow(order.id)).toMatchObject({ refunded: null, intent: order.pay.intent, took: TOTAL })
 })
 
-test('an early refund or dispute stops waiting after an hour,and a refund naming an order that is gone never waits: matching no order, as before', async ({ request }) => {
-  const order = await orderToPay()
-  const oldRefund = madeAgo(refundedNaming(order.pay.intent, 25_000, order.id), 61 * 60)
-  const oldDispute = madeAgo(disputed(order.pay.intent), 61 * 60)
-  expect(await deliver(request, oldRefund.body)).toBe(200)
-  expect(await deliver(request, oldDispute.body)).toBe(200)
-  expect(await eventRow(oldRefund.id)).toMatchObject({ outcome: 'no_order', order: null })
-  expect(await eventRow(oldDispute.id)).toMatchObject({ outcome: 'no_order', order: null })
-  expect(await personTasks(order.projectId)).toEqual([])
+/** The task in no project a refund ahead of its order raises for a payment, and the row its amount is kept in. */
+const looseAhead = async (intent: string) => (await database()`select completed_at is not null as done from tasks where title = ${refundAheadTitle(intent)} and notes = ${refundAheadNotes(intent)} and project_id is null`).map((row) => Boolean(row.done))
+const keptAhead = async (intent: string) => (await database()`select type, object_id as cents, order_id as "order", outcome from stripe_events where id = ${refundAheadId(intent)}`)[0]
+const forgetAhead = async (intents: string[]) => database()`delete from tasks where project_id is null and title = any(${intents.map(refundAheadTitle)}::text[]) and notes = any(${intents.map(refundAheadNotes)}::text[])`
 
-  const gone = refundedNaming(`pi_e2eWebhook${unique()}`, 25_000, crypto.randomUUID())
-  expect(await deliver(request, gone.body)).toBe(200)
-  expect(await eventRow(gone.id)).toMatchObject({ outcome: 'no_order', order: null })
+test('an early refund or dispute stops waiting after an hour: the dispute matches no order, the refund is kept ahead with a task; a refund naming an order that is gone never waits and keeps nothing', async ({ request }) => {
+  const order = await orderToPay()
+  const goneIntent = `pi_e2eWebhook${unique()}`
+  try {
+    const oldRefund = madeAgo(refundedNaming(order.pay.intent, 25_000, order.id), 61 * 60)
+    const oldDispute = madeAgo(disputed(order.pay.intent), 61 * 60)
+    expect(await deliver(request, oldRefund.body)).toBe(200)
+    expect(await deliver(request, oldDispute.body)).toBe(200)
+    expect(await eventRow(oldRefund.id)).toMatchObject({ outcome: 'refund_ahead', order: null })
+    expect(await eventRow(oldDispute.id)).toMatchObject({ outcome: 'no_order', order: null })
+    expect(await keptAhead(order.pay.intent)).toEqual({ type: 'refund_ahead', cents: '25000', order: null, outcome: 'refund_ahead' })
+    expect(await looseAhead(order.pay.intent)).toEqual([false])
+    // Nothing on the order yet: it holds no payment
+    expect(await personTasks(order.projectId)).toEqual([])
+    expect(await orderRow(order.id)).toMatchObject({ paid: null, refunded: null, intent: null })
+
+    const gone = refundedNaming(goneIntent, 25_000, crypto.randomUUID())
+    expect(await deliver(request, gone.body)).toBe(200)
+    expect(await eventRow(gone.id)).toMatchObject({ outcome: 'no_order', order: null })
+    expect(await keptAhead(goneIntent)).toBeUndefined()
+    expect(await looseAhead(goneIntent)).toEqual([])
+  } finally {
+    await forgetAhead([order.pay.intent, goneIntent])
+  }
+})
+
+test('a refund in full recorded before its payment (after the hour): one task while it waits, the amount never lowered; the payment then lands on an order refunded in full, told once; any event again changes nothing', async ({ request }) => {
+  const order = await orderToPay()
+  const intent = order.pay.intent
+  try {
+    // A part, then all of it, each sent twice at once, then the older part again, late: one kept row at the most refunded, one task
+    const part = madeAgo(refundedNaming(intent, 25_000, order.id), 2 * 60 * 60)
+    const all = madeAgo(refundedNaming(intent, TOTAL, order.id), 2 * 60 * 60)
+    expect(await Promise.all([deliver(request, part.body), deliver(request, part.body)])).toEqual([200, 200])
+    expect(await keptAhead(intent)).toMatchObject({ cents: '25000', outcome: 'refund_ahead' })
+    expect(await Promise.all([deliver(request, all.body), deliver(request, all.body)])).toEqual([200, 200])
+    expect(await deliver(request, madeAgo(refundedNaming(intent, 25_000, order.id), 2 * 60 * 60).body)).toBe(200)
+    expect(await keptAhead(intent)).toEqual({ type: 'refund_ahead', cents: String(TOTAL), order: null, outcome: 'refund_ahead' })
+    expect(await looseAhead(intent)).toEqual([false])
+    expect(await orderRow(order.id)).toMatchObject({ paid: null, refunded: null, intent: null })
+    expect(await buildTasks(order.id)).toBe(0)
+
+    // The paid event's retry arrives at last, twice at once: paid by Stripe AND refunded in full from the same batch, never "paid in full"
+    const paid = completed(order.pay)
+    expect(await Promise.all([deliver(request, paid.body), deliver(request, paid.body)])).toEqual([200, 200])
+    expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid', order: order.id })
+    expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', intent, took: TOTAL, refunded: TOTAL })
+    // Its build tasks as any order refunded in full after its payment keeps them (a person decides), and one task saying what happened
+    expect(await buildTasks(order.id)).toBe(2)
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refunded_ahead', order.number)])
+    expect(await looseAhead(intent)).toEqual([true])
+    expect(await keptAhead(intent)).toEqual({ type: 'refund_ahead', cents: String(TOTAL), order: order.id, outcome: 'refunded' })
+
+    // The payment's other event, and the refund again: nothing changes, no second task
+    expect(await deliver(request, succeeded(order.pay).body)).toBe(200)
+    const again = refundedNaming(intent, TOTAL, order.id)
+    expect(await deliver(request, again.body)).toBe(200)
+    expect(await eventRow(again.id)).toMatchObject({ outcome: 'stale', order: order.id })
+    expect(await orderRow(order.id)).toMatchObject({ took: TOTAL, refunded: TOTAL })
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refunded_ahead', order.number)])
+    expect(await looseAhead(intent)).toEqual([true])
+  } finally {
+    await forgetAhead([intent])
+  }
+})
+
+test('a part refund recorded before its payment lands on the order with it: paid, part refunded; a later refund of more raises it as any refund does', async ({ request }) => {
+  const order = await orderToPay()
+  const intent = order.pay.intent
+  try {
+    expect(await deliver(request, madeAgo(refundedNaming(intent, 25_000, order.id), 2 * 60 * 60).body)).toBe(200)
+    expect(await deliver(request, completed(order.pay).body)).toBe(200)
+    expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', took: TOTAL, refunded: 25_000 })
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refunded_ahead', order.number)])
+    expect(await looseAhead(intent)).toEqual([true])
+    const more = refundedNaming(intent, 40_000, order.id)
+    expect(await deliver(request, more.body)).toBe(200)
+    expect(await eventRow(more.id)).toMatchObject({ outcome: 'refunded', order: order.id })
+    expect(await orderRow(order.id)).toMatchObject({ refunded: 40_000 })
+    // The kept row was applied once: it is not read again, whatever comes
+    expect(await keptAhead(intent)).toMatchObject({ cents: '25000', outcome: 'refunded', order: order.id })
+  } finally {
+    await forgetAhead([intent])
+  }
+})
+
+test('a stray payment refunded in full before it was recorded (the order was cancelled): it lands refunded, with no task to refund it again', async ({ request }) => {
+  const order = await orderToPay()
+  const intent = order.pay.intent
+  try {
+    await database()`update orders set cancelled_at = now() where id = ${order.id}`
+    expect(await deliver(request, madeAgo(refundedNaming(intent, TOTAL, order.id), 2 * 60 * 60).body)).toBe(200)
+    expect(await looseAhead(intent)).toEqual([false])
+    const paid = completed(order.pay)
+    expect(await deliver(request, paid.body)).toBe(200)
+    expect(await eventRow(paid.id)).toMatchObject({ outcome: 'cancelled', order: order.id })
+    expect(await orderRow(order.id)).toMatchObject({ paid: null, cancelled: true, intent, took: TOTAL, refunded: TOTAL })
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('refunded_ahead', order.number)])
+    expect(await looseAhead(intent)).toEqual([true])
+  } finally {
+    await forgetAhead([intent])
+  }
+})
+
+test('the customer pays again after the first payment was refunded ahead: the first one\'s event lands as a second payment with no task to refund it, its loose task finished and its kept refund closed; a part refund still leaves the refund task', async ({ request }) => {
+  const [whole, part] = [await orderToPay(), await orderToPay()]
+  try {
+    for (const [order, cents] of [[whole, TOTAL], [part, 25_000]] as const) {
+      // P1's paid event is stuck; the owner refunds P1 in Stripe (kept ahead: the order holds no payment yet)
+      expect(await deliver(request, madeAgo(refundedNaming(order.pay.intent, cents, order.id), 2 * 60 * 60).body)).toBe(200)
+      expect(await looseAhead(order.pay.intent)).toEqual([false])
+      // The customer pays again, with P2: the order is paid by it, and holds none of P1's refund
+      const again: Payment = { ...order.pay, session: `cs_test_e2eWebhook${unique()}`, intent: `pi_e2eWebhook${unique()}` }
+      expect(await deliver(request, completed(again).body)).toBe(200)
+      expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', intent: again.intent, took: TOTAL, refunded: null })
+      // P1's event arrives at last: a second payment
+      const late = completed(order.pay)
+      expect(await deliver(request, late.body)).toBe(200)
+      expect(await eventRow(late.id)).toMatchObject({ outcome: 'paid_twice', order: order.id })
+      expect(await orderRow(order.id)).toMatchObject({ intent: again.intent, took: TOTAL, refunded: null })
+      // Refunded in full already: nothing to refund. Part refunded: the rest is still Stripe's to give back
+      expect(await personTasks(order.projectId)).toEqual(cents >= TOTAL ? [] : [personTaskTitle('refund', order.number)])
+      expect(await looseAhead(order.pay.intent)).toEqual([true])
+      expect(await keptAhead(order.pay.intent)).toEqual({ type: 'refund_ahead', cents: String(cents), order: order.id, outcome: 'paid_twice' })
+    }
+  } finally {
+    await forgetAhead([whole.pay.intent, part.pay.intent])
+  }
+})
+
+test('two payments whose ids end in the same six characters, both refunded ahead: each has its own task, and one landing on its order finishes only its own', async ({ request }) => {
+  const [first, second] = [await orderToPay(), await orderToPay()]
+  const end = unique().slice(-6)
+  // The same last six characters, so the same title; only the whole id (the task's notes) tells them apart
+  first.pay = { ...first.pay, intent: `pi_e2eWebhookOne${end}` }
+  second.pay = { ...second.pay, intent: `pi_e2eWebhookTwo${end}` }
+  expect(refundAheadTitle(first.pay.intent)).toBe(refundAheadTitle(second.pay.intent))
+  try {
+    for (const order of [first, second]) expect(await deliver(request, madeAgo(refundedNaming(order.pay.intent, TOTAL, order.id), 2 * 60 * 60).body)).toBe(200)
+    expect(await looseAhead(first.pay.intent)).toEqual([false])
+    expect(await looseAhead(second.pay.intent)).toEqual([false])
+    expect(Number((await database()`select count(*)::int as n from tasks where title = ${refundAheadTitle(first.pay.intent)} and project_id is null`)[0].n)).toBe(2)
+
+    expect(await deliver(request, completed(first.pay).body)).toBe(200)
+    expect(await orderRow(first.id)).toMatchObject({ took: TOTAL, refunded: TOTAL })
+    expect(await looseAhead(first.pay.intent)).toEqual([true])
+    // The other payment's refund still waits, and so does its task
+    expect(await looseAhead(second.pay.intent)).toEqual([false])
+    expect(await keptAhead(second.pay.intent)).toMatchObject({ outcome: 'refund_ahead', order: null })
+    expect(await orderRow(second.id)).toMatchObject({ paid: null, refunded: null })
+
+    expect(await deliver(request, completed(second.pay).body)).toBe(200)
+    expect(await orderRow(second.id)).toMatchObject({ took: TOTAL, refunded: TOTAL })
+    expect(await looseAhead(second.pay.intent)).toEqual([true])
+  } finally {
+    await forgetAhead([first.pay.intent, second.pay.intent])
+  }
+})
+
+test('a refund and its payment sent together after an outage, in either order: the order always ends refunded, never paid in full', async ({ request }) => {
+  const intents: string[] = []
+  try {
+    for (let round = 0; round < 4; round++) {
+      const order = await orderToPay()
+      intents.push(order.pay.intent)
+      const refund = madeAgo(refundedNaming(order.pay.intent, TOTAL, order.id), 2 * 60 * 60)
+      const paid = completed(order.pay)
+      const sends = round % 2 === 0 ? [refund, paid] : [paid, refund]
+      expect(await Promise.all(sends.map((one) => deliver(request, one.body)))).toEqual([200, 200])
+      // Whichever batch took the payment's lock first: the refund found the order, or the payment found the refund kept for it
+      expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', took: TOTAL, refunded: TOTAL })
+      expect(['refunded', 'refund_ahead']).toContain((await eventRow(refund.id))?.outcome)
+      expect((await keptAhead(order.pay.intent))?.outcome ?? 'refunded').toBe('refunded')
+    }
+  } finally {
+    await forgetAhead(intents)
+  }
 })
 
 test('an expired session is forgotten only if it is the one the order holds', async ({ request }) => {
@@ -408,6 +682,42 @@ test('a wrong-mode delivery first, then the same event in the right mode: the ri
   expect(await buildTasks(order.id)).toBe(2)
   expect(await eventRow(id)).toMatchObject({ outcome: 'paid', order: order.id })
   expect(await eventRow(`${WRONG_MODE}${id}`)).toMatchObject({ outcome: 'live_outside_production' })
+})
+
+test('events at another API version than the pinned one are handled all the same, and raise one owner task however many come', async ({ request }) => {
+  const title = apiVersionTitle(false, PINNED_API_VERSION)
+  const loose = async () => Number((await database()`select count(*)::int as n from tasks where title = ${title} and project_id is null`)[0].n)
+  const sql = database()
+  // Serial with nothing else that sends such events; a task left by an aborted run is cleared first
+  await sql`delete from tasks where title = ${title} and project_id is null`
+  try {
+    const [first, second] = [await orderToPay(), await orderToPay()]
+    const paid = [first, second].map((order) => eventBody('checkout.session.completed', sessionObject(order.pay, 'paid'), { apiVersion: '2020-08-27' }))
+    expect(await Promise.all(paid.map((event) => deliver(request, event.body)))).toEqual([200, 200])
+    for (const [at, order] of [first, second].entries()) {
+      expect(await orderRow(order.id)).toMatchObject({ via: 'stripe', took: TOTAL })
+      expect(await eventRow(paid[at].id)).toMatchObject({ outcome: 'paid' })
+    }
+    expect(await loose()).toBe(1)
+    // Ticked today: still none the same day
+    await sql`update tasks set completed_at = now() where title = ${title} and project_id is null`
+    const third = await orderToPay()
+    expect(await deliver(request, eventBody('checkout.session.completed', sessionObject(third.pay, 'paid'), { apiVersion: '2020-08-27' }).body)).toBe(200)
+    expect(await loose()).toBe(1)
+    // Ticked more than a day ago: the same trouble again is said again
+    await sql`update tasks set created_at = now() - interval '2 days' where title = ${title} and project_id is null`
+    const fourth = await orderToPay()
+    expect(await deliver(request, eventBody('checkout.session.completed', sessionObject(fourth.pay, 'paid'), { apiVersion: '2020-08-27' }).body)).toBe(200)
+    expect(await loose()).toBe(2)
+    // The pinned version, and an event naming none, say nothing
+    const fifth = await orderToPay()
+    await sql`delete from tasks where title = ${title} and project_id is null`
+    expect(await deliver(request, completed(fifth.pay).body)).toBe(200)
+    expect(await deliver(request, eventBody('checkout.session.async_payment_succeeded', sessionObject(fifth.pay, 'paid'), { apiVersion: null }).body)).toBe(200)
+    expect(await loose()).toBe(0)
+  } finally {
+    await sql`delete from tasks where title = ${title} and project_id is null`
+  }
 })
 
 test('a body over 64 KB is refused before it is read further, and nothing is written', async ({ request }) => {

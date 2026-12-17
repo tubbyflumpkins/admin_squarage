@@ -79,10 +79,12 @@ test('an event: made for tomorrow at 2pm, seen in the month and the week, made w
   await edit.getByRole('button', { name: 'Save' }).click()
   await expect(edit).toBeHidden()
 
-  // The project's next date is the event's (its task has no due day), on the list and on its page, which
+  // The project's next date is the event's (its task has no due day), on its card (Coming up) and on its page, which
   // lists the event once, its row opening it on the calendar
   await page.goto('/projects')
-  await expect(page.getByRole('row').filter({ hasText: projectName })).toContainText('Tomorrow')
+  const projectCard = page.locator('section').filter({ has: page.getByRole('heading', { level: 3, name: projectName, exact: true }) })
+  await expect(projectCard).toContainText('Coming up')
+  await expect(projectCard).toContainText('Tomorrow, 2pm')
   await page.goto(`/projects/${projectId}`)
   await expect(page.getByRole('heading', { level: 1, name: projectName })).toBeVisible()
   await expect(page.locator('main header').getByText('Tomorrow', { exact: true })).toBeVisible()

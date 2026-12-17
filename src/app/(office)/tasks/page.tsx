@@ -5,7 +5,6 @@ import PageHeader from '@/kit/PageHeader'
 import Tabs from '@/kit/Tabs'
 import { listProjectNames } from '@/projects/queries'
 import { listOpenTasks, listPeople } from '@/tasks/queries'
-import QuickAdd from '@/tasks/QuickAdd'
 import TaskList from '@/tasks/TaskList'
 import WhoSwitch from '@/tasks/WhoSwitch'
 
@@ -31,9 +30,6 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
         <Tabs label="Open or done" tabs={TASK_TABS} current="/tasks" />
         <WhoSwitch who={everyone ? 'everyone' : 'mine'} path="/tasks" />
       </div>
-      <div className="mb-6">
-        <QuickAdd key={everyone ? 'everyone' : 'mine'} defaults={everyone ? {} : { ownerId: user.id }} />
-      </div>
       <TaskList
         rows={rows}
         today={todayInStudio()}
@@ -43,6 +39,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
         showOwner={everyone}
         showProject
         empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }}
+        addDefaults={everyone ? {} : { ownerId: user.id }}
       />
     </>
   )

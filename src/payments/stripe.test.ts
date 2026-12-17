@@ -4,8 +4,8 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
 import { refusalOf } from './refusal'
-import { elementsSessionRequest, shippingPart, type ElementsUpdate } from './elementsSession'
-import { BadSignature, SessionNotOpen, checkoutPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation } from './stripe'
+import { elementsSessionRequest, linesPart, shippingPart, type ElementsUpdate } from './elementsSession'
+import { BadSignature, LinesHashNotKept, SessionNotOpen, checkoutPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -151,6 +151,8 @@ describe('createSession', () => {
     expect([...form.keys()].filter((key) => /payment_method_(types|configuration|options)/.test(key))).toEqual([])
     expect(form.get('metadata[order_id]')).toBe('order-1')
     expect(form.get('payment_intent_data[metadata][order_id]')).toBe('order-1')
+    // Adaptive Pricing off, as Stripe reads it on the wire: the Dashboard's switch never decides the currency
+    expect(form.get('adaptive_pricing[enabled]')).toBe('false')
   })
 
   test('a session with no client secret is an error, not a form that cannot mount', async () => {
@@ -383,8 +385,15 @@ describe('eventReader', () => {
   const reader = () => eventReader({ STRIPE_WEBHOOK_SECRET: SECRET })!
 
   test('a signed event is read, from the signing secret alone: no API key is needed', () => {
-    expect(reader().read(body, sign(body))).toEqual({ id: 'evt_123456', type: 'checkout.session.completed', created: 1_765_000_000, livemode: false, data: { object: { id: 'cs_test_abc123' } } })
+    expect(reader().read(body, sign(body))).toEqual({ id: 'evt_123456', type: 'checkout.session.completed', created: 1_765_000_000, livemode: false, apiVersion: null, data: { object: { id: 'cs_test_abc123' } } })
     expect(eventReader({ STRIPE_WEBHOOK_SECRET: SECRET, STRIPE_SECRET_KEY: 'sk_live_x' })!.read(body, sign(body)).id).toBe('evt_123456')
+  })
+
+  test('the API version an event was rendered at is handed on (api_version), or null when it names none', () => {
+    for (const [sent, read] of [['2026-11-18.endive', '2026-11-18.endive'], ['2020-08-27', '2020-08-27'], [null, null], ['', null], [7, null]] as const) {
+      const versioned = JSON.stringify({ ...event, api_version: sent })
+      expect(reader().read(versioned, sign(versioned)).apiVersion, JSON.stringify(sent)).toBe(read)
+    }
   })
 
   test('a live event says so', () => {
@@ -426,8 +435,9 @@ describe('eventReader', () => {
 
 describe("the website checkout's Stripe (own-page sessions)", () => {
   const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345'
+  const PIN = [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }]
   const request = elementsSessionRequest(
-    { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: TOKEN, delivery: 'ship', lines: [{ title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }], expiresAt: new Date('2026-12-16T14:00:00Z') },
+    { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: TOKEN, delivery: 'ship', lines: PIN, expiresAt: new Date('2026-12-16T14:00:00Z') },
     { tax: true, pickupLocation: null },
     { siteUrl: 'https://www.example.com' },
   )
@@ -444,6 +454,9 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
     shipping_cost: { amount_subtotal: 4_500, amount_tax: 0, amount_total: 4_500, shipping_rate: 'shr_one' },
   }
 
+  /** Stripe's answer to an update of the lines, as Stripe merges metadata: what the session held, and the hash it was sent. */
+  const kept = (hash: string, over: Record<string, unknown> = {}) => elements('open', { ...updated, metadata: { order_id: 'order-1', checkout_id: 'checkout-1', request_fingerprint: 'e'.repeat(64), lines_hash: hash }, ...over })
+
   test('no key, or one that is not a key: there is none', () => {
     expect(checkoutPayments({})).toBeNull()
     expect(checkoutPayments({ STRIPE_SECRET_KEY: 'pk_test_x' })).toBeNull()
@@ -457,9 +470,9 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
     const form = Object.fromEntries(new URLSearchParams(seen[0].body))
     expect(form).toMatchObject({
       mode: 'payment', ui_mode: 'elements', 'permissions[update_shipping_details]': 'server_only', 'shipping_address_collection[allowed_countries][0]': 'US',
-      'excluded_payment_method_types[0]': 'us_bank_account', 'wallet_options[link][display]': 'never', 'automatic_tax[enabled]': 'true',
+      'excluded_payment_method_types[0]': 'us_bank_account', 'wallet_options[link][display]': 'never', 'automatic_tax[enabled]': 'true', 'adaptive_pricing[enabled]': 'false',
       return_url: `https://www.example.com/checkout/done?t=${TOKEN}`, client_reference_id: 'order-1',
-      'metadata[order_id]': 'order-1', 'metadata[checkout_id]': 'checkout-1', 'payment_intent_data[metadata][order_id]': 'order-1', 'payment_intent_data[metadata][checkout_id]': 'checkout-1',
+      'metadata[order_id]': 'order-1', 'metadata[checkout_id]': 'checkout-1', 'metadata[lines_hash]': request.metadata.lines_hash, 'payment_intent_data[metadata][order_id]': 'order-1', 'payment_intent_data[metadata][checkout_id]': 'checkout-1',
       'line_items[0][price_data][unit_amount]': '500', 'line_items[0][quantity]': '2', 'line_items[0][price_data][product_data][tax_code]': 'txcd_99999999',
     })
     const keys = Object.keys(form)
@@ -474,7 +487,12 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
 
   test('readSession hands back what the reuse rule needs; an embedded session has no client secret here; one unknown is gone', async () => {
     answer = () => ({ status: 200, body: elements('open', { shipping_cost: { shipping_rate: 'shr_one' } }) })
-    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toEqual({ status: 'open', clientSecret: SECRET, fingerprint: 'e'.repeat(64), selectedRateId: 'shr_one', subtotalCents: null, hasShipTo: false, rateIds: [] })
+    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toEqual({ status: 'open', clientSecret: SECRET, fingerprint: 'e'.repeat(64), linesHash: null, selectedRateId: 'shr_one', subtotalCents: null, hasShipTo: false, rateIds: [] })
+    // The hash of its lines, from its metadata (a session made before the hash was written has none); anything that is not a hash is none
+    answer = () => ({ status: 200, body: elements('open', { metadata: { order_id: 'order-1', checkout_id: 'checkout-1', request_fingerprint: 'e'.repeat(64), lines_hash: 'a'.repeat(64) } }) })
+    expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toMatchObject({ fingerprint: 'e'.repeat(64), linesHash: 'a'.repeat(64) })
+    answer = () => ({ status: 200, body: elements('open', { metadata: { lines_hash: 'not a hash' } }) })
+    expect((await checkoutPayments(env())!.readSession('cs_test_abc123')).linesHash).toBeNull()
     // The session's subtotal, whether an address is on it, and its rate ids in order: what a row is checked against
     answer = () => ({ status: 200, body: elements('open', { ...updated, collected_information: { shipping_details: { name: 'N', address: {} } } }) })
     expect(await checkoutPayments(env())!.readSession('cs_test_abc123')).toMatchObject({ subtotalCents: 1_000, hasShipTo: true, rateIds: ['shr_one', 'shr_two'] })
@@ -504,6 +522,22 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
     })
   })
 
+  test('an update of the lines posts them with their hash in the session\'s metadata, in ONE call (metadata[lines_hash], merged by Stripe into what the session holds)', async () => {
+    const part = linesPart(PIN, 'ship', { tax: true, pickupLocation: null })
+    answer = () => ({ status: 200, body: kept(part.metadata.lines_hash) })
+    await checkoutPayments(env())!.updateSession('cs_test_abc123', part)
+    expect(seen).toHaveLength(1)
+    const form = Object.fromEntries(new URLSearchParams(seen[0].body))
+    expect(form).toMatchObject({ 'line_items[0][price_data][unit_amount]': '500', 'line_items[0][quantity]': '2', 'metadata[lines_hash]': part.metadata.lines_hash })
+    // Only the hash: no other metadata key is posted, so none is overwritten or unset
+    expect(Object.keys(form).filter((key) => key.startsWith('metadata'))).toEqual(['metadata[lines_hash]'])
+    // With an address: all of it in the same call
+    seen.length = 0
+    await checkoutPayments(env())!.updateSession('cs_test_abc123', { ...part, ...shippingPart(to, offers, { tax: true }) })
+    expect(seen).toHaveLength(1)
+    expect(Object.fromEntries(new URLSearchParams(seen[0].body))).toMatchObject({ 'metadata[lines_hash]': part.metadata.lines_hash, 'line_items[0][quantity]': '2', 'collected_information[shipping_details][address][state]': 'TX', 'shipping_options[0][shipping_rate_data][display_name]': 'Local delivery' })
+  })
+
   test('an address with no offer is refused before any call, however the update was built', async () => {
     const part = shippingPart(to, offers, { tax: true })
     const stripe = checkoutPayments(env())!
@@ -515,7 +549,7 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
 
   test('an update Stripe refuses is looked up: paid, expired and gone are SessionNotOpen; still open, the refusal itself', async () => {
     const refused = { status: 400, body: { error: { type: 'invalid_request_error', message: 'whatever Stripe says' } } }
-    const lines = { line_items: request.line_items }
+    const lines = linesPart(PIN, 'ship', { tax: true, pickupLocation: null })
     for (const [status, expected] of [['complete', 'complete'], ['expired', 'expired']] as const) {
       answer = (one) => (one.method === 'POST' ? refused : { status: 200, body: elements(status) })
       const failure = await checkoutPayments(env())!.updateSession('cs_test_abc123', lines).catch((error: unknown) => error)
@@ -531,9 +565,35 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
   })
 
   test('an answer with no totals, or an option with no id, is an error: nothing to store', async () => {
-    answer = () => ({ status: 200, body: elements('open', { ...updated, amount_total: null }) })
-    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', { line_items: request.line_items })).rejects.toThrow('no totals')
-    answer = () => ({ status: 200, body: elements('open', { ...updated, shipping_options: [{ shipping_amount: 1, shipping_rate: null }] }) })
-    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', { line_items: request.line_items })).rejects.toThrow('no id')
+    const part = linesPart(PIN, 'ship', { tax: true, pickupLocation: null })
+    answer = () => ({ status: 200, body: kept(part.metadata.lines_hash, { amount_total: null }) })
+    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', part)).rejects.toThrow('no totals')
+    answer = () => ({ status: 200, body: kept(part.metadata.lines_hash, { shipping_options: [{ shipping_amount: 1, shipping_rate: null }] }) })
+    await expect(checkoutPayments(env())!.updateSession('cs_test_abc123', part)).rejects.toThrow('no id')
+  })
+
+  test('an update that sent the lines\' hash and is answered without it (the old hash, none, or not a hash) is a failed update, LinesHashNotKept; an update that sent none is not checked', async () => {
+    const part = linesPart(PIN, 'ship', { tax: true, pickupLocation: null })
+    const stripe = checkoutPayments(env())!
+    for (const metadata of [
+      // Stripe took the lines and kept the hash the session had before
+      { order_id: 'order-1', checkout_id: 'checkout-1', lines_hash: 'a'.repeat(64) },
+      // or holds none at all
+      { order_id: 'order-1', checkout_id: 'checkout-1' },
+      { lines_hash: 'not a hash' },
+      null,
+    ]) {
+      answer = () => ({ status: 200, body: elements('open', { ...updated, metadata }) })
+      await expect(stripe.updateSession('cs_test_abc123', part)).rejects.toBeInstanceOf(LinesHashNotKept)
+    }
+    expect(part.metadata.lines_hash).not.toBe('a'.repeat(64))
+    // The update went to Stripe once each time: the check is of the answer, never a second call
+    expect(seen).toHaveLength(4)
+    // The very hash sent: the update stands
+    answer = () => ({ status: 200, body: kept(part.metadata.lines_hash) })
+    await expect(stripe.updateSession('cs_test_abc123', part)).resolves.toMatchObject({ subtotalCents: 1_000 })
+    // An address and offers alone carry no hash: the answer's metadata is not looked at
+    answer = () => ({ status: 200, body: elements('open', { ...updated, metadata: null }) })
+    await expect(stripe.updateSession('cs_test_abc123', shippingPart(to, offers, { tax: true }))).resolves.toMatchObject({ subtotalCents: 1_000 })
   })
 })

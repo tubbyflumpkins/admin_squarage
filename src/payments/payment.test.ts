@@ -1,4 +1,4 @@
-import { MIN_CHARGE_CENTS, OUTCOMES, PAY_TOKEN, newPayToken, payAddress } from './payment'
+import { MIN_CHARGE_CENTS, OUTCOMES, PAY_TOKEN, PERSON_TASKS, disputeLostNotes, newPayToken, orphanDisputeLostTitle, orphanDisputeTitle, payAddress, personTaskTitle } from './payment'
 
 test('a pay token is 16 random bytes, base64url: 22 characters PAY_TOKEN accepts', () => {
   const token = newPayToken()
@@ -24,7 +24,7 @@ test('the outcomes a handled event is recorded with, and the least Stripe charge
   expect(OUTCOMES).toEqual([
     'paid', 'paid_differs', 'pending', 'failed', 'expired', 'refunded', 'disputed', 'already_paid', 'paid_by_hand', 'paid_twice',
     'cancelled', 'no_items', 'no_order', 'stale', 'ignored', 'live_outside_production', 'test_in_production', 'no_checkout',
-    'unreadable', 'unreadable_checkout',
+    'unreadable', 'unreadable_checkout', 'dispute_lost', 'dispute_won', 'dispute_closed', 'refund_ahead',
   ])
   expect(Math.max(...OUTCOMES.map((o) => o.length))).toBeLessThanOrEqual(40) // stripe_events.outcome is varchar(40)
   expect(MIN_CHARGE_CENTS).toBe(50)
@@ -35,4 +35,14 @@ test('a link\'s whole address is on the base given, whatever path that base has,
   expect(payAddress('https://admin.example.test', token)).toBe(`https://admin.example.test/pay/${token}`)
   expect(payAddress('https://admin.example.test/somewhere/', token)).toBe(`https://admin.example.test/pay/${token}`)
   expect(payAddress('http://127.0.0.1:3101', token, 'back')).toBe(`http://127.0.0.1:3101/pay/${token}?note=back`)
+})
+
+test('a lost dispute\'s words: its task by the order\'s number, the amount in the notes (always with cents), and with no order the payment\'s last six characters only', () => {
+  expect(personTaskTitle('dispute_lost', 12)).toBe('Stripe dispute lost: order #12')
+  expect(PERSON_TASKS.dispute).toBe('Stripe dispute: order #')
+  expect(disputeLostNotes(71_500)).toBe('The dispute is closed and lost. Stripe took $715.00 back. Stripe has the details.')
+  expect(disputeLostNotes(1_234_567)).toBe('The dispute is closed and lost. Stripe took $12,345.67 back. Stripe has the details.')
+  expect(disputeLostNotes(null)).toBe('The dispute is closed and lost. Stripe took the disputed amount back. Stripe has the details.')
+  expect(orphanDisputeLostTitle('pi_unitInvented123456')).toBe('Stripe dispute lost with no order. Look at it in Stripe. Payment …123456.')
+  expect(orphanDisputeLostTitle('pi_unitInvented123456')).not.toBe(orphanDisputeTitle('pi_unitInvented123456'))
 })
