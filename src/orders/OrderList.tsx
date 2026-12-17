@@ -13,6 +13,7 @@ import { setOrderStep } from './actions'
 import { MONEY_LABELS, MONEY_TONES, groupsFor, rowNote, stepChoices, type ListTab } from './list'
 import { orderNumber, type OrderStep, type OrderSummary } from './order'
 import ShippedDialog, { type StepOrder } from './ShippedDialog'
+import { asksFirst } from './steps'
 
 /** A step picked in a row: shown while its save runs, and after it until the page's rows come back. */
 type Picked = { step: OrderStep; busy: boolean; rows: readonly OrderSummary[] }
@@ -24,8 +25,6 @@ const EMPTY: Record<ListTab, { title: string; hint?: string }> = {
   cancelled: { title: 'No cancelled orders.' },
 }
 
-/** The steps that ask something before they are saved: Shipped asks for the tracking. */
-const asks = (step: OrderStep) => step === 'shipped'
 
 /**
  * One tab of the Orders list. Open and Unpaid are grouped by step, Done and Cancelled are one group each (an
@@ -58,7 +57,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
 
   async function choose(row: OrderSummary, step: OrderStep) {
     if (step === stepOf(row)) return
-    if (asks(step)) return setShipping({ id: row.id, number: row.number, hasEmail: row.hasEmail })
+    if (asksFirst(stepOf(row), step)) return setShipping({ id: row.id, number: row.number, hasEmail: row.hasEmail })
     const picked: Picked = { step, busy: true, rows }
     setPick(row.id, null, picked)
     // callAction, not useAction: two rows can be set in quick succession
@@ -113,7 +112,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
                 hideEmpty
                 compact
                 value={stepOf(row)}
-                options={stepChoices(row.delivery, asks)}
+                options={stepChoices(row.delivery, (step) => asksFirst(stepOf(row), step))}
                 onChange={(step) => step && void choose(row, step)}
               />
             </div>

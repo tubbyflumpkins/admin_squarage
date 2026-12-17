@@ -1,8 +1,7 @@
 import { DELIVERIES, ORDER_STEPS, orderNumber, type ItemState } from './order'
 import {
   CUSTOMER_STEP_LABELS, STEPS_FOR, STEP_LABELS, STEP_RANK, isDone, lineStateFor, nextStep, stepAfterLines, stepDaysAfter, stepDaysOf, stepFromLines, stepOf,
-  stepProblem, trackerOf,
-} from './steps'
+  stepProblem, trackerOf, asksFirst } from './steps'
 
 const made = (state: ItemState) => ({ fromStock: false, state })
 const stock = (state: ItemState) => ({ fromStock: true, state })
@@ -138,4 +137,11 @@ test('an order number is shown with at least four digits', () => {
   expect(orderNumber(7)).toBe('#0007')
   expect(orderNumber(9999)).toBe('#9999')
   expect(orderNumber(12345)).toBe('#12345')
+})
+
+test('asksFirst: only a move forward to Shipped asks something first; back to it from Delivered asks nothing, and no other step does', () => {
+  for (const from of ['placed', 'in_production', 'built'] as const) expect(asksFirst(from, 'shipped')).toBe(true)
+  expect(asksFirst('delivered', 'shipped')).toBe(false)
+  expect(asksFirst('shipped', 'shipped')).toBe(false)
+  for (const to of ['placed', 'in_production', 'built', 'ready_for_pickup', 'delivered', 'picked_up'] as const) expect(asksFirst('placed', to)).toBe(false)
 })

@@ -51,6 +51,14 @@ export function nextStep(delivery: Delivery, step: OrderStep): OrderStep | null 
   return steps[steps.indexOf(stepOf(delivery, step)) + 1] ?? null
 }
 
+/**
+ * Whether setting an order at `from` to the step `to` by hand asks one thing first: moving forward to Shipped
+ * asks for the tracking. Set back to Shipped from Delivered, it asks nothing (it shipped already).
+ */
+export function asksFirst(from: OrderStep, to: OrderStep): boolean {
+  return to === 'shipped' && STEP_RANK[from] < STEP_RANK.shipped
+}
+
 /** Delivered or picked up: nothing left to do. */
 export const isDone = (step: OrderStep): boolean => STEP_RANK[step] === 4
 
