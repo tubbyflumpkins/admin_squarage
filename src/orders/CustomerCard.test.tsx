@@ -141,8 +141,3 @@ test('closing with a change asks first; Discard closes without saving', async ()
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(saveOrderDetails).not.toHaveBeenCalled()
 })
-
-test('the confirmation line links to the Emails tab', () => {
-  render(<CustomerCard customer={website} confirmation="Confirmation sent Dec 5" />)
-  expect(screen.getByRole('link', { name: 'Confirmation sent Dec 5' })).toHaveAttribute('href', '/emails')
-})

@@ -1,8 +1,8 @@
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { requireSection } from '@/auth/access'
-import { confirmationLine } from '@/mail/states'
-import { readConfirmation } from '@/mail/queries'
+import { readOrderMail } from '@/mail/queries'
+import { emailLine, mailStanding } from '@/mail/states'
 import { listCollections, listPickable } from '@/catalog/queries'
 import { formatDay, todayInStudio } from '@/kit/days'
 import Card from '@/kit/Card'
@@ -11,13 +11,17 @@ import PageHeader from '@/kit/PageHeader'
 import Pill from '@/kit/Pill'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
+import { refundedAll } from '@/orders/customer'
 import CustomerCard from '@/orders/CustomerCard'
 import { MONEY_LABELS, MONEY_TONES, moneyMarkOf } from '@/orders/list'
 import { orderNumber } from '@/orders/order'
 import OrderActions from '@/orders/OrderActions'
-import { getOrder } from '@/orders/queries'
+import { getOrder, getReceiptLink } from '@/orders/queries'
 import ReceiptCard from '@/orders/ReceiptCard'
+import ReceiptLinkCard from '@/orders/ReceiptLinkCard'
+import type { ReceiptLink } from '@/orders/receiptLink'
 import StatusCard from '@/orders/StatusCard'
+import { stepEmailOf } from '@/orders/steps'
 import { otherToDos } from '@/orders/todos'
 import { payLinkOf } from '@/payments/queries'
 import { stripeHolds } from '@/payments/rules'
@@ -44,6 +48,11 @@ export const metadata: Metadata = { title: 'Order · Squarage Admin' }
  * photo) and the collection titles: the catalog's two reads this page makes, guarded by this page's `orders`.
  * The payment link's whole address is read here on its own (payLinkOf, on the site's own base), only with
  * Stripe connected, and handed to the receipt alone; the token is on no shared type.
+ *
+ * Under the customer, the Receipt link card: the address of the order's own page on the website, read on its
+ * own the same way (getReceiptLink), with Copy link and Email the receipt, and what the order has mailed about
+ * itself so far. The Status card offers the email about the step the order is at. No step mails by itself:
+ * each of these is one press, and each shows in the Emails tab.
  */
 export default async function OrderPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireSection('orders')
@@ -52,20 +61,29 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   if (!order) notFound()
   const today = todayInStudio()
   const connected = payments() !== null
-  const [open, pickable, collections, stripeSettings, payLink, confirmation, shipping] = await Promise.all([
+  const [open, pickable, collections, stripeSettings, payLink, mail, receiptLink, shipping] = await Promise.all([
     listOpenTasks({ viewer: user.role, projectId: order.projectId }),
     listPickable(),
     listCollections(),
     getStripeSettings(),
     connected ? payLinkOf(order.id) : null,
-    // A read that fails leaves the order standing: the line is simply not there
-    readConfirmation(order.id).catch(() => null),
+    // A read that fails leaves the order standing: the lines are simply not there, and no email is offered
+    readOrderMail(order.id).catch(() => null),
+    getReceiptLink(order.id).catch((): ReceiptLink => ({ address: null, why: 'no_link' })),
     // The Shipping card's own read: one that fails leaves the order standing, and the card says it could not be read
     getOrderShipping(order.id).catch(() => null),
   ])
   const money = moneyMarkOf(order)
   const todo = otherToDos(order.items, open)
   // A pickup or a local delivery has no Shipping card, unless it still holds a live shipment from when it shipped
+  const now = new Date()
+  const hasEmail = order.customerEmail.trim() !== ''
+  const mailOf = (kind: string) => mail?.find((row) => row.kind === kind) ?? null
+  // An order cancelled, or refunded in full, is mailed nothing more: the sender would refuse it
+  const mayEmail = mail !== null && !order.cancelled && !refundedAll({ paidCents: order.stripePaidCents, refundedCents: order.refundedCents })
+  const stepEmail = stepEmailOf(order.step)
+  const stepMail = mayEmail && stepEmail !== null ? { kind: stepEmail, ...mailStanding('Customer email', mailOf(stepEmail), now) } : null
+  const sent = [emailLine('Confirmation', mailOf('confirmation'), now), emailLine('Receipt', mailOf('receipt'), now)].filter((line) => line !== null)
   const ships = order.paidDay !== null && (order.delivery === 'shipping' || (shipping !== null && shipping.liveCount > 0))
   return (
     <>
@@ -97,9 +115,12 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
             {todo.titles.join('. ')}. <TextLink href="/tasks">Open To-dos</TextLink>
           </Notice>
         )}
-        {!order.cancelled && <StatusCard order={{ ...order, hasEmail: order.customerEmail.trim() !== '' }} today={today} />}
+        {!order.cancelled && <StatusCard order={{ ...order, hasEmail }} today={today} mail={stepMail} />}
         <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-start gap-6">
-          <CustomerCard customer={order} confirmation={confirmationLine(confirmation, new Date())} />
+          <div className="flex flex-col gap-6">
+            <CustomerCard customer={order} />
+            <ReceiptLinkCard orderId={order.id} link={receiptLink} hasEmail={hasEmail} mayEmail={mayEmail} sent={sent} />
+          </div>
           <ReceiptCard
             order={order}
             today={today}

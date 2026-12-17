@@ -67,10 +67,14 @@ export function emailLine(what: string, row: { status: string; error: string | n
   return `${what} waiting`
 }
 
-/** An order's own page's line about its confirmation: "Confirmation sent 12/16", "Confirmation waiting", "Confirmation failed". */
-export function confirmationLine(row: { status: string; error: string | null; sentAt: Date | null } | null, now: Date): string | null {
-  return emailLine('Confirmation', row, now)
+/**
+ * What an order's page shows of one of its emails: the line, and whether a press can still send it (`again`:
+ * none was asked for yet, or the one there waits, was held or failed; false once sent or while being sent).
+ */
+export function mailStanding(what: string, row: { status: string; error: string | null; sentAt: Date | null } | null, now: Date): { line: string | null; again: boolean } {
+  return { line: emailLine(what, row, now), again: row === null || actionOf(stateOf(row, now)) !== null }
 }
+
 
 /** Why a held row was held: not an error (the email is fine and sends in production), so the screen shows it quietly. */
 export function heldWords(row: { status: string; error: string | null }): string | null {

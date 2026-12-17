@@ -99,13 +99,3 @@ export async function readOrderMail(orderId: string): Promise<OrderMailRow[]> {
     .from(orderEmails)
     .where(and(eq(orderEmails.orderId, orderId), isNull(orderEmails.shipmentId)))
 }
-
-/** The order's confirmation row (the one with no shipment), or null. */
-export async function readConfirmation(orderId: string): Promise<{ status: string; error: string | null; sentAt: Date | null } | null> {
-  const [row] = await database()
-    .select({ status: orderEmails.status, error: orderEmails.error, sentAt: orderEmails.sentAt })
-    .from(orderEmails)
-    .where(and(eq(orderEmails.orderId, orderId), eq(orderEmails.kind, 'confirmation'), isNull(orderEmails.shipmentId)))
-    .limit(1)
-  return row ?? null
-}

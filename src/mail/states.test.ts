@@ -1,5 +1,5 @@
 import { SENDING_STALE_MS } from './marks'
-import { actionOf, confirmationLine, errorWords, heldWords, isStaleClaim, STATE_WORDS, stateOf } from './states'
+import { actionOf, emailLine, errorWords, mailStanding, heldWords, isStaleClaim, STATE_WORDS, stateOf } from './states'
 
 const NOW = new Date('2026-12-16T12:00:00.000Z')
 const markAt = (ms: number) => `sending ${new Date(NOW.getTime() - ms).toISOString()}`
@@ -28,11 +28,11 @@ test('a claim mark is not shown as an error; a real error is', () => {
 })
 
 test("an order's line about its confirmation", () => {
-  expect(confirmationLine(null, NOW)).toBeNull()
-  expect(confirmationLine({ status: 'sent', error: null, sentAt: new Date('2026-12-16T20:00:00Z') }, NOW)).toBe('Confirmation sent 12/16')
-  expect(confirmationLine({ status: 'queued', error: null, sentAt: null }, NOW)).toBe('Confirmation waiting')
-  expect(confirmationLine({ status: 'queued', error: 'Held: x', sentAt: null }, NOW)).toBe('Confirmation waiting')
-  expect(confirmationLine({ status: 'failed', error: 'x', sentAt: null }, NOW)).toBe('Confirmation failed')
+  expect(emailLine('Confirmation', null, NOW)).toBeNull()
+  expect(emailLine('Confirmation', { status: 'sent', error: null, sentAt: new Date('2026-12-16T20:00:00Z') }, NOW)).toBe('Confirmation sent 12/16')
+  expect(emailLine('Confirmation', { status: 'queued', error: null, sentAt: null }, NOW)).toBe('Confirmation waiting')
+  expect(emailLine('Confirmation', { status: 'queued', error: 'Held: x', sentAt: null }, NOW)).toBe('Confirmation waiting')
+  expect(emailLine('Confirmation', { status: 'failed', error: 'x', sentAt: null }, NOW)).toBe('Confirmation failed')
 })
 
 test('a claim older than the limit is a dead sender: Waiting, with Send now; a fresh one is Sending, with none', () => {
@@ -49,8 +49,8 @@ test('a claim older than the limit is a dead sender: Waiting, with Send now; a f
 
 test("the order page's line reads a dead claim as waiting, the same as the log", () => {
   const row = (ms: number) => ({ status: 'queued', error: markAt(ms), sentAt: null })
-  expect(confirmationLine(row(1000), NOW)).toBe('Confirmation waiting')
-  expect(confirmationLine(row(SENDING_STALE_MS + 1000), NOW)).toBe('Confirmation waiting')
+  expect(emailLine('Confirmation', row(1000), NOW)).toBe('Confirmation waiting')
+  expect(emailLine('Confirmation', row(SENDING_STALE_MS + 1000), NOW)).toBe('Confirmation waiting')
 })
 
 test('a held reason is not an error: shown quietly, never in the error words', () => {
@@ -58,4 +58,13 @@ test('a held reason is not an error: shown quietly, never in the error words', (
   expect(errorWords(held)).toBeNull()
   expect(heldWords(held)).toBe(held.error)
   expect(heldWords({ status: 'failed', error: 'x' })).toBeNull()
+})
+
+test('mailStanding: a press can send an email not asked for yet, or one that waits, was held or failed; never one sent or being sent', () => {
+  expect(mailStanding('Customer email', null, NOW)).toEqual({ line: null, again: true })
+  expect(mailStanding('Customer email', { status: 'queued', error: null, sentAt: null }, NOW)).toEqual({ line: 'Customer email waiting', again: true })
+  expect(mailStanding('Customer email', { status: 'queued', error: 'Held: x', sentAt: null }, NOW)).toEqual({ line: 'Customer email waiting', again: true })
+  expect(mailStanding('Customer email', { status: 'failed', error: 'x', sentAt: null }, NOW)).toEqual({ line: 'Customer email failed', again: true })
+  expect(mailStanding('Customer email', { status: 'sent', error: null, sentAt: new Date('2026-12-16T20:00:00Z') }, NOW)).toEqual({ line: 'Customer email sent 12/16', again: false })
+  expect(mailStanding('Customer email', { status: 'queued', error: `sending ${new Date(NOW.getTime() - 1000).toISOString()}`, sentAt: null }, NOW)).toEqual({ line: 'Customer email waiting', again: false })
 })
