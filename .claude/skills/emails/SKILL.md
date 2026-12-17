@@ -35,6 +35,8 @@ The status column holds only `queued`, `sent`, `failed` (never add one without a
 
 ## Templates
 
+The shipped email (A6, the `shipping` skill) is one row per shipment (`shipment_id`), queued when a label is bought or tracking added by hand with the tick box ticked, sent after the response; `buildOrderEmail` refuses a shipment that is `voided` or `buying` ("Not sent: the label was voided."), and the order page's Send now (`sendShippedNow`, Orders section) queues the row if it has none and refuses those too.
+
 `src/mail/orderEmails.email.ts`: `confirmationEmail(data)` and `shippedEmail(data)`, pure, plain data in (never a row), `{ subject, html, text }` out. It is an `*.email.ts` file, so the kit rule skips its markup and refuses any import in it: the helpers it needs are its own. The wordmark is a picture (`public/images/email/wordmark.png`, 2x, cut from the top band of `public/images/logo_main.png`, which is the website's `public/images/logo_main.png`), "Studio" is live text. The confirmation has a `note` slot (a paragraph under the greeting, unset), where the owner puts lead-time wording; no template promises a date or a number of days.
 
 To add a template: write the pure function in a `*.email.ts` file with a test for its content, escaping (a `<script>` title, an `&` in an address), the text version, and no date promise; add its name to `TEMPLATES` and a sample to `src/mail/samples.ts` so the Emails tab shows it; send it only through `sendMail`.
