@@ -13,7 +13,7 @@ import type { SessionRequest } from './session'
 export const FINGERPRINT_KEY = 'request_fingerprint'
 
 /** A value with every object's keys sorted, so the same content serializes the same whatever the key order. */
-function canonical(value: unknown): unknown {
+export function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical)
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical((value as Record<string, unknown>)[key])]))
