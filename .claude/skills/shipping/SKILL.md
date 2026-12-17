@@ -33,7 +33,7 @@ scripts/fakeShippo.ts           the fake: rates with ids, purchases (modes: decl
 
 **A release keeps a record**: the row becomes `voided` with its transaction id if any and a `released` mark (who, when, Shippo's word) in the stored labels; the card lists it as "Released attempt". Check again on it looks for the attempt's label by its mark: one that turned up is recorded (`found`), said loudly, and Void label refunds it. Only a plain Shippo refusal deletes a row (nothing was at stake). Remove tracking / Undo delivered also keep the row (`voided`, a waiting email ended, a sent one told to the office); a delete would take the email record with it.
 
-Before the insert, the address compared with Shippo's shipment is tested again inside the insert's own statement (`addressIs`: trimmed text compared exactly, no case folding on either side, the state alone upper-cased), so a Change address in between buys nothing.
+Before the insert, the address compared with Shippo's shipment is tested again inside the insert's own statement (`addressIs`: text compared exactly after trimming the characters JavaScript's `trim()` strips (`JS_TRIM`, handed to `btrim`, which alone strips only spaces), no case folding on either side, the state alone upper-cased), so a Change address in between buys nothing.
 
 A row left `buying` is never shown to a customer and is not a shipment anywhere; the order is busy while it stands.
 

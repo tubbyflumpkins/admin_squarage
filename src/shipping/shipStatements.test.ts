@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, JS_TRIM, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -29,13 +29,28 @@ describe('the first step of a purchase', () => {
 
   test('the address the press compared is tested inside the same insert, after the lock: name, street, line 2, city, state, ZIP (N1)', () => {
     const { sql, params } = q(insert)
-    expect(sql).toContain("coalesce(nullif(btrim(o.ship_to ->> 'name'), ''), o.customer_name)")
+    expect(sql).toMatch(/coalesce\(nullif\(btrim\(coalesce\(o\.ship_to ->> 'name', ''\), \$\d+\), ''\), o\.customer_name\)/)
     for (const part of ["o.ship_to #>> '{address,line1}'", "'{address,line2}'", "'{address,city}'", "'{address,state}'", "'{address,postal_code}'"]) expect(sql).toContain(part)
     // compared exactly, trimmed: no case folding on either side (the database's lower() and JavaScript's can differ off ASCII); the state alone is upper-cased
     expect(params).toEqual(expect.arrayContaining(['Pat', '2 Test Ave', 'Austin', 'TX', '78701']))
     expect(sql).not.toContain('lower(')
     expect(q(addressIs({ ...TO, street1: ' 9 Moved ' })).params).toContain('9 Moved')
     for (const street of ['Rue Éloïse 12', 'ул. Ленина 5', '日本橋 1-2-3', 'Straße ẞ 9']) expect(q(addressIs({ ...TO, street1: street })).params).toContain(street)
+  })
+
+  test('the database trims what JavaScript trims: every character String.trim() strips, and no other, is handed to btrim (review 2, m6)', () => {
+    // the list is exactly trim()'s, over every UTF-16 unit
+    for (let code = 0; code <= 0xffff; code += 1) {
+      const one = String.fromCharCode(code)
+      expect(JS_TRIM.includes(one), `U+${code.toString(16).padStart(4, '0')}`).toBe(one.trim() === '')
+    }
+    // and every side of the compare is trimmed with it: no bare btrim (spaces only) is left
+    const { sql, params } = q(addressIs(TO))
+    expect(sql.match(/btrim\(/g)).toHaveLength(7)
+    expect(sql.match(/btrim\(coalesce\(/g)).toHaveLength(7)
+    expect(params.filter((one) => one === JS_TRIM)).toHaveLength(7)
+    // what the press read (a tab, a line end and a non-breaking space trimmed by zod) is what the statement compares with
+    expect(q(addressIs({ ...TO, street1: '\t9 Moved\u00a0\n' })).params).toContain('9 Moved')
   })
 
   test('only a paid order that is not cancelled, not refunded in full, and ships by carrier takes a label', () => {

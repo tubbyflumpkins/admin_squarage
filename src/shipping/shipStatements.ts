@@ -27,12 +27,20 @@ export const COOLDOWN_SECONDS = 60
 /** The address the press compared with Shippo's shipment, tested again inside the insert (after the lock), so a Change address that lands in between buys nothing. */
 export type ExpectedTo = { name: string; street1: string; street2: string; city: string; state: string; zip: string }
 
+/**
+ * Every character JavaScript's `String.trim()` strips (white space and line ends), as one text. Postgres' `btrim` strips spaces alone unless it is told
+ * which characters, and the address the press compares was trimmed by JavaScript (zod's `.trim()`): a stored value ending in a tab, a line end or a
+ * non-breaking space would never equal itself, and every buy would answer "The address changed." A test holds this list equal to what `trim()` strips.
+ */
+export const JS_TRIM = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+
 /** SQL: the order's address as it is now equals `to` (trimmed, exact; the state upper-cased), the name being `ship_to.name` else the customer's. */
 export function addressIs(to: ExpectedTo): SQL {
   // Trimmed text compared EXACTLY (no case folding on either side: the database's lower() and JavaScript's toLowerCase() can differ on a non-ASCII street and would refuse an honest buy for ever); the state alone is upper-cased, and a state is two ASCII letters
-  const same = (column: SQL, want: string) => sql`btrim(coalesce(${column}, '')) = ${want.trim()}`
-  const state = (column: SQL, want: string) => sql`upper(btrim(coalesce(${column}, ''))) = ${want.trim().toUpperCase()}`
-  return sql`${same(sql`coalesce(nullif(btrim(o.ship_to ->> 'name'), ''), o.customer_name)`, to.name)}
+  const trimmed = (column: SQL) => sql`btrim(coalesce(${column}, ''), ${JS_TRIM})`
+  const same = (column: SQL, want: string) => sql`${trimmed(column)} = ${want.trim()}`
+  const state = (column: SQL, want: string) => sql`upper(${trimmed(column)}) = ${want.trim().toUpperCase()}`
+  return sql`${same(sql`coalesce(nullif(${trimmed(sql`o.ship_to ->> 'name'`)}, ''), o.customer_name)`, to.name)}
     and ${same(sql`o.ship_to #>> '{address,line1}'`, to.street1)} and ${same(sql`o.ship_to #>> '{address,line2}'`, to.street2)}
     and ${same(sql`o.ship_to #>> '{address,city}'`, to.city)} and ${state(sql`o.ship_to #>> '{address,state}'`, to.state)} and ${same(sql`o.ship_to #>> '{address,postal_code}'`, to.zip)}`
 }

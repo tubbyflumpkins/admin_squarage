@@ -713,6 +713,19 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect((await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to })))[1]).toHaveLength(1)
   })
 
+  test('a stored address that ends in a tab, a line end or a non-breaking space is found equal by the insert: the database trims what JavaScript trims (review 2, m6)', async () => {
+    const order = await seed()
+    // as a value could be stored by another writer: the press reads it through zod's trim(), the insert must trim the same characters
+    await database()`update orders set ship_to = jsonb_set(jsonb_set(jsonb_set(ship_to, '{address,line1}', to_jsonb(${'\t12 Invented Street\u00a0\n'}::text)), '{address,city}', to_jsonb(${'Austin\u2003\ufeff'}::text)), '{name}', to_jsonb(${`\u00a0${order.name}\r\n`}::text)) where id = ${order.id}`
+    expect((await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to: toOf(order) })))[1]).toHaveLength(1)
+    // a name of white space only is no name: the customer's is the one compared, as the press does
+    const second = await seed({ who: 'Sam Invented' })
+    await database()`update orders set ship_to = jsonb_set(ship_to, '{name}', to_jsonb(${'\u00a0\t'}::text)) where id = ${second.id}`
+    // a real difference is still a difference
+    expect((await send(beginBuying({ id: crypto.randomUUID(), orderId: second.id, carrier: 'UPS', service: 'Ground', known: 0, to: { ...toOf(second), street1: '13 Invented Street' } })))[1]).toHaveLength(0)
+    expect((await send(beginBuying({ id: crypto.randomUUID(), orderId: second.id, carrier: 'UPS', service: 'Ground', known: 0, to: toOf(second) })))[1]).toHaveLength(1)
+  })
+
   test('a by-hand repeat is refused: the same number only', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()
