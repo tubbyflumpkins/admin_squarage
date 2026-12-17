@@ -21,6 +21,7 @@ import Pager from '../Pager'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
 import Stat from '../Stat'
+import Steps from '../Steps'
 import Text from '../Text'
 import TextLink from '../TextLink'
 
@@ -336,6 +337,25 @@ export default function DisplayDemo() {
             />
           </Card>
         </div>
+      </Part>
+
+      <Part name="Steps">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <Steps
+              label="Where the order stands"
+              current="built"
+              steps={[
+                { key: 'placed', label: 'Order placed', note: 'Dec 5' },
+                { key: 'in_production', label: 'In production', note: 'Dec 8' },
+                { key: 'built', label: 'Built', note: 'Dec 16' },
+                { key: 'shipped', label: 'Shipped' },
+                { key: 'delivered', label: 'Delivered' },
+              ]}
+            />
+            <Text size="sm" tone="muted">Where something stands: the step it is at and every one before it are green. Showing only. The kind you press is under Inputs.</Text>
+          </div>
+        </Card>
       </Part>
 
       <Part name="EmailFrame">

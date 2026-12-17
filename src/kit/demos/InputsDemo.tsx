@@ -11,6 +11,7 @@ import MeasureField from '../MeasureField'
 import NumberField from '../NumberField'
 import SectionLabel from '../SectionLabel'
 import Segmented from '../Segmented'
+import Steps from '../Steps'
 import Select from '../Select'
 import Text from '../Text'
 import TextField from '../TextField'
@@ -98,6 +99,19 @@ const views = [
   { value: 'month', label: 'Month' },
   { value: 'year', label: 'Year' },
 ] as const
+
+const stages = [
+  { key: 'placed', label: 'Placed', note: 'Dec 5' },
+  { key: 'in_production', label: 'In production' },
+  { key: 'built', label: 'Built' },
+  { key: 'ready_for_pickup', label: 'Ready for pickup' },
+  { key: 'picked_up', label: 'Picked up' },
+] as const
+
+function LiveSteps() {
+  const [value, setValue] = useState<(typeof stages)[number]['key']>('in_production')
+  return <Steps label="Status" steps={stages} current={value} onPick={setValue} />
+}
 
 function LiveSegmented({ compact = false }: { compact?: boolean }) {
   const [value, setValue] = useState<(typeof views)[number]['value']>('month')
@@ -260,6 +274,15 @@ export default function InputsDemo() {
               <LiveSegmented />
             </div>
             <LiveSegmented compact />
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Steps">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <LiveSteps />
+            <Text size="sm" tone="muted">Press a step to stand there, forward or back.</Text>
           </div>
         </Card>
       </Part>
