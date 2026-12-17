@@ -17,6 +17,8 @@ A number (the database's), a customer (name, email, delivery, address, where it 
 src/orders/order.ts        Order, OrderItem, OrderSummary, OrderStatus; the source, delivery, paid-via and item-state lists
                            (mirroring the schema's; a test holds them equal); COLLECTIONS, CHANNELS, DELIVERY_LABELS;
                            collectionChoices, orderLabel, itemLabel ("4 × Mateo chair"), itemsLine (pure, client-safe)
+src/orders/steps.ts        the order's step: STEPS_FOR (by delivery), STEP_RANK, STEP_LABELS, CUSTOMER_STEP_LABELS, stepOf, stepProblem,
+                           nextStep, lineStateFor, stepFromLines, stepAfterLines, stepDaysAfter, stepDaysOf, trackerOf (pure, client-safe)
 src/orders/money.ts        MAX_ORDER_CENTS, lineCents, totalsOf (pure)
 src/orders/rules.ts        orderStatus, refundedInFull, listGroupOf, dueDayFor, listDayOf, groupOrders, STATUS_LABELS, STATUS_TONES; HAND_PAID_VIAS,
                            PAID_VIA_LABELS, paidLine, unpayProblem, dueDayProblem, stateAfterStock; STATE_LABELS,
@@ -25,7 +27,8 @@ src/orders/buildTasks.ts   planBuildTasks: which lines get a build task and whic
 src/orders/statements.ts   the SQL of every write that can change the build tasks: orderWrite (lockOrder, [a session guard,]
                            the write, reconcileBuildTasks), payOrder, unpayOrder, cancelOrderRow, deleteOrderRows, setDueDay, addLine (typed, or from a
                            variant), lineTitleOf (lineTitle in SQL), saveLine, removeLine, setLineState; lockOrderOfTask (the same lock, found from a task: the tasks' actions take it);
-                           projectNameOf (the project's name in SQL: the actions' and the sales carry-over's one copy)
+                           projectNameOf (the project's name in SQL: the actions' and the sales carry-over's one copy);
+                           the step's: setStep, stepFollowsLines, stepFollowsLinesOfTask, stepAfterShipment, stepAfterUnshipment
 src/orders/queries.ts      listOrders (OrderSummary, in no order: groupOrders sorts), getOrder (null if none),
                            getBuildOrder (by order or by line: what an action reads to word a refusal),
                            listSchedule (ScheduleRow: toMake, delivered), listToBuild(limit), listPaidLines, orderYears
@@ -33,7 +36,8 @@ src/orders/numbers.ts      PaidLine, Spend, numbersFor, monthSales, yearsFor, pi
 src/orders/write.ts        how an action sends an order write (server-only, not 'use server'): writeOrder, writeClosedOrder and
                            sendClosedOrder (behind the Stripe session's guard), fromRead; shared with src/payments/actions.ts
 src/orders/actions.ts      createOrder, saveOrderDetails, saveOrderMoney, addOrderItem, updateOrderItem, removeOrderItem,
-                           markOrderPaid, markOrderUnpaid, setOrderDueDay, cancelOrder, deleteOrder, setItemState
+                           markOrderPaid, markOrderUnpaid, setOrderDueDay, cancelOrder, deleteOrder, setItemState, setOrderStep
+scripts/backfill-order-steps.ts, backfillOrderSteps.ts   the one-time fill after migration 0006 (steps, receipt links, project names); a dry run unless --apply --host
 src/orders/projectAccess.ts orderProjectAccess: the one check the project and task actions make for an order's project
 src/orders/OrdersHeader.tsx the three pages' header (New order) and tabs: Orders, Schedule, Numbers
 src/orders/NewOrderButton.tsx the primary button: the customer's name, then on to the order
@@ -49,6 +53,7 @@ src/app/(office)/orders/page.tsx, [id]/page.tsx, schedule/page.tsx, numbers/page
 tests/e2e/orders.ts        what the specs share: the prefix, the clean-up (ownRows), makeOrder, callAction, send, readNumbers,
                            storedOrder, expectSettled, holdOrder, whileOrderLocked (holdRow and whileRowLocked under them,
                            which the catalog spec uses for a product's row; letGoOfHeldRows)
+tests/e2e/order-steps.spec.ts (the step's statements against steps.ts on the tests' database, and through the actions),
 tests/e2e/orders.spec.ts (labs' customer links at its end), schedule.spec.ts, numbers.spec.ts, paylink.spec.ts (the link's SQL and the session guard on the tests' database), pay.spec.ts (the customer's page, signed out, against the fake Stripe)
 ```
 
@@ -156,6 +161,20 @@ Labs lets Dylan share a custom design with one customer through a link; the cust
 - **The task side takes the order's lock too** (`lockOrderOfTask`). `completeTask` and `reopenTask` are each one transaction: the lock, then their one statement. The lock statement finds the order through the line that points at the task, so a task no line points at locks nothing. Both sides lock in the same order, the order's row first and then lines and tasks, and neither holds a line or a task while it waits for the order. So two writers on one order wait their turn and cannot deadlock. The task side runs no reconcile: its own `WHERE` keeps the rule (the next line), which leaves a reconcile nothing to do.
 - **What the task side refuses** (`buildTaskProblem`, and the write's own `WHERE`): a build task of a cancelled order is neither ticked nor reopened ("This order is cancelled."), nor one of an order not paid ("This order is not paid yet."). A finished build task whose line is from stock is not reopened ("This item is from stock. It has no build task."). Each would leave an open build task `planBuildTasks` says must not exist. `completeTask` says it from its read; `reopenTask` reads nothing first and words it from what its own statement found behind the lock.
 - **A role without `orders` may tick a build task** given to them, and the line's state follows. That is intended. They still see nothing of the order, and `setItemState` is not theirs.
+
+## The step
+
+- **One saved step per order** (`orders.step`, `orders.step_days`, migration `0006`; `OrderStep`, `steps.ts`): placed, in production, built, then shipped and delivered (shipping), ready for pickup and picked up (pickup), or straight to delivered (local delivery, four steps: `STEPS_FOR`). **A null step is placed.** `step_days` is an object of step to `'YYYY-MM-DD'`, the day each was reached; placed has no key (its day is `placed_day`), and a step skipped or whose day is not known has none. Money (paid, unpaid, clearing, refunded) and cancelled are separate facts, never steps.
+- **Read it through `stepOf(delivery, stored)`**, never the column bare: a delivery changed after the step was set leaves a stored step the new delivery lacks, and `stepOf` reads it as the delivery's own step at the same place (`readOrders` does; `Order.step`, `Order.stepDays`).
+- **The lines and the step never disagree on a paid order.** Two directions, each in SQL beside its pure twin, held equal on the tests' database by `order-steps.spec.ts`: change both together.
+  - `stepAfterLines` / **`stepFollowsLines(orderId)`**: while a paid, uncancelled order has not shipped (rank 2 or under), its lines to make decide: all ready or delivered is built, any started is in production, else placed. Lines from stock say nothing, and an order with no line to make keeps its step. **It ends every transaction that changes a line's state or which lines there are**: `addOrderItem`, `updateOrderItem`, `removeOrderItem`, `setItemState`, `setOrderStep` (handed to `writeOrder` / `writeClosedOrder` as `after`, so it runs after the reconcile and no caller's index moves), and `completeTask` / `reopenTask` (`stepFollowsLinesOfTask`). So the last build task ticked makes the order built, and a task reopened takes it back to in production. A new writer of `order_items` adds it. `orderWrite` itself does not carry it: the payments' and the store's batches read their answers by position.
+  - `lineStateFor` / **`setStep(orderId, step)`** (`moveStep`): a step set by hand, forward or back. On a paid order every line takes the state the step means (placed: to build; in production: building; built, shipped, ready for pickup: ready; delivered, picked up: delivered; a line from stock is never to build or building) and its build task follows in the same statement (ticked, or reopened with the line's title and the order's due day), then the reconcile gives a line set back to build the task it lacks.
+- **`setOrderStep({ id, step })`**: any step the order's delivery has ("This order has no such step." otherwise, in the write's own `WHERE` too), paid or not, never on a cancelled order. Already there is fine. It changes nothing a customer pays, so it is a plain `writeOrder`: no Stripe session is closed. It sends no email.
+- **An unpaid order may carry any step** (built before it is paid, rarely). The step is stored alone: build tasks exist only on a paid order, so its lines wait. `payOrder` makes them catch up in its own statement (each line takes `lineStateFor` of the stored step), and the reconcile then makes tasks only for lines still to make. There is no screen or wording for this case, on purpose.
+- **A shipment moves the step** through `stepAfterShipment(orderId)` (forward only: shipped or ready for pickup with a live shipment, delivered or picked up when every live one arrived; the lines follow) and `stepAfterUnshipment(orderId)` (the last live shipment voided: back to built). Both are meant to run inside the shipping batches, behind the order's lock.
+- **Days** (`stepDaysAfter`, `daysAfter` in SQL): on a move, earlier steps keep their day, later ones lose it, the step keeps its own or takes the studio's today (computed in SQL, so no statement takes a day). Moving the step **never touches `orders.updated_at`**: that column is the Stripe checkout's marker.
+- **The number is shown as `#0102`** (`orderNumber`: at least four digits). The stored number is unchanged.
+- **The backfill** (`scripts/backfill-order-steps.ts`, after `0006` is applied): an order with no step gets the one its rows say (`stepOfRows`: unpaid is placed; handed over when its live shipments all arrived or every line is delivered; shipped or ready with a live shipment; else its lines), with the days that are known (built from the build tasks' ticks, shipped and delivered from the shipments), a receipt link where there is none, and its project renamed where the name differs from `projectNameOf`. It writes nothing for an order that reads as placed, never changes a step already stored, a line, a task or `updated_at`, and prints counts and order numbers only.
 
 ## Numbers
 
