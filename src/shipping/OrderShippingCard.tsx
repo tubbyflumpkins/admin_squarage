@@ -434,6 +434,12 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           </div>
         </div>
       )}
+      {/* Several labels whose refunds differ: each one's state, so a problem on one never hides another */}
+      {isVoided && shipment.refund?.each && (
+        <Text size="sm" tone="muted">
+          {shipment.refund.each}
+        </Text>
+      )}
       {isVoided && shipment.refund?.kind === 'rejected' && <Notice tone="danger">Shippo did not refund this label. Look at it in Shippo.</Notice>}
       {isVoided && shipment.refund?.kind === 'overdue' && <Notice tone="danger">Not refunded after 14 days. Ask Shippo.</Notice>}
       {isVoided && !shipment.released && shipment.refund?.kind === 'standing' && <Notice tone="danger">{LABEL_STANDS}</Notice>}

@@ -939,6 +939,8 @@ test.describe('giving a label back, tracking, by hand', () => {
     await fakeShippo.list('ok')
     await shipping.getByRole('button', { name: 'Check refund' }).click()
     await expect(shipping.getByRole('alert').filter({ hasText: 'Shippo shows this label as still good.' })).toBeVisible()
+    // each label's own state is on the card (re-review R6)
+    await expect(shipping.getByText('Label 1: refunded. Label 2: still good.', { exact: true })).toBeVisible()
     await expect(loud).toHaveCount(0)
     await voidPress(shipping)
     await expect(shipping.getByText(/refund asked/)).toBeVisible()

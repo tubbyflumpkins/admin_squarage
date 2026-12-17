@@ -192,35 +192,36 @@ export function byPrice<T extends { amountCents: number }>(rates: readonly T[]):
  * first transaction is the one `shippo_transaction_id` holds. Any other reader of this column, in this app or the one that shares the database, must read it this way.
  */
 export type Released = { at: string; by: string; word?: string }
-export type StoredLabels = { urls: string[]; transactionIds: string[]; boxes: number | null; refunded: string[]; /** Shippo's own word says every refund is final (REFUNDED, not pending): read at Refresh */ settled: boolean; /** The owner released this attempt: when, by whom (a user id), and Shippo's word for the transaction if one was kept */ released: Released | null; /** After a release, a label turned up in Shippo for this attempt */ found: boolean; /** When the refund was asked (ISO), and Shippo's latest word on it when it was not a plain pending (REFUNDREJECTED, ...) */ askedAt: string | null; refundWord: string | null; /** How many labels of the shipment Shippo's own list holds as FAILED (no label was made): learned at a read of the list, 0 until then */ failed: number }
+export type StoredLabels = { urls: string[]; transactionIds: string[]; boxes: number | null; refunded: string[]; /** Shippo's own word says every refund is final (REFUNDED, not pending): read at Refresh */ settled: boolean; /** The owner released this attempt: when, by whom (a user id), and Shippo's word for the transaction if one was kept */ released: Released | null; /** After a release, a label turned up in Shippo for this attempt */ found: boolean; /** When the refund was asked (ISO), and Shippo's latest word on it when it was not a plain pending (REFUNDREJECTED, ...) */ askedAt: string | null; refundWord: string | null; /** How many labels of the shipment Shippo's own list holds as FAILED (no label was made): learned at a read of the list, 0 until then */ failed: number; /** Each label's word at Shippo at the last Check refund, in the record's order, kept while the refunds of several labels are not all final; empty otherwise */ refundWords: string[] }
 
-export function encodeLabels(urls: readonly string[], transactionIds: readonly string[], boxes: number | null = null, refunded: readonly string[] = [], settled = false, released: Released | null = null, found = false, extra: { askedAt?: string | null; refundWord?: string | null; failed?: number } = {}): string | null {
-  const more = Boolean(extra.askedAt) || Boolean(extra.refundWord) || Boolean(extra.failed)
+export function encodeLabels(urls: readonly string[], transactionIds: readonly string[], boxes: number | null = null, refunded: readonly string[] = [], settled = false, released: Released | null = null, found = false, extra: { askedAt?: string | null; refundWord?: string | null; failed?: number; refundWords?: readonly string[] } = {}): string | null {
+  const each = extra.refundWords ?? []
+  const more = Boolean(extra.askedAt) || Boolean(extra.refundWord) || Boolean(extra.failed) || each.length > 0
   if (urls.length === 0 && transactionIds.length <= 1 && !settled && refunded.length === 0 && released === null && !more) return null
   if (urls.length === 1 && transactionIds.length <= 1 && (boxes === null || boxes <= 1) && refunded.length === 0 && !settled && released === null && !more) return urls[0]
-  return JSON.stringify({ labels: urls, transactions: transactionIds, ...(boxes === null ? {} : { boxes }), ...(refunded.length === 0 ? {} : { refunded }), ...(settled ? { settled } : {}), ...(released === null ? {} : { released }), ...(found ? { found } : {}), ...(extra.askedAt ? { askedAt: extra.askedAt } : {}), ...(extra.refundWord ? { refundWord: extra.refundWord } : {}), ...(extra.failed ? { failed: extra.failed } : {}) })
+  return JSON.stringify({ labels: urls, transactions: transactionIds, ...(boxes === null ? {} : { boxes }), ...(refunded.length === 0 ? {} : { refunded }), ...(settled ? { settled } : {}), ...(released === null ? {} : { released }), ...(found ? { found } : {}), ...(extra.askedAt ? { askedAt: extra.askedAt } : {}), ...(extra.refundWord ? { refundWord: extra.refundWord } : {}), ...(extra.failed ? { failed: extra.failed } : {}), ...(each.length > 0 ? { refundWords: each } : {}) })
 }
 
 export function decodeLabels(labelUrl: string | null, primaryTransactionId: string | null): StoredLabels {
   const primary = primaryTransactionId === null ? [] : [primaryTransactionId]
-  if (labelUrl === null || labelUrl === '') return { urls: [], transactionIds: primary, boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 }
-  if (!labelUrl.startsWith('{')) return { urls: [labelUrl], transactionIds: primary, boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 }
+  if (labelUrl === null || labelUrl === '') return { urls: [], transactionIds: primary, boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0, refundWords: [] }
+  if (!labelUrl.startsWith('{')) return { urls: [labelUrl], transactionIds: primary, boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0, refundWords: [] }
   try {
-    const found = z.object({ labels: z.array(z.string()), transactions: z.array(z.string()), boxes: z.number().int().optional(), refunded: z.array(z.string()).optional(), settled: z.boolean().optional(), released: z.object({ at: z.string(), by: z.string(), word: z.string().optional() }).optional(), found: z.boolean().optional(), askedAt: z.string().optional(), refundWord: z.string().optional(), failed: z.number().int().min(0).optional() }).safeParse(JSON.parse(labelUrl))
+    const found = z.object({ labels: z.array(z.string()), transactions: z.array(z.string()), boxes: z.number().int().optional(), refunded: z.array(z.string()).optional(), settled: z.boolean().optional(), released: z.object({ at: z.string(), by: z.string(), word: z.string().optional() }).optional(), found: z.boolean().optional(), askedAt: z.string().optional(), refundWord: z.string().optional(), failed: z.number().int().min(0).optional(), refundWords: z.array(z.string()).optional() }).safeParse(JSON.parse(labelUrl))
     if (found.success) {
       const ids = [...new Set([...primary, ...found.data.transactions])]
-      return { urls: found.data.labels, transactionIds: ids, boxes: found.data.boxes ?? null, refunded: found.data.refunded ?? [], settled: found.data.settled ?? false, released: found.data.released ?? null, found: found.data.found ?? false, askedAt: found.data.askedAt ?? null, refundWord: found.data.refundWord ?? null, failed: found.data.failed ?? 0 }
+      return { urls: found.data.labels, transactionIds: ids, boxes: found.data.boxes ?? null, refunded: found.data.refunded ?? [], settled: found.data.settled ?? false, released: found.data.released ?? null, found: found.data.found ?? false, askedAt: found.data.askedAt ?? null, refundWord: found.data.refundWord ?? null, failed: found.data.failed ?? 0, refundWords: found.data.refundWords ?? [] }
     }
   } catch {
     // Not ours: no label to open
   }
-  return { urls: [], transactionIds: primary, boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 }
+  return { urls: [], transactionIds: primary, boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0, refundWords: [] }
 }
 
 /** The stored labels written again with some of their parts changed: everything not named stays (so no writer drops what another remembered). */
-export function reencode(stored: StoredLabels, patch: Partial<Pick<StoredLabels, 'refunded' | 'settled' | 'found' | 'askedAt' | 'refundWord' | 'urls' | 'transactionIds'>> = {}): string | null {
+export function reencode(stored: StoredLabels, patch: Partial<Pick<StoredLabels, 'refunded' | 'settled' | 'found' | 'askedAt' | 'refundWord' | 'refundWords' | 'urls' | 'transactionIds'>> = {}): string | null {
   const now = { ...stored, ...patch }
-  return encodeLabels(now.urls, now.transactionIds, now.boxes, now.refunded, now.settled, now.released, now.found, { askedAt: now.askedAt, refundWord: now.refundWord, failed: now.failed })
+  return encodeLabels(now.urls, now.transactionIds, now.boxes, now.refunded, now.settled, now.released, now.found, { askedAt: now.askedAt, refundWord: now.refundWord, failed: now.failed, refundWords: now.refundWords })
 }
 
 /**
@@ -236,6 +237,29 @@ export function refundMeaning(word: string): 'refunded' | 'asked' | 'rejected' |
   return 'other'
 }
 
+/**
+ * Of the words of several labels, the one the record keeps as THE word (`refundWord`), which decides what the card warns of and offers: a label still
+ * good first, because it is the one the owner can act on (Void label asks again); then a rejection; then a word we do not know. Null when every label
+ * is refunded or asked. Never the first problem in the list: a rejection on label 1 must not hide a label 2 that still stands.
+ */
+export function pickRefundWord(words: readonly string[]): string | null {
+  for (const want of ['standing', 'rejected', 'other'] as const) {
+    const found = words.find((word) => refundMeaning(word) === want)
+    if (found !== undefined) return found
+  }
+  return null
+}
+
+const REFUND_PHRASE = { refunded: 'refunded', asked: 'refund asked', rejected: 'not refunded', standing: 'still good' } as const
+
+/** Each label's refund in words, in the record's order: "Label 1: not refunded. Label 2: still good." */
+export function refundEach(words: readonly string[]): string {
+  return words.map((word, at) => {
+    const meaning = refundMeaning(word)
+    return `Label ${at + 1}: ${meaning === 'other' ? `Shippo says ${word || 'nothing'}` : REFUND_PHRASE[meaning]}.`
+  }).join(' ')
+}
+
 /** Said of a voided shipment whose label Shippo still shows as good, on the card and by Check refund. */
 export const LABEL_STANDS = 'Shippo shows this label as still good. The refund did not register. Void it again, or look at it in Shippo.'
 
@@ -243,19 +267,22 @@ export const LABEL_STANDS = 'Shippo shows this label as still good. The refund d
 export const REFUND_OVERDUE_DAYS = 14
 
 /** What a card says of a voided label's refund. */
-export type RefundView = { kind: 'refunded' | 'asked' | 'rejected' | 'standing' | 'other' | 'overdue'; day: string | null; word: string | null }
+export type RefundView = { kind: 'refunded' | 'asked' | 'rejected' | 'standing' | 'other' | 'overdue'; day: string | null; word: string | null; /** Several labels whose refunds differ: each one's state in words */ each?: string | null }
 /** `since`: a voided row made before the ask day was kept counts from its shipped day (an ISO day), the earliest the refund can have been asked. */
 export function refundViewOf(stored: StoredLabels, now: Date, since: string | null = null): RefundView {
   const day = stored.askedAt
   if (stored.settled) return { kind: 'refunded', day, word: null }
+  // The words of each label, when there are several and they do not all mean the same
+  const words = stored.refundWords
+  const each = words.length > 1 && words.length === stored.transactionIds.length && new Set(words.map(refundMeaning)).size > 1 ? refundEach(words) : null
   const meaning = stored.refundWord === null ? 'asked' : refundMeaning(stored.refundWord)
-  if (meaning === 'rejected') return { kind: 'rejected', day, word: stored.refundWord }
-  if (meaning === 'standing') return { kind: 'standing', day, word: stored.refundWord }
-  if (meaning === 'other') return { kind: 'other', day, word: stored.refundWord }
+  if (meaning === 'rejected') return { kind: 'rejected', day, word: stored.refundWord, each }
+  if (meaning === 'standing') return { kind: 'standing', day, word: stored.refundWord, each }
+  if (meaning === 'other') return { kind: 'other', day, word: stored.refundWord, each }
   if (meaning === 'refunded') return { kind: 'refunded', day, word: null }
   const from = day ?? (since === null ? null : `${since}T00:00:00Z`)
   const old = from !== null && now.getTime() - new Date(from).getTime() > REFUND_OVERDUE_DAYS * 86_400_000
-  return { kind: old ? 'overdue' : 'asked', day, word: null }
+  return { kind: old ? 'overdue' : 'asked', day, word: null, each }
 }
 
 /**

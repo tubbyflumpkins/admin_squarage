@@ -12,6 +12,8 @@ import {
   defaultRate,
   encodeLabels,
   isLive,
+  pickRefundWord,
+  refundEach,
   refundMeaning,
   refundViewOf,
   reencode,
@@ -138,10 +140,10 @@ describe('a stored label', () => {
     expect(encodeLabels(['https://a.test/1.pdf'], ['t1'])).toBe('https://a.test/1.pdf')
     const many = encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'], 2)!
     expect(JSON.parse(many)).toEqual({ labels: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactions: ['t1', 't2'], boxes: 2 })
-    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 })
-    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 })
-    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 })
-    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0 })
+    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0, refundWords: [] })
+    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0, refundWords: [] })
+    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0, refundWords: [] })
+    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false, released: null, found: false, askedAt: null, refundWord: null, failed: 0, refundWords: [] })
     expect(encodeLabels([], [])).toBeNull()
     expect(encodeLabels([], ['t1'])).toBeNull()
   })
@@ -378,6 +380,22 @@ describe('what Shippo\'s words for a refund mean (S-N1)', () => {
     expect(refundViewOf({ ...base, askedAt: '2026-12-15T00:00:00Z' }, now).kind).toBe('asked')
     expect(refundViewOf({ ...base, askedAt: '2026-11-30T00:00:00Z' }, now).kind).toBe('overdue')
     expect(refundViewOf({ ...base, refundWord: 'ODD' }, now)).toMatchObject({ kind: 'other', word: 'ODD' })
+    // several labels whose refunds differ: the one the owner can act on (a label still good) decides the kind, whatever its place, and each label's state is said (re-review R6)
+    const two = { ...decodeLabels(JSON.stringify({ labels: [], transactions: ['t1', 't2'], refunded: ['t1', 't2'] }), 't1'), askedAt: '2026-12-15T00:00:00Z' }
+    expect(pickRefundWord(['REFUNDREJECTED', 'SUCCESS'])).toBe('SUCCESS')
+    expect(pickRefundWord(['REFUNDPENDING', 'ODD', 'REFUNDERROR'])).toBe('REFUNDERROR')
+    expect(pickRefundWord(['REFUNDED', 'ODD'])).toBe('ODD')
+    expect(pickRefundWord(['REFUNDED', 'REFUNDPENDING'])).toBeNull()
+    expect(refundViewOf({ ...two, refundWord: 'SUCCESS', refundWords: ['REFUNDREJECTED', 'SUCCESS'] }, now)).toMatchObject({ kind: 'standing', each: 'Label 1: not refunded. Label 2: still good.' })
+    expect(refundViewOf({ ...two, refundWords: ['REFUNDED', 'REFUNDPENDING'] }, now)).toMatchObject({ kind: 'asked', each: 'Label 1: refunded. Label 2: refund asked.' })
+    expect(refundEach(['REFUNDED', 'ODD', 'SUCCESS'])).toBe('Label 1: refunded. Label 2: Shippo says ODD. Label 3: still good.')
+    // all the same, one label, or words that do not match the labels on record: no line for each
+    expect(refundViewOf({ ...two, refundWords: ['REFUNDPENDING', 'QUEUED'] }, now).each ?? null).toBeNull()
+    expect(refundViewOf({ ...two, refundWords: ['REFUNDPENDING'] }, now).each ?? null).toBeNull()
+    expect(refundViewOf({ ...base, refundWord: 'SUCCESS' }, now).each ?? null).toBeNull()
+    // the words survive the column
+    expect(decodeLabels(reencode(two, { refundWord: 'SUCCESS', refundWords: ['REFUNDREJECTED', 'SUCCESS'] }), 't1')).toMatchObject({ refundWord: 'SUCCESS', refundWords: ['REFUNDREJECTED', 'SUCCESS'] })
+    expect(decodeLabels(reencode(two), 't1').refundWords).toEqual([])
     // an old voided row with no ask day counts from its shipped day (the earliest it can have been asked)
     expect(refundViewOf(base, now, '2026-11-20').kind).toBe('overdue')
     expect(refundViewOf(base, now, '2026-12-10').kind).toBe('asked')

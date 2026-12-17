@@ -9,7 +9,7 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, reencode, refundMeaning, restFailedWords, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
+import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, pickRefundWord, reencode, refundEach, refundMeaning, restFailedWords, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
@@ -361,7 +361,7 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     }
     if (releasedFound || standing) {
       // The row is voided already: its record alone changes (asked again today, the word that said the label stood is gone)
-      const remembered = reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString(), refundWord: null, settled: false })
+      const remembered = reencode(stored, { transactionIds: ids, refunded: [...done], askedAt: new Date().toISOString(), refundWord: null, refundWords: [], settled: false })
       if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered, true))
     } else {
       // The day the refund was asked goes in the same statement as the void, so it is never missing: the card says "Refund asked <day>", and after 14 days that it is overdue
@@ -416,13 +416,18 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       }
       const meanings = words.map(refundMeaning)
       // Shippo's own words, read for what they mean: only REFUNDED on every label is final; a rejection, a label still good or a word we do not know is never shown as success
-      const problem = words.find((word, at) => meanings[at] === 'rejected' || meanings[at] === 'standing' || meanings[at] === 'other') ?? null
+      // Among several labels the word kept is the one the owner can act on (pickRefundWord), and each label's own word is kept beside it while they differ
+      const problem = pickRefundWord(words)
       const final = meanings.every((one) => one === 'refunded')
-      const next = reencode(stored, { settled: final, refundWord: final ? null : problem })
-      if (next !== null && (final ? !stored.settled : problem !== stored.refundWord)) await database().execute(rememberSettled(shipment.id, next))
+      const differ = words.length > 1 && new Set(meanings).size > 1
+      const each = final || !differ ? [] : words
+      const next = reencode(stored, { settled: final, refundWord: final ? null : problem, refundWords: each })
+      const changed = final ? !stored.settled : problem !== stored.refundWord || each.join('|') !== stored.refundWords.join('|')
+      if (next !== null && changed) await database().execute(rememberSettled(shipment.id, next))
       revalidateOffice()
       const still = labelsShort(stored)
       if (final) return ok({ message: still === null || still.missing === 0 ? 'The refund is final.' : `The refund is final. Shippo still lists ${still.read} of ${still.boxes} labels.` })
+      if (differ) return ok({ message: `${refundEach(words)}${problem === null ? '' : refundMeaning(problem) === 'standing' ? ' Void it again, or look at it in Shippo.' : ' Look at it in Shippo.'}` })
       if (problem !== null) return ok({ message: refundMeaning(problem) === 'rejected' ? 'Shippo did not refund this label. Look at it in Shippo.' : refundMeaning(problem) === 'standing' ? LABEL_STANDS : `Shippo's word for the refund: ${problem}.` })
       return ok({ message: 'Refund asked. Shippo has not settled it yet.' })
     }

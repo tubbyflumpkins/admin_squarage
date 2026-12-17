@@ -462,6 +462,13 @@ describe('a voided label\'s refund, by Shippo\'s words (S-N1)', () => {
     expect(voidLabel).toHaveBeenCalledWith({ shipmentId: 's1' })
   })
 
+  test('several labels whose refunds differ: each one\'s state is on the card, with the warning and Void label for the one still good (re-review R6)', () => {
+    voidedWith({ kind: 'standing', day: ago(2), word: 'SUCCESS', each: 'Label 1: not refunded. Label 2: still good.' })
+    expect(screen.getByText('Label 1: not refunded. Label 2: still good.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Void label' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check refund' })).toBeInTheDocument()
+  })
+
   test('REFUNDED: refunded, and no Check refund', () => {
     voidedWith({ kind: 'refunded', day: ago(2), word: null })
     expect(screen.getByText(/Label \$12\.10, refunded/)).toBeInTheDocument()
