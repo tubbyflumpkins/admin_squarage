@@ -400,11 +400,13 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       // "Check refund": Shippo's own word says whether every refund is final; remembered in the stored labels, no column
       let stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
       if (stored.transactionIds.length === 0) return fail('This shipment has no label to check.')
-      if (stored.settled) return ok({ message: 'The refund is final.' })
+      // A shipment voided with fewer labels on record than boxes is never done being checked: its refund being final says nothing of a label Shippo listed late
+      const wasShort = labelsShort(stored) !== null
+      if (stored.settled && !wasShort) return ok({ message: 'The refund is final.' })
       let words: string[]
       try {
-        // A shipment voided with fewer labels on record than boxes: Shippo's list is read first, so a label nobody asked a refund for is found and said
-        if (labelsShort(stored) !== null) stored = (await readLabels(shipment, stored)).stored
+        // Shippo's list is read first, so a label nobody asked a refund for is found and said
+        if (wasShort) stored = (await readLabels(shipment, stored)).stored
         words = (await Promise.all(stored.transactionIds.map((one) => getTransaction(one)))).map((one) => one.word)
       } catch (error) {
         logFailure('refund', error)
@@ -415,9 +417,10 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       const problem = words.find((word, at) => meanings[at] === 'rejected' || meanings[at] === 'standing' || meanings[at] === 'other') ?? null
       const final = meanings.every((one) => one === 'refunded')
       const next = reencode(stored, { settled: final, refundWord: final ? null : problem })
-      if (next !== null && (final || problem !== stored.refundWord)) await database().execute(rememberSettled(shipment.id, next))
+      if (next !== null && (final ? !stored.settled : problem !== stored.refundWord)) await database().execute(rememberSettled(shipment.id, next))
       revalidateOffice()
-      if (final) return ok({ message: 'The refund is final.' })
+      const still = labelsShort(stored)
+      if (final) return ok({ message: still === null ? 'The refund is final.' : `The refund is final. Shippo still lists ${still.read} of ${still.boxes} labels.` })
       if (problem !== null) return ok({ message: refundMeaning(problem) === 'rejected' ? 'Shippo did not refund this label. Look at it in Shippo.' : refundMeaning(problem) === 'standing' ? LABEL_STANDS : `Shippo's word for the refund: ${problem}.` })
       return ok({ message: 'Refund asked. Shippo has not settled it yet.' })
     }

@@ -28,6 +28,8 @@ export const fakeShippo = {
   list: (mode: FakeListMode) => control('list', { mode }),
   /** Labels still being made (WAITING) are made now. */
   finish: () => control('finish', {}),
+  /** Refunds that were asked are final now (REFUNDPENDING becomes REFUNDED). */
+  settle: () => control('settle', {}),
   /** The tracking word the labels carry now: TRANSIT, DELIVERED, ... */
   track: (status: string) => control('track', { status }),
   /** Every label call so far: `{ method, path, body }`. */

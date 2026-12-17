@@ -911,6 +911,43 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect(await statusOf(request, order.token)).toMatchObject({ state: 'paid', shipments: [] })
   })
 
+  test('two boxes, Shippo\'s whole list holds one label: the void gives it back and is voided, the card says loudly that the rest was not asked, and Check refund keeps reading the list, also once the refund is final, until the label listed late is found and given back (re-review R2)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: TWO })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    // Shippo lists one label of the two it made, at the purchase and at the void: a whole answer, and a short one
+    await fakeShippo.list('short')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByText('Label $24.20')).toBeVisible()
+    const made = await fakeShippo.transactions()
+    expect(made).toHaveLength(2)
+    await voidPress(shipping)
+    await expect(shipping.getByText('Voided')).toBeVisible()
+    expect(await refundsAsked()).toEqual([made[0].id])
+    const loud = shipping.getByRole('alert').filter({ hasText: "Shippo listed 1 of 2 labels for this shipment. No refund was asked for the rest. Check refund reads Shippo's list again." })
+    await expect(loud).toBeVisible()
+    await shot(page, 'card-voided-short')
+    // the one refund becomes final: Check refund says so, says the list is still short, and stays
+    await fakeShippo.settle()
+    await shipping.getByRole('button', { name: 'Check refund' }).click()
+    await expect(page.getByText('The refund is final. Shippo still lists 1 of 2 labels.').first()).toBeVisible()
+    await expect(shipping.getByText(/Label \$24\.20, refunded/)).toBeVisible()
+    await expect(loud).toBeVisible()
+    await expect(shipping.getByRole('button', { name: 'Check refund' })).toBeVisible()
+    // Shippo lists the second label at last: it is found, said as still good, and Void label gives it back
+    await fakeShippo.list('ok')
+    await shipping.getByRole('button', { name: 'Check refund' }).click()
+    await expect(shipping.getByRole('alert').filter({ hasText: 'Shippo shows this label as still good.' })).toBeVisible()
+    await expect(loud).toHaveCount(0)
+    await voidPress(shipping)
+    await expect(shipping.getByText(/refund asked/)).toBeVisible()
+    expect(await refundsAsked()).toEqual(made.map((one) => one.id))
+    const stored = JSON.parse(String((await shipmentsOf(order.id))[0].label_url)) as { transactions: string[]; refunded: string[] }
+    expect(stored.transactions).toEqual(made.map((one) => one.id))
+    expect([...stored.refunded].sort()).toEqual(made.map((one) => one.id).sort())
+  })
+
   // Re-review R1: the list of a rate is what a void and the check before a buy stand on. A Shippo that did not apply the `rate` filter, or did not give the
   // page size asked for, must never read as a whole list.
   for (const mode of ['nofilter', 'smallpages'] as const) {

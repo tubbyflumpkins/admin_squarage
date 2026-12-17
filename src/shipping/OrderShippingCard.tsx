@@ -437,7 +437,14 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
       {isVoided && shipment.refund?.kind === 'rejected' && <Notice tone="danger">Shippo did not refund this label. Look at it in Shippo.</Notice>}
       {isVoided && shipment.refund?.kind === 'overdue' && <Notice tone="danger">Not refunded after 14 days. Ask Shippo.</Notice>}
       {isVoided && !shipment.released && shipment.refund?.kind === 'standing' && <Notice tone="danger">{LABEL_STANDS}</Notice>}
-      {isVoided && !shipment.released && shipment.throughShippo && shipment.refund !== null && shipment.refund.kind !== 'refunded' && (
+      {/* Voided while Shippo's list held fewer labels than boxes: no refund was asked for a label that was not listed, so it is said loudly and Check refund
+          (which reads the list again) stays for as long as the record is short, also once the refund that was asked is final */}
+      {isVoided && !shipment.released && shipment.short && (
+        <Notice tone="danger">
+          Shippo listed {shipment.short.read} of {shipment.short.boxes} labels for this shipment. No refund was asked for the rest. Check refund reads Shippo&apos;s list again.
+        </Notice>
+      )}
+      {isVoided && !shipment.released && shipment.throughShippo && shipment.refund !== null && (shipment.refund.kind !== 'refunded' || shipment.short !== null) && (
         <div className="flex flex-wrap items-center gap-3">
           <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>
             Check refund
@@ -460,11 +467,6 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
             </span>
           </span>
         </Notice>
-      )}
-      {isVoided && !shipment.released && shipment.short && (
-        <Text size="sm" tone="muted">
-          Shippo listed {shipment.short.read} of {shipment.short.boxes} labels for this shipment. If another turns up in Shippo, void it there.
-        </Text>
       )}
       {!isVoided && (
         <div className="flex flex-wrap items-center gap-3">

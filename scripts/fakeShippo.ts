@@ -24,7 +24,7 @@
  *   transactions list. `error`: every list is a 500. The next two touch only the list of a rate that HAS transactions, so the check before a purchase still
  *   passes and the read of the other labels after it does not: `short` answers with the rate's first transaction alone, as if the others were not listed
  *   yet; `siblingserror` answers 500. Two answers of a Shippo that did not do as asked, which must never read as a whole list: `nofilter` gives every transaction of the account whatever `rate` says; `smallpages` gives a rate's list one row a page, with a `next`), /__fake/track `{ status }` (the tracking word a transaction now carries: TRANSIT, DELIVERED, ...), /__fake/finish (waiting
- *   transactions become SUCCESS), /__fake/calls (every label call: `{ method, path, body }`, no key), /__fake/transactions (what the fake holds).
+ *   transactions become SUCCESS), /__fake/settle (refunds that were asked become final: REFUNDPENDING becomes REFUNDED), /__fake/calls (every label call: `{ method, path, body }`, no key), /__fake/transactions (what the fake holds).
  *
  * A test reads and steers it under /__fake/:
  * - GET /__fake/requests: every shipment asked for so far, `{ auth, body }` (the JSON as sent)
@@ -49,7 +49,7 @@ type FakeTransaction = {
   id: string
   rate: string
   metadata: string
-  status: 'SUCCESS' | 'ERROR' | 'WAITING' | 'REFUNDPENDING' | 'REFUNDERROR'
+  status: 'SUCCESS' | 'ERROR' | 'WAITING' | 'REFUNDPENDING' | 'REFUNDERROR' | 'REFUNDED'
   tracking: string
   trackingStatus: string
   amount: string
@@ -296,6 +296,10 @@ export function startFakeShippo(port: number): Promise<Server> {
       }
       if (path === '/__fake/finish' && request.method === 'POST') {
         for (const one of state.transactions) if (one.status === 'WAITING') one.status = 'SUCCESS'
+        return reply(response, 200, {})
+      }
+      if (path === '/__fake/settle' && request.method === 'POST') {
+        for (const one of state.transactions) if (one.status === 'REFUNDPENDING') one.status = 'REFUNDED'
         return reply(response, 200, {})
       }
       if (path === '/__fake/calls' && request.method === 'GET') return reply(response, 200, state.calls)
