@@ -121,7 +121,7 @@ describe('label prices', () => {
   test('an order that is not a paid carrier delivery gets no prices and Shippo is not asked', async () => {
     for (const over of [{ delivery: 'pickup' }, { paid: false }, { cancelled: true }]) {
       live.rows = [order(over)]
-      expect((await getLabelPrices({ orderId: 'o1', boxes: [box] })).ok).toBe(false)
+      expect(await getLabelPrices({ orderId: 'o1', boxes: [box] })).toEqual({ ok: false, message: 'This order cannot get a label now. It must be paid, not cancelled, not refunded, and a carrier delivery.' })
     }
     expect(quoteLabel).not.toHaveBeenCalled()
   })
@@ -143,7 +143,7 @@ describe('label prices', () => {
     vi.mocked(quoteLabel).mockClear()
     live.rows = [order()]
     expect(await getLabelPrices({ orderId: 'o1', boxes: [...Array.from({ length: 11 }, () => box), { ...box, length: '200' }] })).toEqual({ ok: false, message: 'Box 12: Too big for UPS or FedEx. Use Freight, or enter the flat-packed boxes.' })
-    expect((await getLabelPrices({ orderId: 'o1', boxes: Array.from({ length: 21 }, () => box) })).ok).toBe(false)
+    expect(await getLabelPrices({ orderId: 'o1', boxes: Array.from({ length: 21 }, () => box) })).toMatchObject({ ok: false, message: 'Check the marked fields.' })
     expect(quoteLabel).not.toHaveBeenCalled()
   })
 
@@ -298,7 +298,7 @@ describe('refunded, and what a buy is sent with (I1, C1)', () => {
     live.rows = [row({ refunded: true })]
     expect(await buyShippingLabel(press)).toEqual({ ok: false, message: 'This order was refunded. No label can be bought.' })
     live.rows = [row({ refunded: true })]
-    expect((await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })).ok).toBe(false)
+    expect(await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })).toEqual({ ok: false, message: 'This order was refunded. Tracking cannot be added.' })
     expect(quoteLabel).not.toHaveBeenCalled()
     expect(buyDeps.calls).toEqual([])
   })
@@ -319,7 +319,7 @@ describe('refunded, and what a buy is sent with (I1, C1)', () => {
     live.rows = [row()]
     expect(await buyShippingLabel({ ...press, boxes: [{ ...box, weight: '' }] })).toEqual({ ok: false, message: 'Box 1: Enter the weight.' })
     live.rows = [row({ ship_to: null })]
-    expect((await buyShippingLabel(press)).ok).toBe(false)
+    expect(await buyShippingLabel(press)).toEqual({ ok: false, message: 'This order has no address as data. Use Change address, then try again.' })
     expect(buyDeps.calls).toEqual([])
   })
 
@@ -359,7 +359,7 @@ describe('giving a label back', () => {
     live.rows = [shipmentRow()]
     vi.mocked(getTransaction).mockRejectedValue(new ShippoError('timeout'))
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect((await voidLabel({ shipmentId: 's1' })).ok).toBe(false)
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo could not be reached. Nothing changed. Try again.' })
     expect(live.batches).toEqual([])
     logged.mockRestore()
   })
@@ -404,7 +404,7 @@ describe('a partial void, and a shipment with no label (I5, M1)', () => {
     live.rows = [three()]
     vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, labelUrl: `https://l.test/${id.slice(3)}` }))
     vi.mocked(refundLabel).mockImplementation(async (id) => (id === 'tx-2' ? { kind: 'refused', messages: ['Used.'] } : { kind: 'accepted' }))
-    expect((await voidLabel({ shipmentId: 's1' })).ok).toBe(false)
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: '2 of 3 labels refunded. Void again to finish. Label 2: Used.' })
     const saved = JSON.stringify(live.executed.at(-1))
     expect(saved).toContain('https://l.test/2')
     expect(saved).not.toContain('https://l.test/1')
@@ -421,7 +421,7 @@ describe('a partial void, and a shipment with no label (I5, M1)', () => {
     })
     vi.mocked(refundLabel).mockResolvedValue({ kind: 'accepted' })
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect((await voidLabel({ shipmentId: 's1' })).ok).toBe(false)
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: '2 of 3 labels refunded. Void again to finish. Label 2: Shippo could not be reached. Nothing changed. Try again.' })
     const saved = JSON.stringify(live.executed.at(-1))
     for (const n of [1, 2, 3]) expect(saved).toContain(`https://l.test/${n}`)
     logged.mockRestore()
@@ -444,9 +444,7 @@ describe('a partial void, and a shipment with no label (I5, M1)', () => {
     })
     vi.mocked(refundLabel).mockResolvedValue({ kind: 'accepted' })
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const answer = await voidLabel({ shipmentId: 's1' })
-    expect(answer.ok).toBe(false)
-    expect(answer.ok === false && answer.message).toMatch(/^2 of 3 labels refunded\. Void again to finish\. Label 2: Shippo could not be reached/)
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: '2 of 3 labels refunded. Void again to finish. Label 2: Shippo could not be reached. Nothing changed. Try again.' })
     logged.mockRestore()
   })
 
@@ -463,9 +461,9 @@ describe('a partial void, and a shipment with no label (I5, M1)', () => {
     expect(live.batches).toHaveLength(1)
     expect(refundLabel).not.toHaveBeenCalled()
     live.rows = [[{ id: 's1', order_id: 'o1', status: 'shipped', shippo_transaction_id: 'tx-1', label_url: null }]]
-    expect((await removeShipment({ shipmentId: 's1' })).ok).toBe(false)
+    expect(await removeShipment({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This one has a Shippo label. Void it instead.' })
     live.rows = [[{ id: 's1', order_id: 'o1', status: 'buying', shippo_transaction_id: null, label_url: null }]]
-    expect((await removeShipment({ shipmentId: 's1' })).ok).toBe(false)
+    expect(await removeShipment({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This label is not confirmed yet. Check it first.' })
     expect(live.batches).toHaveLength(1)
   })
 })
@@ -519,7 +517,7 @@ describe('several boxes saved with fewer labels than boxes: every act reads Ship
     vi.mocked(listLabelsOf).mockRejectedValue(new ShippoError('timeout'))
     vi.mocked(refundLabel).mockClear()
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect((await voidLabel({ shipmentId: 's1' })).ok).toBe(false)
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: "Shippo could not list this shipment's labels. Nothing was voided. Try again." })
     expect(refundLabel).not.toHaveBeenCalled()
     logged.mockRestore()
   })
@@ -732,7 +730,7 @@ describe('tracking by hand behind the order lock (S-N3)', () => {
     expect((live.batches[0] as unknown[]).length).toBe(2)
     live.rows = [[{ delivery: 'shipping', paid: true, cancelled: false, refunded: false, customer_name: 'P', ship_to: null, shipping_service: null, checkout_id: null }]]
     live.batchAnswers = [[{ rows: [] }, { rows: [{ added: 0, queued: 0 }] }]]
-    expect((await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })).ok).toBe(false)
+    expect(await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false })).toEqual({ ok: false, message: 'Tracking with that number is added already, or one was added a moment ago. Look at the shipments first.' })
   })
 })
 
@@ -797,7 +795,7 @@ describe('"Send now"', () => {
 
   test('one not confirmed is refused too', async () => {
     live.rows = [shipmentRow('buying')]
-    expect((await sendShippedNow({ shipmentId: 's1' })).ok).toBe(false)
+    expect(await sendShippedNow({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This label is not confirmed yet. Check it first.' })
     expect(sendRow).not.toHaveBeenCalled()
   })
 
@@ -830,7 +828,7 @@ describe('tracking', () => {
     expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'No news from the carrier yet.' } })
     expect(live.executed).toHaveLength(1)
     live.rows = [row({ shippo_transaction_id: null })]
-    expect((await refreshTracking({ shipmentId: 's1' })).ok).toBe(false)
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: false, message: 'This one was added by hand. Mark it delivered when it arrives.' })
   })
 
   test('a carrier\'s word on a row marked delivered by hand changes nothing, and the words say so, not "On its way" (review 2, I3)', async () => {
