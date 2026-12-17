@@ -9,7 +9,7 @@ import { composedRateSource } from '@/shipping/composedSource'
 import { shippingOf } from '@/shipping/queries'
 import { quoteShipment } from '@/shipping/shippo'
 import { newStatusToken } from './checkout'
-import { createTurns, storeLimits, type Answer, type CheckoutDeps } from './checkoutCore'
+import { currentHeld, type Answer, type CheckoutDeps } from './checkoutCore'
 import { liveCheckoutRows } from './checkoutRows'
 import { liveLinkStore } from './linkRead'
 import { officeTask } from './officeTask'
@@ -28,15 +28,16 @@ const MAX_BODY_BYTES = 32 * 1024
 /**
  * One set of limits and turns for both calls, kept on globalThis: under `next dev` each route is its own
  * bundle (and a hot reload makes a new module), and the two calls must still take turns per checkout. ONLY the
- * limits and the turns are kept there: the handlers are built from them by each module, so a hot reload never
+ * limits and the turns are kept there (and rebuilt when their shape is not this code's: `currentHeld`): the handlers are built from them by each module, so a hot reload never
  * leaves a running server on handlers of an older shape (one that does not read the body the route now hands on).
  */
 const HELD = Symbol.for('squarage.store.checkout.state')
-type Held = { limits: ReturnType<typeof storeLimits>; turns: ReturnType<typeof createTurns> }
 function handlers() {
-  const holder = globalThis as { [HELD]?: Held }
-  holder[HELD] ??= { limits: storeLimits(), turns: createTurns() }
-  const { limits, turns } = holder[HELD]
+  const holder = globalThis as { [HELD]?: unknown }
+  // A held object of an older shape (a process that predates a limit) is replaced; a current one keeps its counters
+  const held = currentHeld(holder[HELD])
+  holder[HELD] = held
+  const { limits, turns } = held
   return { start: createStartHandler(limits, turns), shipping: createShippingHandler(limits, turns) }
 }
 

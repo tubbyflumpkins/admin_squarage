@@ -396,3 +396,23 @@ export async function endCheckout(row: Pick<CheckoutRow, 'id' | 'sessionId' | 'm
   }
   await tryChange(deps.rows, row.id, row.marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
 }
+
+// What `next dev` keeps across a hot reload: the limits' counters and the turns, held on globalThis (checkoutLive.ts)
+
+/** Bump when the held object's shape changes (a limit added): a process that predates it rebuilds what it holds instead of calling what it lacks. */
+export const HELD_VERSION = 2
+export type HeldState = { version: number; limits: ReturnType<typeof storeLimits>; turns: Turns }
+
+/**
+ * The state to use, given what the process holds (anything: nothing, an object an older code made). A held object of
+ * this code's version whose limits have every function the code calls, and whose turns are a function, is kept (its
+ * counters and the turns in flight with it); anything else is replaced by a new one, so a limit added later never
+ * meets a held object that lacks it.
+ */
+export function currentHeld(held: unknown): HeldState {
+  const wanted = Object.keys(storeLimits())
+  const state = held as Partial<HeldState> | null | undefined
+  const limits = state?.limits as Record<string, unknown> | undefined
+  const sound = state?.version === HELD_VERSION && typeof state.turns === 'function' && limits !== undefined && limits !== null && wanted.every((name) => typeof limits[name] === 'function')
+  return sound ? (state as HeldState) : { version: HELD_VERSION, limits: storeLimits(), turns: createTurns() }
+}
