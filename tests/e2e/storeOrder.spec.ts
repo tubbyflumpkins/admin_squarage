@@ -186,7 +186,7 @@ test('an order that is not paid (one typed in at the office) is answered only to
   for (const leak of [EMAIL, NAME, ids.order, ids.project, token]) expect(said, 'the answer never holds a customer field, an id or the token').not.toContain(leak)
 
   // Paid in cash: every caller is answered, and how it was paid is a plain word
-  await sql`update orders set paid_day = '2026-12-12', paid_via = 'cash' where id = ${ids.order}`
+  await sql`update orders set paid_day = '2026-12-12', paid_via = 'cash', due_day = '2027-01-11' where id = ${ids.order}`
   for (const extra of [{}, version('2')]) {
     expect((await statusOf(request, token, E2E_STORE_API_SECRET, extra)).body).toMatchObject({ state: 'paid', totalCents: 81_000, payment: { status: 'paid', day: '2026-12-12', how: 'cash', refundedCents: 0 } })
   }

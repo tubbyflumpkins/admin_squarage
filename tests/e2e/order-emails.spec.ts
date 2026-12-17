@@ -142,7 +142,10 @@ test('no step mails by itself; the Status card offers the email about the step t
   await page.reload()
   await expect(status.getByRole('link', { name: 'Customer email sent 12/10' })).toBeVisible()
   await expect(status.getByRole('button', { name: /Email the customer|Send it now/ })).toHaveCount(0)
-  expect(await emailAct(page, baseURL, { id: order.id, kind: 'in_production' })).toContain('That email is sent or being sent already.')
+  // Asked for all the same by a crafted call: refused, and the sent row stands alone. (This run has no mail key, and the
+  // sender says that before it looks at the row; with a key the words are "sent or being sent already": emailActions.test.ts)
+  expect(await emailAct(page, baseURL, { id: order.id, kind: 'in_production' })).toContain('"ok":false')
+  expect(await mailOf(order.id)).toMatchObject([{ id: first, kind: 'in_production', status: 'sent' }])
 
   // Built: saved at once, nothing mailed, its own email offered
   await status.getByRole('button', { name: 'Mark built' }).click()

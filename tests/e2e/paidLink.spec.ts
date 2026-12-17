@@ -402,7 +402,7 @@ test('the status call for a link\'s order: the same keys as a cart\'s, its lines
   expect(response.status()).toBe(200)
   const paid = (await response.json()) as Record<string, unknown>
   // The cart's key set (tests/e2e/storeOrder.spec.ts), copied
-  expect(Object.keys(paid).sort()).toEqual(['delivery', 'discountCents', 'lines', 'number', 'shipTo', 'shipments', 'shippingCents', 'state', 'subtotalCents', 'taxCents', 'totalCents'])
+  expect(Object.keys(paid).sort()).toEqual(['delivery', 'discountCents', 'lines', 'number', 'payment', 'placedDay', 'shipTo', 'shipments', 'shippingCents', 'state', 'steps', 'subtotalCents', 'taxCents', 'totalCents'])
   expect(paid).toMatchObject({
     state: 'paid', subtotalCents: PRICE, shippingCents: FIXED_CENTS, taxCents: 100, totalCents: PRICE + FIXED_CENTS + 100, delivery: 'shipping', shipTo: { city: 'Austin', state: 'TX' }, shipments: [],
     lines: [{ title: `${PREFIX}Tall Wave`, variantTitle: 'Console / Walnut', quantity: 1, unitCents: PRICE, lineCents: PRICE, imageSrc: null }],

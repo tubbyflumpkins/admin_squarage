@@ -91,6 +91,7 @@ test('a line and its build task follow each other: ticked on Home it is Built on
 
   // Built on the Schedule: the task is finished again. Delivered is not picked here: it is the order's step
   await page.goto('/orders/schedule')
+  await expect(chuckRow.getByLabel(stateOf(CHUCK, order), { exact: true })).toHaveValue('building')
   expect(await chuckRow.getByLabel(stateOf(CHUCK, order), { exact: true }).locator('option').allTextContents()).toEqual(['To build', 'Building', 'Built'])
   await chuckRow.getByLabel(stateOf(CHUCK, order), { exact: true }).selectOption('ready')
   await expect.poll(async () => (await linesOf(order.id))[0]).toMatchObject({ state: 'ready', task: chuckTask, done: true })

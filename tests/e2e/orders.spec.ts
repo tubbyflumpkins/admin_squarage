@@ -886,9 +886,10 @@ test('a Receipt form saved over an order that changed while it was open is refus
   await form.getByRole('button', { name: 'Save' }).click()
   await expect(form.getByText(STALE, { exact: true })).toBeVisible()
   expect(await stored()).toEqual({ shipping: 1000, tax: 0, price: 50000 })
-  // Closed and opened again it shows what is there, and saves
+  // The refusal brought the page what is there now; closed and opened again the form shows it, and saves
   await form.getByRole('button', { name: 'Cancel' }).click()
   await form.getByRole('button', { name: 'Discard' }).click()
+  await expect(totalOf(page)).toHaveText('$510.00')
   await card(page, 'Receipt').getByRole('button', { name: 'Edit' }).click()
   await expect(form.getByLabel('Price each')).toHaveValue('$500')
   await form.getByLabel('Shipping').fill('25')
@@ -906,6 +907,7 @@ test('a Receipt form saved over an order that changed while it was open is refus
   // Opened again, the form knows Stripe paid it: the warning the design promises is shown before the save
   await form.getByRole('button', { name: 'Cancel' }).click()
   await form.getByRole('button', { name: 'Discard' }).click()
+  await expect(totalOf(page)).toHaveText('$568.31')
   await card(page, 'Receipt').getByRole('button', { name: 'Edit' }).click()
   await expect(form.getByLabel('Tax')).toHaveValue('$43.31')
   await form.getByLabel('Shipping').fill('30')
@@ -924,6 +926,7 @@ test('a Receipt form saved over an order that changed while it was open is refus
   expect(await sql`select customer_phone, address from orders where id = ${order.id}`).toEqual([{ customer_phone: null, address }])
   await customer.getByRole('button', { name: 'Cancel' }).click()
   await customer.getByRole('button', { name: 'Discard' }).click()
+  await expect(card(page, 'Customer')).toContainText('12 Invented Street')
   await card(page, 'Customer').getByRole('button', { name: 'Edit' }).click()
   await expect(customer.getByLabel('Street')).toHaveValue('12 Invented Street')
   await customer.getByLabel('Phone').fill('512-555-0100')
@@ -1027,7 +1030,7 @@ test.describe("labs' customer links", () => {
     await expect(row.getByText('Custom console, Walnut')).toBeVisible()
     await expect(row.getByText('$550')).toBeVisible()
     await row.getByRole('button', { name: 'Add to orders' }).click()
-    await expect(row.getByRole('link', { name: /^Order \d+$/ })).toBeVisible()
+    await expect(row.getByRole('link', { name: /^Order #\d{4,}$/ })).toBeVisible()
     await expect(row.getByRole('button', { name: 'Add to orders' })).toHaveCount(0)
 
     const [order] = await database()`

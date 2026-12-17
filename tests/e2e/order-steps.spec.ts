@@ -396,7 +396,8 @@ test('the list: its tabs are in the address; a status picked in a row saves and 
   expect(await sql`select 1 from shipments where order_id = ${untracked.id}`).toEqual([])
   // Shipped by hand, it is not waiting to ship any more, though it has no shipment; an order still to ship is
   const board = await context.newPage()
-  await board.goto('/shipping')
+  await board.goto('/orders/shipping')
+  await expect(board.getByRole('heading', { level: 1, name: 'Shipping' })).toBeVisible()
   const waiting = board.getByRole('region', { name: 'Waiting to ship' })
   const onBoard = (order: { number: number }) => waiting.getByRole('link', { name: `Order ${orderNumber(order.number)}`, exact: true })
   await expect(onBoard(placed)).toHaveCount(1)
