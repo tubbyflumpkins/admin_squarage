@@ -20,7 +20,7 @@ import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
 import { DELIVERY_LABELS } from '@/orders/order'
 import { dayOfInstant, formatDay, type Day } from '@/kit/days'
-import { HANDOFF, MAX_LABEL_BOXES, RELEASE_AFTER_MS, statusWord } from './labels'
+import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, statusWord } from './labels'
 import {
   addTrackingByHand,
   buyShippingLabel,
@@ -29,10 +29,12 @@ import {
   getLabelPrices,
   markHandedOff,
   markShipmentDelivered,
+  readShipmentLabels,
   refreshTracking,
   releaseLabelAttempt,
   removeShipment,
   sendShippedNow,
+  undoShipmentDelivered,
   voidLabel,
   type LabelPrices,
 } from './shipActions'
@@ -186,6 +188,8 @@ function Buying({ view }: { view: OrderShippingView }) {
   function getPrices() {
     setTried(true)
     if (problem.some((one) => one !== null)) return
+    // What the last Buy press was refused for was about the prices before these
+    buy.clear()
     void quote.run({ orderId: view.orderId, boxes })
   }
 
@@ -289,13 +293,6 @@ function Buying({ view }: { view: OrderShippingView }) {
               This order has no email address, so nothing can be sent.
             </Text>
           )}
-          {buy.message && (
-            <Notice tone="danger">
-              <span className="flex flex-col gap-1">
-                {buy.message.split('\n').map((line, at) => (at === 0 ? <span key={at}>{line}</span> : <Text as="span" size="sm" key={at}>{line}</Text>))}
-              </span>
-            </Notice>
-          )}
           <div>
             <Button
               variant="primary"
@@ -307,6 +304,14 @@ function Buying({ view }: { view: OrderShippingView }) {
             </Button>
           </div>
         </div>
+      )}
+      {/* Outside the prices: a refusal that also takes the prices away ("The address changed.") must still be there to read, until prices are asked again */}
+      {buy.message && (
+        <Notice tone="danger">
+          <span className="flex flex-col gap-1">
+            {buy.message.split('\n').map((line, at) => (at === 0 ? <span key={at}>{line}</span> : <Text as="span" size="sm" key={at}>{line}</Text>))}
+          </span>
+        </Notice>
       )}
     </div>
   )
@@ -371,6 +376,8 @@ function refundWords(shipment: ShipmentView, today: Day): string {
       return ''
     case 'rejected':
       return ''
+    case 'standing':
+      return ''
     case 'other':
       return `, Shippo's word for the refund: ${refund.word ?? 'unknown'}`
   }
@@ -382,10 +389,12 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
   const deliver = useAction(markShipmentDelivered)
   const voided = useAction(voidLabel)
   const removed = useAction(removeShipment)
+  const undone = useAction(undoShipmentDelivered)
   const send = useAction(sendShippedNow, { onDone: (data) => toast.show(data.message) })
   const recheck = useAction(checkLabelPurchase, { onDone: (data) => toast.show(data.message) })
+  const reread = useAction(readShipmentLabels, { onDone: (data) => toast.show(data.message) })
   const isVoided = shipment.status === 'voided'
-  const failure = refresh.message ?? deliver.message ?? voided.message ?? removed.message ?? send.message ?? recheck.message
+  const failure = refresh.message ?? deliver.message ?? undone.message ?? voided.message ?? removed.message ?? send.message ?? recheck.message ?? reread.message
   const title = shipment.released ? 'Released attempt' : [shipment.carrier, shipment.service].filter(Boolean).join(' ') || 'Shipment'
   return (
     <div className="flex flex-col gap-2" role="group" aria-label={title}>
@@ -427,14 +436,36 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
       )}
       {isVoided && shipment.refund?.kind === 'rejected' && <Notice tone="danger">Shippo did not refund this label. Look at it in Shippo.</Notice>}
       {isVoided && shipment.refund?.kind === 'overdue' && <Notice tone="danger">Not refunded after 14 days. Ask Shippo.</Notice>}
+      {isVoided && !shipment.released && shipment.refund?.kind === 'standing' && <Notice tone="danger">{LABEL_STANDS}</Notice>}
       {isVoided && !shipment.released && shipment.throughShippo && shipment.refund !== null && shipment.refund.kind !== 'refunded' && (
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>
             Check refund
           </Button>
+          {shipment.refund.kind === 'standing' && <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />}
         </div>
       )}
       {!isVoided && shipment.labelNotice && <Notice tone="neutral">{shipment.labelNotice}</Notice>}
+      {/* Fewer labels on record than boxes: each was paid for, so it is said until the list is whole, with the press that reads Shippo's list again */}
+      {!isVoided && shipment.short && (
+        <Notice tone="danger">
+          <span className="flex flex-col gap-2">
+            <span>
+              {shipment.short.read} of {shipment.short.boxes} labels read. The rest were paid for too. Read them again.
+            </span>
+            <span>
+              <Button size="sm" busy={reread.busy} onClick={() => void reread.run({ shipmentId: shipment.id })}>
+                Read labels again
+              </Button>
+            </span>
+          </span>
+        </Notice>
+      )}
+      {isVoided && !shipment.released && shipment.short && (
+        <Text size="sm" tone="muted">
+          Shippo listed {shipment.short.read} of {shipment.short.boxes} labels for this shipment. If another turns up in Shippo, void it there.
+        </Text>
+      )}
       {!isVoided && (
         <div className="flex flex-wrap items-center gap-3">
           {shipment.labelUrls.map((url, at) => (
@@ -459,6 +490,10 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           )}
           {shipment.removable && (
             <ConfirmButton stayMs={CONFIRM_STAYS_MS} label={shipment.removable} confirmLabel={shipment.removable === 'Undo delivered' ? 'Undo it?' : 'Remove it?'} tone="plain" busy={removed.busy} onConfirm={() => void removed.run({ shipmentId: shipment.id })} />
+          )}
+          {/* A Shippo label marked delivered by a wrong press: back to shipped (then Void label shows again). Two presses, like its neighbours */}
+          {shipment.undoDelivered && (
+            <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Undo delivered" confirmLabel="Undo it?" tone="plain" busy={undone.busy} onConfirm={() => void undone.run({ shipmentId: shipment.id })} />
           )}
           {shipment.throughShippo && shipment.status !== 'delivered' && (
             <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />
