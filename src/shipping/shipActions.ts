@@ -15,7 +15,7 @@ import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
 import { addByHandBatch, changeAddress, deliverShipment, handOffBatch, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, undoDelivered, voidShipment } from './shipStatements'
-import { ShippoError, failureClass, getTransaction, listLabelsOf, quoteLabel, refundLabel, type Transaction } from './shippo'
+import { PURCHASE_MARK_PREFIX, ShippoError, failureClass, getTransaction, listLabelsOf, purchaseMark, quoteLabel, refundLabel, type Transaction } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
 // the rule is buy.ts (read its table), and these only hand it the real store and Shippo. Never a customer's name, address or email in a log:
@@ -93,7 +93,9 @@ async function readShipment(shipmentId: string) {
  * record alone. THROWS ShippoError when the list cannot be read: the caller refuses, it never goes on with the shorter list.
  */
 async function readLabels(shipment: { id: string; labelUrl: string | null }, stored: StoredLabels): Promise<{ stored: StoredLabels; listed: Transaction[] }> {
-  const listed = await listLabelsOf(stored.transactionIds[0])
+  // Whose a listed label is goes by the rate (Shippo's other pieces of a shipment carry no mark). One that carries ANOTHER shipment's mark is that
+  // shipment's, whatever the list says: it is never put on this record and never given back from here. The first is this row's own, read by its id
+  const listed = (await listLabelsOf(stored.transactionIds[0])).filter((one, at) => at === 0 || !(one.mark.startsWith(PURCHASE_MARK_PREFIX) && one.mark !== purchaseMark(shipment.id)))
   const whole = withShippoList(stored, listed)
   if (whole !== stored) {
     const encoded = reencode(whole)

@@ -562,6 +562,30 @@ describe('several boxes saved with fewer labels than boxes: every act reads Ship
     expect(listLabelsOf).not.toHaveBeenCalled()
   })
 
+  test('a listed label that carries ANOTHER shipment\'s mark is not this one\'s: never put on its record, never given back from it; one with no mark (as Shippo\'s other pieces have) is taken (re-review R3)', async () => {
+    live.rows = [short(), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', mark: 'squarage-shipment:s1' }), tx({ id: 'tx-9', mark: 'squarage-shipment:another-row' }), tx({ id: 'tx-2', mark: '' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id }))
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'accepted' })
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(vi.mocked(refundLabel).mock.calls.map((call) => call[0])).toEqual(['tx-1', 'tx-2'])
+    expect(text(live.executed[1])).not.toContain('tx-9')
+    expect(text(live.batches[0])).not.toContain('tx-9')
+    // nor does one of another row still being made hold this void back
+    live.rows = [short(), [{ id: 's1' }]]
+    live.batches = []
+    vi.mocked(refundLabel).mockClear()
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1' }), tx({ id: 'tx-9', state: 'waiting', word: 'WAITING', mark: 'squarage-shipment:another-row' }), tx({ id: 'tx-2' })])
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(live.batches).toHaveLength(1)
+    // the shipment's own first transaction is its own whatever it is marked (it is read by the id the row holds)
+    live.rows = [short(), [{ id: 's1' }]]
+    vi.mocked(refundLabel).mockClear()
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', mark: 'squarage-shipment:an-older-id' }), tx({ id: 'tx-2' })])
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(vi.mocked(refundLabel).mock.calls.map((call) => call[0])).toEqual(['tx-1', 'tx-2'])
+  })
+
   test('a label of the shipment still being made: the made one is asked, the shipment is NOT voided, and the words say why', async () => {
     live.rows = [short(), [{ id: 's1' }]]
     vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1' }), tx({ id: 'tx-2', state: 'waiting', word: 'WAITING' })])
