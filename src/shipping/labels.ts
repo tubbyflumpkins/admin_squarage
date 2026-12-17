@@ -188,28 +188,28 @@ export function byPrice<T extends { amountCents: number }>(rates: readonly T[]):
  * shipment has (so fewer labels than boxes can be said), and which transactions were given back so far (a partial void is remembered). The
  * first transaction is the one `shippo_transaction_id` holds. Any other reader of this column, in this app or the one that shares the database, must read it this way.
  */
-export type StoredLabels = { urls: string[]; transactionIds: string[]; boxes: number | null; refunded: string[] }
+export type StoredLabels = { urls: string[]; transactionIds: string[]; boxes: number | null; refunded: string[]; /** Shippo's own word says every refund is final (REFUNDED, not pending): read at Refresh */ settled: boolean }
 
-export function encodeLabels(urls: readonly string[], transactionIds: readonly string[], boxes: number | null = null, refunded: readonly string[] = []): string | null {
-  if (urls.length === 0 && transactionIds.length <= 1) return null
-  if (urls.length === 1 && transactionIds.length <= 1 && (boxes === null || boxes <= 1) && refunded.length === 0) return urls[0]
-  return JSON.stringify({ labels: urls, transactions: transactionIds, ...(boxes === null ? {} : { boxes }), ...(refunded.length === 0 ? {} : { refunded }) })
+export function encodeLabels(urls: readonly string[], transactionIds: readonly string[], boxes: number | null = null, refunded: readonly string[] = [], settled = false): string | null {
+  if (urls.length === 0 && transactionIds.length <= 1 && !settled && refunded.length === 0) return null
+  if (urls.length === 1 && transactionIds.length <= 1 && (boxes === null || boxes <= 1) && refunded.length === 0 && !settled) return urls[0]
+  return JSON.stringify({ labels: urls, transactions: transactionIds, ...(boxes === null ? {} : { boxes }), ...(refunded.length === 0 ? {} : { refunded }), ...(settled ? { settled } : {}) })
 }
 
 export function decodeLabels(labelUrl: string | null, primaryTransactionId: string | null): StoredLabels {
   const primary = primaryTransactionId === null ? [] : [primaryTransactionId]
-  if (labelUrl === null || labelUrl === '') return { urls: [], transactionIds: primary, boxes: null, refunded: [] }
-  if (!labelUrl.startsWith('{')) return { urls: [labelUrl], transactionIds: primary, boxes: null, refunded: [] }
+  if (labelUrl === null || labelUrl === '') return { urls: [], transactionIds: primary, boxes: null, refunded: [], settled: false }
+  if (!labelUrl.startsWith('{')) return { urls: [labelUrl], transactionIds: primary, boxes: null, refunded: [], settled: false }
   try {
-    const found = z.object({ labels: z.array(z.string()), transactions: z.array(z.string()), boxes: z.number().int().optional(), refunded: z.array(z.string()).optional() }).safeParse(JSON.parse(labelUrl))
+    const found = z.object({ labels: z.array(z.string()), transactions: z.array(z.string()), boxes: z.number().int().optional(), refunded: z.array(z.string()).optional(), settled: z.boolean().optional() }).safeParse(JSON.parse(labelUrl))
     if (found.success) {
       const ids = [...new Set([...primary, ...found.data.transactions])]
-      return { urls: found.data.labels, transactionIds: ids, boxes: found.data.boxes ?? null, refunded: found.data.refunded ?? [] }
+      return { urls: found.data.labels, transactionIds: ids, boxes: found.data.boxes ?? null, refunded: found.data.refunded ?? [], settled: found.data.settled ?? false }
     }
   } catch {
     // Not ours: no label to open
   }
-  return { urls: [], transactionIds: primary, boxes: null, refunded: [] }
+  return { urls: [], transactionIds: primary, boxes: null, refunded: [], settled: false }
 }
 
 /** What a card says of a shipment's labels, in words, or null when there is nothing to say: fewer labels than boxes, or some given back and not all. */

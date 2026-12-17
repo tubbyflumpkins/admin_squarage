@@ -54,13 +54,42 @@ const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 export default function OrderShippingCard({ view, today }: { view: OrderShippingView; today: Day }) {
   const [addressOpen, setAddressOpen] = useState(false)
   const [handOpen, setHandOpen] = useState(false)
+  const [buyOpen, setBuyOpen] = useState(false)
   const carrier = view.delivery === 'shipping'
   const canShip = view.paid && !view.cancelled && !view.refunded
   const live = view.shipments.filter((one) => one.status !== 'voided')
   const handoff = view.delivery === 'pickup' || view.delivery === 'local_delivery' ? view.delivery : null
   const changed = view.shipTo?.changedAt
+  const shipments =
+    view.shipments.length > 0 ? (
+      <div className="flex flex-col gap-4">
+        {view.shipments.map((shipment) => (
+          <ShipmentBlock key={shipment.id} shipment={shipment} today={today} />
+        ))}
+      </div>
+    ) : null
+  // Once the order has a label the shipments come first, and buying another is behind a button: a second label is only on purpose
+  const buying =
+    canShip && carrier && !view.unsettled ? (
+      <>
+        {live.length > 0 && !buyOpen ? (
+          <div className="flex flex-wrap gap-3">
+            <Button onClick={() => setBuyOpen(true)}>Buy another label</Button>
+            <Button onClick={() => setHandOpen(true)}>Add tracking by hand</Button>
+          </div>
+        ) : (
+          <>
+            <Buying view={view} />
+            <div>
+              <Button onClick={() => setHandOpen(true)}>Add tracking by hand</Button>
+            </div>
+          </>
+        )}
+      </>
+    ) : null
+  const pill = view.unsettled ? <Pill tone="orange">Label not confirmed</Pill> : view.state ? <Pill tone={view.state === 'delivered' ? 'green' : 'blue'}>{view.state === 'delivered' ? 'Delivered' : 'Shipped'}</Pill> : null
   return (
-    <Card title="Shipping" action={view.unsettled ? <Pill tone="orange">Label not confirmed</Pill> : live.length > 0 ? <Pill tone="green">{statusWord(live[0].status)}</Pill> : null}>
+    <Card title="Shipping" action={pill}>
       <div className="flex flex-col gap-5">
         <Facts
           rows={[
@@ -74,7 +103,12 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
                     value: (
                       <span className="flex flex-col gap-2">
                         <span>{view.addressText.trim() === '' ? 'None' : view.addressText}</span>
-                        {changed && <Pill tone="orange">Changed after payment</Pill>}
+                        {carrier && <span>Label to: {view.labelTo}</span>}
+                        {changed && (
+                          <span>
+                            <Pill tone="orange">Changed after payment</Pill>
+                          </span>
+                        )}
                         <span>
                           <Button size="sm" onClick={() => setAddressOpen(true)}>
                             Change address
@@ -87,14 +121,10 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
           ]}
         />
 
+        {view.labelBeforeChange && <Notice tone="danger">A label was bought for the old address. Void it and buy again.</Notice>}
         {view.unsettled && <Unsettled shipment={view.unsettled} />}
-
-        {canShip && carrier && !view.unsettled && <Buying view={view} />}
-        {canShip && carrier && !view.unsettled && (
-          <div>
-            <Button onClick={() => setHandOpen(true)}>Add tracking by hand</Button>
-          </div>
-        )}
+        {live.length > 0 && shipments}
+        {buying}
         {!canShip && carrier && (
           <Text size="sm" tone="muted">
             {view.refunded ? 'This order was refunded. No label can be bought.' : view.cancelled ? 'This order is cancelled. No label can be bought.' : 'This order is not paid. No label can be bought.'}
@@ -103,14 +133,10 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
 
         {canShip && handoff && live.length === 0 && <HandOff orderId={view.orderId} delivery={handoff} />}
 
-        {view.shipments.length > 0 && (
+        {live.length === 0 && shipments && (
           <>
             <Divider />
-            <div className="flex flex-col gap-4">
-              {view.shipments.map((shipment) => (
-                <ShipmentBlock key={shipment.id} shipment={shipment} today={today} />
-              ))}
-            </div>
+            {shipments}
           </>
         )}
       </div>
@@ -207,10 +233,15 @@ function Buying({ view }: { view: OrderShippingView }) {
       </div>
       <div className="flex flex-wrap items-center gap-3">
         {boxes.length < MAX_LABEL_BOXES && <Button onClick={() => setBoxes([...boxes, { ...BLANK_BOX }])}>Add a box</Button>}
-        <Button variant={fresh ? 'secondary' : 'primary'} busy={quote.busy} disabled={!view.shipFromSet} onClick={getPrices}>
+        <Button variant={fresh ? 'secondary' : 'primary'} busy={quote.busy} disabled={!view.shipFromSet || view.addressProblem !== null} onClick={getPrices}>
           Get label prices
         </Button>
       </div>
+      {view.addressProblem !== null && (
+        <Text size="sm" tone="danger">
+          {view.addressProblem}
+        </Text>
+      )}
       {!view.shipFromSet && (
         <Text size="sm" tone="muted">
           Set the ship-from address in Settings first.
@@ -324,28 +355,35 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
         {shipment.costCents !== null && (
           <Text size="sm" tone="muted" numeric>
             Label {money(shipment.costCents)}
+            {shipment.refund === 'asked' ? ', refund asked' : shipment.refund === 'done' ? ', refunded' : ''}
           </Text>
         )}
       </div>
       <Facts
         rows={[
           ...(shipment.trackingNumber
-            ? [{ label: 'Tracking', value: shipment.trackingUrl && !isVoided ? <TextLink href={shipment.trackingUrl} external tone="default">{shipment.trackingNumber}</TextLink> : shipment.trackingNumber }]
+            ? [{ label: 'Tracking', value: shipment.trackingUrl && !isVoided ? <TextLink href={shipment.trackingUrl} external tone="default">{shipment.trackingNumber}</TextLink> : isVoided ? <Text as="span" tone="muted">{shipment.trackingNumber}</Text> : shipment.trackingNumber }]
             : []),
-          ...(shipment.shippedDay ? [{ label: 'Shipped', value: formatDay(shipment.shippedDay, today) }] : []),
+          ...(shipment.shippedDay && !isVoided ? [{ label: 'Shipped', value: formatDay(shipment.shippedDay, today) }] : []),
           ...(shipment.deliveredDay ? [{ label: 'Delivered', value: formatDay(shipment.deliveredDay, today) }] : []),
           ...(isVoided ? [] : [{ label: 'Email', value: shipment.email.words === '' ? 'None' : shipment.email.words }]),
         ]}
       />
+      {isVoided && shipment.email.state === 'sent' && <Notice tone="danger">The customer was emailed this tracking before the label was voided. Tell them.</Notice>}
+      {isVoided && shipment.throughShippo && shipment.refund === 'asked' && (
+        <div>
+          <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>
+            Check refund
+          </Button>
+        </div>
+      )}
       {!isVoided && shipment.labelNotice && <Notice tone="neutral">{shipment.labelNotice}</Notice>}
       {!isVoided && (
         <div className="flex flex-wrap items-center gap-3">
           {shipment.labelUrls.map((url, at) => (
-            <Text as="span" size="sm" key={url}>
-              <TextLink href={url} external tone="default">
-                {shipment.labelUrls.length > 1 ? `Print label ${at + 1}` : 'Print label'}
-              </TextLink>
-            </Text>
+            <Button size="sm" href={url} external key={url}>
+              {shipment.labelUrls.length > 1 ? `Print label ${at + 1}` : 'Print label'}
+            </Button>
           ))}
           {shipment.throughShippo && (
             <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>
@@ -366,7 +404,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
             <ConfirmButton label={shipment.removable} confirmLabel={shipment.removable === 'Undo delivered' ? 'Undo it?' : 'Remove it?'} tone="plain" busy={removed.busy} onConfirm={() => void removed.run({ shipmentId: shipment.id })} />
           )}
           {shipment.throughShippo && shipment.status !== 'delivered' && (
-            <ConfirmButton label="Void label" confirmLabel="Give the label back?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />
+            <ConfirmButton label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />
           )}
         </div>
       )}
@@ -408,7 +446,7 @@ function AddressForm({ view, onClose }: { view: OrderShippingView; onClose: () =
       <DialogBody>
         {view.paid && (
           <Text size="sm" tone="muted">
-            This order is paid. The change is marked on the card, and the label goes to the new address.
+            This order is paid. The change is marked on the card. The next label goes to the new address. A label already bought is not changed.
           </Text>
         )}
         <TextField label="Name" name="name" value={form.name} onChange={set('name')} required error={fields.name} />

@@ -14,7 +14,7 @@ import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
-import { addByHand, changeAddress, deliverShipment, handOff, rememberRefunded, removeHandShipment, trackShipment, voidShipment } from './shipStatements'
+import { addByHand, changeAddress, deliverShipment, handOff, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, voidShipment } from './shipStatements'
 import { ShippoError, failureClass, getTransaction, quoteLabel, refundLabel } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
@@ -47,7 +47,7 @@ type OrderRow = { delivery: string; paid: boolean; cancelled: boolean; refunded:
 async function readOrder(orderId: string): Promise<OrderRow | null> {
   const [row] = (
     await database().execute(sql`
-      select o.delivery, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, (o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents) as refunded, o.customer_name, o.ship_to::text as ship_to, o.shipping_service, o.checkout_id
+      select o.delivery, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, ${refundedInFull} as refunded, o.customer_name, o.ship_to::text as ship_to, o.shipping_service, o.checkout_id
       from orders o where o.id = ${orderId}`)
   ).rows
   if (row === undefined) return null
@@ -313,7 +313,24 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
     const data = byShipment.parse(input)
     const shipment = await readShipment(data.shipmentId)
     if (!shipment) return fail(SHIPMENT_GONE)
-    if (shipment.status === 'voided' || shipment.status === 'buying') return fail('This shipment has no tracking to refresh.')
+    if (shipment.status === 'voided') {
+      // "Check refund": Shippo's own word says whether every refund is final; remembered in the stored labels, no column
+      const stored = decodeLabels(shipment.labelUrl, shipment.transactionId)
+      if (stored.transactionIds.length === 0) return fail('This shipment has no label to check.')
+      if (stored.settled) return ok({ message: 'The refund is final.' })
+      try {
+        const held = await Promise.all(stored.transactionIds.map((one) => getTransaction(one)))
+        if (!held.every((one) => one.word === 'REFUNDED')) return ok({ message: 'Refund asked. Shippo has not settled it yet.' })
+      } catch (error) {
+        logFailure('refund', error)
+        return fail(SHIPPO_DOWN)
+      }
+      const settled = encodeLabels(stored.urls, stored.transactionIds, stored.boxes, stored.refunded, true)
+      if (settled !== null) await database().execute(rememberSettled(shipment.id, settled))
+      revalidateOffice()
+      return ok({ message: 'The refund is final.' })
+    }
+    if (shipment.status === 'buying') return fail('This shipment has no tracking to refresh.')
     if (shipment.transactionId === null) return fail('This one was added by hand. Mark it delivered when it arrives.')
     let word: string | null
     let at: Date | null
@@ -364,7 +381,7 @@ export async function addTrackingByHand(input: unknown): Promise<ActionResult> {
     const emailId = data.emailCustomer ? crypto.randomUUID() : null
     const [answer] = (await database().execute(addByHand({ id: crypto.randomUUID(), orderId: data.orderId, carrier: data.carrier, trackingNumber: data.trackingNumber, trackingUrl: data.trackingUrl === '' ? null : data.trackingUrl, emailId }))).rows
     revalidateOffice()
-    if (Number(answer?.added) !== 1) return fail(NOT_NOW)
+    if (Number(answer?.added) !== 1) return fail('Tracking with that number is added already, or one was added a moment ago. Look at the shipments first.')
     if (Number(answer?.queued) === 1) sendAfterResponse(emailId)
     return ok()
   } catch (error) {

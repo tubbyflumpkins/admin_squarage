@@ -4,11 +4,12 @@ import { db } from '@/db'
 import { dayOfInstant, type Day } from '@/kit/days'
 import type { Delivery } from '@/orders/order'
 import { getShippingSettings } from '@/settings/queries'
-import { BUYING, DELIVERED_LATELY_DAYS, chosenService, parseShipTo, serviceInForce } from './labels'
+import { BUYING, DELIVERED_LATELY_DAYS, chosenService, labelAddressProblem, parseShipTo, serviceInForce } from './labels'
+import { refundedInFull } from './shipStatements'
 import { boxesFor } from './productShipping'
 import { shippingOf } from './queries'
 import { boxTextOf } from './shippingSetup'
-import { shipmentViewOf, type OrderShippingView, type ShipmentRow } from './shipView'
+import { shipmentViewOf, stateOfViews, type OrderShippingView, type ShipmentRow } from './shipView'
 
 // What the order page's Shipping card and the Shipping page read. Read only. A customer's name, address and
 // email are read (the office needs them) and never logged.
@@ -59,7 +60,7 @@ export async function getOrderShipping(orderId: string): Promise<OrderShippingVi
     await store.execute(sql`
       select o.id, o.customer_name, o.customer_email, o.delivery, o.address, o.shipping_cents, o.shipping_service, o.ship_to::text as ship_to,
         o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, o.checkout_id,
-        (o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents) as refunded
+        ${refundedInFull} as refunded
       from orders o where o.id = ${orderId} limit 1`)
   ).rows
   if (order === undefined) return null
@@ -90,6 +91,8 @@ export async function getOrderShipping(orderId: string): Promise<OrderShippingVi
         : null
   const hasEmail = String(order.customer_email ?? '').trim() !== ''
   const all = await shipmentsOf(orderId, hasEmail, new Date())
+  const shipTo = parseShipTo(text(order.ship_to))
+  const changedAt = shipTo?.changedAt ? new Date(shipTo.changedAt) : null
   return {
     orderId,
     delivery,
@@ -99,7 +102,11 @@ export async function getOrderShipping(orderId: string): Promise<OrderShippingVi
     service,
     shippingCents: Number(order.shipping_cents),
     chosen: chosenService(storedOffers, text(order.shipping_service)),
-    shipTo: parseShipTo(text(order.ship_to)),
+    shipTo,
+    state: stateOfViews(all),
+    labelBeforeChange: changedAt !== null && all.some((one) => one.status !== BUYING && one.status !== 'voided' && one.createdMs < changedAt.getTime()),
+    labelTo: (shipTo?.name || String(order.customer_name)).trim(),
+    addressProblem: labelAddressProblem(shipTo, String(order.customer_name)),
     addressText: String(order.address ?? ''),
     customerName: String(order.customer_name),
     hasEmail,
@@ -115,8 +122,8 @@ export async function getOrderShipping(orderId: string): Promise<OrderShippingVi
 // ---------------------------------------------------------------------------------------------------------
 // The Shipping page
 
-export type WaitingRow = { orderId: string; number: number; customerName: string; delivery: Delivery; service: string | null; place: string | null; paidDay: Day }
-export type OnTheirWayRow = { orderId: string; number: number; customerName: string; shipmentId: string; carrier: string | null; service: string | null; trackingNumber: string | null; trackingUrl: string | null; labelUrl: string | null; shippedDay: Day | null }
+export type WaitingRow = { /** A purchase is not confirmed: money may have been spent */ unconfirmed: boolean; orderId: string; number: number; customerName: string; delivery: Delivery; service: string | null; place: string | null; paidDay: Day }
+export type OnTheirWayRow = { status: string; cancelled: boolean; orderId: string; number: number; customerName: string; shipmentId: string; carrier: string | null; service: string | null; trackingNumber: string | null; trackingUrl: string | null; labelUrl: string | null; shippedDay: Day | null }
 export type DeliveredRow = { orderId: string; number: number; customerName: string; shipmentId: string; carrier: string | null; service: string | null; deliveredDay: Day | null }
 export type ShippingBoard = { waiting: WaitingRow[]; onTheirWay: OnTheirWayRow[]; delivered: DeliveredRow[] }
 
@@ -129,16 +136,16 @@ export async function readShippingBoard(): Promise<ShippingBoard> {
   const [waiting, onTheirWay, delivered] = await Promise.all([
     store.execute(sql`
       select o.id, o.number, o.customer_name, o.delivery, o.shipping_service, o.paid_day::text as paid_day,
-        o.ship_to #>> '{address,city}' as city, o.ship_to #>> '{address,state}' as state
+        exists (select 1 from shipments b where b.order_id = o.id and b.status = 'buying') as unconfirmed, o.ship_to #>> '{address,city}' as city, o.ship_to #>> '{address,state}' as state
       from orders o
       where o.paid_day is not null and o.cancelled_at is null and o.delivery in ('shipping', 'local_delivery')
-        and not (o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents)
+        and not ${refundedInFull}
         and not exists (select 1 from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying'))
       order by o.paid_day, o.number`),
     store.execute(sql`
-      select o.id as order_id, o.number, o.customer_name, s.id, s.carrier, s.service, s.tracking_number, s.tracking_url, s.label_url, s.shipped_at
+      select o.id as order_id, o.number, o.customer_name, o.cancelled_at is not null as cancelled, s.status, s.id, s.carrier, s.service, s.tracking_number, s.tracking_url, s.label_url, s.shipped_at
       from shipments s join orders o on o.id = s.order_id
-      where s.status not in ('voided', 'buying', 'delivered') and o.cancelled_at is null
+      where s.status not in ('voided', 'buying', 'delivered')
       order by s.shipped_at nulls last, s.created_at, s.id`),
     store.execute(sql`
       select o.id as order_id, o.number, o.customer_name, s.id, s.carrier, s.service, s.delivered_at
@@ -152,6 +159,7 @@ export async function readShippingBoard(): Promise<ShippingBoard> {
       const state = text(row.state)
       const delivery = row.delivery as Delivery
       return {
+        unconfirmed: row.unconfirmed === true,
         orderId: String(row.id),
         number: Number(row.number),
         customerName: String(row.customer_name),
@@ -162,6 +170,8 @@ export async function readShippingBoard(): Promise<ShippingBoard> {
       }
     }),
     onTheirWay: onTheirWay.rows.map((row) => ({
+      status: String(row.status),
+      cancelled: row.cancelled === true,
       orderId: String(row.order_id),
       number: Number(row.number),
       customerName: String(row.customer_name),

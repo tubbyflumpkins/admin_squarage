@@ -8,8 +8,12 @@ import type { StoredShipTo } from './labels'
 // locks the order's row, and a write that must be one decision is one statement. The order's row lock is the same
 // one every order write takes (lockOrder), so a label bought and an order saved wait for each other.
 
+/** Refunded in full: Stripe took money and gave all of it back. THE one rule: the buy, the eligibility read, the card's read, the by-hand add and the Shipping page all use this (the alias of orders is `o`). */
+
 /** An order a label can be bought for: paid, not cancelled, not refunded in full (a part refund can still be shipped: the office decides), a carrier delivery. */
-export const buyable = sql`o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping' and not (o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents)`
+export const refundedInFull = sql`(o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents)`
+
+export const buyable = sql`o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping' and not ${refundedInFull}`
 
 /** A label bought, or being bought, less than this long ago holds the turn too: a stale tab or a double press a few seconds later must not buy the same label again. */
 export const COOLDOWN_SECONDS = 60
@@ -136,6 +140,8 @@ export function addByHand(input: { id: string; orderId: string; carrier: string;
       insert into shipments (id, order_id, carrier, tracking_number, tracking_url, status, shipped_at, created_at, updated_at)
       select ${input.id}, o.id, ${input.carrier}, ${input.trackingNumber}, ${input.trackingUrl}::text, 'shipped', now(), now(), now()
       from orders o where o.id = ${input.orderId} and ${buyable}
+        and not exists (select 1 from shipments s where s.order_id = o.id and s.status <> 'voided' and s.tracking_number = ${input.trackingNumber})
+        and not exists (select 1 from shipments s where s.order_id = o.id and s.status <> 'voided' and s.shippo_transaction_id is null and s.label_url is null and s.created_at > now() - make_interval(secs => ${COOLDOWN_SECONDS}))
       returning id, order_id
     ), queued as (
       insert into order_emails (id, order_id, shipment_id, kind, to_email, status)
@@ -187,4 +193,9 @@ export function removeHandShipment(orderId: string, id: string): [SQL, SQL] {
     lockOrder(orderId),
     sql`delete from shipments where id = ${id} and order_id = ${orderId} and shippo_transaction_id is null and label_url is null and status <> 'buying' returning id`,
   ]
+}
+
+/** Shippo says every refund of a voided shipment is final: remembered in the stored labels (a voided shipment only). */
+export function rememberSettled(id: string, labelUrl: string): SQL {
+  return sql`update shipments set label_url = ${labelUrl}, updated_at = now() where id = ${id} and status = 'voided' returning id`
 }

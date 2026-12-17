@@ -47,11 +47,11 @@ Boxes start from the order's lines (each line's product or variant set-up times 
 
 ## The address
 
-`orders.ship_to` (data) and `orders.address` (text) change together, in one statement (Change address on the card); a paid order is marked `changedAt` ("Changed after payment"). `saveOrderDetails` refuses an address text sent alone for an order whose address is data.
+`orders.ship_to` (data) and `orders.address` (text) change together, in one statement (Change address on the card); a paid order is marked `changedAt` ("Changed after payment"). `changedAt` is the LAST change only: no history of earlier addresses is kept. A live shipment made before `changedAt` shows "A label was bought for the old address. Void it and buy again." `saveOrderDetails` refuses an address text sent alone for an order whose address is data.
 
 ## The Shipping page
 
-`/orders/shipping` (the Orders section, a button beside the Orders heading, not in the bar): Waiting to ship (paid, a shipping or local delivery, no live shipment, oldest first), On their way (live, not delivered; Print label), Delivered lately (30 days). Rows are two lines (the kit List's `roomy`).
+`/orders/shipping` (the Orders section, a button beside the Orders heading, not in the bar): Waiting to ship (paid, not cancelled, not refunded in full, a shipping or local delivery, no live shipment, oldest first; an order with an unconfirmed `buying` row says "Label not confirmed"), On their way (live, not delivered, a cancelled order's too with "Cancelled", returned and failed ones with their word; Print label), Delivered lately (30 days). Rows are two lines (the kit List's `roomy`).
 
 ## The shipped email
 
@@ -60,3 +60,9 @@ Queued per shipment (`order_emails.shipment_id`), when ticked, in the buy statem
 ## Left for go-live
 
 Shippo's tracking webhook needs a public address (not built: Refresh tracking is by hand). A live Shippo account must have UPS and USPS activated (the test account had UPS "not yet registered"). The studio's email goes in Settings (Ships from).
+
+## What the card tells the office
+
+- A voided shipment whose email was sent: "The customer was emailed this tracking before the label was voided. Tell them." (no automatic email). Its cost reads "refund asked" until Check refund finds Shippo's own word REFUNDED on every label (remembered as `settled` in the stored labels).
+- "Refunded in full" is one SQL rule (`shipStatements.ts:refundedInFull`) read by the buy, the eligibility read, the card, by-hand and the Shipping page.
+- Add tracking by hand refuses a number the order already has and a second by-hand row within 60 seconds (two rows would mean two customer emails).

@@ -19,9 +19,26 @@ describe('the email line of a shipment', () => {
     expect(emailLineOf({ id: 'e', status: 'queued', error: 'sending 2026-12-16T11:59:00.000Z' }, true, 'shipped', NOW)).toMatchObject({ state: 'sending', action: null })
   })
 
-  test('a voided shipment has no email line at all, whatever its row says', () => {
+  test('a voided shipment whose email WAS SENT says so (the office must tell the customer); one still waiting says nothing', () => {
+    expect(emailLineOf({ id: 'e', status: 'sent', error: null }, true, 'voided', NOW)).toEqual({ state: 'sent', words: 'Emailed', action: null })
+  })
+
+  test('a voided shipment has no email line otherwise, whatever its row says', () => {
     expect(emailLineOf({ id: 'e', status: 'queued', error: null }, true, 'voided', NOW)).toEqual({ state: 'none', words: '', action: null })
     expect(emailLineOf(null, true, 'buying', NOW)).toEqual({ state: 'none', words: '', action: null })
+  })
+})
+
+describe('the refund of a voided shipment', () => {
+  test('asked until Shippo\'s word says final; nothing for a live shipment', () => {
+    expect(shipmentViewOf(row({ status: 'voided' }), null, true, NOW).refund).toBe('asked')
+    expect(shipmentViewOf(row({ status: 'voided', labelUrl: JSON.stringify({ labels: ['https://l.test/1.pdf'], transactions: ['tx1'], settled: true }) }), null, true, NOW).refund).toBe('done')
+    expect(shipmentViewOf(row(), null, true, NOW).refund).toBeNull()
+  })
+  test('a shipment with no Shippo label can be removed (words by kind); one with a label cannot', () => {
+    expect(shipmentViewOf(row({ labelUrl: null, shippoTransactionId: null }), null, true, NOW).removable).toBe('Remove tracking')
+    expect(shipmentViewOf(row({ labelUrl: null, shippoTransactionId: null, carrier: null, service: 'Pickup' }), null, true, NOW).removable).toBe('Undo delivered')
+    expect(shipmentViewOf(row(), null, true, NOW).removable).toBeNull()
   })
 })
 

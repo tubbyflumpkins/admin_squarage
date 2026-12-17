@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, addByHand, rememberRefunded, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, addByHand, refundedInFull, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -113,11 +113,23 @@ describe('giving a label back, and the rest', () => {
   test('by hand: a shipped row with no label and no cost, only for a paid carrier delivery, and the email row when asked', () => {
     const { sql } = q(addByHand({ id: 's1', orderId: 'o1', carrier: 'Freight Co', trackingNumber: 'F1', trackingUrl: null, emailId: 'e1' }))
     expect(sql).toContain("'shipped'")
-    expect(sql).not.toContain('label_url')
+    expect(sql).toContain('insert into shipments (id, order_id, carrier, tracking_number, tracking_url, status, shipped_at')
     expect(sql).not.toContain('cost_cents')
     expect(sql).toContain("o.delivery = 'shipping'")
     expect(sql).toContain('o.paid_day is not null and o.cancelled_at is null')
     expect(sql).toContain("insert into order_emails")
+  })
+
+  test('by hand: the same number for the order is refused, and so is a second hand row within 60 seconds (two rows are two emails)', () => {
+    const { sql, params } = q(addByHand({ id: 's1', orderId: 'o1', carrier: 'Freight Co', trackingNumber: 'F1', trackingUrl: null, emailId: 'e1' }))
+    expect(sql).toContain("s.status <> 'voided' and s.tracking_number = $")
+    expect(sql).toContain('s.shippo_transaction_id is null and s.label_url is null and s.created_at > now() - make_interval')
+    expect(params).toContain('F1')
+  })
+
+  test('the refund rule is one fragment, and the refund is settled only on a voided shipment', () => {
+    expect(q(refundedInFull).sql).toContain('o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents')
+    expect(q(rememberSettled('s1', '{}')).sql).toContain("status = 'voided'")
   })
 
   test('a local delivery or a pickup done: one delivered row, no label, only while the order has no live shipment, and no email row at all', () => {

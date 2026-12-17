@@ -70,7 +70,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
         actions={
           <>
             <Pill tone={STATUS_TONES[status]}>{STATUS_LABELS[status]}</Pill>
-            {order.shipState && <Pill tone={order.shipState === 'delivered' ? 'green' : 'blue'}>{order.shipState === 'delivered' ? 'Arrived' : 'Shipped'}</Pill>}
+            {order.shipState && !order.cancelled && <Pill tone={order.shipState === 'delivered' ? 'green' : 'blue'}>{order.shipState === 'delivered' ? 'Arrived' : 'Shipped'}</Pill>}
             <OrderActions
               orderId={order.id}
               paid={order.paidDay !== null}

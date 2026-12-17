@@ -317,6 +317,22 @@ describe('a partial void, and a shipment with no label (I5, M1)', () => {
   })
 })
 
+describe('the refund of a voided shipment', () => {
+  const voided = () => [{ id: 's1', order_id: 'o1', status: 'voided', shippo_transaction_id: 'tx-1', label_url: null }]
+  test('Check refund: pending says so and writes nothing; Shippo\'s own REFUNDED word is remembered', async () => {
+    live.rows = [voided()]
+    vi.mocked(getTransaction).mockResolvedValue(tx({ word: 'REFUNDPENDING', state: 'refunded' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'Refund asked. Shippo has not settled it yet.' } })
+    expect(live.executed).toHaveLength(1)
+    live.rows = [voided(), []]
+    live.executed = []
+    vi.mocked(getTransaction).mockResolvedValue(tx({ word: 'REFUNDED', state: 'refunded' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'The refund is final.' } })
+    expect(live.executed).toHaveLength(2)
+    expect(JSON.stringify(live.executed.at(-1))).toContain('settled')
+  })
+})
+
 describe('"Send now"', () => {
   const shipmentRow = (status: string) => [{ id: 's1', order_id: 'o1', status, shippo_transaction_id: null, label_url: null }]
 

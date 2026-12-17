@@ -124,10 +124,10 @@ describe('a stored label', () => {
     expect(encodeLabels(['https://a.test/1.pdf'], ['t1'])).toBe('https://a.test/1.pdf')
     const many = encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'], 2)!
     expect(JSON.parse(many)).toEqual({ labels: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactions: ['t1', 't2'], boxes: 2 })
-    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [] })
-    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [] })
-    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [] })
-    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [] })
+    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'], boxes: null, refunded: [], settled: false })
+    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'], boxes: 2, refunded: [], settled: false })
+    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false })
+    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'], boxes: null, refunded: [], settled: false })
     expect(encodeLabels([], [])).toBeNull()
     expect(encodeLabels([], ['t1'])).toBeNull()
   })
@@ -138,6 +138,12 @@ describe('a stored label', () => {
     const partial = encodeLabels(['https://a.test/1.pdf'], ['t1'], null, ['t1'])!
     expect(decodeLabels(partial, 't1')).toMatchObject({ refunded: ['t1'] })
     expect(decodeLabels(encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'], 2, ['t2']), 't1').refunded).toEqual(['t2'])
+  })
+
+  test('Shippo\'s final word on a refund is remembered in the same JSON, and read back', () => {
+    const settled = encodeLabels(['https://a.test/1.pdf'], ['t1'], null, ['t1'], true)!
+    expect(decodeLabels(settled, 't1')).toMatchObject({ settled: true, refunded: ['t1'] })
+    expect(decodeLabels('https://a.test/1.pdf', 't1').settled).toBe(false)
   })
 
   test('a notice is said for fewer labels than boxes and for a partial refund, and for nothing else', () => {

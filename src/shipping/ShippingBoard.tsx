@@ -4,7 +4,7 @@ import SectionLabel from '@/kit/SectionLabel'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
 import { DELIVERY_LABELS } from '@/orders/order'
-import { waitedDays, waitedWords } from './labels'
+import { LOCAL_DELIVERY_LABEL, STATUS_WORDS, waitedDays, waitedWords } from './labels'
 import type { DeliveredRow, OnTheirWayRow, ShippingBoard as Board, WaitingRow } from './shipQueries'
 
 const number = (row: { number: number }) => (
@@ -20,7 +20,7 @@ const quiet = (words: string | null) => (
 /** A name with its quiet details beneath, so a row reads on a phone: the details wrap, and nothing sets a width of its own. */
 const stacked = (name: string, details: (string | null)[]) => (
   <span className="flex min-w-0 flex-col">
-    <span>{name}</span>
+    <span className="min-w-0 truncate">{name}</span>
     <span className="flex flex-wrap gap-x-3">
       {details.filter((one): one is string => one !== null && one !== '').map((one) => (
         <Text as="span" size="sm" tone="muted" key={one}>
@@ -30,6 +30,10 @@ const stacked = (name: string, details: (string | null)[]) => (
     </span>
   </span>
 )
+/** A day inside a phrase: "Delivered today", not "Delivered Today". */
+const inPhrase = (day: string) => (/^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day)
+/** How an order goes, once: the service when there is a carrier's, else the kind. */
+const goes = (delivery: WaitingRow['delivery'], service: string | null) => (delivery === 'local_delivery' ? LOCAL_DELIVERY_LABEL : (service ?? DELIVERY_LABELS[delivery]))
 const service = (row: { carrier: string | null; service: string | null }) => [row.carrier, row.service].filter(Boolean).join(' ') || 'By hand'
 
 /**
@@ -47,7 +51,7 @@ export default function ShippingBoard({ board, today = todayInStudio() }: { boar
             {
               key: 'customer',
               width: '1fr',
-              render: (row) => stacked(row.customerName, [row.service ? `${DELIVERY_LABELS[row.delivery]}, ${row.service}` : DELIVERY_LABELS[row.delivery], row.place]),
+              render: (row) => stacked(row.customerName, [goes(row.delivery, row.service), row.place, row.unconfirmed ? 'Label not confirmed' : null]),
             },
             { key: 'waited', align: 'right', render: (row) => quiet(waitedWords(waitedDays(row.paidDay, today))) },
           ]}
@@ -63,7 +67,7 @@ export default function ShippingBoard({ board, today = todayInStudio() }: { boar
         <List<OnTheirWayRow>
           columns={[
             { key: 'number', width: 'max-content', render: number },
-            { key: 'customer', width: '1.4fr', render: (row) => stacked(row.customerName, [service(row)]) },
+            { key: 'customer', width: '1.4fr', render: (row) => stacked(row.customerName, [service(row), ['returned', 'failure'].includes(row.status) ? STATUS_WORDS[row.status as 'returned' | 'failure'] : null, row.cancelled ? 'Cancelled' : null]) },
             {
               key: 'tracking',
               width: '1fr',
@@ -81,7 +85,7 @@ export default function ShippingBoard({ board, today = todayInStudio() }: { boar
                   ) : (
                     quiet(row.trackingNumber)
                   )}
-                  {quiet(row.shippedDay ? `Shipped ${formatDay(row.shippedDay, today)}` : null)}
+                  {quiet(row.shippedDay ? `Shipped ${inPhrase(formatDay(row.shippedDay, today))}` : null)}
                 </span>
               ),
             },
@@ -100,7 +104,7 @@ export default function ShippingBoard({ board, today = todayInStudio() }: { boar
           columns={[
             { key: 'number', width: 'max-content', render: number },
             { key: 'customer', width: '1fr', render: (row) => stacked(row.customerName, [service(row)]) },
-            { key: 'delivered', align: 'right', render: (row) => quiet(row.deliveredDay ? `Delivered ${formatDay(row.deliveredDay, today)}` : null) },
+            { key: 'delivered', align: 'right', render: (row) => quiet(row.deliveredDay ? `Delivered ${inPhrase(formatDay(row.deliveredDay, today))}` : null) },
           ]}
           rows={board.delivered}
           roomy

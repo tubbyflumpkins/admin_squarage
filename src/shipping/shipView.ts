@@ -2,7 +2,7 @@ import type { Day } from '@/kit/days'
 import type { Delivery } from '@/orders/order'
 import { HELD_PREFIX } from '@/mail/marks'
 import { stateOf } from '@/mail/states'
-import { decodeLabels, isLive, labelNotice, type ChosenService, type StoredShipTo } from './labels'
+import { decodeLabels, isLive, labelNotice, shipStateOf, type ChosenService, type ShipState, type StoredShipTo } from './labels'
 
 // What the order page's Shipping card and the Shipping page are given: plain data, built from rows here (pure, so a
 // test builds it from invented rows). Never a status token, a payment, a Shippo id or a key.
@@ -27,6 +27,8 @@ export type ShipmentView = {
   labelNotice: string | null
   /** When the row was made (ms): a `buying` row can be released 30 minutes on */
   createdMs: number
+  /** For a voided shipment: the refund was asked (Shippo may take days to settle it) or Shippo's word says it is final; null otherwise */
+  refund: 'asked' | 'done' | null
   /** A shipment with no Shippo label can be taken off: its button's words, or null */
   removable: 'Remove tracking' | 'Undo delivered' | null
   email: EmailLine
@@ -39,6 +41,14 @@ export type OrderShippingView = {
   cancelled: boolean
   /** Refunded in full: no label, no tracking by hand */
   refunded: boolean
+  /** What the order's live shipments say: the header pill reads this, not the first shipment */
+  state: ShipState | null
+  /** A live shipment was made before the address was last changed: its label went to the old address */
+  labelBeforeChange: boolean
+  /** The name the label goes to (`ship_to.name`, else the customer's), shown with the address */
+  labelTo: string
+  /** Why no label can be priced yet (no address data, no name, a state or ZIP a carrier refuses), said up front, or null */
+  addressProblem: string | null
   /** The service the customer picked and is current for the delivery, or null */
   service: string | null
   shippingCents: number
@@ -64,6 +74,8 @@ type EmailRow = { id: string; status: string; error: string | null } | null
 
 /** The email line of a shipment, from its shipped-email row (if any), the order's email, and whether the shipment still counts. */
 export function emailLineOf(row: EmailRow, hasAddress: boolean, status: string, now: Date): EmailLine {
+  // A voided shipment whose email already went out: the office must be told what the customer holds
+  if (status === 'voided' && row !== null && row.status === 'sent') return { state: 'sent', words: 'Emailed', action: null }
   if (!isLive(status)) return { state: 'none', words: '', action: null }
   if (row === null) return hasAddress ? { state: 'none', words: 'Email not sent', action: 'Send now' } : { state: 'no_address', words: 'No email on this order', action: null }
   const state = stateOf(row, now)
@@ -112,7 +124,13 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     throughShippo: stored.transactionIds.length > 0,
     labelNotice: labelNotice(stored),
     createdMs: row.createdAt.getTime(),
+    refund: row.status !== 'voided' ? null : stored.settled ? 'done' : 'asked',
     removable: stored.transactionIds.length > 0 || stored.urls.length > 0 || row.status === 'buying' ? null : row.carrier === null && (row.service === 'Local delivery' || row.service === 'Pickup') ? 'Undo delivered' : 'Remove tracking',
     email: emailLineOf(email, hasAddress, row.status, now),
   }
+}
+
+/** The order's state from its shipment views (the header pill). */
+export function stateOfViews(shipments: readonly { status: string; deliveredDay: string | null }[]): ShipState | null {
+  return shipStateOf(shipments.map((one) => ({ status: one.status, deliveredAt: one.deliveredDay === null ? null : new Date(0) })))
 }

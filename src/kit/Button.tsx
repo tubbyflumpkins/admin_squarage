@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import type { ReactNode } from 'react'
+import { safeHttpUrl } from '@/lib/url'
 import { dangerPill, primaryPill, secondaryPill } from './pillClasses'
 
 // Labs' dangerPill is a size smaller than the others and has no disabled look. pillClasses.ts stays as labs
@@ -27,6 +28,7 @@ export default function Button({
   type = 'button',
   href,
   download,
+  external = false,
   disabled,
   busy = false,
   onClick,
@@ -38,6 +40,8 @@ export default function Button({
   href?: string
   /** With href: a file the browser saves (a plain link, not a page change); the value is its name. */
   download?: string
+  /** With href: an address outside the app (a label to print), opened in a new tab as a plain link. It goes through `safeHttpUrl` here: one that is not http or https is drawn as a disabled button. */
+  external?: boolean
   disabled?: boolean
   busy?: boolean
   onClick?: () => void
@@ -45,6 +49,22 @@ export default function Button({
 }) {
   const className = `relative inline-flex items-center justify-center ${heights[size]} ${sized(looks[variant], size)}`
   // A link cannot be disabled, so a disabled or busy one is drawn as a disabled button
+  if (href && external) {
+    const safe = safeHttpUrl(href)
+    if (safe !== null) {
+      return (
+        <a href={safe} target="_blank" rel="noopener noreferrer" className={className}>
+          {children}
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      )
+    }
+    return (
+      <button type="button" disabled className={className}>
+        {children}
+      </button>
+    )
+  }
   if (href && download !== undefined && !disabled && !busy) {
     return (
       <a href={href} download={download} className={className}>

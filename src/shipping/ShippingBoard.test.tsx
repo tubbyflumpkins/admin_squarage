@@ -6,12 +6,12 @@ import type { ShippingBoard as Board } from './shipQueries'
 
 const board: Board = {
   waiting: [
-    { orderId: 'o1', number: 41, customerName: 'Pat Invented', delivery: 'shipping', service: 'UPS Ground', place: 'Austin, TX', paidDay: '2026-12-10' },
-    { orderId: 'o2', number: 44, customerName: 'Sam Invented', delivery: 'local_delivery', service: 'Local delivery', place: 'Los Angeles, CA', paidDay: '2026-12-16' },
+    { unconfirmed: false, orderId: 'o1', number: 41, customerName: 'Pat Invented', delivery: 'shipping', service: 'UPS Ground', place: 'Austin, TX', paidDay: '2026-12-10' },
+    { unconfirmed: false, orderId: 'o2', number: 44, customerName: 'Sam Invented', delivery: 'local_delivery', service: 'Local delivery', place: 'Los Angeles, CA', paidDay: '2026-12-16' },
   ],
   onTheirWay: [
-    { orderId: 'o3', number: 39, customerName: 'Lee Invented', shipmentId: 's3', carrier: 'UPS', service: 'Ground', trackingNumber: '1ZTRACK', trackingUrl: 'https://carrier.test/1ZTRACK', labelUrl: 'https://shippo.test/l.pdf', shippedDay: '2026-12-14' },
-    { orderId: 'o4', number: 40, customerName: 'Kim Invented', shipmentId: 's4', carrier: 'Freight Co', service: null, trackingNumber: 'F9', trackingUrl: null, labelUrl: null, shippedDay: '2026-12-15' },
+    { status: 'in_transit', cancelled: false, orderId: 'o3', number: 39, customerName: 'Lee Invented', shipmentId: 's3', carrier: 'UPS', service: 'Ground', trackingNumber: '1ZTRACK', trackingUrl: 'https://carrier.test/1ZTRACK', labelUrl: 'https://shippo.test/l.pdf', shippedDay: '2026-12-14' },
+    { status: 'shipped', cancelled: false, orderId: 'o4', number: 40, customerName: 'Kim Invented', shipmentId: 's4', carrier: 'Freight Co', service: null, trackingNumber: 'F9', trackingUrl: null, labelUrl: null, shippedDay: '2026-12-15' },
   ],
   delivered: [{ orderId: 'o5', number: 35, customerName: 'Ray Invented', shipmentId: 's5', carrier: 'USPS', service: 'Priority Mail', deliveredDay: '2026-12-12' }],
 }
@@ -22,10 +22,11 @@ test('waiting: each order opens, with its delivery kind, the service paid for, t
   const first = within(waiting).getByRole('link', { name: 'Order 41' }).closest('[role="row"]') as HTMLElement
   expect(within(waiting).getByRole('link', { name: 'Order 41' })).toHaveAttribute('href', '/orders/o1')
   expect(within(first).getByText('Pat Invented')).toBeInTheDocument()
-  expect(within(first).getByText('Shipping, UPS Ground')).toBeInTheDocument()
+  expect(within(first).getByText('UPS Ground')).toBeInTheDocument()
   expect(within(first).getByText('Austin, TX')).toBeInTheDocument()
   expect(within(first).getByText('Waiting 6 days')).toBeInTheDocument()
-  expect(within(waiting).getByText('Local delivery, Local delivery')).toBeInTheDocument()
+  expect(within(waiting).getByText('Local delivery')).toBeInTheDocument()
+  expect(within(waiting).queryByText(/Local delivery, Local delivery/)).toBeNull()
   expect(within(waiting).getByText('Paid today')).toBeInTheDocument()
   // oldest first is the read's order, kept
   const numbers = within(waiting).getAllByRole('link', { name: /^Order / }).map((link) => link.textContent)
@@ -63,4 +64,28 @@ test('a first label of a shipment with several is the one the page opens', () =>
   const several = { ...board, onTheirWay: [{ ...board.onTheirWay[0], labelUrl: JSON.stringify({ labels: ['https://shippo.test/1.pdf', 'https://shippo.test/2.pdf'], transactions: ['a', 'b'] }) }] }
   render(<ShippingBoard board={several} today="2026-12-16" />)
   expect(screen.getByRole('link', { name: /Print label/ })).toHaveAttribute('href', 'https://shippo.test/1.pdf')
+})
+
+test('an order with an unconfirmed purchase says so on its row; a cancelled order with a live label stays on their way saying Cancelled; a returned or failed parcel says its word', () => {
+  const rows: Board = {
+    waiting: [{ ...board.waiting[0], unconfirmed: true }],
+    onTheirWay: [
+      { ...board.onTheirWay[0], cancelled: true },
+      { ...board.onTheirWay[1], status: 'returned' },
+      { ...board.onTheirWay[1], shipmentId: 's9', orderId: 'o9', number: 49, status: 'failure' },
+    ],
+    delivered: [],
+  }
+  render(<ShippingBoard board={rows} today="2026-12-16" />)
+  expect(within(screen.getByRole('region', { name: 'Waiting to ship' })).getByText('Label not confirmed')).toBeInTheDocument()
+  const way = within(screen.getByRole('region', { name: 'On their way' }))
+  expect(way.getByText('Cancelled')).toBeInTheDocument()
+  expect(way.getByText('Returned')).toBeInTheDocument()
+  expect(way.getByText('Delivery failed')).toBeInTheDocument()
+})
+
+test('a day inside a phrase is lower case: Delivered today, Shipped today', () => {
+  render(<ShippingBoard board={{ ...board, onTheirWay: [{ ...board.onTheirWay[0], shippedDay: '2026-12-16' }], delivered: [{ ...board.delivered[0], deliveredDay: '2026-12-16' }] }} today="2026-12-16" />)
+  expect(screen.getByText('Shipped today')).toBeInTheDocument()
+  expect(screen.getByText('Delivered today')).toBeInTheDocument()
 })

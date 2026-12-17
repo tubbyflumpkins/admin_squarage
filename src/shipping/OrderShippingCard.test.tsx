@@ -25,13 +25,13 @@ beforeEach(() => vi.clearAllMocks())
 const TODAY = '2026-12-16'
 const shipTo = { name: 'Pat Q. Customer', address: { line1: '2 Test Ave', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }
 const view = (over: Partial<OrderShippingView> = {}): OrderShippingView => ({
-  orderId: 'o1', delivery: 'shipping', paid: true, cancelled: false, refunded: false, liveCount: (over.shipments ?? []).filter((one) => one.status !== 'voided').length, service: 'UPS Ground', shippingCents: 1500,
+  orderId: 'o1', delivery: 'shipping', paid: true, cancelled: false, refunded: false, state: (over.shipments ?? []).some((one) => one.status !== 'voided') ? 'shipped' : null, labelBeforeChange: false, labelTo: 'Pat Q. Customer', addressProblem: null, liveCount: (over.shipments ?? []).filter((one) => one.status !== 'voided').length, service: 'UPS Ground', shippingCents: 1500,
   chosen: { label: 'UPS Ground', carrier: 'UPS', serviceToken: 'ups_ground' }, shipTo, addressText: '2 Test Ave\nAustin, TX 78701', customerName: 'Pat Q. Customer',
   hasEmail: true, shipFromSet: true, boxes: [{ length: '40', width: '20', height: '8', weight: '35' }], boxesNote: null, unsettled: null, shipments: [], ...over,
 })
 const shipment = (over: Partial<ShipmentView> = {}): ShipmentView => ({
   id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: '1ZTRACK', trackingUrl: 'https://carrier.test/1ZTRACK', labelUrls: ['https://shippo.test/l.pdf'], status: 'shipped', costCents: 1210,
-  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, createdMs: Date.now(), removable: null, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
+  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, createdMs: Date.now(), refund: null, removable: null, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
 })
 const rates = [
   { rateId: 'r-ground', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, estimatedDays: 5 },
@@ -212,6 +212,9 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
     quoteOk()
     vi.mocked(buyShippingLabel).mockResolvedValue({ ok: true, data: { message: 'Label bought.' } })
     draw(view({ shipments: [shipment()] }))
+    // the shipment is on top and buying is behind a button
+    expect(screen.queryByRole('button', { name: 'Get label prices' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Buy another label' }))
     expect(screen.getByText('This order already has a label. A second one is bought only on purpose.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Buy another label · $12.10' }))
@@ -267,6 +270,66 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
   })
 })
 
+describe('what the card tells the office (screens review)', () => {
+  test('a voided shipment whose email was sent says the customer holds that tracking, and that the refund is only asked; its day and live number are not shown', () => {
+    draw(view({ shipments: [shipment({ status: 'voided', refund: 'asked', email: { state: 'sent', words: 'Emailed', action: null } })] }))
+    expect(screen.getByText('The customer was emailed this tracking before the label was voided. Tell them.')).toBeInTheDocument()
+    expect(screen.getByText(/refund asked/)).toBeInTheDocument()
+    expect(screen.queryByText('Shipped')).toBeNull()
+    expect(screen.queryByRole('link', { name: /1ZTRACK/ })).toBeNull()
+    expect(screen.getByText('1ZTRACK')).toBeInTheDocument()
+  })
+
+  test('a voided shipment whose email never went says nothing of it; once Shippo says the refund is final it reads refunded', () => {
+    draw(view({ shipments: [shipment({ status: 'voided', refund: 'done' })] }))
+    expect(screen.queryByText(/was emailed this tracking/)).toBeNull()
+    expect(screen.getByText(/, refunded/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Check refund' })).toBeNull()
+  })
+
+  test('Check refund is offered while the refund is only asked', async () => {
+    vi.mocked(refreshTracking).mockResolvedValue({ ok: true, data: { message: 'The refund is final.' } })
+    draw(view({ shipments: [shipment({ status: 'voided', refund: 'asked' })] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Check refund' }))
+    expect(refreshTracking).toHaveBeenCalledWith({ shipmentId: 's1' })
+  })
+
+  test('a label bought before the address was changed says so, in words', () => {
+    draw(view({ labelBeforeChange: true, shipments: [shipment()] }))
+    expect(screen.getByText('A label was bought for the old address. Void it and buy again.')).toBeInTheDocument()
+  })
+
+  test('the dialog says the next label goes to the new address and a bought one does not change', async () => {
+    draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Change address' }))
+    expect(await screen.findByText(/The next label goes to the new address\. A label already bought is not changed\./)).toBeInTheDocument()
+  })
+
+  test('the header reads the order\'s state, not the first shipment\'s', () => {
+    draw(view({ state: 'shipped', shipments: [shipment({ status: 'delivered', deliveredDay: '2026-12-16' }), shipment({ id: 's2', status: 'in_transit' })] }))
+    expect(screen.getAllByText('Shipped').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Delivered', { selector: 'span' })).not.toBeNull()
+  })
+
+  test('an order with no address data says so up front and cannot ask for prices', () => {
+    draw(view({ shipTo: null, addressProblem: 'This order has no address as data. Use Change address, then try again.' }))
+    expect(screen.getByText('This order has no address as data. Use Change address, then try again.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Get label prices' })).toBeDisabled()
+  })
+
+  test('the name the label goes to is shown with the address', () => {
+    draw(view({ labelTo: 'Pat on the label' }))
+    expect(screen.getByText('Label to: Pat on the label')).toBeInTheDocument()
+  })
+
+  test('the shipments come before the buy controls once there is a label', () => {
+    draw(view({ shipments: [shipment()] }))
+    const group = screen.getByRole('group', { name: 'UPS Ground' })
+    const buy = screen.getByRole('button', { name: 'Buy another label' })
+    expect(group.compareDocumentPosition(buy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
+
 describe('a shipment', () => {
   test('carrier, service, tracking link, status, cost, the label, and the email line with Send now', async () => {
     vi.mocked(sendShippedNow).mockResolvedValue({ ok: true, data: { message: 'Sent.' } })
@@ -278,6 +341,7 @@ describe('a shipment', () => {
     expect(within(block).getByText('Label $12.10')).toBeInTheDocument()
     expect(within(block).getByRole('link', { name: /1ZTRACK/ })).toHaveAttribute('href', 'https://carrier.test/1ZTRACK')
     expect(within(block).getByRole('link', { name: /Print label/ })).toHaveAttribute('href', 'https://shippo.test/l.pdf')
+    expect(within(block).getByRole('link', { name: /Print label/ })).toHaveAttribute('target', '_blank')
     expect(within(block).getByText('Email not sent')).toBeInTheDocument()
     await userEvent.click(within(block).getByRole('button', { name: 'Send now' }))
     expect(sendShippedNow).toHaveBeenCalledWith({ shipmentId: 's1' })
@@ -294,7 +358,7 @@ describe('a shipment', () => {
     expect(markShipmentDelivered).toHaveBeenCalledWith({ shipmentId: 's1' })
     await userEvent.click(screen.getByRole('button', { name: 'Void label' }))
     expect(voidLabel).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('button', { name: 'Give the label back?' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Void this label?' }))
     expect(voidLabel).toHaveBeenCalledWith({ shipmentId: 's1' })
   })
 
@@ -306,6 +370,7 @@ describe('a shipment', () => {
     expect(screen.queryByRole('button', { name: 'Void label' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Send now' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Refresh tracking' })).toBeNull()
+    // the order can buy again: behind Buy another label only while another live shipment is there; none here
     expect(screen.getByRole('button', { name: 'Get label prices' })).toBeInTheDocument()
   })
 
