@@ -165,8 +165,10 @@ test('the shipping call for a link changed since the checkout was made is expire
   const first = await start(request, token)
   await database()`update shared_designs set shipping_cents = 2500 where token = ${token}`
   expect(await address(request, first.body.checkoutId)).toMatchObject({ status: 409, body: { problem: 'expired' } })
-  expect((await writes()).map(([what]) => what)).toEqual(['create'])
+  // no address or offers are written; the session is expired and the row ended, so nothing payable is left behind
+  expect((await writes()).map(([what]) => what)).toEqual(['create', 'expire'])
   expect((await rowOf(first.body.checkoutId)).ship_to).toBeNull()
+  expect(await rowOf(first.body.checkoutId)).toMatchObject({ status: 'expired' })
 })
 
 test('the limit per link: 20 starts a minute for one token, and the limit answers the same for a token that does not exist', async ({ request }) => {
