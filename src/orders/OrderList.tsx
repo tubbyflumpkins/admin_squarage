@@ -12,7 +12,7 @@ import { callAction } from '@/lib/useAction'
 import { setOrderStep } from './actions'
 import { MONEY_LABELS, MONEY_TONES, groupsFor, rowNote, stepChoices, type ListTab } from './list'
 import { orderNumber, type OrderStep, type OrderSummary } from './order'
-import ShippedDialog, { type StepOrder } from './ShippedDialog'
+import StepDialogs, { type StepAsk } from './StepDialogs'
 import { asksFirst } from './steps'
 
 /** A step picked in a row: shown while its save runs, and after it until the page's rows come back. */
@@ -36,7 +36,7 @@ const EMPTY: Record<ListTab, { title: string; hint?: string }> = {
 export default function OrderList({ rows, tab, today }: { rows: readonly OrderSummary[]; tab: ListTab; today: Day }) {
   const toast = useToast()
   const [picks, setPicks] = useState<ReadonlyMap<string, Picked>>(new Map())
-  const [shipping, setShipping] = useState<StepOrder | null>(null)
+  const [asking, setAsking] = useState<StepAsk | null>(null)
 
   /** What the row shows: the pick while it saves and until fresh rows arrive, then whatever is stored. */
   function stepOf(row: OrderSummary): OrderStep {
@@ -57,7 +57,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
 
   async function choose(row: OrderSummary, step: OrderStep) {
     if (step === stepOf(row)) return
-    if (asksFirst(stepOf(row), step)) return setShipping({ id: row.id, number: row.number, hasEmail: row.hasEmail })
+    if ((step === 'shipped' || step === 'ready_for_pickup') && asksFirst(stepOf(row), step, row.hasEmail)) return setAsking({ step, order: { id: row.id, number: row.number, hasEmail: row.hasEmail } })
     const picked: Picked = { step, busy: true, rows }
     setPick(row.id, null, picked)
     // callAction, not useAction: two rows can be set in quick succession
@@ -112,7 +112,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
                 hideEmpty
                 compact
                 value={stepOf(row)}
-                options={stepChoices(row.delivery, (step) => asksFirst(stepOf(row), step))}
+                options={stepChoices(row.delivery, (step) => asksFirst(stepOf(row), step, row.hasEmail))}
                 onChange={(step) => step && void choose(row, step)}
               />
             </div>
@@ -120,7 +120,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
         }
         empty={EMPTY[tab]}
       />
-      <ShippedDialog order={shipping} onClose={() => setShipping(null)} />
+      <StepDialogs asking={asking} onClose={() => setAsking(null)} />
     </>
   )
 }

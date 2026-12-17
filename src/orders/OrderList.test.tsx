@@ -3,17 +3,20 @@ import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import { addTrackingByHand } from '@/shipping/shipActions'
 import { setOrderStep } from './actions'
+import { emailOrder } from './emailActions'
 import type { ListTab } from './list'
 import type { OrderSummary } from './order'
 import OrderList from './OrderList'
 
 vi.mock('./actions', () => ({ setOrderStep: vi.fn() }))
+vi.mock('./emailActions', () => ({ emailOrder: vi.fn() }))
 vi.mock('@/shipping/shipActions', () => ({ addTrackingByHand: vi.fn() }))
 
 const OK = { ok: true as const, data: undefined }
 beforeEach(() => {
   vi.mocked(setOrderStep).mockReset().mockResolvedValue(OK)
   vi.mocked(addTrackingByHand).mockReset().mockResolvedValue(OK)
+  vi.mocked(emailOrder).mockReset().mockResolvedValue({ ok: true, data: { message: 'Sent.' } })
 })
 
 const summary = (over: Partial<OrderSummary> = {}): OrderSummary => ({
@@ -89,16 +92,25 @@ test('each tab shows its own orders, and says so when it has none', () => {
 })
 
 test('a row\'s status offers its delivery\'s own steps, and one pick saves it', async () => {
-  show([summary({}), summary({ id: 'o2', number: 24, delivery: 'pickup', step: 'built' }), summary({ id: 'o3', number: 25, delivery: 'local_delivery' })])
+  show([
+    summary({}),
+    summary({ id: 'o2', number: 24, delivery: 'pickup', step: 'built', hasEmail: false }),
+    summary({ id: 'o3', number: 25, delivery: 'local_delivery' }),
+    summary({ id: 'o4', number: 26, delivery: 'pickup', step: 'built' }),
+  ])
   const labels = (number: string) => Array.from(status(number).options).map((option) => option.textContent)
   expect(labels('#0023')).toEqual(['Placed', 'In production', 'Built', 'Shipped...', 'Delivered'])
+  // a pickup with no email address is asked nothing at Ready for pickup; one with an address is
   expect(labels('#0024')).toEqual(['Placed', 'In production', 'Built', 'Ready for pickup', 'Picked up'])
+  expect(labels('#0026')).toEqual(['Placed', 'In production', 'Built', 'Ready for pickup...', 'Picked up'])
   expect(labels('#0025')).toEqual(['Placed', 'In production', 'Built', 'Delivered'])
   expect(status('#0024')).toHaveValue('built')
 
   await userEvent.selectOptions(status('#0024'), 'Ready for pickup')
   expect(setOrderStep).toHaveBeenCalledWith({ id: 'o2', step: 'ready_for_pickup' })
   expect(status('#0024')).toHaveValue('ready_for_pickup')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(emailOrder).not.toHaveBeenCalled()
   // the step it already has is not saved again
   await userEvent.selectOptions(status('#0023'), 'Placed')
   expect(setOrderStep).toHaveBeenCalledTimes(1)
@@ -184,5 +196,66 @@ describe('Shipped... asks for the tracking first', () => {
     expect(await within(dialog).findByText('Check the marked fields.')).toBeInTheDocument()
     expect(within(dialog).getByText('The tracking address must start with https://.')).toBeInTheDocument()
     expect(setOrderStep).not.toHaveBeenCalled()
+  })
+})
+
+describe('Ready for pickup... asks whether to email the customer first', () => {
+  async function open() {
+    show([summary({ delivery: 'pickup', step: 'built' })])
+    await userEvent.selectOptions(status('#0023'), 'Ready for pickup...')
+    return screen.getByRole('dialog', { name: 'Order #0023 ready for pickup' })
+  }
+
+  test('nothing is saved or sent until the dialog is answered, and Cancel leaves the order where it was', async () => {
+    const dialog = await open()
+    expect(setOrderStep).not.toHaveBeenCalled()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(setOrderStep).not.toHaveBeenCalled()
+    expect(emailOrder).not.toHaveBeenCalled()
+    expect(status('#0023')).toHaveValue('built')
+  })
+
+  test('the tick is on to start: the step is saved, then the email is sent', async () => {
+    const dialog = await open()
+    expect(within(dialog).getByRole('switch', { name: 'Email the customer' })).toBeChecked()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark ready' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(setOrderStep).toHaveBeenCalledWith({ id: 'o1', step: 'ready_for_pickup' })
+    expect(emailOrder).toHaveBeenCalledExactlyOnceWith({ id: 'o1', kind: 'ready_for_pickup' })
+    expect(vi.mocked(setOrderStep).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(emailOrder).mock.invocationCallOrder[0])
+    expect(await screen.findByText('Email sent.')).toBeInTheDocument()
+  })
+
+  test('unticked, the step is saved and nothing is sent', async () => {
+    const dialog = await open()
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Email the customer' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark ready' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(setOrderStep).toHaveBeenCalledWith({ id: 'o1', step: 'ready_for_pickup' })
+    expect(emailOrder).not.toHaveBeenCalled()
+  })
+
+  test('a step that is refused stays in the dialog with its reason, and nothing is sent', async () => {
+    vi.mocked(setOrderStep).mockResolvedValue({ ok: false, message: 'This order is cancelled.' })
+    const dialog = await open()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark ready' }))
+    expect(await within(dialog).findByText('This order is cancelled.')).toBeInTheDocument()
+    expect(emailOrder).not.toHaveBeenCalled()
+  })
+
+  test('an email that does not go still leaves the order ready: the dialog closes and says so', async () => {
+    vi.mocked(emailOrder).mockResolvedValue({ ok: false, message: 'Email is not set up on this machine.' })
+    const dialog = await open()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark ready' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findByText('Ready for pickup. The email did not go: Email is not set up on this machine.')).toBeInTheDocument()
+  })
+
+  test('held on this machine is said as it is', async () => {
+    vi.mocked(emailOrder).mockResolvedValue({ ok: true, data: { message: 'Held: this machine does not mail that address. It sends in production.' } })
+    const dialog = await open()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark ready' }))
+    expect(await screen.findByText('Held: this machine does not mail that address. It sends in production.')).toBeInTheDocument()
   })
 })

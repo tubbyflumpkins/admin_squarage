@@ -53,11 +53,19 @@ export function nextStep(delivery: Delivery, step: OrderStep): OrderStep | null 
 
 /**
  * Whether setting an order at `from` to the step `to` by hand asks one thing first: moving forward to Shipped
- * asks for the tracking. Set back to Shipped from Delivered, it asks nothing (it shipped already).
+ * asks for the tracking, and moving forward to Ready for pickup asks whether to email the customer (only of an
+ * order with an email address: with none there is nothing to ask). Set back to either from the step after it,
+ * it asks nothing (it was shipped, or ready, already).
  */
-export function asksFirst(from: OrderStep, to: OrderStep): boolean {
-  return to === 'shipped' && STEP_RANK[from] < STEP_RANK.shipped
+export function asksFirst(from: OrderStep, to: OrderStep, hasEmail = true): boolean {
+  if (STEP_RANK[from] >= STEP_RANK.shipped) return false
+  return to === 'shipped' || (to === 'ready_for_pickup' && hasEmail)
 }
+
+/** The emails a step offers to send the customer (order_emails.kind is the step's own name). Shipped has its own, sent with the tracking. */
+export const STEP_EMAILS = ['in_production', 'built', 'ready_for_pickup'] as const satisfies readonly OrderStep[]
+export type StepEmail = (typeof STEP_EMAILS)[number]
+export const stepEmailOf = (step: OrderStep): StepEmail | null => ((STEP_EMAILS as readonly OrderStep[]).includes(step) ? (step as StepEmail) : null)
 
 /** Delivered or picked up: nothing left to do. */
 export const isDone = (step: OrderStep): boolean => STEP_RANK[step] === 4

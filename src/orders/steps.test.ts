@@ -1,7 +1,7 @@
 import { DELIVERIES, ORDER_STEPS, orderNumber, type ItemState } from './order'
 import {
   CUSTOMER_STEP_LABELS, STEPS_FOR, STEP_LABELS, STEP_RANK, isDone, lineStateFor, nextStep, stepAfterLines, stepDaysAfter, stepDaysOf, stepFromLines, stepOf,
-  stepProblem, trackerOf, asksFirst } from './steps'
+  stepProblem, trackerOf, asksFirst, stepEmailOf, STEP_EMAILS } from './steps'
 
 const made = (state: ItemState) => ({ fromStock: false, state })
 const stock = (state: ItemState) => ({ fromStock: true, state })
@@ -139,9 +139,25 @@ test('an order number is shown with at least four digits', () => {
   expect(orderNumber(12345)).toBe('#12345')
 })
 
-test('asksFirst: only a move forward to Shipped asks something first; back to it from Delivered asks nothing, and no other step does', () => {
-  for (const from of ['placed', 'in_production', 'built'] as const) expect(asksFirst(from, 'shipped')).toBe(true)
+test('asksFirst: a move forward to Shipped asks for the tracking, and one forward to Ready for pickup whether to email; back to either asks nothing, and no other step does', () => {
+  for (const from of ['placed', 'in_production', 'built'] as const) {
+    expect(asksFirst(from, 'shipped')).toBe(true)
+    expect(asksFirst(from, 'ready_for_pickup')).toBe(true)
+  }
   expect(asksFirst('delivered', 'shipped')).toBe(false)
   expect(asksFirst('shipped', 'shipped')).toBe(false)
-  for (const to of ['placed', 'in_production', 'built', 'ready_for_pickup', 'delivered', 'picked_up'] as const) expect(asksFirst('placed', to)).toBe(false)
+  expect(asksFirst('picked_up', 'ready_for_pickup')).toBe(false)
+  expect(asksFirst('ready_for_pickup', 'ready_for_pickup')).toBe(false)
+  for (const to of ['placed', 'in_production', 'built', 'delivered', 'picked_up'] as const) expect(asksFirst('placed', to)).toBe(false)
+})
+
+test('asksFirst: an order with no email address is asked nothing at Ready for pickup; Shipped still asks for the tracking', () => {
+  expect(asksFirst('built', 'ready_for_pickup', false)).toBe(false)
+  expect(asksFirst('built', 'shipped', false)).toBe(true)
+})
+
+test('the steps that offer an email: in production, built and ready for pickup; Shipped has its own with the tracking', () => {
+  expect([...STEP_EMAILS]).toEqual(['in_production', 'built', 'ready_for_pickup'])
+  for (const step of STEP_EMAILS) expect(stepEmailOf(step)).toBe(step)
+  for (const step of ['placed', 'shipped', 'delivered', 'picked_up'] as const) expect(stepEmailOf(step)).toBeNull()
 })

@@ -3,24 +3,41 @@
 import { useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
+import ConfirmButton from '@/kit/ConfirmButton'
 import DateField from '@/kit/DateField'
 import { compareDays, formatDay, type Day } from '@/kit/days'
 import Notice from '@/kit/Notice'
 import Steps from '@/kit/Steps'
 import Text from '@/kit/Text'
+import TextLink from '@/kit/TextLink'
+import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
 import { setOrderDueDay, setOrderStep } from './actions'
+import { emailOrder } from './emailActions'
 import type { Order, OrderStep, StepDays } from './order'
-import ShippedDialog from './ShippedDialog'
-import { STEP_LABELS, STEP_RANK, asksFirst, nextStep, trackerOf } from './steps'
+import StepDialogs, { type StepAsk } from './StepDialogs'
+import { STEP_LABELS, STEP_RANK, asksFirst, nextStep, stepEmailOf, trackerOf, type StepEmail } from './steps'
 
 type StatusOrder = Pick<Order, 'id' | 'number' | 'delivery' | 'step' | 'stepDays' | 'placedDay' | 'paidDay' | 'dueDay'> & { hasEmail: boolean }
 
-/** The one button for the usual next step, named for the step it sets. Three dots: it asks one thing first. */
+/**
+ * What the order has mailed the customer about the step it is at, as the page read it: `line` is what its row
+ * says ("Customer emailed 12/17", "Customer email waiting", "Customer email failed") or null when none was
+ * asked for, and `again` whether a press can still send it (none yet, or one that waits or failed).
+ */
+export type StepMail = { kind: StepEmail; line: string | null; again: boolean }
+
+const EMAIL_SAYS: Record<StepEmail, string> = {
+  in_production: 'Tells them the order is in production.',
+  built: 'Tells them the order is built.',
+  ready_for_pickup: 'Tells them the order is ready and asks them to pick a time.',
+}
+
+/** The one button for the usual next step, named for the step it sets. Three dots are added when it asks one thing first (asksFirst). */
 export const NEXT_LABELS: Record<Exclude<OrderStep, 'placed'>, string> = {
   in_production: 'Mark in production',
   built: 'Mark built',
-  shipped: 'Mark shipped...',
+  shipped: 'Mark shipped',
   ready_for_pickup: 'Mark ready for pickup',
   delivered: 'Mark delivered',
   picked_up: 'Mark picked up',
@@ -58,28 +75,37 @@ function BuildByForm({ orderId, dueDay, onClose }: { orderId: string; dueDay: Da
 /**
  * Where the order stands, and how it moves: its delivery's steps in a row, each with the day it was reached.
  * A step pressed is saved at once, forward or back, and so is the one button under the row, which sets the
- * usual next step. Moving forward to Shipped asks for the tracking first (ShippedDialog). The row shows the
- * pick while it saves and until the page's order comes back, then whatever is stored; refused, it goes back and
- * says why. On a paid order still being built, the day to build it by sits beside the button, changed in place.
+ * usual next step. Moving forward to Shipped asks for the tracking first, and to Ready for pickup whether to
+ * email the customer (StepDialogs). The row shows the pick while it saves and until the page's order comes
+ * back, then whatever is stored; refused, it goes back and says why. On a paid order still being built, the day
+ * to build it by sits beside the button, changed in place.
+ *
+ * No step mails by itself. At In production, Built or Ready for pickup, an order with an email address offers
+ * the email about that step under the row (`mail`): a quiet button that asks before it sends, once per order;
+ * once asked for, the line says what became of it and leads to the Emails tab.
  * The page leaves this card out of a cancelled order.
  */
-export default function StatusCard({ order, today }: { order: StatusOrder; today: Day }) {
+export default function StatusCard({ order, today, mail = null }: { order: StatusOrder; today: Day; /** What the stored step's email has done so far; null when the page could not read it */ mail?: StepMail | null }) {
+  const toast = useToast()
   const move = useAction(setOrderStep)
+  const send = useAction(emailOrder, { onDone: (data) => toast.show(data.message === 'Sent.' ? 'Email sent.' : data.message) })
   // The pick, and the stored days it was made over: fresh ones mean the page's order came back
   const [picked, setPicked] = useState<{ step: OrderStep; over: StepDays } | null>(null)
-  const [shipping, setShipping] = useState(false)
+  const [asking, setAsking] = useState<StepAsk['step'] | null>(null)
   const [changingDay, setChangingDay] = useState(false)
   const shown = picked && (move.busy || picked.over === order.stepDays) ? picked.step : order.step
   const next = nextStep(order.delivery, shown)
 
   async function choose(step: OrderStep) {
     if (step === shown) return
-    if (asksFirst(shown, step)) return setShipping(true)
+    if ((step === 'shipped' || step === 'ready_for_pickup') && asksFirst(shown, step, order.hasEmail)) return setAsking(step)
     setPicked({ step, over: order.stepDays })
     if (!(await move.run({ id: order.id, step }))) setPicked(null)
   }
 
   const steps = trackerOf({ ...order, step: shown }).map((step) => ({ key: step.key, label: STEP_LABELS[step.key], note: step.day ? formatDay(step.day, today) : undefined }))
+  // The email is about the step that is stored, never one still saving; and only of an order that can be written to
+  const offer = mail !== null && order.hasEmail && !move.busy && mail.kind === stepEmailOf(order.step) ? mail : null
   const building = order.paidDay !== null && order.dueDay !== null && STEP_RANK[shown] < STEP_RANK.built ? order.dueDay : null
   return (
     <Card title="Status">
@@ -91,6 +117,7 @@ export default function StatusCard({ order, today }: { order: StatusOrder; today
               {next !== null && next !== 'placed' && (
                 <Button variant={order.paidDay !== null ? 'primary' : 'secondary'} onClick={() => void choose(next)} busy={move.busy}>
                   {NEXT_LABELS[next]}
+                  {asksFirst(shown, next, order.hasEmail) && '...'}
                 </Button>
               )}
             </div>
@@ -110,8 +137,28 @@ export default function StatusCard({ order, today }: { order: StatusOrder; today
           </div>
         )}
         {move.message && <Notice tone="danger">{move.message}</Notice>}
+        {offer !== null && (
+          <div className="flex flex-wrap items-center gap-3">
+            {offer.line !== null && (
+              <Text as="span" size="sm" tone="muted">
+                <TextLink href="/emails">{offer.line}</TextLink>
+              </Text>
+            )}
+            {offer.again && (
+              <>
+                <ConfirmButton tone="plain" label={offer.line === null ? 'Email the customer' : 'Send it now'} confirmLabel="Send it?" busy={send.busy} onConfirm={() => void send.run({ id: order.id, kind: offer.kind })} />
+                {offer.line === null && (
+                  <Text as="span" size="sm" tone="muted">
+                    {EMAIL_SAYS[offer.kind]}
+                  </Text>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        {send.message && <Notice tone="danger">{send.message}</Notice>}
       </div>
-      <ShippedDialog order={shipping ? { id: order.id, number: order.number, hasEmail: order.hasEmail } : null} onClose={() => setShipping(false)} />
+      <StepDialogs asking={asking ? { step: asking, order: { id: order.id, number: order.number, hasEmail: order.hasEmail } } : null} onClose={() => setAsking(null)} />
     </Card>
   )
 }
