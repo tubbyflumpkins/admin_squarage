@@ -19,20 +19,29 @@ export default function SentCard({ rows, total, page, today, hrefFor }: { rows: 
     <Card title="Sent">
       <List
         columns={[
-          { key: 'when', width: 'max-content', render: (row) => <Text as="span" size="sm" tone="muted">{formatDay(dayOfInstant(row.sentAt ?? row.createdAt), today)}</Text> },
-          { key: 'kind', width: 'max-content', render: (row) => KIND_WORDS[row.kind] ?? row.kind },
-          { key: 'order', width: 'max-content', render: (row) => <TextLink href={`/orders/${row.orderId}`} tone="default">Order {row.orderNumber}</TextLink> },
-          { key: 'state', width: 'max-content', render: (row) => <Pill tone={STATE_TONES[stateOf(row)]}>{STATE_WORDS[stateOf(row)]}</Pill> },
           {
-            key: 'to',
+            key: 'what',
             width: '1fr',
             render: (row) => (
               <div className="flex flex-col">
-                <Text as="span" size="sm">{row.toEmail}</Text>
-                {errorWords(row) !== null && <Text as="span" size="sm" tone="danger">{errorWords(row)}</Text>}
+                <Text as="span">
+                  {KIND_WORDS[row.kind] ?? row.kind} for{' '}
+                  <TextLink href={`/orders/${row.orderId}`} tone="default">
+                    order {row.orderNumber}
+                  </TextLink>
+                </Text>
+                <Text as="span" size="sm" tone="muted">
+                  {formatDay(dayOfInstant(row.sentAt ?? row.createdAt), today)} · {row.toEmail}
+                </Text>
+                {errorWords(row) !== null && (
+                  <Text as="span" size="sm" tone="danger">
+                    {errorWords(row)}
+                  </Text>
+                )}
               </div>
             ),
           },
+          { key: 'state', width: 'max-content', render: (row) => <Pill tone={STATE_TONES[stateOf(row)]}>{STATE_WORDS[stateOf(row)]}</Pill> },
         ]}
         rows={rows}
         rowKey={(row) => row.id}

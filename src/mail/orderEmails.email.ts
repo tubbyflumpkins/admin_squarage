@@ -110,12 +110,14 @@ function head(wordmarkUrl: string | undefined): string {
 }
 
 function itemRows(lines: EmailLine[]): string {
+  // The photo column is there only when some line has a photo
+  const photos = lines.some((line) => webAddress(line.imageSrc) !== '')
   const rows = lines.map((line) => {
     const photo = webAddress(line.imageSrc)
     const picture = photo === '' ? '' : `<img src="${esc(photo)}" alt="" width="64" height="64" style="display:block;border:0;width:64px;height:64px;object-fit:cover;border-radius:8px;background-color:#f1ebe1"/>`
     const detail = [line.variantTitle.trim(), `Quantity ${line.quantity}`].filter(Boolean).join(' · ')
     return `<tr>
-<td width="${photo === '' ? 0 : 64}" valign="top" style="padding:14px 14px 14px 0;border-top:1px solid ${LINE}">${picture}</td>
+${photos ? `<td width="64" valign="top" style="padding:14px 14px 14px 0;border-top:1px solid ${LINE}">${picture}</td>` : ''}
 <td valign="top" style="padding:14px 0;border-top:1px solid ${LINE};font-family:${FONT};font-size:15px;line-height:22px;color:${INK}">${esc(line.title)}<div style="font-size:13px;line-height:20px;color:${MUTED}">${esc(detail)}</div></td>
 <td valign="top" align="right" style="padding:14px 0 14px 14px;border-top:1px solid ${LINE};font-family:${FONT};font-size:15px;line-height:22px;color:${INK};white-space:nowrap">${esc(emailMoney(line.lineCents))}</td>
 </tr>`

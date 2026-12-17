@@ -35,7 +35,17 @@ export default function TemplatesCard({ templates }: { templates: Template[] }) 
     >
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Segmented label="Email" compact options={templates.map((template) => ({ value: template.name, label: template.label }))} value={name} onChange={(next) => { test.clear(); setName(next) }} />
+          <div className="w-full max-w-md">
+            <Segmented
+              label="Email"
+              options={templates.map((template) => ({ value: template.name, label: template.label }))}
+              value={name}
+              onChange={(next) => {
+                test.clear()
+                setName(next)
+              }}
+            />
+          </div>
           <Segmented
             label="Width"
             compact

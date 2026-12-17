@@ -100,7 +100,7 @@ test('the log says each state in words, shows the recipient and the error, links
   await expect(row(sending)).toContainText('Sending')
   await expect(row(sending)).not.toContainText('sending 2')
   await expect(row(sending).getByRole('button')).toHaveCount(0)
-  await expect(row(waiting).getByRole('link', { name: `Order ${waiting.number}` })).toHaveAttribute('href', `/orders/${waiting.id}`)
+  await expect(row(waiting).getByRole('link', { name: `order ${waiting.number}` })).toHaveAttribute('href', `/orders/${waiting.id}`)
 
   // Opening the screen sent nothing and changed nothing; pressing Send with no key claims nothing
   await row(waiting).getByRole('button', { name: 'Send now' }).click()

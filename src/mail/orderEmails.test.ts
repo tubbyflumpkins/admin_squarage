@@ -108,6 +108,13 @@ describe('the confirmation', () => {
     expect(bad.html).not.toContain('View your order')
   })
 
+  test('the photo column is there only when some line has a photo', () => {
+    expect(mail.html).toContain('<img src="https://cdn.example.test/a.jpg" alt=""')
+    const bare = confirmationEmail({ ...confirmation, lines: lines.map((line) => ({ ...line, imageSrc: null })) })
+    expect(bare.html).not.toContain('width="64"')
+    expect(bare.html).toContain('Posé Chair')
+  })
+
   test('a discount shows as a row of its own when there is one', () => {
     expect(mail.html).not.toContain('Discount')
     expect(confirmationEmail({ ...confirmation, discountCents: 5_000 }).text).toContain('Discount: -$50.00')
