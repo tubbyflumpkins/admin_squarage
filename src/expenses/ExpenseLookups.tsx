@@ -1,5 +1,6 @@
 'use client'
 
+import { useRouter } from 'next/navigation'
 import { useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
@@ -83,14 +84,18 @@ function RenameForm({ kind, lookup, onClose }: { kind: LookupKind; lookup: Expen
  */
 function RemoveForm({ kind, lookup, others, onClose }: { kind: LookupKind; lookup: ExpenseLookup; others: ExpenseLookup[]; onClose: () => void }) {
   const [moveToId, setMoveToId] = useState<string | null>(null)
+  const router = useRouter()
   const remove = useAction(removeExpenseLookup, { onDone: onClose })
   const used = lookup.uses > 0
-  function submit(e: FormEvent) {
+  // A refusal can mean the count was stale (an expense added since the page was read): the page is read again,
+  // so reopening the dialog shows the count the server holds
+  async function submit(e: FormEvent) {
     e.preventDefault()
-    void remove.run(used ? { kind, id: lookup.id, moveToId: moveToId ?? undefined } : { kind, id: lookup.id })
+    const done = await remove.run(used ? { kind, id: lookup.id, moveToId: moveToId ?? undefined } : { kind, id: lookup.id })
+    if (!done) router.refresh()
   }
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={(e) => void submit(e)}>
       <DialogBody>
         {!used && <Text>No expense uses it.</Text>}
         {used && others.length > 0 && (

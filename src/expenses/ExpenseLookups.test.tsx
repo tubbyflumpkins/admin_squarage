@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { addExpenseCategory, removeExpenseLookup, renameExpenseLookup } from './actions'
 import ExpenseLookupsDialog from './ExpenseLookups'
 
+const router = vi.hoisted(() => ({ refresh: vi.fn() }))
+vi.mock('next/navigation', () => ({ useRouter: () => router }))
 vi.mock('./actions', () => ({ addExpenseCategory: vi.fn(), addPaidBy: vi.fn(), renameExpenseLookup: vi.fn(), removeExpenseLookup: vi.fn() }))
 
 afterEach(() => vi.clearAllMocks())
@@ -95,4 +97,6 @@ test('a refused removal shows why and stays open', async () => {
   const dialog = screen.getByRole('dialog', { name: 'Remove Snacks?' })
   await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
   expect(await within(dialog).findByText('Move its 2 expenses first.')).toBeInTheDocument()
+  // the count it showed was stale: the page is read again
+  expect(router.refresh).toHaveBeenCalledTimes(1)
 })
