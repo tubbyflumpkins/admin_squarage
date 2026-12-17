@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import Card from '../Card'
 import CheckCircle from '../CheckCircle'
+import LinkCard from '../LinkCard'
 import LinkTiles, { type LinkTile } from '../LinkTiles'
 import MediaCard from '../MediaCard'
 import List, { type ListColumn, type ListGroup } from '../List'
@@ -338,6 +339,22 @@ export default function ListDemo() {
           <Card>
             <PickGrid label="Products" items={[]} itemKey={(d: Design) => d.id} photoOf={(d) => d.drawing} titleOf={(d) => d.name} selected={null} onSelect={() => {}} empty={{ title: 'No products yet.', hint: 'Add one on the Products page.' }} />
           </Card>
+        </div>
+      </Part>
+
+      <Part name="Link cards">
+        {/* The Projects page: three across, each card one link, plain words under the title */}
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+          <LinkCard href="/kit" title="Holiday pop-up">
+            <Text size="sm" tone="muted">Coming up</Text>
+            <Text size="sm">Dec 20 · Load-in at the market</Text>
+          </LinkCard>
+          <LinkCard href="/kit" title="Spring launch">
+            <Text size="sm" tone="danger">Dec 1 · Order the plywood</Text>
+          </LinkCard>
+          <LinkCard href="/kit" title="Shop shelves">
+            <Text size="sm" tone="muted">Nothing coming up.</Text>
+          </LinkCard>
         </div>
       </Part>
 
