@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { E2E_STORE_API_SECRET } from '../../scripts/e2eEnv'
 import { orderLabel } from '@/orders/order'
 import { newStatusToken } from '@/store/checkout'
+import { personTaskTitle } from '@/payments/payment'
 import { taskTitle } from '@/store/paidCheckout'
 import { e2eDatabase as database } from './database'
 import { fakeStripe } from './fakeStripe'
@@ -176,7 +177,7 @@ test('two checkouts of ONE link paid at the same moment make one order and one p
     const loserEvent = (await eventRow(winner === first ? b.id : a.id))
     expect(loserEvent, `round ${round}`).toMatchObject({ outcome: 'paid_twice', order: winner.orderId })
     expect(await count('select count(*)::int as n from orders where id = $1', loser.orderId), `round ${round}`).toBe(0)
-    expect(await tasksOfProject(winner.projectId), `round ${round}`).toEqual([`Build ${PREFIX}Tall Wave, Console / Walnut`, `Refund a Stripe payment: order #${orders[0].number}`].sort())
+    expect(await tasksOfProject(winner.projectId), `round ${round}`).toEqual([`Build ${PREFIX}Tall Wave, Console / Walnut`, personTaskTitle('refund', Number(orders[0].number))].sort())
     expect(await count('select count(*)::int as n from order_items where order_id = $1', winner.orderId), `round ${round}`).toBe(1)
     expect(await emailsOf(winner.orderId), `round ${round}`).toHaveLength(1)
     // the winner is completed; the other was ended by the winner's payment or completed by its own (paid, but made no order)
@@ -196,7 +197,7 @@ test('three checkouts of one link at once, each event sent twice: one order, two
   expect((await Promise.all(events.map(async (event) => (await eventRow(event.id)).outcome))).sort()).toEqual(['paid', 'paid_twice', 'paid_twice'])
   const [order] = await ordersOfLink(token)
   const refunds = (await tasksOfProject(String(order.project))).filter((title) => title.startsWith('Refund a Stripe payment'))
-  expect(refunds).toEqual([`Refund a Stripe payment: order #${order.number}`])
+  expect(refunds).toEqual([personTaskTitle('refund', Number(order.number))])
 })
 
 test('a second payment later, for another option: paid_twice on the order that holds the link, with the refund task; the order is not touched, and no order for the second', async ({ request }) => {
@@ -210,7 +211,7 @@ test('a second payment later, for another option: paid_twice on the order that h
   expect(await deliver(request, later.body)).toBe(200)
   expect(await ordersOfLink(token)).toEqual(before)
   expect(await eventRow(later.id)).toMatchObject({ outcome: 'paid_twice', order: first.orderId })
-  expect(await tasksOfProject(first.projectId)).toContain(`Refund a Stripe payment: order #${before[0].number}`)
+  expect(await tasksOfProject(first.projectId)).toContain(personTaskTitle('refund', Number(before[0].number)))
   expect(await count('select count(*)::int as n from orders where id = $1', second.orderId)).toBe(0)
   expect(await rowOf(second.id)).toMatchObject({ status: 'completed', done: true, intent: second.intent })
   // the same second payment again changes nothing, and adds no second task
@@ -230,7 +231,7 @@ test('a link already held by an order made by hand (no checkout): a payment is p
   expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid_twice', order: byHand.id })
   expect(await ordersOfLink(token)).toHaveLength(1)
   const [held] = await ordersOfLink(token)
-  expect(await tasksOfProject(byHand.project)).toEqual([`Refund a Stripe payment: order #${held.number}`])
+  expect(await tasksOfProject(byHand.project)).toEqual([personTaskTitle('refund', Number(held.number))])
 })
 
 test('the studio\'s by-hand order holds the link\'s lock while a payment arrives: the payment waits for it, then is paid_twice on that order with its refund task, answered 200', async ({ request }) => {
@@ -254,7 +255,7 @@ test('the studio\'s by-hand order holds the link\'s lock while a payment arrives
   expect(await eventRow(paid.id)).toMatchObject({ outcome: 'paid_twice', order: byHand.id })
   expect(await count('select count(*)::int as n from orders where id = $1', made.orderId)).toBe(0)
   const [held] = await ordersOfLink(token)
-  expect(await tasksOfProject(byHand.project)).toEqual([`Refund a Stripe payment: order #${held.number}`])
+  expect(await tasksOfProject(byHand.project)).toEqual([personTaskTitle('refund', Number(held.number))])
 })
 
 test('after a link\'s first payment its other open checkouts are ended in the batch and their Stripe sessions expired after it', async ({ request }) => {
@@ -284,7 +285,7 @@ test('the link changed while it was being paid: the order is made from what was 
     const [order] = await ordersOfLink(token)
     expect(order, change).toMatchObject({ source: 'custom_link', paid: true, took: PRICE + FIXED_CENTS, option: 1 })
     expect(await tasksOfProject(made.projectId), change).toEqual([`Build ${PREFIX}Tall Wave, Console / Walnut`, taskTitle('link_changed', Number(order.number))].sort())
-    expect(taskTitle('link_changed', 7)).toBe('Order #7: the link changed while it was being paid. Check the price and the design.')
+    expect(taskTitle('link_changed', 7)).toBe('Order #0007: the link changed while it was being paid. Check the price and the design.')
     expect(await eventRow(paid.id), change).toMatchObject({ outcome: 'paid', order: made.orderId })
     // the same event again adds no second task
     expect(await deliver(request, paid.body)).toBe(200)

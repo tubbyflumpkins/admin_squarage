@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
-import { orderWrite, payOrder, projectNameOf } from '@/orders/statements'
+import { orderDigitsOf, orderWrite, payOrder, projectNameOf } from '@/orders/statements'
 import { lockLink, lockPayment, notRefundedAhead, personTask, recordedAs, refundAheadApplied, refundAheadCents, refundAheadOfSecond, titleLock, type EventBatch, type EventRow } from '@/payments/statements'
 import { CHECKOUT_FLAGS, differs, taskEnd, unknownCheckoutTitle, unreadablePaymentTitle, unusableCheckoutTitle, type Flag, type OrderRecord, type PaidFacts } from './paidCheckout'
 import type { CheckoutRow } from './checkoutRows'
@@ -191,7 +191,7 @@ export function paidCheckoutBatch(
       from orders o
       where o.id = ${orderId} and ${pays} and ${order.customerEmail}::text <> ''
       on conflict do nothing`,
-    ...CHECKOUT_FLAGS.filter((flag) => flags.includes(flag)).map((flag) => orderTask(event, orderId, sql`'Order #' || o.number || ${taskEnd(flag)}::text`, payOutcomes, at)),
+    ...CHECKOUT_FLAGS.filter((flag) => flags.includes(flag)).map((flag) => orderTask(event, orderId, sql`'Order #' || ${orderDigitsOf('o')} || ${taskEnd(flag)}::text`, payOutcomes, at)),
     // The refund task of a second payment: on the order that holds the payment's checkout, or, for a link, the one that holds the link
     // (not when the refund kept ahead of this second payment covers it: nothing is left to refund), and that kept refund closed
     personTask(event.id, link === null ? { id: orderId } : { shareToken: link.token }, 'refund', ['paid_twice'], at, notRefundedAhead(facts.paymentIntentId, facts.totalCents)),

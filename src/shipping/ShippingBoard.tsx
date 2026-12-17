@@ -3,13 +3,13 @@ import List from '@/kit/List'
 import SectionLabel from '@/kit/SectionLabel'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
-import { DELIVERY_LABELS } from '@/orders/order'
+import { DELIVERY_LABELS, orderNumber } from '@/orders/order'
 import { LOCAL_DELIVERY_LABEL, STATUS_WORDS, decodeLabels, labelsShort, waitedDays, waitedWords } from './labels'
 import type { DeliveredRow, OnTheirWayRow, ShippingBoard as Board, WaitingRow } from './shipQueries'
 
 const number = (row: { number: number }) => (
   <Text as="span" tone="muted" numeric>
-    <span className="sr-only">Order</span> {row.number}
+    <span className="sr-only">Order</span> {orderNumber(row.number)}
   </Text>
 )
 const quiet = (words: string | null) => (

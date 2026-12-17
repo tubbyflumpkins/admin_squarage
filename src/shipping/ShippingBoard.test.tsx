@@ -19,8 +19,8 @@ const board: Board = {
 test('waiting: each order opens, with its delivery kind, the service paid for, the city and state, and the days it has waited', () => {
   render(<ShippingBoard board={board} today="2026-12-16" />)
   const waiting = screen.getByRole('region', { name: 'Waiting to ship' })
-  const first = within(waiting).getByRole('link', { name: 'Order 41' }).closest('[role="row"]') as HTMLElement
-  expect(within(waiting).getByRole('link', { name: 'Order 41' })).toHaveAttribute('href', '/orders/o1')
+  const first = within(waiting).getByRole('link', { name: 'Order #0041' }).closest('[role="row"]') as HTMLElement
+  expect(within(waiting).getByRole('link', { name: 'Order #0041' })).toHaveAttribute('href', '/orders/o1')
   expect(within(first).getByText('Pat Invented')).toBeInTheDocument()
   expect(within(first).getByText('UPS Ground')).toBeInTheDocument()
   expect(within(first).getByText('Austin, TX')).toBeInTheDocument()

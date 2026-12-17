@@ -7,6 +7,7 @@ import PageHeader from '@/kit/PageHeader'
 import Receipt from '@/kit/Receipt'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
+import { orderNumber } from '@/orders/order'
 import ConfirmingRefresh from './ConfirmingRefresh'
 import type { PayNote } from './payment'
 import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, PAY_SHOW_FORM, TAX_AT_CHECKOUT } from './payWords'
@@ -54,7 +55,7 @@ function OpenOrder({ view, note, pagePath }: { view: Extract<PayView, { state: '
   return (
     <>
       <Receipt
-        label={`Order #${view.number}`}
+        label={`Order ${orderNumber(view.number)}`}
         lines={view.lines.map((line, index) => ({
           key: String(index),
           title: line.title,
@@ -101,7 +102,7 @@ export default function PayPage({ view, note, form = null, pagePath = '' }: { vi
       </PayFrame>
     )
   }
-  const title = `Order #${view.number}`
+  const title = `Order ${orderNumber(view.number)}`
   if (view.state === 'open') {
     return (
       <PayFrame title={title} after={confirming(view, note) ? null : form}>

@@ -1,4 +1,5 @@
 import { formatMoney } from '@/kit/money'
+import { orderDigits } from '@/orders/order'
 
 // Stripe payments' types and constants. Pure and client-safe: no database, no Stripe.
 
@@ -69,7 +70,7 @@ export function payAddress(baseUrl: string, token: string, note?: PayNote): stri
 
 /**
  * The tasks the webhook adds for a person, in the order's project, each at most once per order: the title is
- * this and the order's number. A payment Stripe took where it should not have, a bank payment that failed, a
+ * this and the order's number as it is written everywhere, at least four digits ("...order #0012"). A payment Stripe took where it should not have, a bank payment that failed, a
  * dispute (open while the dispute is: it is the order's only mark of one, and the dispute's closing finishes it), a
  * dispute lost, a payment that was refunded before it was recorded on the order.
  */
@@ -81,9 +82,9 @@ export const PERSON_TASKS = {
   refunded_ahead: 'Refunded in Stripe before its payment was recorded: order #',
 } as const
 
-/** A person's task for an order: "Refund a Stripe payment: order #12". */
+/** A person's task for an order: "Refund a Stripe payment: order #0012" (personTitle writes the same in SQL, src/payments/statements.ts). */
 export function personTaskTitle(kind: keyof typeof PERSON_TASKS, orderNumber: number): string {
-  return `${PERSON_TASKS[kind]}${orderNumber}`
+  return `${PERSON_TASKS[kind]}${orderDigits(orderNumber)}`
 }
 
 /** The task for a dispute that found no order holding its payment: names the payment by its last six characters, never a customer. */

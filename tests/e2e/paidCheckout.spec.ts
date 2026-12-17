@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { orderLabel } from '@/orders/order'
+import { orderLabel, orderNumber } from '@/orders/order'
 import { newStatusToken } from '@/store/checkout'
 import { CHANGED, rowUnchanged } from '@/store/paidStatements'
 import { checkoutRowOf, readStatement } from '@/store/checkoutRowParse'
@@ -269,7 +269,7 @@ test('a second payment for an order that exists, through another session: paid_t
   expect(await orderOf(made)).toEqual(before)
   expect(await count('orders', 'checkout_id', made.id)).toBe(1)
   expect(await eventRow(again.id)).toMatchObject({ outcome: 'paid_twice', order: made.orderId })
-  expect(await tasksOf(made)).toContain(`Refund a Stripe payment: order #${before.number}`)
+  expect(await tasksOf(made)).toContain(personTaskTitle('refund', Number(before.number)))
 })
 
 test('a payment naming a checkout that does not exist: recorded, no order, one task however many times; no project', async ({ request }) => {
@@ -442,7 +442,7 @@ test('a second payment for a checkout\'s order that was refunded before it was r
   const again = completed(made, {}, second)
   expect(await deliver(request, again.body)).toBe(200)
   expect(await eventRow(again.id)).toMatchObject({ outcome: 'paid_twice', order: made.orderId })
-  expect(await tasksOf(made)).not.toContain(`Refund a Stripe payment: order #${await numberOf(made)}`)
+  expect(await tasksOf(made)).not.toContain(personTaskTitle('refund', Number(await numberOf(made))))
   expect(await looseAhead(second.intent)).toEqual([true])
   expect(await keptAhead(second.intent)).toEqual({ type: 'refund_ahead', cents: String(total), order: made.orderId, outcome: 'paid_twice' })
   expect(await moneyOf(made)).toMatchObject({ paid: true, took: total, refunded: null })
@@ -480,7 +480,7 @@ test('a dispute that comes while a checkout is open and unpaid waits for its pay
   expect(await deliver(request, completed(made).body)).toBe(200)
   expect(await deliver(request, early.body)).toBe(200)
   expect(await eventRow(early.id)).toMatchObject({ outcome: 'disputed', order: made.orderId })
-  expect(await tasksOf(made)).toContain(`Stripe dispute: order #${await numberOf(made)}`)
+  expect(await tasksOf(made)).toContain(personTaskTitle('dispute', Number(await numberOf(made))))
 })
 
 test('the batch never sends anything: no email is sent or marked sent', async ({ request }) => {
@@ -636,7 +636,7 @@ test('a session paid for other lines of the SAME price than the row holds (only 
   expect(await orderOf(other)).toMatchObject({ paid: true, via: 'stripe', took: other.subtotal + 1500 })
   expect(await buildTasks(other)).toBe(2)
   const title = taskTitle('other_lines', await numberOf(other))
-  expect(title).toBe(`Order #${await numberOf(other)}: the lines paid for in Stripe are not the order's lines. The amounts match. Check them in Stripe before building.`)
+  expect(title).toBe(`Order ${orderNumber(await numberOf(other))}: the lines paid for in Stripe are not the order's lines. The amounts match. Check them in Stripe before building.`)
   expect((await tasksOf(other)).filter((one) => !one.startsWith('Build'))).toEqual([title])
   // Stripe's second event for the same payment adds no second task
   expect(await deliver(request, succeeded(other).body)).toBe(200)

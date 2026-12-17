@@ -143,7 +143,8 @@ test('two orders never show each other\'s: each view is its own order\'s lines a
   rerender(<PayPage view={b} note={null} form={FORM} pagePath={PATH} />)
   expect(container.textContent).toContain('Only on B')
   expect(container.textContent).not.toContain('Only on A')
-  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order #2')
+  // the number as it is written everywhere: at least four digits
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order #0002')
 })
 
 describe('the page asks again while it says it is confirming', () => {

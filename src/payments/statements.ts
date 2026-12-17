@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
-import { linesOf, orderWrite, payOrder } from '@/orders/statements'
+import { linesOf, orderDigitsOf, orderWrite, payOrder } from '@/orders/statements'
 import type { DisputeResult, PaidSession } from './events'
 import { MIN_CHARGE_CENTS, PERSON_TASKS, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, refundAheadId, refundAheadNotes, refundAheadTitle, type Outcome } from './payment'
 import { LINK_MAX_CENTS } from './rules'
@@ -226,14 +226,14 @@ export function refundAheadOfSecond(eventId: string, paymentIntentId: string): S
 export function refundAheadApplied(eventId: string, orderId: string, paymentIntentId: string, outcomes: readonly Outcome[], at: { ownerId: string | null; today: Day }): SQL[] {
   const landed = sql`${recordedAs(eventId, outcomes)} and o.id = ${orderId} and o.stripe_payment_intent_id = ${paymentIntentId}
       and exists (select 1 from stripe_events m where ${aheadRow(paymentIntentId)})`
-  const title = sql`${PERSON_TASKS.refunded_ahead}::text || o.number`
+  const { title, titled } = personTitle('refunded_ahead')
   return [
     sql`
       insert into tasks (id, title, owner_id, due_day, project_id)
       select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, o.project_id
       from orders o
       where ${landed}
-        and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title = ${title} and t.completed_at is null)`,
+        and not exists (select 1 from tasks t where t.project_id = o.project_id and ${titled} and t.completed_at is null)`,
     sql`
       update tasks t set completed_at = now(), updated_at = now()
       from orders o
@@ -276,6 +276,17 @@ const PAYS: readonly Outcome[] = ['paid', 'paid_differs']
 const STRAY: readonly Outcome[] = ['cancelled', 'paid_by_hand', 'no_items']
 
 /**
+ * A person's task title for the order `o` (personTaskTitle, in SQL): the words and the order's number as it is
+ * written everywhere, "...order #0012". `titled` is the test that a task `t` has that title, AS IT IS WRITTEN NOW
+ * OR AS IT WAS before the number had its zeros ("...order #12"): a to-do opened then is still the one found, so
+ * it is not raised a second time and a dispute's closing still finishes it.
+ */
+function personTitle(kind: keyof typeof PERSON_TASKS): { title: SQL; titled: SQL } {
+  const title = sql`${PERSON_TASKS[kind]}::text || ${orderDigitsOf('o')}`
+  return { title, titled: sql`t.title in (${title}, ${PERSON_TASKS[kind]}::text || o.number)` }
+}
+
+/**
  * A task for a person in the order's project, titled PERSON_TASKS[kind] and the order's number, owned by `ownerId`,
  * due `today`, only when the event was recorded with one of `outcomes`, and only if the project has no open task
  * of that title: at most one open per order, decided here behind the order's lock. Once it is ticked, the same
@@ -283,13 +294,13 @@ const STRAY: readonly Outcome[] = ['cancelled', 'paid_by_hand', 'no_items']
  * (it is a duplicate, and its batch writes nothing).
  */
 export function personTask(eventId: string, order: EventOrder, kind: keyof typeof PERSON_TASKS, outcomes: readonly Outcome[], at: { ownerId: string | null; today: Day }, also: SQL = sql``): SQL {
-  const title = sql`${PERSON_TASKS[kind]}::text || o.number`
+  const { title, titled } = personTitle(kind)
   return sql`
     insert into tasks (id, title, owner_id, due_day, project_id)
     select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, o.project_id
     from orders o
     where ${orderIs(order)} and ${recordedAs(eventId, outcomes)}${also}
-      and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title = ${title} and t.completed_at is null)`
+      and not exists (select 1 from tasks t where t.project_id = o.project_id and ${titled} and t.completed_at is null)`
 }
 
 /** Seconds since 1970 (an event's `created`) as a timestamptz. */
@@ -604,23 +615,23 @@ export function disputeClosedBatch(event: EventRow, found: { disputeId: string; 
   const outcome = sql`case when o.id is null then 'no_order' else ${DISPUTE_CLOSED[found.result]}::varchar end`
   const lost = found.result === 'lost'
   const notes = disputeLostNotes(found.amountCents)
-  const markTitle = sql`${PERSON_TASKS.dispute}::text || o.number`
+  const mark = personTitle('dispute')
   const clearMark = sql`
     update tasks t set completed_at = now(), updated_at = now()
     from orders o
-    where o.stripe_payment_intent_id = ${found.paymentIntentId} and t.project_id = o.project_id and t.title = ${markTitle} and t.completed_at is null
+    where o.stripe_payment_intent_id = ${found.paymentIntentId} and t.project_id = o.project_id and ${mark.titled} and t.completed_at is null
       and ${recordedAs(event.id, CLOSED)}
       and not exists (
         select 1 from stripe_events d
         where d.order_id = o.id and d.type = 'charge.dispute.created' and d.outcome = 'disputed' and d.object_id <> ${found.disputeId}
           and not ${disputeClosed(sql`d.object_id`)})`
-  const lostTitle = sql`${PERSON_TASKS.dispute_lost}::text || o.number`
+  const lostTitle = personTitle('dispute_lost')
   const lostTask = sql`
     insert into tasks (id, title, owner_id, due_day, notes, project_id)
-    select gen_random_uuid()::text, ${lostTitle}, ${at.ownerId}::varchar, ${at.today}::date, ${notes}::text, o.project_id
+    select gen_random_uuid()::text, ${lostTitle.title}, ${at.ownerId}::varchar, ${at.today}::date, ${notes}::text, o.project_id
     from orders o
     where o.stripe_payment_intent_id = ${found.paymentIntentId} and ${recordedAs(event.id, ['dispute_lost'])}
-      and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title = ${lostTitle} and t.completed_at is null)`
+      and not exists (select 1 from tasks t where t.project_id = o.project_id and ${lostTitle.titled} and t.completed_at is null)`
   const orphan = orphanDisputeTitle(found.paymentIntentId)
   const clearOrphan = sql`
     update tasks t set completed_at = now(), updated_at = now()

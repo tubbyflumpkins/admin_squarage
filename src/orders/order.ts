@@ -114,9 +114,14 @@ export function collectionChoices(catalog: readonly string[], stored: string): s
   return choices
 }
 
+/** The digits of an order's number as written: at least four ("0102"); a longer number whole. (orderDigitsOf, in SQL: src/orders/statements.ts.) */
+export function orderDigits(number: number): string {
+  return String(number).padStart(4, '0')
+}
+
 /** An order's number as a person reads it, everywhere: "#0102". At least four digits; a longer number is shown whole. The stored number is the plain one. */
 export function orderNumber(number: number): string {
-  return `#${String(number).padStart(4, '0')}`
+  return `#${orderDigits(number)}`
 }
 
 /** "Order #0023 · Sarah K.": the order's title, and always its project's name (projectNameOf writes the same in SQL: change both together). */

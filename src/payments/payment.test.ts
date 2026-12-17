@@ -38,7 +38,9 @@ test('a link\'s whole address is on the base given, whatever path that base has,
 })
 
 test('a lost dispute\'s words: its task by the order\'s number, the amount in the notes (always with cents), and with no order the payment\'s last six characters only', () => {
-  expect(personTaskTitle('dispute_lost', 12)).toBe('Stripe dispute lost: order #12')
+  expect(personTaskTitle('dispute_lost', 12)).toBe('Stripe dispute lost: order #0012')
+  // at least four digits, a longer number whole: as orderNumber writes it on every screen
+  expect(personTaskTitle('refund', 12345)).toBe('Refund a Stripe payment: order #12345')
   expect(PERSON_TASKS.dispute).toBe('Stripe dispute: order #')
   expect(disputeLostNotes(71_500)).toBe('The dispute is closed and lost. Stripe took $715.00 back. Stripe has the details.')
   expect(disputeLostNotes(1_234_567)).toBe('The dispute is closed and lost. Stripe took $12,345.67 back. Stripe has the details.')

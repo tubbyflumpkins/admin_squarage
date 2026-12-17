@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { orderNumber } from '@/orders/order'
 import { addressText } from '@/payments/events'
 import type { StripeEvent } from '@/payments/stripe'
 import type { Offer } from '@/shipping/rates'
@@ -220,8 +221,8 @@ const TASK_ENDS: Record<Flag, string> = {
 /** The words of a flag's task after "Order #N" (never a customer's name or address). */
 export const taskEnd = (flag: Flag): string => TASK_ENDS[flag]
 
-/** A flag's task for an order, as the SQL titles it: "Order #12 was paid after its checkout expired. Check it before building." */
-export const taskTitle = (flag: Flag, number: number): string => `Order #${number}${TASK_ENDS[flag]}`
+/** A flag's task for an order, as the SQL titles it: "Order #0012 was paid after its checkout expired. Check it before building." (the number as orderNumber writes it) */
+export const taskTitle = (flag: Flag, number: number): string => `Order ${orderNumber(number)}${TASK_ENDS[flag]}`
 
 /** The task for a payment that arrived for a checkout that does not exist: names the payment by its last six characters, as the dispute task does. */
 export const unknownCheckoutTitle = (paymentIntentId: string): string => `A payment arrived for a checkout that does not exist. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`

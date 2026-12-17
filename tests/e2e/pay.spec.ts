@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page, type Route } from '@playwright/test'
+import { orderNumber } from '@/orders/order'
 import { addLine, orderWrite } from '@/orders/statements'
 import { PAY_CHANGED, PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_LOADING, PAY_PAID, PAY_RETRY, PAY_SHOW_FORM } from '@/payments/payWords'
 import { PAY_TOKEN, personTaskTitle } from '@/payments/payment'
@@ -99,7 +100,7 @@ test('an open link: the order, then the payment form under it by itself (no butt
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/)
   await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer')
 
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${order.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(order.number)}`)
   await expect(page.getByRole('img', { name: 'Squarage' })).toBeVisible()
   await expect(page.getByRole('listitem')).toHaveText([`${PAY}Chuck$450.00`, `${PAY}Mateo chair4 × $200.00$800.00`])
   await expect(page.getByRole('definition')).toHaveText(['$125.00', '$0.00', '$1,375.00'])
@@ -531,7 +532,7 @@ test('a link that never existed, a malformed one, a replaced one, one turned off
   expect(await fakeStripe.calls()).toEqual([])
   // The new token works
   await open(page, `/pay/${tokenFor(8)}`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${replaced.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(replaced.number)}`)
   await expect(standIn(page)).toBeVisible()
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
@@ -569,7 +570,7 @@ test('a paid order and one whose bank payment is clearing say so, with no form',
   for (const [token, words, number] of [[tokenFor(13), PAY_PAID, paid.number], [tokenFor(14), PAY_CLEARING, clearing.number]] as const) {
     const response = (await open(page, `/pay/${token}?note=back`))!
     expect(response.status()).toBe(200)
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${number}`)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(number)}`)
     await expect(page.getByText(words)).toBeVisible()
     await expect(page.getByRole('button')).toHaveCount(0)
     await expect(standIn(page)).toHaveCount(0)
@@ -583,10 +584,10 @@ test("two links never show each other's order", async ({ page }) => {
   const a = await linkedOrder(tokenFor(15), [{ title: `${PAY}Only on A`, quantity: 1, unitCents: 10_000 }])
   const b = await linkedOrder(tokenFor(16), [{ title: `${PAY}Only on B`, quantity: 1, unitCents: 20_000 }])
   await open(page, `/pay/${tokenFor(15)}`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${a.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(a.number)}`)
   await expect(page.getByRole('listitem')).toHaveText([`${PAY}Only on A$100.00`])
   await open(page, `/pay/${tokenFor(16)}`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${b.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(b.number)}`)
   await expect(page.getByRole('listitem')).toHaveText([`${PAY}Only on B$200.00`])
   await expect(page.getByText('Only on A')).toHaveCount(0)
 })
@@ -676,7 +677,7 @@ test('the publishable key missing (the second server, the same build, the key bl
   expect((await storedOf(order.id)).session).toBeNull()
   // The same order on the run's own server, with its key: open, with its form
   await open(page, `/pay/${token}`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${order.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(order.number)}`)
   await expect(standIn(page)).toBeVisible()
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
@@ -772,7 +773,7 @@ test.describe('the whole payment path, with Stripe stood in', () => {
 
     const customer = await customerPage(browser, baseURL)
     await openToPay(customer, path)
-    await expect(customer.getByRole('heading', { level: 1 })).toHaveText(`Order #${order.number}`)
+    await expect(customer.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(order.number)}`)
     await expect(customer.getByRole('definition').last()).toHaveText('$1,250.00')
 
     await stripeSays(request, 'checkout.session.completed', await paymentFor(order.id), 'paid', 'paid')

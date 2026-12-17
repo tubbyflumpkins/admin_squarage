@@ -202,7 +202,7 @@ describe('the other checks', () => {
     const flags = checkPaid(row(), facts({ linesHash: linesHash(WALNUT) }))
     expect(flags).toEqual(['other_lines'])
     expect(differs(flags)).toBe(false)
-    expect(taskTitle('other_lines', 12)).toBe("Order #12: the lines paid for in Stripe are not the order's lines. The amounts match. Check them in Stripe before building.")
+    expect(taskTitle('other_lines', 12)).toBe("Order #0012: the lines paid for in Stripe are not the order's lines. The amounts match. Check them in Stripe before building.")
     expect(taskTitle('other_lines', 12)).not.toMatch(/—|–|@/)
   })
 
@@ -228,12 +228,12 @@ describe('the other checks', () => {
   })
 
   test('each task says the order by number, and never a name or an address', () => {
-    expect(taskTitle('amount', 12)).toBe('Order #12 was paid an amount that does not match its checkout. Check it before building.')
-    expect(taskTitle('delivery_choice', 12)).toBe('Order #12 was paid without a known delivery choice. Check what was charged for shipping.')
-    expect(taskTitle('delivery', 12)).toBe('Order #12: the paid delivery does not match the checkout. Check the address and shipping before building.')
-    expect(taskTitle('lines', 12)).toBe("Order #12: the paid amount does not match the checkout's lines.")
-    expect(taskTitle('late', 12)).toBe('Order #12 was paid after its checkout expired. Check it before building.')
-    expect(taskTitle('old_session', 12)).toBe('Order #12 was paid through an old checkout session. Check the amount.')
+    expect(taskTitle('amount', 12)).toBe('Order #0012 was paid an amount that does not match its checkout. Check it before building.')
+    expect(taskTitle('delivery_choice', 12)).toBe('Order #0012 was paid without a known delivery choice. Check what was charged for shipping.')
+    expect(taskTitle('delivery', 12)).toBe('Order #0012: the paid delivery does not match the checkout. Check the address and shipping before building.')
+    expect(taskTitle('lines', 12)).toBe("Order #0012: the paid amount does not match the checkout's lines.")
+    expect(taskTitle('late', 12)).toBe('Order #0012 was paid after its checkout expired. Check it before building.')
+    expect(taskTitle('old_session', 12)).toBe('Order #0012 was paid through an old checkout session. Check the amount.')
     expect(unknownCheckoutTitle('pi_3Abc123456789xyz')).toBe('A payment arrived for a checkout that does not exist. Look at it in Stripe. Payment …789xyz.')
     for (const flag of ['amount', 'delivery_choice', 'delivery', 'lines', 'late', 'old_session'] as const) expect(taskTitle(flag, 1)).not.toMatch(/—|–/)
   })
@@ -449,7 +449,7 @@ describe('reading an event', () => {
         expect(flagsOf({ ...clean, customer_details: bad })).toEqual(['no_email'])
         expect(flagsOf({ ...clean, customer_details: bad }, row())).toEqual([])
       }
-      expect(taskTitle('no_email', 12)).toBe('Order #12 has no email address. The confirmation was not queued.')
+      expect(taskTitle('no_email', 12)).toBe('Order #0012 has no email address. The confirmation was not queued.')
     })
 
     test('currency and metadata.order_id that cannot be read: absent (the amount flag for a currency)', () => {

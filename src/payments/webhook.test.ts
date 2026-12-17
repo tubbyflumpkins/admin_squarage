@@ -245,7 +245,7 @@ describe('a refund ahead of its order', () => {
 
   test('the words: the task names the payment by its last six characters only; the kept row has one id per payment, never an event\'s', () => {
     expect(refundAheadTitle('pi_unitInvented123456')).toBe('A Stripe refund came before its payment was recorded. Look at it in Stripe. Payment …123456.')
-    expect(personTaskTitle('refunded_ahead', 12)).toBe('Refunded in Stripe before its payment was recorded: order #12')
+    expect(personTaskTitle('refunded_ahead', 12)).toBe('Refunded in Stripe before its payment was recorded: order #0012')
     expect(refundAheadId('pi_unitInvented')).toBe('refund-ahead:pi_unitInvented')
     expect(refundAheadId('pi_unitInvented')).not.toMatch(/^evt_/)
     expect(refundAheadId('p'.repeat(255))).toHaveLength(255)
@@ -418,7 +418,13 @@ describe('a dispute closed (charge.dispute.closed)', () => {
     expect(clear.sql).toContain("and not exists (select 1 from stripe_events c where c.type = 'charge.dispute.closed' and c.object_id = d.object_id")
     // The lost task: on the order, once while open, the amount in its notes
     expect(lost.sql).toContain('insert into tasks (id, title, owner_id, due_day, notes, project_id)')
-    expect(lost.sql).toContain('and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title =')
+    // (the title as it is written now, or as it was before the number had its zeros: a to-do opened then is still the one found)
+    const eitherTitle = /t\.title in \(\$\d+::text \|\| lpad\(o\.number::text, greatest\(4, length\(o\.number::text\)\), '0'\), \$\d+::text \|\| o\.number\) and t\.completed_at is null/
+    expect(lost.sql).toMatch(eitherTitle)
+    expect(lost.sql).toContain('and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title in (')
+    expect(clear.sql).toMatch(eitherTitle)
+    // the title written is the padded one
+    expect(lost.sql).toMatch(/select gen_random_uuid\(\)::text, \$\d+::text \|\| lpad\(o\.number::text, greatest\(4, length\(o\.number::text\)\), '0'\),/)
     expect(lost.params).toEqual(expect.arrayContaining(['Stripe dispute lost: order #', 'The dispute is closed and lost. Stripe took $715.00 back. Stripe has the details.', 'user-builder', '2026-12-14', 'dispute_lost']))
     expect(lost.params).not.toContain('no_order')
     // With no order: the payment's own open task finished, and a lost one's own, each behind its title's lock

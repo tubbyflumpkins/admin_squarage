@@ -44,12 +44,21 @@ export function lockOrderOfShipment(shipmentId: string): SQL {
 export const orderOfShipment = (shipmentId: string): SQL => sql`(select s.order_id from shipments s where s.id = ${shipmentId})`
 
 /**
+ * orderDigits, in SQL: the number of the order aliased `alias` as it is written, at least four digits ("0102"),
+ * a longer one whole. THE one copy of the padding in SQL: a project's name, the webhook's to-dos for a person
+ * (src/payments/statements.ts) and a paid checkout's (src/store/paidStatements.ts) all write the number with it,
+ * so each reads as orderNumber writes it on a screen. A real database holds the two equal (the orders' e2e).
+ */
+export const orderDigitsOf = (alias: 'o' | 'saved'): SQL => sql.raw(digitsText(alias))
+const digitsText = (alias: string) => `lpad(${alias}.number::text, greatest(4, length(${alias}.number::text)), '0')`
+
+/**
  * An order's project's name from its row, aliased `alias`: "Order #0023 · Sarah K." (orderLabel, in SQL: change
  * both together). The one copy: createOrder and saveOrderDetails name the project with it, and so does the
  * sales carry-over (scripts/carryOverDatabase.ts).
  */
 export const projectNameOf = (alias: 'o' | 'saved') =>
-  sql.raw(`'Order #' || lpad(${alias}.number::text, greatest(4, length(${alias}.number::text)), '0') || ' · ' || ${alias}.customer_name`)
+  sql.raw(`'Order #' || ${digitsText(alias)} || ' · ' || ${alias}.customer_name`)
 
 /** A new order's own row and its project's, as createOrder and a labs link's order (addLinkToOrders) write them. */
 export type NewOrderRow = {

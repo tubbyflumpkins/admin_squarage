@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
+import { sql as text } from 'drizzle-orm'
 import { addDays, formatDay, todayInStudio } from '@/kit/days'
 import { planBuildTasks } from '@/orders/buildTasks'
-import { DELIVERIES, ITEM_STATES, ORDER_STEPS, orderNumber, type Delivery, type ItemState, type OrderStep } from '@/orders/order'
-import { deleteOrderRows, lockOrder, orderWrite, payOrder, setStep, stepAfterShipment, stepAfterUndelivered, stepAfterUnshipment, stepFollowsLines, unpayOrder } from '@/orders/statements'
+import { DELIVERIES, ITEM_STATES, ORDER_STEPS, orderDigits, orderLabel, orderNumber, type Delivery, type ItemState, type OrderStep } from '@/orders/order'
+import { deleteOrderRows, lockOrder, orderDigitsOf, orderWrite, projectNameOf, payOrder, setStep, stepAfterShipment, stepAfterUndelivered, stepAfterUnshipment, stepFollowsLines, unpayOrder } from '@/orders/statements'
 import { SHIPMENT_STATUSES } from '@/shipping/labels'
 import { undoDelivered } from '@/shipping/shipStatements'
 import { STEPS_FOR, lineStateFor, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
@@ -81,6 +82,17 @@ test('set by hand, an order ends as the rules say: every delivery, from every st
         }
       }
     }
+  }
+})
+
+test('an order\'s number is written the same by SQL and on a screen: at least four digits, a longer one whole', async () => {
+  const numbers = [1, 12, 102, 999, 1000, 1042, 9999, 10000, 12345, 1234567]
+  const values = text.join(numbers.map((number) => text`(${number}::int, 'A')`), text`, `)
+  const [rows] = await send([text`select o.number, ${orderDigitsOf('o')} as digits, ${projectNameOf('o')} as name from (values ${values}) as o(number, customer_name) order by o.number`])
+  expect(rows.map((row) => Number(row.number))).toEqual(numbers)
+  for (const row of rows) {
+    expect(row.digits).toBe(orderDigits(Number(row.number)))
+    expect(row.name).toBe(orderLabel(Number(row.number), 'A'))
   }
 })
 
@@ -369,7 +381,7 @@ test('the list: its tabs are in the address; a status picked in a row saves and 
   const board = await context.newPage()
   await board.goto('/shipping')
   const waiting = board.getByRole('region', { name: 'Waiting to ship' })
-  const onBoard = (order: { number: number }) => waiting.getByRole('link', { name: new RegExp(`^Order #?0*${order.number}$`) })
+  const onBoard = (order: { number: number }) => waiting.getByRole('link', { name: `Order ${orderNumber(order.number)}`, exact: true })
   await expect(onBoard(placed)).toHaveCount(1)
   await expect(onBoard(untracked)).toHaveCount(0)
   await board.close()

@@ -229,7 +229,7 @@ describe('the glue', () => {
   })
 
   test('the task\'s words, and that it carries no name, address or token', () => {
-    expect(taskTitle('link_changed', 12)).toBe('Order #12: the link changed while it was being paid. Check the price and the design.')
+    expect(taskTitle('link_changed', 12)).toBe('Order #0012: the link changed while it was being paid. Check the price and the design.')
     expect(taskTitle('link_changed', 12)).not.toMatch(/link token|@|\d{5}/)
   })
 
