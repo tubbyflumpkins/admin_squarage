@@ -1,0 +1,141 @@
+import { DELIVERIES, ORDER_STEPS, orderNumber, type ItemState } from './order'
+import {
+  CUSTOMER_STEP_LABELS, STEPS_FOR, STEP_LABELS, STEP_RANK, isDone, lineStateFor, nextStep, stepAfterLines, stepDaysAfter, stepDaysOf, stepFromLines, stepOf,
+  stepProblem, trackerOf,
+} from './steps'
+
+const made = (state: ItemState) => ({ fromStock: false, state })
+const stock = (state: ItemState) => ({ fromStock: true, state })
+
+test('the steps mirror the schema, and every one has a rank and both labels', async () => {
+  const schema = await import('@/db/schema')
+  expect([...ORDER_STEPS]).toEqual([...schema.ORDER_STEPS])
+  for (const step of ORDER_STEPS) {
+    expect(STEP_RANK[step]).toBeGreaterThanOrEqual(0)
+    expect(STEP_LABELS[step]).not.toBe('')
+    expect(CUSTOMER_STEP_LABELS[step]).not.toBe('')
+  }
+  expect(CUSTOMER_STEP_LABELS.placed).toBe('Order placed')
+})
+
+test('each delivery has its own steps, in order, starting at placed', () => {
+  expect(STEPS_FOR.shipping).toEqual(['placed', 'in_production', 'built', 'shipped', 'delivered'])
+  expect(STEPS_FOR.pickup).toEqual(['placed', 'in_production', 'built', 'ready_for_pickup', 'picked_up'])
+  expect(STEPS_FOR.local_delivery).toEqual(['placed', 'in_production', 'built', 'delivered'])
+  for (const delivery of DELIVERIES) {
+    const ranks = STEPS_FOR[delivery].map((step) => STEP_RANK[step])
+    expect(ranks).toEqual([...ranks].sort((a, b) => a - b))
+    expect(new Set(ranks).size).toBe(ranks.length)
+  }
+})
+
+test('nothing stored, or a word that is no step, is placed', () => {
+  expect(stepOf('shipping', null)).toBe('placed')
+  expect(stepOf('pickup', undefined)).toBe('placed')
+  expect(stepOf('shipping', 'to_make')).toBe('placed')
+})
+
+test("a stored step the delivery lacks reads as the delivery's own step at the same place, or the one before", () => {
+  expect(stepOf('shipping', 'ready_for_pickup')).toBe('shipped')
+  expect(stepOf('shipping', 'picked_up')).toBe('delivered')
+  expect(stepOf('pickup', 'shipped')).toBe('ready_for_pickup')
+  expect(stepOf('pickup', 'delivered')).toBe('picked_up')
+  expect(stepOf('local_delivery', 'shipped')).toBe('built')
+  expect(stepOf('local_delivery', 'picked_up')).toBe('delivered')
+  expect(stepOf('pickup', 'built')).toBe('built')
+})
+
+test("an order is set only to a step its delivery has", () => {
+  expect(stepProblem('shipping', 'shipped')).toBeNull()
+  expect(stepProblem('pickup', 'shipped')).toBe('This order has no such step.')
+  expect(stepProblem('local_delivery', 'ready_for_pickup')).toBe('This order has no such step.')
+  expect(stepProblem('local_delivery', 'delivered')).toBeNull()
+})
+
+test('the next step follows the delivery, and the last has none', () => {
+  expect(nextStep('shipping', 'built')).toBe('shipped')
+  expect(nextStep('pickup', 'built')).toBe('ready_for_pickup')
+  expect(nextStep('local_delivery', 'built')).toBe('delivered')
+  expect(nextStep('pickup', 'picked_up')).toBeNull()
+  expect(isDone('delivered')).toBe(true)
+  expect(isDone('picked_up')).toBe(true)
+  expect(isDone('shipped')).toBe(false)
+})
+
+test('a line takes the state its order is set to: to build, building, ready until handed over, then delivered; one from stock is never to build or building', () => {
+  expect(lineStateFor('placed', false)).toBe('to_build')
+  expect(lineStateFor('placed', true)).toBe('ready')
+  expect(lineStateFor('in_production', false)).toBe('building')
+  expect(lineStateFor('in_production', true)).toBe('ready')
+  for (const step of ['built', 'shipped', 'ready_for_pickup'] as const) for (const fromStock of [true, false]) expect(lineStateFor(step, fromStock)).toBe('ready')
+  for (const step of ['delivered', 'picked_up'] as const) for (const fromStock of [true, false]) expect(lineStateFor(step, fromStock)).toBe('delivered')
+})
+
+test('the lines to make say placed, in production or built; lines from stock say nothing', () => {
+  expect(stepFromLines([made('to_build'), made('to_build')])).toBe('placed')
+  expect(stepFromLines([made('building'), made('to_build')])).toBe('in_production')
+  expect(stepFromLines([made('ready'), made('to_build')])).toBe('in_production')
+  expect(stepFromLines([made('ready'), made('delivered')])).toBe('built')
+  // a line from stock is ready from the start: it starts nothing and holds nothing back
+  expect(stepFromLines([stock('ready'), made('to_build')])).toBe('placed')
+  expect(stepFromLines([stock('ready'), made('ready')])).toBe('built')
+  expect(stepFromLines([stock('ready')])).toBeNull()
+  expect(stepFromLines([])).toBeNull()
+})
+
+test('a line moves the step only on a paid order that is not cancelled and has not shipped', () => {
+  const lines = [made('ready')]
+  expect(stepAfterLines({ step: 'placed', paid: true, cancelled: false }, lines)).toBe('built')
+  expect(stepAfterLines({ step: 'built', paid: true, cancelled: false }, [made('building')])).toBe('in_production')
+  expect(stepAfterLines({ step: 'in_production', paid: true, cancelled: false }, [made('to_build')])).toBe('placed')
+  expect(stepAfterLines({ step: 'placed', paid: false, cancelled: false }, lines)).toBe('placed')
+  expect(stepAfterLines({ step: 'placed', paid: true, cancelled: true }, lines)).toBe('placed')
+  expect(stepAfterLines({ step: 'shipped', paid: true, cancelled: false }, [made('building')])).toBe('shipped')
+  expect(stepAfterLines({ step: 'picked_up', paid: true, cancelled: false }, [made('to_build')])).toBe('picked_up')
+  // nothing to make: the step is whatever it was set to
+  expect(stepAfterLines({ step: 'in_production', paid: true, cancelled: false }, [stock('ready')])).toBe('in_production')
+})
+
+test('the days after a move: earlier steps keep theirs, later ones go, the step keeps its own or takes today', () => {
+  expect(stepDaysAfter({}, 'in_production', '2026-12-08')).toEqual({ in_production: '2026-12-08' })
+  expect(stepDaysAfter({ in_production: '2026-12-08' }, 'built', '2026-12-16')).toEqual({ in_production: '2026-12-08', built: '2026-12-16' })
+  // skipped steps have no day
+  expect(stepDaysAfter({}, 'shipped', '2026-12-17')).toEqual({ shipped: '2026-12-17' })
+  // moved back: the later days go, and the step it is back at keeps the day it was first reached
+  expect(stepDaysAfter({ in_production: '2026-12-08', built: '2026-12-16', shipped: '2026-12-17' }, 'in_production', '2026-12-20')).toEqual({ in_production: '2026-12-08' })
+  expect(stepDaysAfter({ in_production: '2026-12-08', built: '2026-12-16' }, 'placed', '2026-12-20')).toEqual({})
+  // a step of the other delivery at the same place does not stay beside this one
+  expect(stepDaysAfter({ built: '2026-12-16', ready_for_pickup: '2026-12-17' }, 'shipped', '2026-12-18')).toEqual({ built: '2026-12-16', shipped: '2026-12-18' })
+})
+
+test('the stored days are read as days by step, and anything else is dropped', () => {
+  expect(stepDaysOf(null)).toEqual({})
+  expect(stepDaysOf('not json')).toEqual({})
+  expect(stepDaysOf([1])).toEqual({})
+  expect(stepDaysOf({ built: '2026-12-16', nonsense: '2026-12-01', shipped: 'soon', placed: '2026-12-01', delivered: 5 })).toEqual({ built: '2026-12-16' })
+  expect(stepDaysOf('{"picked_up":"2026-12-20"}')).toEqual({ picked_up: '2026-12-20' })
+})
+
+test("the row of steps: the delivery's steps, each reached or not, the placed day the order's own, an unknown day blank", () => {
+  const order = { delivery: 'shipping' as const, step: 'built' as const, placedDay: '2026-12-05', stepDays: { built: '2026-12-16' } }
+  expect(trackerOf(order)).toEqual([
+    { key: 'placed', reached: true, day: '2026-12-05' },
+    { key: 'in_production', reached: true, day: null },
+    { key: 'built', reached: true, day: '2026-12-16' },
+    { key: 'shipped', reached: false, day: null },
+    { key: 'delivered', reached: false, day: null },
+  ])
+  // a day stored for a step not reached is not shown
+  expect(trackerOf({ ...order, step: 'placed', stepDays: { built: '2026-12-16' } }).map((step) => step.day)).toEqual(['2026-12-05', null, null, null, null])
+  expect(trackerOf({ ...order, delivery: 'pickup', step: 'picked_up', stepDays: {} }).map((step) => [step.key, step.reached])).toEqual([
+    ['placed', true], ['in_production', true], ['built', true], ['ready_for_pickup', true], ['picked_up', true],
+  ])
+  expect(trackerOf({ ...order, delivery: 'local_delivery' }).map((step) => step.key)).toEqual(['placed', 'in_production', 'built', 'delivered'])
+})
+
+test('an order number is shown with at least four digits', () => {
+  expect(orderNumber(102)).toBe('#0102')
+  expect(orderNumber(7)).toBe('#0007')
+  expect(orderNumber(9999)).toBe('#9999')
+  expect(orderNumber(12345)).toBe('#12345')
+})

@@ -10,6 +10,7 @@ import { countedLines, type CountedOrder, type PaidLine } from './numbers'
 import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
 import { listGroupOf, orderStatus, refundedInFull } from './rules'
 import { stripePaymentWaiting } from './statements'
+import { stepDaysOf, stepOf } from './steps'
 
 export type { Order, OrderItem, OrderSummary } from './order'
 
@@ -50,6 +51,8 @@ async function readOrders(orderId?: string): Promise<Order[]> {
         refundedCents: orders.refundedCents,
         customerPhone: orders.customerPhone,
         shippingService: orders.shippingService,
+        step: orders.step,
+        stepDays: orders.stepDays,
       })
       .from(orders)
       .where(orderId === undefined ? undefined : eq(orders.id, orderId)),
@@ -78,7 +81,15 @@ async function readOrders(orderId?: string): Promise<Order[]> {
   const shipmentsBy = new Map<string, { status: string; deliveredAt: Date | null }[]>()
   for (const { orderId: owner, ...one } of shipped) shipmentsBy.set(owner, [...(shipmentsBy.get(owner) ?? []), one])
   for (const { orderId: owner, ...item } of items) byOrder.set(owner, [...(byOrder.get(owner) ?? []), item])
-  return rows.map(({ cancelledAt, ...row }) => ({ ...row, cancelled: cancelledAt !== null, items: byOrder.get(row.id) ?? [], shipState: shipStateOf(shipmentsBy.get(row.id) ?? []) }))
+  return rows.map(({ cancelledAt, step, stepDays, ...row }) => ({
+    ...row,
+    cancelled: cancelledAt !== null,
+    // The stored step as one of the delivery's own (a delivery changed after the step was set)
+    step: stepOf(row.delivery, step),
+    stepDays: stepDaysOf(stepDays),
+    items: byOrder.get(row.id) ?? [],
+    shipState: shipStateOf(shipmentsBy.get(row.id) ?? []),
+  }))
 }
 
 /** Every order as the list shows it, in no order: the list groups and sorts them (groupOrders). */

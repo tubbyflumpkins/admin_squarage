@@ -629,6 +629,9 @@ export const sessionCutoffs = pgTable('session_cutoffs', {
 export const ORDER_SOURCES = ['manual', 'legacy', 'stripe', 'custom_link'] as const
 export const DELIVERIES = ['shipping', 'local_delivery', 'pickup'] as const
 export const PAID_VIAS = ['shopify', 'cash', 'transfer', 'stripe', 'other'] as const
+// Where an order stands (migrations/0006_order_steps.sql). The fourth is a shipping order's `shipped` or a pickup's
+// `ready_for_pickup`, the fifth `delivered` or `picked_up`; a local delivery has no fourth. Null in the column is `placed`.
+export const ORDER_STEPS = ['placed', 'in_production', 'built', 'shipped', 'ready_for_pickup', 'delivered', 'picked_up'] as const
 export const orders = pgTable('orders', {
   id: varchar('id', { length: 255 }).primaryKey(),
   number: integer('number').generatedAlwaysAsIdentity().unique(), // the order's number a person reads
@@ -670,9 +673,13 @@ export const orders = pgTable('orders', {
   shippingService: text('shipping_service'),
   discountCents: integer('discount_cents').notNull().default(0),
   discountCode: text('discount_code'),
+  // Orders redesign (migrations/0006_order_steps.sql): the saved step (null = placed) and the day each step was reached
+  step: varchar('step', { length: 20, enum: ORDER_STEPS }),
+  stepDays: jsonb('step_days').$type<Record<string, string>>(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [
+  check('orders_step_check', sql`${table.step} is null or ${table.step} in ('placed', 'in_production', 'built', 'shipped', 'ready_for_pickup', 'delivered', 'picked_up')`),
   check('orders_discount_cents_check', sql`${table.discountCents} >= 0`),
   check('orders_source_check', sql`${table.source} in ('manual', 'legacy', 'stripe', 'custom_link')`),
   check('orders_delivery_check', sql`${table.delivery} in ('shipping', 'local_delivery', 'pickup')`),
