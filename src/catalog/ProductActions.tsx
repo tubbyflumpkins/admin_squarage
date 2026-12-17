@@ -39,10 +39,18 @@ function ConfirmDelete({ productId, onClose, guard }: { productId: string; onClo
 }
 
 /**
- * The product page's header controls: the On the website switch, which saves as it is flipped (a failure is a
- * toast and the switch goes back), and the menu, whose Delete asks first.
+ * The product page's header controls: **View on the website** while the product is on the website (its page on
+ * the live site, in a new tab), the On the website switch, which saves as it is flipped (a failure is a toast and
+ * the switch goes back), and the menu, whose Delete asks first.
  */
-export default function ProductActions({ product }: { product: { id: string; onWebsite: boolean } }) {
+export default function ProductActions({
+  product,
+  websiteAddress,
+}: {
+  product: { id: string; onWebsite: boolean }
+  /** The product's page on the live website (website.ts, `websiteAddress`). */
+  websiteAddress: string
+}) {
   const toast = useToast()
   // The switch shows the flip at once, until the page comes back with what is stored
   const [shown, setShown] = useState(product.onWebsite)
@@ -71,6 +79,11 @@ export default function ProductActions({ product }: { product: { id: string; onW
 
   return (
     <>
+      {product.onWebsite && (
+        <Button size="sm" href={websiteAddress} external>
+          View on the website
+        </Button>
+      )}
       <Toggle label="On the website" checked={shown} onChange={(on) => void flip(on)} />
       <Menu label="Product actions" items={[{ label: 'Delete', onSelect: () => setAsking(true), tone: 'danger' }]} />
       <Dialog open={asking} onClose={requestClose} title="Delete this product?">

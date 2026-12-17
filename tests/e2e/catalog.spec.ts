@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { sql } from 'drizzle-orm'
+import type { ProductPhoto } from '@/catalog/catalog'
+import { placePhotoIn, type PhotoPlace } from '@/catalog/photoOrder'
 import { lineTitle, sameValues } from '@/catalog/rules'
-import { sameValuesSql } from '@/catalog/statements'
+import { lockProductOfPhoto, placePhotoRow, sameValuesSql } from '@/catalog/statements'
 import { lineTitleOf } from '@/orders/statements'
 import { E2E_PHOTO_HOST } from '../../scripts/e2eEnv'
 import { E2E_DESIGN, deleteCollectionsNamed, deleteE2EDesigns, deleteProductsNamed, e2eDatabase as database, insertE2EDesign } from './database'
@@ -107,6 +109,16 @@ test('an admin: collections, a product added, its details edited, switched on an
   await expect(details).toContainText(lamps)
   const onWebsite = page.getByRole('switch', { name: 'On the website' })
   await expect(onWebsite).toHaveAttribute('aria-checked', 'false')
+  // Off the website there is no page to view. What the switch does today is said under the title, what a labs design does under the design
+  const viewOnWebsite = page.getByRole('link', { name: /^View on the website/ })
+  await expect(viewOnWebsite).toHaveCount(0)
+  await expect(page.getByText(/^On the website: the product is in the list the website reads.*today customers see no change\.$/)).toBeVisible()
+  await expect(page.locator('section').filter({ has: page.getByRole('heading', { level: 3, name: 'Design' }) }).getByText(/It changes nothing on the website\.$/)).toBeVisible()
+  // Every text the website shows is in Details, each with where it appears; and what the website keeps itself
+  await expect(details.getByText("The page's title. Also on the Products page, in the cart and in search results.")).toBeVisible()
+  await expect(details.getByText('In the Dimensions section. Left empty, the page says Custom sizing available.')).toBeVisible()
+  await expect(details.getByText(/^The website keeps the rest itself/)).toBeVisible()
+  await expect(details.getByRole('link')).toHaveCount(0)
   expect(await database()`select handle, on_website from catalog_products where id = ${id}`).toEqual([{ handle: 'e2e-catalog-saturn-lamp', on_website: false }])
   expect(await database()`select price_cents, option_values from catalog_variants where product_id = ${id}`).toEqual([{ price_cents: 0, option_values: [] }])
 
@@ -119,6 +131,7 @@ test('an admin: collections, a product added, its details edited, switched on an
   await expect(edit.getByText('Use lower-case letters and numbers, with single hyphens between words.')).toBeVisible()
   await edit.getByLabel('Address on the website').fill('e2e-catalog-saturn')
   await expect(edit.getByText('/products/e2e-catalog-saturn', { exact: true })).toBeVisible()
+  await expect(edit.getByText('Under the price. Also what search results say about the page.')).toBeVisible()
   await edit.getByLabel('Type').fill('Lamp')
   await edit.getByLabel('Size').fill('12 x 12 x 18 in')
   await edit.getByLabel('Description').fill('A ring around a glowing ball.')
@@ -150,6 +163,10 @@ test('an admin: collections, a product added, its details edited, switched on an
   await onWebsite.click()
   await expect(onWebsite).toHaveAttribute('aria-checked', 'true')
   await expect.poll(async () => (await database()`select on_website from catalog_products where id = ${id}`)[0].on_website).toBe(true)
+  // On the website: its page there is one press away, at the top and in Details, in a new tab. Never followed here
+  await expect(viewOnWebsite).toHaveAttribute('href', 'https://www.squarage.com/products/e2e-catalog-saturn')
+  await expect(viewOnWebsite).toHaveAttribute('target', '_blank')
+  await expect(details.getByRole('link', { name: /^\/products\/e2e-catalog-saturn/ })).toHaveAttribute('href', 'https://www.squarage.com/products/e2e-catalog-saturn')
   await page.goto('/products?collection=e2e-catalog-lamps')
   const card = page.getByRole('link', { name: renamed }).filter({ has: page.getByText('Off the website') })
   await expect(page.getByRole('link', { name: renamed })).toHaveCount(2)
@@ -158,6 +175,7 @@ test('an admin: collections, a product added, its details edited, switched on an
   await onWebsite.click()
   await expect(onWebsite).toHaveAttribute('aria-checked', 'false')
   await expect.poll(async () => (await database()`select on_website from catalog_products where id = ${id}`)[0].on_website).toBe(false)
+  await expect(viewOnWebsite).toHaveCount(0)
 
   // Under its collection's tab and All, with its price; not under the other collection
   await page.goto('/products?collection=e2e-catalog-lamps')
@@ -225,16 +243,23 @@ const variantsOf = async (productId: string) =>
     forSale: v.for_sale,
   }))
 
-test("an admin: a product's options and prices, its variants added, repriced, moved and removed, never the last", async ({ page, context, baseURL }) => {
+test("an admin: a product's options and its one price, its variants added, priced apart and back to one, moved and removed, never the last", async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
   await page.goto('/products')
   const id = await addProduct(page, `${PREFIX}Bench`, null)
   const prices = card(page, 'Options and prices')
+  // The variants, in the card's list: names and swatches only, never a price or a weight
+  const list = prices.getByRole('group', { name: 'Options list' })
+  const onePrice = prices.getByLabel('Price', { exact: true })
+  const savePrice = prices.getByRole('button', { name: 'Save', exact: true })
 
-  // A new product: no options, one variant at $0, named Default; nothing to add until it has an option
-  await expect(prices.getByText('Default', { exact: true })).toBeVisible()
+  // A new product: no options, one variant named Default, one price of $0; nothing to add until it has an option
+  await expect(list.getByText('Default', { exact: true })).toBeVisible()
+  await expect(onePrice).toHaveValue('$0')
+  await expect(savePrice).toBeDisabled()
   await expect(prices.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0)
+  await expect(prices.getByRole('button', { name: /Choose photo/ })).toHaveCount(0)
 
   // The option Color: the one there is gets what it is for the ones you have
   await prices.getByRole('button', { name: 'Edit', exact: true }).click()
@@ -244,28 +269,31 @@ test("an admin: a product's options and prices, its variants added, repriced, mo
   await options.getByLabel('What is it for the ones you have?').fill('Natural')
   await options.getByRole('button', { name: 'Save' }).click()
   await expect(options).toBeHidden()
-  await expect(prices.getByText('Natural', { exact: true })).toBeVisible()
+  await expect(list.getByText('Natural', { exact: true })).toBeVisible()
   expect(await database()`select option_names from catalog_products where id = ${id}`).toEqual([{ option_names: ['Color'] }])
   expect(await variantsOf(id)).toEqual([{ values: ['Natural'], price: 0, weight: null, forSale: true }])
+  // Natural is not one of the website's colours for this kind of product: a pale ring, and the card says so
+  await expect(list.getByText('No colour on file')).toHaveCount(1)
+  await expect(list.locator('[data-swatch="none"]')).toHaveCount(1)
+  await expect(prices.getByText("On the website: The name on each colour's button.")).toBeVisible()
 
-  // Its price and weight
+  // The one price: a field on the card, saved for every variant
+  await onePrice.fill('450')
+  await savePrice.click()
+  await expect.poll(async () => (await variantsOf(id)).map((v) => v.price)).toEqual([45000])
+  await expect(savePrice).toBeDisabled()
+  // Its weight is the Shipping card's: put in straight, to see that nothing here touches it
+  await database()`update catalog_variants set weight_lb = 30 where product_id = ${id}`
+
+  // Added: no price and no weight asked. The database gives it the last one's price (the product's one price) and weight,
+  // though this page has not seen the weight just set
   const variant = (title: string) => page.getByRole('dialog', { name: title })
-  await prices.getByRole('button', { name: 'Natural', exact: true }).click()
-  await variant('Natural').getByLabel('Price').fill('450')
-  await variant('Natural').getByLabel('Weight').fill('30')
-  await variant('Natural').getByRole('button', { name: 'Save' }).click()
-  await expect(variant('Natural')).toBeHidden()
-  await expect(prices.getByText('$450', { exact: true })).toBeVisible()
-  await expect(prices.getByText('30 lb', { exact: true })).toBeVisible()
-
-  // Added: it starts from the last one's price and weight
-  const add = async (color: string, opts: { forSale?: boolean } = {}) => {
+  const add = async (color: string) => {
     await prices.getByRole('button', { name: 'Add', exact: true }).click()
     const dialog = variant('New variant')
-    await expect(dialog.getByLabel('Price')).toHaveValue('$450')
-    await expect(dialog.getByLabel('Weight')).toHaveValue('30')
+    await expect(dialog.getByLabel('Price')).toHaveCount(0)
+    await expect(dialog.getByLabel('Weight')).toHaveCount(0)
     await dialog.getByLabel('Color').fill(color)
-    if (opts.forSale === false) await dialog.getByRole('switch', { name: 'For sale' }).click()
     await dialog.getByRole('button', { name: 'Save' }).click()
     return dialog
   }
@@ -277,19 +305,63 @@ test("an admin: a product's options and prices, its variants added, repriced, mo
   await again.getByRole('switch', { name: 'For sale' }).click()
   await again.getByRole('button', { name: 'Save' }).click()
   await expect(again).toBeHidden()
-  await expect(prices.getByText('Not for sale', { exact: true })).toHaveCount(1)
+  await expect(list.getByText('Not for sale', { exact: true })).toHaveCount(1)
   expect(await variantsOf(id)).toEqual([
     { values: ['Natural'], price: 45000, weight: 30, forSale: true },
     { values: ['Black'], price: 45000, weight: 30, forSale: true },
     { values: ['Walnut'], price: 45000, weight: 30, forSale: false },
   ])
+  // Black is one of the website's colours: a splotch of it. The list shows no price and no weight
+  await expect(list.getByRole('row').filter({ hasText: 'Black' }).locator('[data-swatch="colour"]')).toHaveCount(1)
+  await expect(list).not.toContainText('$')
+  await expect(list).not.toContainText('lb')
+  await expect(prices.getByText('One price for every option.')).toBeVisible()
 
-  // Repriced
-  await prices.getByRole('button', { name: 'Black', exact: true }).click()
-  await variant('Black').getByLabel('Price').fill('500')
-  await variant('Black').getByRole('button', { name: 'Save' }).click()
-  await expect(variant('Black')).toBeHidden()
-  await expect(prices.getByText('$500', { exact: true })).toBeVisible()
+  // The one price changed: every variant, and nothing else of them
+  await onePrice.fill('475')
+  await savePrice.click()
+  await expect.poll(async () => (await variantsOf(id)).map((v) => [v.price, v.weight])).toEqual([[47500, 30], [47500, 30], [47500, 30]])
+
+  // Priced apart, from the small menu beside the price: a price for each colour, and Black its own
+  await prices.getByRole('button', { name: 'Price choices' }).click()
+  await page.getByRole('menuitem', { name: 'Different prices by Color' }).click()
+  const byOption = prices.getByRole('group', { name: 'Prices' })
+  await expect(byOption.getByRole('columnheader', { name: 'Price by Color' })).toBeVisible()
+  await expect(onePrice).toHaveCount(0)
+  await byOption.getByRole('button', { name: 'Black', exact: true }).click()
+  const price = page.getByRole('dialog', { name: 'Price: Black' })
+  await expect(price.getByLabel('Price')).toHaveValue('$475')
+  await price.getByLabel('Price').fill('500')
+  await price.getByRole('button', { name: 'Save' }).click()
+  await expect(price).toBeHidden()
+  await expect.poll(async () => (await variantsOf(id)).map((v) => v.price)).toEqual([47500, 50000, 47500])
+  await expect(byOption.getByRole('row').filter({ hasText: 'Black' })).toContainText('$500')
+  // With prices that differ a new one asks its price, starting from the last one's
+  await prices.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(variant('New variant').getByLabel('Price')).toHaveValue('$475')
+  await variant('New variant').getByRole('button', { name: 'Cancel' }).click()
+  await expect(variant('New variant')).toBeHidden()
+
+  // A variant's own dialog has no price and no weight, and saving it changes neither
+  await list.getByRole('button', { name: 'Walnut', exact: true }).click()
+  await expect(variant('Walnut').getByLabel('Price')).toHaveCount(0)
+  await expect(variant('Walnut').getByLabel('Weight')).toHaveCount(0)
+  await variant('Walnut').getByRole('switch', { name: 'For sale' }).click()
+  await variant('Walnut').getByRole('button', { name: 'Save' }).click()
+  await expect(variant('Walnut')).toBeHidden()
+  await expect(list.getByText('Not for sale', { exact: true })).toHaveCount(0)
+  expect((await variantsOf(id))[2]).toEqual({ values: ['Walnut'], price: 47500, weight: 30, forSale: true })
+
+  // Back to one price for all
+  await prices.getByRole('button', { name: 'Use one price for all' }).click()
+  const one = page.getByRole('dialog', { name: 'One price for all' })
+  await expect(one.getByText('Every option will cost this.')).toBeVisible()
+  await one.getByLabel('Price').fill('450')
+  await one.getByRole('button', { name: 'Save' }).click()
+  await expect(one).toBeHidden()
+  await expect.poll(async () => (await variantsOf(id)).map((v) => [v.price, v.weight])).toEqual([[45000, 30], [45000, 30], [45000, 30]])
+  await expect(onePrice).toHaveValue('$450')
+  await expect(byOption).toHaveCount(0)
 
   // Moved earlier, from its row's menu
   await prices.getByRole('button', { name: 'Variant actions: Walnut' }).click()
@@ -302,11 +374,11 @@ test("an admin: a product's options and prices, its variants added, repriced, mo
   const photo = crypto.randomUUID()
   await database()`insert into catalog_photos (id, product_id, url, pathname, width, height, content_type, bytes, variant_id)
     values (${photo}, ${id}, '/images/kit/chair.svg', ${`catalog/${id}/chair.svg`}, 10, 10, 'image/svg+xml', 100, ${black.id})`
-  await prices.getByRole('button', { name: 'Black', exact: true }).click()
+  await list.getByRole('button', { name: 'Black', exact: true }).click()
   await variant('Black').getByRole('button', { name: 'Remove' }).click()
   await variant('Black').getByRole('button', { name: 'Remove for good?' }).click()
   await expect(variant('Black')).toBeHidden()
-  await expect(prices.getByText('Black', { exact: true })).toHaveCount(0)
+  await expect(list.getByText('Black', { exact: true })).toHaveCount(0)
   expect(await database()`select variant_id from catalog_photos where id = ${photo}`).toEqual([{ variant_id: null }])
 
   // Removing the option would make the two the same: refused
@@ -318,27 +390,73 @@ test("an admin: a product's options and prices, its variants added, repriced, mo
   await expect(options).toBeHidden()
 
   // One removed; the last cannot be
-  await prices.getByRole('button', { name: 'Natural', exact: true }).click()
+  await list.getByRole('button', { name: 'Natural', exact: true }).click()
   await variant('Natural').getByRole('button', { name: 'Remove' }).click()
   await variant('Natural').getByRole('button', { name: 'Remove for good?' }).click()
   await expect(variant('Natural')).toBeHidden()
   await expect(prices.getByRole('button', { name: 'Variant actions: Walnut' })).toHaveCount(0)
-  await prices.getByRole('button', { name: 'Walnut', exact: true }).click()
+  await list.getByRole('button', { name: 'Walnut', exact: true }).click()
   await variant('Walnut').getByRole('button', { name: 'Remove' }).click()
   await variant('Walnut').getByRole('button', { name: 'Remove for good?' }).click()
   await expect(variant('Walnut').getByText('A product needs at least one.')).toBeVisible()
   await variant('Walnut').getByRole('button', { name: 'Cancel' }).click()
   await expect(variant('Walnut')).toBeHidden()
-  expect(await variantsOf(id)).toEqual([{ values: ['Walnut'], price: 45000, weight: 30, forSale: false }])
+  expect(await variantsOf(id)).toEqual([{ values: ['Walnut'], price: 45000, weight: 30, forSale: true }])
 
   // With one left, the option can go: its value goes with it
   await prices.getByRole('button', { name: 'Edit', exact: true }).click()
   await options.getByRole('button', { name: 'Remove Color' }).click()
   await options.getByRole('button', { name: 'Remove for good?' }).click()
   await expect(options).toBeHidden()
-  await expect(prices.getByText('Default', { exact: true })).toBeVisible()
+  await expect(list.getByText('Default', { exact: true })).toBeVisible()
   expect(await database()`select option_names from catalog_products where id = ${id}`).toEqual([{ option_names: [] }])
-  expect(await variantsOf(id)).toEqual([{ values: [], price: 45000, weight: 30, forSale: false }])
+  expect(await variantsOf(id)).toEqual([{ values: [], price: 45000, weight: 30, forSale: true }])
+  expect(errors).toEqual([])
+})
+
+test("a product whose sizes differ in price: a price for each size, set on every colour of it; a price a page no longer has is refused", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const { id, variantIds } = await makeProduct('Rack', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small'], ['Oak', 'Large']])
+  await database()`update catalog_variants set price_cents = case when option_values ->> 1 = 'Small' then 35000 else 55000 end, weight_lb = 12 where product_id = ${id}`
+  await page.goto(`/products/${id}`)
+  const prices = card(page, 'Options and prices')
+  const byOption = prices.getByRole('group', { name: 'Prices' })
+  // Grouped by the option that sets the price: two rows, not four, and no one price field
+  await expect(byOption.getByRole('columnheader', { name: 'Price by Size' })).toBeVisible()
+  await expect(byOption.getByRole('row')).toHaveText(['Price by Size', 'Small$350', 'Large$550'])
+  await expect(prices.getByLabel('Price', { exact: true })).toHaveCount(0)
+  await expect(prices.getByRole('group', { name: 'Options list' })).not.toContainText('$')
+
+  await byOption.getByRole('button', { name: 'Large', exact: true }).click()
+  const price = page.getByRole('dialog', { name: 'Price: Large' })
+  await price.getByLabel('Price').fill('600')
+  await price.getByRole('button', { name: 'Save' }).click()
+  await expect(price).toBeHidden()
+  await expect.poll(async () => (await variantsOf(id)).map((v) => [v.values.join('/'), v.price, v.weight])).toEqual([
+    ['Birch/Small', 35000, 12], ['Birch/Large', 60000, 12], ['Oak/Small', 35000, 12], ['Oak/Large', 60000, 12],
+  ])
+
+  // Called straight: a value the product no longer has, another product's variant, a price below zero. Nothing is written
+  const other = await makeProduct('Another rack', ['Color'], [['Birch']])
+  expect(await act(page, baseURL, 'savePrices', { productId: id, scope: { kind: 'option', at: 1, value: 'Medium' }, priceCents: 1 })).toContain('The options have changed.')
+  expect(await act(page, baseURL, 'savePrices', { productId: id, scope: { kind: 'variant', variantId: other.variantIds[0] }, priceCents: 1 })).toContain('That one is gone.')
+  expect(await act(page, baseURL, 'savePrices', { productId: id, scope: { kind: 'all' }, priceCents: -1 })).toContain('A price cannot be below zero.')
+  expect(await act(page, baseURL, 'savePrices', { productId: id, scope: { kind: 'variant', variantId: variantIds[0] }, priceCents: 36000 })).toContain(OK)
+  expect((await variantsOf(id)).map((v) => v.price)).toEqual([36000, 60000, 35000, 60000])
+  expect((await variantsOf(other.id)).map((v) => v.price)).toEqual([100])
+  // Now no single option sets the price: a price for each variant
+  await page.reload()
+  await expect(byOption.getByRole('row')).toHaveText(['Price', 'Birch / Small$360', 'Birch / Large$600', 'Oak / Small$350', 'Oak / Large$600'])
+
+  // One price for all
+  await prices.getByRole('button', { name: 'Use one price for all' }).click()
+  const one = page.getByRole('dialog', { name: 'One price for all' })
+  await one.getByLabel('Price').fill('450')
+  await one.getByRole('button', { name: 'Save' }).click()
+  await expect(one).toBeHidden()
+  await expect.poll(async () => (await variantsOf(id)).map((v) => [v.price, v.weight])).toEqual([[45000, 12], [45000, 12], [45000, 12], [45000, 12]])
+  await expect(prices.getByLabel('Price', { exact: true })).toHaveValue('$450')
   expect(errors).toEqual([])
 })
 
@@ -682,10 +800,37 @@ const photosOf = async (productId: string) =>
     variant: p.variant_id,
     dimensions: p.is_dimensions,
   }))
+/** The product's photos in their order, each as its alt text, the variant it belongs to and the option values it shows (what the website's shelf page reads). */
+const slideshowOf = async (productId: string) =>
+  (await database()`select alt, variant_id, option_values, position from catalog_photos where product_id = ${productId} order by position, id`).map((p) => ({
+    alt: p.alt,
+    variant: p.variant_id,
+    shows: p.option_values,
+    position: p.position,
+  }))
+/** A photo's row put in straight, tied to a variant and showing its values, as the app keeps them. */
+async function insertTiedPhoto(productId: string, file: 'chair' | 'stool' | 'table', position: number, alt: string, variantId: string | null, shows: string[], isDimensions = false): Promise<string> {
+  const id = crypto.randomUUID()
+  await database()`insert into catalog_photos (id, product_id, position, url, pathname, alt, width, height, content_type, bytes, variant_id, option_values, is_dimensions)
+    values (${id}, ${productId}, ${position}, ${`/images/kit/${file}.svg`}, ${`catalog/${productId}/${file}-${position}.svg`}, ${alt}, 400, 500, 'image/svg+xml', 1000, ${variantId}, ${JSON.stringify(shows)}::jsonb, ${isDimensions})`
+  return id
+}
+/**
+ * The collection whose products the website draws with its shelf page (handle `warped`: website.ts). The tests'
+ * database may have it already; if not, one is made, titled as this spec's own so the clean-up takes it. A
+ * collection that was there is left as it was: only this spec's product is put in it, and deleted after.
+ */
+async function shelfCollection(): Promise<string> {
+  const [found] = await database()`select id from catalog_collections where handle = 'warped'`
+  if (found) return String(found.id)
+  const id = crypto.randomUUID()
+  await database()`insert into catalog_collections (id, handle, title, position) values (${id}, 'warped', ${`${PREFIX}Warped`}, 999)`
+  return id
+}
 /** The lead photo the Products grid shows for this product. */
 const leadOnGrid = (page: Page, productId: string) => page.locator(`a[href="/products/${productId}"] img`)
 
-test("an admin: a product's photos described, tied to an option, the dimensions drawing moved from one to another, reordered, removed; the lead photo on the grid", async ({ page, context, baseURL }) => {
+test("an admin: a product's photos described, tied to an option, the dimensions drawing moved from one to another, reordered from the menu and by dragging, removed; the lead photo on the grid", async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
   await page.goto('/products')
@@ -702,65 +847,88 @@ test("an admin: a product's photos described, tied to an option, the dimensions 
   await insertPhoto(id, 'stool', 1, '')
   await insertPhoto(id, 'table', 2, 'E2E table')
 
-  // In their order, each named by its alt text or its place, its option quiet under it
+  // One grid (the website gives this product one slideshow), in their order, each named by its alt text or its place, what it belongs to quiet under it
   await page.goto(`/products/${id}`)
   const photos = card(page, 'Photos')
   const tiles = photos.getByRole('button', { name: /^(E2E chair|E2E table|The desk from the front|Photo \d)$/ })
-  await expect(tiles).toHaveText(['E2E chairEvery option', 'Photo 2Every option', 'E2E tableEvery option'])
+  await expect(tiles).toHaveText(['E2E chairEvery colour', 'Photo 2Every colour', 'E2E tableEvery colour'])
+  await expect(photos.getByRole('region')).toHaveCount(0)
+  await expect(photos.getByText('Drag a photo to reorder. This is the order the website shows.')).toBeVisible()
   const dialog = page.getByRole('dialog', { name: 'Photo' })
   const save = async () => {
     await dialog.getByRole('button', { name: 'Save' }).click()
     await expect(dialog).toBeHidden()
   }
 
-  // Alt text
+  // Alt text. A photo's place is not the dialog's to change
   await tiles.nth(0).click()
-  await expect(dialog.getByRole('button', { name: 'Move earlier' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Move earlier' })).toHaveCount(0)
+  await expect(dialog.getByText(/On the website: Read out for the photo/)).toBeVisible()
   await dialog.getByLabel('Alt text').fill('The desk from the front')
   await save()
-  await expect(tiles.nth(0)).toHaveText('The desk from the frontEvery option')
+  await expect(tiles.nth(0)).toHaveText('The desk from the frontEvery colour')
 
-  // Tied to one option
+  // Tied to one option: it shows that option's values (what the website reads), and a splotch of the colour
   await tiles.nth(1).click()
   await dialog.getByLabel('Belongs to').selectOption({ label: 'Black' })
+  await expect(dialog.locator('[data-swatch="colour"]')).toHaveCount(1)
   await save()
   await expect(tiles.nth(1)).toHaveText('Photo 2Black')
+  await expect(tiles.nth(1).locator('[data-swatch="colour"]')).toHaveCount(1)
   expect((await photosOf(id))[1]).toEqual({ file: 'stool.svg', alt: '', variant: black.id, dimensions: false })
+  expect((await slideshowOf(id))[1].shows).toEqual(['Black'])
 
   // The dimensions drawing belongs to every option: switched on, Belongs to goes back and waits
   await tiles.nth(1).click()
   await dialog.getByRole('switch', { name: 'Dimensions drawing' }).click()
   await expect(dialog.getByLabel('Belongs to')).toBeDisabled()
-  await expect(dialog.getByLabel('Belongs to').locator('option:checked')).toHaveText('Every option')
+  await expect(dialog.getByLabel('Belongs to').locator('option:checked')).toHaveText('Every colour')
   await save()
-  await expect(tiles.nth(1)).toHaveText('Photo 2DimensionsEvery option')
+  await expect(tiles.nth(1)).toHaveText('Photo 2Every colourDimensions')
   expect((await photosOf(id))[1]).toEqual({ file: 'stool.svg', alt: '', variant: null, dimensions: true })
+  expect((await slideshowOf(id))[1].shows).toEqual([])
 
   // Made the drawing on another photo, it leaves the first: one per product
   await tiles.nth(2).click()
   await dialog.getByRole('switch', { name: 'Dimensions drawing' }).click()
   await save()
   await expect(photos.getByText('Dimensions', { exact: true })).toHaveCount(1)
-  await expect(tiles.nth(2)).toHaveText('E2E tableDimensionsEvery option')
+  await expect(tiles.nth(2)).toHaveText('E2E tableEvery colourDimensions')
   expect((await photosOf(id)).map((p) => p.dimensions)).toEqual([false, false, true])
 
   // A variant of another product is refused by the write itself
   expect(await callAction(page, baseURL, `/products/${id}`, 'catalog/actions.ts', 'savePhoto', { id: chair, alt: '', variantId: otherVariant.id, isDimensions: false })).toContain('That option is gone.')
   expect((await photosOf(id))[0]).toEqual({ file: 'chair.svg', alt: 'The desk from the front', variant: null, dimensions: false })
 
-  // Reordered: the drawing moved earlier, then the chair moved later; the dialog stays open while it moves
-  await tiles.nth(2).click()
-  await dialog.getByRole('button', { name: 'Move earlier' }).click()
+  // Reordered from a tile's menu, the keyboard and touch way: the drawing moved earlier
+  await photos.getByRole('button', { name: 'Move E2E table', exact: true }).click()
+  await expect(page.getByRole('menuitem', { name: 'Move later' })).toHaveCount(0)
+  await page.getByRole('menuitem', { name: 'Move earlier' }).click()
   await expect.poll(async () => (await photosOf(id)).map((p) => p.file)).toEqual(['chair.svg', 'table.svg', 'stool.svg'])
-  await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await expect(dialog).toBeHidden()
-  await tiles.nth(0).click()
-  await expect(dialog.getByRole('button', { name: 'Move earlier' })).toBeDisabled()
-  await dialog.getByRole('button', { name: 'Move later' }).click()
+  await expect(tiles).toHaveText(['The desk from the frontEvery colour', 'E2E tableEvery colourDimensions', 'Photo 3Every colour'])
+  // By keyboard alone: the menu's button takes focus, Enter opens it, Enter chooses
+  await photos.getByRole('button', { name: 'Move E2E table', exact: true }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menuitem', { name: 'Move earlier' })).toBeFocused()
+  await page.keyboard.press('Enter')
   await expect.poll(async () => (await photosOf(id)).map((p) => p.file)).toEqual(['table.svg', 'chair.svg', 'stool.svg'])
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await expect(tiles).toHaveText(['E2E tableDimensionsEvery option', 'The desk from the frontEvery option', 'Photo 3Every option'])
+
+  // Reordered by dragging: the last photo dropped on the left half of the first goes before it; then the first, dropped on the right half of the last, goes last
+  await tiles.nth(2).dragTo(tiles.nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect.poll(async () => (await photosOf(id)).map((p) => p.file)).toEqual(['stool.svg', 'table.svg', 'chair.svg'])
+  await expect(tiles).toHaveText(['Photo 1Every colour', 'E2E tableEvery colourDimensions', 'The desk from the frontEvery colour'])
+  const lastBox = await tiles.nth(2).boundingBox()
+  await tiles.nth(0).dragTo(tiles.nth(2), { targetPosition: { x: Math.round(lastBox!.width) - 6, y: 30 } })
+  await expect.poll(async () => (await photosOf(id)).map((p) => p.file)).toEqual(['table.svg', 'chair.svg', 'stool.svg'])
+  await expect(tiles).toHaveText(['E2E tableEvery colourDimensions', 'The desk from the frontEvery colour', 'Photo 3Every colour'])
+  // The order is numbered from 0 with no gaps, whatever it was
+  expect((await slideshowOf(id)).map((p) => p.position)).toEqual([0, 1, 2])
+
+  // A move from a page that is behind (the photo to go before is gone) is refused and nothing moves; so is a box that is another product's variant
+  expect(await act(page, baseURL, 'placePhoto', { id: chair, before: crypto.randomUUID() })).toContain('The photos have changed. Look again.')
+  expect(await act(page, baseURL, 'placePhoto', { id: chair, before: null, box: { variantId: otherVariant.id } })).toContain('That option is gone.')
+  expect(await act(page, baseURL, 'placePhoto', { id: crypto.randomUUID(), before: null })).toContain('That photo is gone.')
+  expect((await photosOf(id)).map((p) => p.file)).toEqual(['table.svg', 'chair.svg', 'stool.svg'])
 
   // The lead photo on the grid is the first that is not the drawing
   await page.goto('/products')
@@ -778,6 +946,410 @@ test("an admin: a product's photos described, tied to an option, the dimensions 
   await page.goto('/products')
   await expect(leadOnGrid(page, id)).toHaveAttribute('src', '/images/kit/stool.svg')
   expect(errors).toEqual([])
+})
+
+test("a photo for each colour: the options list shows the photo the website switches to, Choose photo picks one, and it is that colour's alone", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const { id, variantIds } = await makeProduct('Colour table', ['Color'], [['Black'], ['Blue'], ['Teal']])
+  const [black, blue, teal] = variantIds
+  const main = await insertTiedPhoto(id, 'table', 0, 'E2E main view', null, [])
+  const inBlack = await insertTiedPhoto(id, 'chair', 1, 'E2E in black', black, ['Black'])
+  await insertTiedPhoto(id, 'stool', 2, 'E2E sizes', null, [], true)
+  await page.goto(`/products/${id}`)
+  const list = card(page, 'Options and prices').getByRole('group', { name: 'Options list' })
+  const row = (name: string) => list.getByRole('row').filter({ has: page.getByRole('button', { name, exact: true }) })
+
+  // Each colour's row: the photo it has, or none
+  await expect(row('Black').getByRole('img', { name: 'The photo for Black' })).toHaveAttribute('src', '/images/kit/chair.svg')
+  await expect(row('Blue').getByRole('img', { name: 'The photo for Blue' })).toHaveCount(0)
+  await expect(row('Teal').getByText('No colour on file')).toBeVisible()
+
+  // Choose photo: the product's photos but the drawing, each with what it belongs to now
+  await list.getByRole('button', { name: 'Choose photo for Blue' }).click()
+  const chooser = page.getByRole('dialog', { name: 'Photo for Blue' })
+  await expect(chooser.getByText('The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none.')).toBeVisible()
+  await expect(chooser.getByRole('group', { name: 'Photos' }).getByRole('button')).toHaveText(['E2E main viewEvery colour', 'E2E in blackBlack'])
+  await expect(chooser.getByRole('button', { name: 'No photo' })).toHaveCount(0)
+  await chooser.getByRole('button', { name: 'E2E main view' }).click()
+  await expect(chooser).toBeHidden()
+  await expect(row('Blue').getByRole('img', { name: 'The photo for Blue' })).toHaveAttribute('src', '/images/kit/table.svg')
+  expect(await slideshowOf(id)).toEqual([
+    { alt: 'E2E main view', variant: blue, shows: ['Blue'], position: 0 },
+    { alt: 'E2E in black', variant: black, shows: ['Black'], position: 1 },
+    { alt: 'E2E sizes', variant: null, shows: [], position: 2 },
+  ])
+
+  // Black's photo given to Blue: Blue's old one goes to every colour, and Black has none. One photo a colour
+  await list.getByRole('button', { name: 'Choose photo for Blue' }).click()
+  await expect(chooser.getByRole('button', { name: 'E2E main view' })).toHaveAttribute('aria-pressed', 'true')
+  await chooser.getByRole('button', { name: 'E2E in black' }).click()
+  await expect(chooser).toBeHidden()
+  expect((await slideshowOf(id)).map((p) => [p.alt, p.variant, p.shows])).toEqual([
+    ['E2E main view', null, []],
+    ['E2E in black', blue, ['Blue']],
+    ['E2E sizes', null, []],
+  ])
+  await expect(row('Black').getByRole('img', { name: 'The photo for Black' })).toHaveCount(0)
+
+  // No photo takes it away
+  await list.getByRole('button', { name: 'Choose photo for Blue' }).click()
+  await chooser.getByRole('button', { name: 'No photo' }).click()
+  await expect(chooser).toBeHidden()
+  expect((await slideshowOf(id)).map((p) => p.variant)).toEqual([null, null, null])
+
+  // Called straight: the drawing, another product's photo and a variant that is gone are refused, and nothing is written
+  const other = await makeProduct('Another colour table', ['Color'], [['Black']])
+  const theirs = await insertTiedPhoto(other.id, 'chair', 0, 'E2E theirs', other.variantIds[0], ['Black'])
+  const [drawing] = await database()`select id from catalog_photos where product_id = ${id} and is_dimensions`
+  const set = (input: unknown) => act(page, baseURL, 'setVariantPhoto', input)
+  expect(await set({ variantId: teal, photoId: drawing.id })).toContain('That photo cannot be used here.')
+  expect(await set({ variantId: teal, photoId: theirs })).toContain('That photo cannot be used here.')
+  expect(await set({ variantId: crypto.randomUUID(), photoId: main })).toContain('That one is gone.')
+  expect(await set({ variantId: teal, photoId: inBlack })).toContain(OK)
+  expect((await slideshowOf(id)).map((p) => p.variant)).toEqual([null, teal, null])
+  expect((await slideshowOf(other.id)).map((p) => p.variant)).toEqual([other.variantIds[0]])
+  expect(errors).toEqual([])
+})
+
+test("a shelf's photos: a box for each finish with its slideshow, a box for every colour, the drawing apart; dragged between boxes a photo changes what it belongs to", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const { id, variantIds } = await makeProduct('Shelf', ['Color'], [['Birch'], ['Oak'], ['Teal']])
+  const [birch, oak, teal] = variantIds
+  await database()`update catalog_products set collection_id = ${await shelfCollection()} where id = ${id}`
+  await insertTiedPhoto(id, 'chair', 0, 'E2E birch front', birch, ['Birch'])
+  await insertTiedPhoto(id, 'stool', 1, 'E2E oak front', oak, ['Oak'])
+  await insertTiedPhoto(id, 'table', 2, 'E2E birch side', birch, ['Birch'])
+  await insertTiedPhoto(id, 'chair', 3, 'E2E being made', null, [])
+  await insertTiedPhoto(id, 'table', 4, 'E2E sizes', null, [], true)
+  await page.goto(`/products/${id}`)
+  const photos = card(page, 'Photos')
+  const box = (name: string | RegExp) => photos.getByRole('region', { name })
+  const tilesIn = (name: string | RegExp) => box(name).getByRole('button', { name: /^E2E / })
+
+  // The boxes, in the variants' order, each a slideshow in the product's order
+  await expect(photos.getByRole('region').getByRole('heading', { level: 4 })).toHaveText(['Birch', 'Oak', 'TealNo colour on file', 'Every colour', 'Dimensions drawing'])
+  await expect(tilesIn('Birch')).toHaveText(['E2E birch front', 'E2E birch side'])
+  await expect(tilesIn('Oak')).toHaveText(['E2E oak front'])
+  await expect(tilesIn('Every colour')).toHaveText(['E2E being made'])
+  await expect(tilesIn('Dimensions drawing')).toHaveText(['E2E sizes'])
+  await expect(box(/^Teal/).getByText('No photos yet. Drag one here.')).toBeVisible()
+  // A wood has no flat colour: the website's own small picture of it. A name with none on file: the pale ring
+  await expect(box('Birch').getByRole('heading').locator('[data-swatch="image"]')).toHaveCount(1)
+  await expect(box(/^Teal/).getByRole('heading').locator('[data-swatch="none"]')).toHaveCount(1)
+
+  // Dragged into another box (onto its photo all the same): it belongs to that finish and shows its values, and
+  // keeps its place in the product's order, so it is after Oak's own photo there. One row is written
+  await tilesIn('Birch').nth(1).dragTo(tilesIn('Oak').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Oak')).toHaveText(['E2E oak front', 'E2E birch side'])
+  await expect(tilesIn('Birch')).toHaveText(['E2E birch front'])
+  await expect.poll(() => slideshowOf(id)).toEqual([
+    { alt: 'E2E birch front', variant: birch, shows: ['Birch'], position: 0 },
+    { alt: 'E2E oak front', variant: oak, shows: ['Oak'], position: 1 },
+    { alt: 'E2E birch side', variant: oak, shows: ['Oak'], position: 2 },
+    { alt: 'E2E being made', variant: null, shows: [], position: 3 },
+    { alt: 'E2E sizes', variant: null, shows: [], position: 4 },
+  ])
+  // Then dragged to the front of its new box: the two trade the places Oak's photos hold, and it leads the slideshow
+  await tilesIn('Oak').nth(1).dragTo(tilesIn('Oak').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Oak')).toHaveText(['E2E birch side', 'E2E oak front'])
+  await expect.poll(async () => (await slideshowOf(id)).map((p) => p.alt)).toEqual(['E2E birch front', 'E2E birch side', 'E2E oak front', 'E2E being made', 'E2E sizes'])
+  // The options list follows: Oak's photo is now the one that leads its slideshow
+  const list = card(page, 'Options and prices').getByRole('group', { name: 'Options list' })
+  await expect(list.getByRole('img', { name: 'The photo for Oak' })).toHaveAttribute('src', '/images/kit/table.svg')
+
+  // Dragged into an empty box, and into Every colour
+  await tilesIn('Every colour').nth(0).dragTo(box(/^Teal/))
+  await expect(tilesIn(/^Teal/)).toHaveText(['E2E being made'])
+  await expect.poll(async () => (await slideshowOf(id)).find((p) => p.alt === 'E2E being made')).toMatchObject({ variant: teal, shows: ['Teal'] })
+  await tilesIn('Oak').nth(1).dragTo(box('Every colour'))
+  await expect(tilesIn('Every colour')).toHaveText(['E2E oak front'])
+  await expect.poll(async () => (await slideshowOf(id)).find((p) => p.alt === 'E2E oak front')).toMatchObject({ variant: null, shows: [] })
+
+  // The same from a tile's menu: Move to another box, and earlier and later within its own
+  await photos.getByRole('button', { name: 'Move E2E oak front', exact: true }).click()
+  await expect(page.getByRole('menuitem')).toHaveText(['Move to Birch', 'Move to Oak', 'Move to Teal'])
+  await page.getByRole('menuitem', { name: 'Move to Birch' }).click()
+  await expect(tilesIn('Birch')).toHaveText(['E2E birch front', 'E2E oak front'])
+  await expect.poll(async () => (await slideshowOf(id)).find((p) => p.alt === 'E2E oak front')).toMatchObject({ variant: birch, shows: ['Birch'] })
+  await photos.getByRole('button', { name: 'Move E2E oak front', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Move earlier' }).click()
+  await expect(tilesIn('Birch')).toHaveText(['E2E oak front', 'E2E birch front'])
+  await expect.poll(async () => (await slideshowOf(id)).filter((p) => p.variant === birch).map((p) => p.alt)).toEqual(['E2E oak front', 'E2E birch front'])
+
+  // The drawing stays apart: it has no menu, and it cannot be put in a finish's box
+  await expect(photos.getByRole('button', { name: 'Move E2E sizes', exact: true })).toHaveCount(0)
+  const [drawing] = await database()`select id from catalog_photos where product_id = ${id} and is_dimensions`
+  expect(await act(page, baseURL, 'placePhoto', { id: drawing.id, before: null, box: { variantId: birch } })).toContain('That option is gone.')
+
+  // Choose photo on a shelf: the photo joins that finish's slideshow, first
+  await list.getByRole('button', { name: 'Choose photo for Birch' }).click()
+  const chooser = page.getByRole('dialog', { name: 'Photo for Birch' })
+  await expect(chooser.getByText("It becomes the first photo of this one's slideshow. The cart shows it too.")).toBeVisible()
+  await expect(chooser.getByRole('button', { name: 'No photo' })).toHaveCount(0)
+  await chooser.getByRole('button', { name: 'E2E being made' }).click()
+  await expect(chooser).toBeHidden()
+  await expect.poll(async () => (await slideshowOf(id)).filter((p) => p.variant === birch).map((p) => p.alt)).toEqual(['E2E being made', 'E2E oak front', 'E2E birch front'])
+
+  // A variant renamed: its photos show the new value at once (the website picks a slideshow by it)
+  expect(await act(page, baseURL, 'saveVariant', { id: birch, values: ['Maple'], forSale: true })).toContain(OK)
+  expect((await slideshowOf(id)).filter((p) => p.variant === birch).map((p) => p.shows)).toEqual([['Maple'], ['Maple'], ['Maple']])
+  expect((await slideshowOf(id)).map((p) => p.position)).toEqual([0, 1, 2, 3, 4])
+  expect(errors).toEqual([])
+})
+
+test("a shelf's photos are boxed by what they show, and a move inside a box never changes it: only another box does", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const { id, variantIds } = await makeProduct('Rack', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small']])
+  const [birchSmall, birchLarge, oakSmall] = variantIds
+  await database()`update catalog_products set collection_id = ${await shelfCollection()} where id = ${id}`
+  // Rows of each shape. The website files a photo by what it shows (option_values), tied or not: one that shows
+  // the finish alone is in every Birch size's slideshow there
+  await insertTiedPhoto(id, 'chair', 0, 'E2E birch alone', null, ['Birch'])
+  await insertTiedPhoto(id, 'stool', 1, 'E2E being made', null, [])
+  await insertTiedPhoto(id, 'table', 2, 'E2E small tied', birchSmall, ['Birch', 'Small'])
+  await insertTiedPhoto(id, 'chair', 3, 'E2E small untied', null, ['birch', 'small'])
+  const shown = async (alt: string) => {
+    const row = (await slideshowOf(id)).find((p) => p.alt === alt)!
+    return { variant: row.variant, shows: row.shows }
+  }
+  await page.goto(`/products/${id}`)
+  const photos = card(page, 'Photos')
+  const box = (name: string | RegExp) => photos.getByRole('region', { name })
+  const tilesIn = (name: string | RegExp) => box(name).getByRole('button', { name: /^E2E / })
+
+  // An untied photo that shows a variant's values is in that variant's box; one that shows a finish alone is with
+  // every option, and its tile says what the website will file it by
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E small tied', 'E2E small untied'])
+  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website', 'E2E being made'])
+  await expect(box('Birch / Large').getByText('No photos yet. Drag one here.')).toBeVisible()
+  // The options list shows the photo that leads the slideshow, tied or not
+  const list = card(page, 'Options and prices').getByRole('group', { name: 'Options list' })
+  await expect(list.getByRole('img', { name: 'The photo for Birch / Small' })).toHaveAttribute('src', '/images/kit/table.svg')
+
+  // Reordered inside Every option, from the menu and by dragging: its place changes, what it shows does not
+  await photos.getByRole('button', { name: 'Move E2E birch alone', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Move later' }).click()
+  await expect(tilesIn('Every option')).toHaveText(['E2E being made', 'E2E birch aloneShows Birch on the website'])
+  await expect.poll(async () => (await slideshowOf(id)).filter((p) => p.variant === null && p.alt !== 'E2E small untied').map((p) => p.alt)).toEqual(['E2E being made', 'E2E birch alone'])
+  expect(await shown('E2E birch alone')).toEqual({ variant: null, shows: ['Birch'] })
+  await tilesIn('Every option').nth(1).dragTo(tilesIn('Every option').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website', 'E2E being made'])
+  await expect.poll(async () => (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E birch alone') < (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E being made')).toBe(true)
+  expect(await shown('E2E birch alone')).toEqual({ variant: null, shows: ['Birch'] })
+
+  // Reordered inside a variant's box: the untied one stays untied and keeps its own spelling; the tied one its tie
+  await tilesIn('Birch / Small').nth(1).dragTo(tilesIn('Birch / Small').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E small untied', 'E2E small tied'])
+  await expect.poll(async () => (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E small untied') < (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E small tied')).toBe(true)
+  expect(await shown('E2E small untied')).toEqual({ variant: null, shows: ['birch', 'small'] })
+  expect(await shown('E2E small tied')).toEqual({ variant: birchSmall, shows: ['Birch', 'Small'] })
+  await expect(list.getByRole('img', { name: 'The photo for Birch / Small' })).toHaveAttribute('src', '/images/kit/chair.svg')
+
+  // Into another box: it belongs to that variant and shows its values, never none
+  await tilesIn('Birch / Small').nth(1).dragTo(box('Birch / Large'))
+  await expect(tilesIn('Birch / Large')).toHaveText(['E2E small tied'])
+  await expect.poll(() => shown('E2E small tied')).toEqual({ variant: birchLarge, shows: ['Birch', 'Large'] })
+  // Into Every option: it belongs to none and shows none, the only move that empties what a photo shows
+  await tilesIn('Birch / Large').nth(0).dragTo(box('Every option'))
+  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website', 'E2E being made', 'E2E small tied'])
+  await expect.poll(() => shown('E2E small tied')).toEqual({ variant: null, shows: [] })
+  // Out of Every option, from the menu: the finish it showed alone becomes that variant's values
+  await photos.getByRole('button', { name: 'Move E2E birch alone', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Move to Oak / Small' }).click()
+  await expect(tilesIn('Oak / Small')).toHaveText(['E2E birch alone'])
+  await expect.poll(() => shown('E2E birch alone')).toEqual({ variant: oakSmall, shows: ['Oak', 'Small'] })
+  // Nothing else was touched on the way, and the order is numbered once
+  expect(await shown('E2E small untied')).toEqual({ variant: null, shows: ['birch', 'small'] })
+  expect(await shown('E2E being made')).toEqual({ variant: null, shows: [] })
+  expect((await slideshowOf(id)).map((p) => p.position)).toEqual([0, 1, 2, 3])
+  expect(errors).toEqual([])
+})
+
+test("every photo move on a shelf is undone from the page, and every row is then as it was: to another box and back, within a box and back, Choose photo and back", async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  // As the real rack is: two photos for every option first, then one for each finish and size
+  const { id, variantIds } = await makeProduct('Undo', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small']])
+  const [birchSmall, birchLarge, oakSmall] = variantIds
+  await database()`update catalog_products set collection_id = ${await shelfCollection()} where id = ${id}`
+  await insertTiedPhoto(id, 'chair', 0, 'E2E every one', null, [])
+  await insertTiedPhoto(id, 'stool', 1, 'E2E every two', null, [])
+  await insertTiedPhoto(id, 'table', 2, 'E2E birch small', birchSmall, ['Birch', 'Small'])
+  await insertTiedPhoto(id, 'chair', 3, 'E2E birch large', birchLarge, ['Birch', 'Large'])
+  await insertTiedPhoto(id, 'stool', 4, 'E2E oak small', oakSmall, ['Oak', 'Small'])
+  /** Every row of the product's photos, whole: what a move and its reverse must leave as it was. */
+  const rowsNow = async () =>
+    (await database()`select id, position, alt, variant_id, option_values, is_dimensions, url from catalog_photos where product_id = ${id} order by id`).map((p) => ({ ...p }))
+  const start = await rowsNow()
+  const differing = async () => (await rowsNow()).filter((row, at) => JSON.stringify(row) !== JSON.stringify(start[at])).map((row) => row.alt)
+  await page.goto(`/products/${id}`)
+  const photos = card(page, 'Photos')
+  const box = (name: string | RegExp) => photos.getByRole('region', { name })
+  const tilesIn = (name: string | RegExp) => box(name).getByRole('button', { name: /^E2E / })
+  const menu = async (photo: string, item: string) => {
+    await photos.getByRole('button', { name: `Move ${photo}`, exact: true }).click()
+    await page.getByRole('menuitem', { name: item, exact: true }).click()
+  }
+
+  // 1. The only photo of a box dragged to another box, and brought back from the menu. Only its own row changed
+  await tilesIn('Birch / Small').nth(0).dragTo(tilesIn('Birch / Large').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Birch / Large')).toHaveText(['E2E birch small', 'E2E birch large'])
+  await expect.poll(differing).toEqual(['E2E birch small'])
+  await menu('E2E birch small', 'Move to Birch / Small')
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E birch small'])
+  await expect.poll(differing).toEqual([])
+
+  // 2. From the menu to Every option (it shows where its place puts it: last there), and dragged back
+  await menu('E2E oak small', 'Move to Every option')
+  await expect(tilesIn('Every option')).toHaveText(['E2E every one', 'E2E every two', 'E2E oak small'])
+  await expect.poll(differing).toEqual(['E2E oak small'])
+  await tilesIn('Every option').nth(2).dragTo(box('Oak / Small'))
+  await expect(tilesIn('Oak / Small')).toHaveText(['E2E oak small'])
+  await expect.poll(differing).toEqual([])
+  // and the first of all the photos to a box and back: it is still the first (the Products page leads with it)
+  await menu('E2E every one', 'Move to Birch / Large')
+  await expect(tilesIn('Birch / Large')).toHaveText(['E2E every one', 'E2E birch large'])
+  await expect.poll(differing).toEqual(['E2E every one'])
+  await menu('E2E every one', 'Move to Every option')
+  await expect.poll(differing).toEqual([])
+
+  // 3. Within a box, by dragging, and back from the menu
+  await tilesIn('Every option').nth(1).dragTo(tilesIn('Every option').nth(0), { targetPosition: { x: 6, y: 30 } })
+  await expect(tilesIn('Every option')).toHaveText(['E2E every two', 'E2E every one'])
+  await expect.poll(async () => (await differing()).sort()).toEqual(['E2E every one', 'E2E every two'])
+  await menu('E2E every two', 'Move later')
+  await expect(tilesIn('Every option')).toHaveText(['E2E every one', 'E2E every two'])
+  await expect.poll(differing).toEqual([])
+
+  // 4. Choose photo: Oak's photo made the first of Birch / Small's. It and the one it went before trade the places
+  // that box holds. Back in two moves in the Photos card: later within the box, then to its own box
+  const list = card(page, 'Options and prices').getByRole('group', { name: 'Options list' })
+  await list.getByRole('button', { name: 'Choose photo for Birch / Small' }).click()
+  await page.getByRole('dialog', { name: 'Photo for Birch / Small' }).getByRole('button', { name: 'E2E oak small' }).click()
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E oak small', 'E2E birch small'])
+  await expect.poll(async () => (await differing()).sort()).toEqual(['E2E birch small', 'E2E oak small'])
+  await menu('E2E oak small', 'Move later')
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E birch small', 'E2E oak small'])
+  await menu('E2E oak small', 'Move to Oak / Small')
+  await expect(tilesIn('Oak / Small')).toHaveText(['E2E oak small'])
+  await expect.poll(differing).toEqual([])
+  expect(await rowsNow()).toEqual(start)
+  expect(errors).toEqual([])
+})
+
+test("the database moves a photo by placePhotoIn's own rule: sixty moves of every kind, the rows equal to the page's each time", async () => {
+  const { id, variantIds } = await makeProduct('moves', ['Color', 'Size'], [['Birch', 'Small'], ['Birch', 'Large'], ['Oak', 'Small']])
+  const [birchSmall, birchLarge, oakSmall] = variantIds
+  const variants = [
+    { id: birchSmall, optionValues: ['Birch', 'Small'] },
+    { id: birchLarge, optionValues: ['Birch', 'Large'] },
+    { id: oakSmall, optionValues: ['Oak', 'Small'] },
+  ]
+  // Rows of every shape, at places with gaps and a tie as old rows may have: tied and showing its variant, untied
+  // and showing a variant, untied and showing a finish alone, showing nothing, tied and showing nothing, tied to
+  // one variant and showing another, showing values no variant has, and the drawing
+  const shapes: [number, string | null, string[], boolean][] = [
+    [0, null, [], false],
+    [3, birchSmall, ['Birch', 'Small'], false],
+    [3, null, [' birch', 'SMALL'], false],
+    [5, null, ['Birch'], false],
+    [9, oakSmall, [], false],
+    [10, oakSmall, ['Birch', 'Large'], false],
+    [11, null, [], true],
+    [12, null, ['Cherry', 'Small'], false],
+    [12, birchLarge, ['Birch', 'Large'], false],
+  ]
+  for (const [position, variantId, shows, isDimensions] of shapes) await insertTiedPhoto(id, 'chair', position, `E2E ${position}`, variantId, shows, isDimensions)
+  const stored = async (): Promise<ProductPhoto[]> =>
+    (await database()`select id, url, alt, position, is_dimensions, variant_id, option_values from catalog_photos where product_id = ${id} order by position, id`).map((p, at) => ({
+      id: String(p.id),
+      url: String(p.url),
+      alt: String(p.alt),
+      // the page is handed the photos in order; a move numbers them again from 0
+      position: at,
+      isDimensions: Boolean(p.is_dimensions),
+      variantId: p.variant_id === null ? null : String(p.variant_id),
+      optionValues: p.option_values as string[],
+    }))
+  const told = (photos: readonly ProductPhoto[]) => photos.map((p) => ({ id: p.id, variantId: p.variantId, optionValues: p.optionValues }))
+  // The same sixty every run: a failure names its move
+  let seed = 20261217
+  const pick = <T>(list: readonly T[]): T => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    return list[seed % list.length]
+  }
+  const boxes: PhotoPlace['box'][] = [undefined, { variantId: null }, { variantId: null }, { variantId: birchSmall }, { variantId: birchLarge }, { variantId: oakSmall }]
+  let model = await stored()
+  let kept = 0
+  let boxed = 0
+  let refused = 0
+  for (let move = 0; move < 60; move++) {
+    const me = pick(model)
+    const box = pick(boxes)
+    // with a box: no place (it keeps its own), last of the box, or before any photo (one of another box is refused)
+    const before = pick(box === undefined ? [null, ...model.map((p) => p.id)] : [undefined, undefined, undefined, null, null, ...model.map((p) => p.id)])
+    const place: PhotoPlace = { ...(before === undefined ? {} : { before }), ...(box === undefined ? {} : { box }) }
+    const said = `move ${move}: ${JSON.stringify(place)}`
+    const [, [answer]] = (await send([lockProductOfPhoto(me.id), placePhotoRow({ id: me.id, ...place })])) as Record<string, unknown>[][]
+    const after = await stored()
+    const expected = placePhotoIn(model, me.id, place, variants)
+    // The drawing is in no box (the page offers no such move): refused, nothing written
+    if (me.isDimensions && box !== undefined) {
+      expect({ found: Number(answer.found), written: Number(answer.written) }, said).toEqual({ found: 0, written: 0 })
+      expect(expected, said).toBeNull()
+      expect(told(after), said).toEqual(told(model))
+      continue
+    }
+    expect(Number(answer.found), said).toBe(1)
+    expect(Number(answer.placed), said).toBe(expected === null ? 0 : 1)
+    expect(told(after), said).toEqual(told(expected ?? model))
+    const mine = (photos: readonly ProductPhoto[]) => photos.find((p) => p.id === me.id)!
+    if (expected === null) refused++
+    else if (JSON.stringify(told([mine(after)])) === JSON.stringify(told([mine(model)]))) kept++
+    else boxed++
+    model = after
+  }
+  // all three happen among the sixty: moves that keep what the photo shows, moves that change its box, and
+  // moves refused because the photo to go before is not one of that box's
+  expect(kept).toBeGreaterThan(5)
+  expect(boxed).toBeGreaterThan(5)
+  expect(refused).toBeGreaterThan(5)
+  // and the order is numbered once, with no gap and no tie
+  expect((await database()`select position from catalog_photos where product_id = ${id} order by position, id`).map((p) => p.position)).toEqual(shapes.map((_, at) => at))
+})
+
+test('two photo moves at once, both held at the lock: both land, one after the other, and the order is still numbered once', async ({ page, context, baseURL }) => {
+  test.setTimeout(HELD_TEST_MS)
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const { id, variantIds } = await makeProduct('two moves at once', ['Color'], [['Birch'], ['Oak']])
+  const a = await insertTiedPhoto(id, 'chair', 0, 'E2E a', variantIds[0], ['Birch'])
+  await insertTiedPhoto(id, 'stool', 1, 'E2E b', variantIds[0], ['Birch'])
+  await insertTiedPhoto(id, 'table', 2, 'E2E c', null, [])
+  const d = await insertTiedPhoto(id, 'chair', 3, 'E2E d', null, [])
+  const before = await slideshowOf(id)
+  // As two tabs would: one drags d to the front, the other drags a into Oak's box. Neither lands while the row is held
+  const answers = await whileRowLocked(
+    'catalog_products',
+    id,
+    () => Promise.all([act(page, baseURL, 'placePhoto', { id: d, before: a }), act(page, baseURL, 'placePhoto', { id: a, before: null, box: { variantId: variantIds[1] } })]),
+    async (settled) => {
+      expect(settled()).toBe(false)
+      expect(await slideshowOf(id)).toEqual(before)
+    },
+    2,
+  )
+  expect(answers.filter((answer) => answer.includes(OK))).toHaveLength(2)
+  const after = await slideshowOf(id)
+  // Every photo once, numbered 0 to 3 with no gap and no tie, whichever ran first
+  expect(after.map((p) => p.position)).toEqual([0, 1, 2, 3])
+  expect(after.map((p) => p.alt).sort()).toEqual(['E2E a', 'E2E b', 'E2E c', 'E2E d'])
+  // a is Oak's and shows Oak, where it was in the order (a move into a box with no other photo changes no place).
+  // d went just before a. Whichever ran first the rows are the same: neither move was lost or half done
+  expect(after.find((p) => p.alt === 'E2E a')).toMatchObject({ variant: variantIds[1], shows: ['Oak'], position: 1 })
+  expect(after.map((p) => p.alt)).toEqual(['E2E d', 'E2E a', 'E2E b', 'E2E c'])
 })
 
 test('the upload token route: refused to a creator and to nobody signed in, and for a pathname that is not a product\'s', async ({ page, context, baseURL }) => {

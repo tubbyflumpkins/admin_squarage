@@ -42,6 +42,8 @@ export type Product = {
   tags: string[]
   collectionId: string | null
   collectionTitle: string | null
+  /** Its collection's handle, or null: the website picks the page that draws a product by it (website.ts). */
+  collectionHandle: string | null
   optionNames: string[]
   /** The labs design it is made from (a preset's id or a saved design's), or null. */
   designId: string | null

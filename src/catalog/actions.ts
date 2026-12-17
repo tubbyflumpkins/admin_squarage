@@ -14,8 +14,8 @@ import { tagsOf } from './catalog'
 import { getDesign } from './queries'
 import { COLLECTION_TEXT_MAX, HANDLE_MAX, OPTION_TEXT_MAX, PHOTO_SIDE_MAX, TAGS_MAX, TAG_MAX, TITLE_MAX, containedValuesProblem, firstFreeHandle, handleProblemWithin, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
 import {
-  deletePhoto, deleteVariant, insertPhoto, insertVariant, lockProduct, lockProductOfPhoto, lockProductOfVariant, movePhotoRow, moveVariantRow, updatePhoto, updateVariant,
-  writeOptionNames,
+  deletePhoto, deleteVariant, insertPhoto, insertVariant, lockProduct, lockProductOfPhoto, lockProductOfVariant, moveVariantRow, placePhotoRow, setVariantPhotoRow,
+  syncPhotoValues, updatePhoto, updatePrices, updateVariant, writeOptionNames,
 } from './statements'
 
 // The catalog's writes: products, their options and variants, and collections. Admins only (section products).
@@ -70,14 +70,28 @@ const namesSchema = z.object({
   // What every variant there is gets for a name being added; blank is none
   fill: optionText.optional(),
 })
+const priceCents = z.number().int().min(0, 'A price cannot be below zero.').max(999_999_999, 'That is more than a price can be.')
 const variantFields = {
   values: z.array(optionText.min(1, 'Give each option a value.')).max(10),
-  priceCents: z.number().int().min(0, 'A price cannot be below zero.').max(999_999_999, 'That is more than a price can be.'),
+  priceCents,
   weightLb: z.number().int().min(0, 'A weight cannot be below zero.').max(100_000, 'Keep the weight under 100,000 lb.').nullable(),
   forSale: z.boolean(),
 }
-const addVariantSchema = z.object({ productId: id, ...variantFields })
-const saveVariantSchema = z.object({ id, ...variantFields })
+// A price or a weight that is not sent: a new variant takes the last one's (in the insert itself); one that is there keeps
+// its own. The product page sends no weight, and a price only for a new variant on a product whose prices differ
+const variantInput = { values: variantFields.values, forSale: variantFields.forSale, priceCents: variantFields.priceCents.optional(), weightLb: variantFields.weightLb.optional() }
+const addVariantSchema = z.object({ productId: id, ...variantInput })
+const saveVariantSchema = z.object({ id, ...variantInput })
+// One price, and which of the product's variants it is set on (pricing.ts): all, an option's value, or one variant
+const pricesSchema = z.object({
+  productId: id,
+  scope: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('all') }),
+    z.object({ kind: z.literal('option'), at: z.number().int().min(0).max(9), value: z.string().min(1).max(OPTION_TEXT_MAX) }),
+    z.object({ kind: z.literal('variant'), variantId: id }),
+  ]),
+  priceCents,
+})
 
 const photoSide = z
   .number()
@@ -91,6 +105,13 @@ const savePhotoSchema = z.object({
   variantId: id.nullable(),
   isDimensions: z.boolean(),
 })
+
+// Where a photo is put (PhotoPlace, photoOrder.ts): with no box before another photo or last; with `box` in that box,
+// keeping its place unless `before` gives it one among that box's photos. A place or a box, or there is nothing to do
+const placePhotoSchema = z
+  .object({ id, before: id.nullable().optional(), box: z.object({ variantId: id.nullable() }).optional() })
+  .refine((place) => place.before !== undefined || place.box !== undefined)
+const variantPhotoSchema = z.object({ variantId: id, photoId: id.nullable() })
 
 const CHECK = 'Check the marked fields.'
 const GONE = 'That product is gone.'
@@ -109,6 +130,8 @@ const NO_PHOTO_STORE = 'Photo storage is not connected yet.'
 const NOT_IN_STORE = 'That file is not in the photo store.'
 const PHOTO_GONE = 'That photo is gone.'
 const OPTION_GONE = 'That option is gone.'
+const PHOTOS_CHANGED = 'The photos have changed. Look again.'
+const NOT_ITS_PHOTO = 'That photo cannot be used here.'
 
 const PRODUCT_HANDLE = 'catalog_products_handle_unique'
 const COLLECTION_HANDLE = 'catalog_collections_handle_unique'
@@ -369,10 +392,14 @@ export async function deleteCollection(input: unknown): Promise<ActionResult> {
 
 type Row = Record<string, unknown>
 
-/** One transaction: the product's lock, then the write. Hands back what each answered. */
-async function lockedWrite(lock: SQL, write: SQL): Promise<{ locked: boolean; rows: Row[] }> {
+/**
+ * One transaction: the product's lock, then the write, then `after` when given (it sees what the write left: the
+ * photos' shown values brought in step with their variants'). Hands back what the lock and the write answered.
+ */
+async function lockedWrite(lock: SQL, write: SQL, after?: SQL): Promise<{ locked: boolean; rows: Row[] }> {
   const store = database()
-  const [held, answer] = (await store.batch([store.execute(lock), store.execute(write)])) as { rows: Row[] }[]
+  const statements = [store.execute(lock), store.execute(write), ...(after ? [store.execute(after)] : [])] as [ReturnType<typeof store.execute>, ...ReturnType<typeof store.execute>[]]
+  const [held, answer] = (await store.batch(statements)) as { rows: Row[] }[]
   return { locked: held.rows.length > 0, rows: answer.rows }
 }
 
@@ -440,7 +467,8 @@ export async function saveOptionNames(input: unknown): Promise<ActionResult> {
     const fill = data.fill === undefined || data.fill === '' ? null : data.fill
     if (change.kind === 'add' && fill === null) return fail(CHECK, { fill: FILL_NEEDED })
     if (change.kind === 'add' && fill !== null) await notPartOfAnother(data.id, [fill], 'fill')
-    const written = await lockedWrite(lockProduct(data.id), writeOptionNames({ productId: data.id, stored, names: data.names, change, fill }))
+    // A photo tied to a variant shows that variant's values: brought in step in the same transaction
+    const written = await lockedWrite(lockProduct(data.id), writeOptionNames({ productId: data.id, stored, names: data.names, change, fill }), syncPhotoValues(sql`${data.id}`))
     if (!written.locked) return refused(GONE)
     if (Number(written.rows[0]?.saved) !== 1) {
       const now = await read()
@@ -474,7 +502,11 @@ export async function addVariant(input: unknown): Promise<ActionResult<{ id: str
   }
 }
 
-/** Everything a variant has. Refused when another variant of the product has the same values (trimmed, without case). */
+/**
+ * A variant's values and whether it is for sale; its price and weight too, only when sent (the product page sends
+ * neither: savePrices sets prices, the Shipping card weights). Refused when another variant of the product has
+ * the same values (trimmed, without case).
+ */
 export async function saveVariant(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('products')
@@ -482,7 +514,8 @@ export async function saveVariant(input: unknown): Promise<ActionResult> {
     const [own] = await database().select({ productId: catalogVariants.productId }).from(catalogVariants).where(eq(catalogVariants.id, data.id)).limit(1)
     if (!own) return refused(VARIANT_GONE)
     await notPartOfAnother(own.productId, data.values, 'values', data.id)
-    const written = await lockedWrite(lockProductOfVariant(data.id), updateVariant(data))
+    // A photo tied to it shows its values: brought in step in the same transaction
+    const written = await lockedWrite(lockProductOfVariant(data.id), updateVariant(data), syncPhotoValues(sql`select v.product_id from catalog_variants v where v.id = ${data.id}`))
     if (!written.locked) return refused(VARIANT_GONE)
     if (written.rows.length === 0) {
       const [variant] = await database().select({ productId: catalogVariants.productId }).from(catalogVariants).where(eq(catalogVariants.id, data.id)).limit(1)
@@ -530,9 +563,50 @@ export async function removeVariant(input: unknown): Promise<ActionResult> {
   }
 }
 
+/**
+ * One price, set on the product's variants the scope names (pricing.ts): every one (a product whose colours all
+ * cost the same has one price), the ones with a value of one option (a shelf's sizes), or one variant. One
+ * statement behind the product's lock; nothing else of a variant changes. The feed still carries a price a variant.
+ */
+export async function savePrices(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = pricesSchema.parse(input)
+    const written = await lockedWrite(lockProduct(data.productId), updatePrices(data.productId, data.scope, data.priceCents))
+    if (!written.locked) return refused(GONE)
+    // Nothing matched: the value or the variant the page showed is no longer the product's
+    if (written.rows.length === 0) return refused(data.scope.kind === 'variant' ? VARIANT_GONE : OPTIONS_CHANGED)
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * The one photo the website shows for a variant, on a product with one photo a colour: that photo then belongs
+ * to the variant alone, and any other photo that belonged to it belongs to every option. Null is no photo. One
+ * statement behind the product's lock; rows only. A photo that is another product's, the drawing, or gone is refused.
+ */
+export async function setVariantPhoto(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = variantPhotoSchema.parse(input)
+    const written = await lockedWrite(lockProductOfVariant(data.variantId), setVariantPhotoRow(data))
+    const answer = written.rows[0]
+    if (!written.locked || Number(answer?.variant) !== 1) return refused(VARIANT_GONE)
+    if (Number(answer?.allowed) !== 1) return refused(NOT_ITS_PHOTO)
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
 // Photos. The file is uploaded from the browser straight to the photo store (upload.ts, through the token
 // route); addPhoto then records it, trusting the browser for the address and the picture's size alone. Every
-// write is one transaction behind the product's lock, as the variants' are. Nothing deletes from the store.
+// write is one transaction behind the product's lock, as the variants' are. Nothing deletes from the store, and
+// moving a photo or saying what it belongs to changes rows only.
 
 /**
  * Records a file the browser uploaded as the product's photo, placed last, with no alt text: the store is asked
@@ -585,13 +659,25 @@ export async function savePhoto(input: unknown): Promise<ActionResult> {
   }
 }
 
-/** One place earlier or later among the product's photos. At either end it does nothing. */
-export async function movePhoto(input: unknown): Promise<ActionResult> {
+/**
+ * Puts a photo somewhere (PhotoPlace, photoOrder.ts). With no `box`: just before another photo of its product, or
+ * last. With `box` (a variant, or null for every option): into that box, where a move to another box changes what
+ * the photo belongs to and never its place, and `before` gives it a place among that box's photos by rearranging
+ * them among the places they hold. So every move can be undone exactly from the page. Said by ids, so a move from
+ * a page that is behind lands where it was meant or is refused (`before` gone, or not in that box: The photos have
+ * changed.). One statement behind the product's lock; rows only, never a file.
+ */
+export async function placePhoto(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('products')
-    const data = moveSchema.parse(input)
-    const written = await lockedWrite(lockProductOfPhoto(data.id), movePhotoRow(data.id, data.direction))
+    const data = placePhotoSchema.parse(input)
+    if (data.before === data.id) return ok()
+    const written = await lockedWrite(lockProductOfPhoto(data.id), placePhotoRow(data))
+    const answer = written.rows[0]
     if (!written.locked) return refused(PHOTO_GONE)
+    // The photo is there (the lock found its product), so what refused it is the box: not its product's variant, or it is the drawing
+    if (Number(answer?.found) !== 1) return refused(OPTION_GONE)
+    if (Number(answer?.placed) !== 1) return refused(PHOTOS_CHANGED)
     revalidateOffice()
     return ok()
   } catch (error) {

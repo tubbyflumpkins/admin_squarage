@@ -1,14 +1,14 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import type { ProductPhoto, Variant } from './catalog'
 import PhotosCard from './PhotosCard'
-import { savePhoto } from './actions'
+import { placePhoto, savePhoto } from './actions'
 import { sendPhotos } from './upload'
 
 // The upload (upload.ts has its own tests) and the actions are stood in: nothing leaves the page
 vi.mock('./upload', () => ({ sendPhotos: vi.fn() }))
-vi.mock('./actions', () => ({ savePhoto: vi.fn(), movePhoto: vi.fn(), removePhoto: vi.fn() }))
+vi.mock('./actions', () => ({ savePhoto: vi.fn(), placePhoto: vi.fn(), removePhoto: vi.fn() }))
 
 const variants: Variant[] = [
   { id: 'v1', optionValues: ['Black'], priceCents: 45000, weightLb: null, forSale: true },
@@ -21,7 +21,7 @@ const photos: ProductPhoto[] = [
 ]
 
 function card(over: Partial<Parameters<typeof PhotosCard>[0]> = {}) {
-  const props = { productId: 'p1', optionNames: ['Color'], variants, photos, storeConnected: true, ...over }
+  const props = { productId: 'p1', optionNames: ['Color'], variants, photos, page: 'table' as const, storeConnected: true, ...over }
   return render(
     <ToastProvider>
       <PhotosCard {...props} />
@@ -34,18 +34,38 @@ const jpeg = (name: string) => new File(['x'], name, { type: 'image/jpeg' })
 beforeEach(() => {
   vi.mocked(sendPhotos).mockReset()
   vi.mocked(savePhoto).mockReset()
+  vi.mocked(placePhoto).mockReset()
 })
+
+const transfer = () => ({ dataTransfer: { effectAllowed: '', dropEffect: '', setData: vi.fn(), setDragImage: vi.fn() } })
+const tileOf = (name: string | RegExp) => screen.getByRole('button', { name }).closest('[data-sort-tile]') as HTMLElement
+/** Drags a tile onto another (jsdom has no layout, so a tile's left half: just before it), or onto a box (its end), and lets go. */
+async function drag(name: string | RegExp, onto: HTMLElement) {
+  const box = onto.closest('[data-sort-box]') as HTMLElement
+  fireEvent.dragStart(tileOf(name), transfer())
+  fireEvent.dragOver(onto, transfer())
+  // the drop starts the save: awaited, so what the page does while it is out can be read
+  await act(async () => {
+    fireEvent.drop(box, transfer())
+  })
+}
+const tileNames = (within_: HTMLElement = document.body) => Array.from(within_.querySelectorAll('[data-sort-tile] [role="button"]')).map((tile) => tile.getAttribute('aria-labelledby') && document.getElementById(tile.getAttribute('aria-labelledby')!)?.textContent)
 
 test('the photos in order: each named by its alt text or its place, its option or Every option quiet under it, the drawing marked Dimensions; one opens its dialog', async () => {
   card()
   const tiles = screen.getAllByRole('button', { name: /^(The chair from the front|Photo 2|Its sizes)$/ })
-  expect(tiles.map((tile) => tile.textContent)).toEqual(['The chair from the frontEvery option', 'Photo 2Black', 'Its sizesDimensionsEvery option'])
-  expect(tiles.map((tile) => tile.getAttribute('aria-describedby') && document.getElementById(tile.getAttribute('aria-describedby')!)?.textContent)).toEqual(['Every option', 'Black', 'Every option'])
+  expect(tiles.map((tile) => tile.textContent)).toEqual(['The chair from the frontEvery colour', 'Photo 2Black', 'Its sizesEvery colourDimensions'])
+  expect(tiles.map((tile) => tile.getAttribute('aria-describedby') && document.getElementById(tile.getAttribute('aria-describedby')!)?.textContent)).toEqual(['Every colour', 'Black', 'Every colour'])
+  // a splotch of its colour beside what it belongs to: Black is on file for a table
+  expect(tiles[1].querySelector('[data-swatch="colour"]')).not.toBeNull()
+  expect(tiles[0].querySelector('[data-swatch]')).toBeNull()
   expect(within(tiles[2]).getByText('Dimensions')).toBeInTheDocument()
   await userEvent.click(tiles[1])
   const dialog = screen.getByRole('dialog', { name: 'Photo' })
   expect(within(dialog).getByLabelText('Belongs to')).toHaveValue('v1')
-  expect(within(dialog).getByRole('button', { name: 'Move earlier' })).toBeEnabled()
+  // its place is the card's to change, not the dialog's
+  expect(within(dialog).queryByRole('button', { name: 'Move earlier' })).toBeNull()
+  expect(dialog.querySelector('[data-swatch="colour"]')).not.toBeNull()
   expect(within(dialog).getByRole('switch', { name: 'Dimensions drawing' })).toHaveAttribute('aria-checked', 'false')
 })
 
@@ -108,14 +128,14 @@ test('several files: sent one call for all, the line counts along, the button wa
   expect(screen.getByRole('button', { name: 'Add photos' })).toBeEnabled()
 })
 
-test("a photo in the store is asked of the optimizer at the size it is drawn: a tile's 16rem, the dialog's 8rem box", async () => {
+test("a photo in the store is asked of the optimizer at the size it is drawn: a tile's 10rem, the dialog's 8rem box", async () => {
   // Invented: the store's real host is never written in this repo
   const host = 'teststore123.public.blob.vercel-storage.com'
   vi.stubEnv('NEXT_PUBLIC_PHOTO_HOST', host)
   try {
     card({ photos: [{ ...photos[0], url: `https://${host}/catalog/p1/chair-Ab12.png` }] })
     const tile = screen.getByRole('button', { name: 'The chair from the front' })
-    expect(tile.querySelector('img')).toHaveAttribute('sizes', '16rem')
+    expect(tile.querySelector('img')).toHaveAttribute('sizes', '10rem')
     await userEvent.click(tile)
     expect(within(screen.getByRole('dialog', { name: 'Photo' })).getByRole('img')).toHaveAttribute('sizes', '8rem')
   } finally {
@@ -136,11 +156,11 @@ test('uploads paused (the repo backup is on): one line says so and Add photos is
   expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'The stool', variantId: 'v1', isDimensions: false })
 })
 
-test('the alt text says the website reads it, and the photo shows the option values it is marked with', async () => {
+test('the alt text says where the website uses it, and the photo shows the option values it is marked with', async () => {
   card()
   await userEvent.click(screen.getByRole('button', { name: 'Photo 2' }))
   const dialog = screen.getByRole('dialog', { name: 'Photo' })
-  expect(within(dialog).getByText(/The website reads this text/)).toBeInTheDocument()
+  expect(within(dialog).getByText(/On the website: Read out for the photo, and shown if it cannot load\. Name an option here only when the photo shows it\./)).toBeInTheDocument()
   expect(within(dialog).getByText('Shows: Black.')).toBeInTheDocument()
 })
 
@@ -156,4 +176,206 @@ test('an alt that names a value the photo is not marked as showing warns, and st
   expect(within(dialog).getByText(/names Natural, which this photo is not marked as showing/)).toBeInTheDocument()
   await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
   expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'Black stool by the Natural wall', variantId: 'v1', isDimensions: false })
+})
+
+// Photos by drag. The order is the product's one order (the website's); the card shows a move at once and saves it.
+describe('one grid (a product the website gives one slideshow)', () => {
+  test('a photo dragged onto another goes just before it: shown at once, and saved by the two ids, with no box', async () => {
+    let finish: (result: { ok: true; data: undefined }) => void = () => {}
+    vi.mocked(placePhoto).mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+    card()
+    expect(screen.queryAllByRole('region')).toHaveLength(0)
+    expect(tileNames()).toEqual(['The chair from the front', 'Photo 2', 'Its sizes'])
+    await drag('Its sizes', tileOf('The chair from the front'))
+    expect(placePhoto).toHaveBeenCalledWith({ id: 'ph3', before: 'ph1' })
+    // while it saves, the page already shows it (the place numbers follow: the untitled one is now third)
+    expect(tileNames()).toEqual(['Its sizes', 'The chair from the front', 'Photo 3'])
+    await act(async () => finish({ ok: true, data: undefined }))
+  })
+
+  test('dragged to the end of the grid it goes last; dropped where it is, nothing is sent', async () => {
+    vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
+    const { container } = card()
+    const grid = container.querySelector('[data-sort-box="all"]') as HTMLElement
+    await drag('The chair from the front', grid)
+    expect(placePhoto).toHaveBeenCalledWith({ id: 'ph1', before: null })
+    vi.mocked(placePhoto).mockClear()
+    await drag('The chair from the front', tileOf('Photo 2'))
+    await drag('Its sizes', grid)
+    expect(placePhoto).not.toHaveBeenCalled()
+  })
+
+  test("each tile's menu is the keyboard and touch way: Move earlier, Move later, Move to the front, only where there is somewhere to go", async () => {
+    vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
+    card()
+    const items = async (name: string) => {
+      await userEvent.click(screen.getByRole('button', { name }))
+      const labels = screen.getAllByRole('menuitem').map((item) => item.textContent)
+      await userEvent.keyboard('{Escape}')
+      return labels
+    }
+    expect(await items('Move The chair from the front')).toEqual(['Move later'])
+    expect(await items('Move Photo 2')).toEqual(['Move earlier', 'Move later'])
+    expect(await items('Move Its sizes')).toEqual(['Move earlier', 'Move to the front'])
+    await userEvent.click(screen.getByRole('button', { name: 'Move The chair from the front' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Move later' }))
+    // later is just before the one after its neighbour
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'ph1', before: 'ph3' })
+    await userEvent.click(screen.getByRole('button', { name: 'Move Its sizes' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Move to the front' }))
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'ph3', before: 'ph1' })
+    await userEvent.click(screen.getByRole('button', { name: 'Move Photo 2' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Move later' }))
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'ph2', before: null })
+  })
+
+  test('a move that is refused is a toast, and the photos go back to what is stored', async () => {
+    vi.mocked(placePhoto).mockResolvedValue({ ok: false, message: 'The photos have changed. Look again.' })
+    card()
+    await drag('Its sizes', tileOf('The chair from the front'))
+    expect(await screen.findByText('The photos have changed. Look again.')).toBeInTheDocument()
+    await waitFor(() => expect(tileNames()).toEqual(['The chair from the front', 'Photo 2', 'Its sizes']))
+  })
+
+  test('a chair is one grid too, whatever its colours', () => {
+    card({ page: 'chair' })
+    expect(screen.queryAllByRole('region')).toHaveLength(0)
+    expect(screen.getByText('Drag a photo to reorder. This is the order the website shows.')).toBeInTheDocument()
+  })
+})
+
+describe('a box for each colour (a product the website gives a slideshow a colour)', () => {
+  const shelfVariants: Variant[] = [
+    { id: 'birch', optionValues: ['Birch'], priceCents: 45000, weightLb: null, forSale: true },
+    { id: 'teal', optionValues: ['Teal'], priceCents: 45000, weightLb: null, forSale: true },
+    { id: 'oak', optionValues: ['Oak'], priceCents: 45000, weightLb: null, forSale: true },
+  ]
+  const shot = (id: string, alt: string, position: number, variantId: string | null, isDimensions = false): ProductPhoto => ({
+    id, url: '/images/kit/shelf.svg', alt, position, isDimensions, variantId, optionValues: variantId ? shelfVariants.find((v) => v.id === variantId)!.optionValues : [],
+  })
+  const shelfPhotos = [shot('a', 'Birch front', 0, 'birch'), shot('b', 'Oak front', 1, 'oak'), shot('c', 'Birch side', 2, 'birch'), shot('d', 'Being made', 3, null), shot('e', 'Its sizes', 4, null, true)]
+  const shelf = (over: Partial<Parameters<typeof PhotosCard>[0]> = {}) => card({ page: 'shelf', variants: shelfVariants, photos: shelfPhotos, ...over })
+  const region = (name: string | RegExp) => screen.getByRole('region', { name })
+
+  test("one box a variant in their order, each its slideshow in the product's order with its splotch, then Every colour, and the drawing apart", () => {
+    shelf()
+    expect(screen.getAllByRole('region').map((box) => within(box).getByRole('heading', { level: 4 }).textContent)).toEqual(['Birch', 'TealNo colour on file', 'Oak', 'Every colour', 'Dimensions drawing'])
+    expect(tileNames(region('Birch'))).toEqual(['Birch front', 'Birch side'])
+    expect(tileNames(region('Oak'))).toEqual(['Oak front'])
+    expect(tileNames(region('Every colour'))).toEqual(['Being made'])
+    expect(tileNames(region('Dimensions drawing'))).toEqual(['Its sizes'])
+    expect(within(region(/Teal/)).getByText('No photos yet. Drag one here.')).toBeInTheDocument()
+    // the wood's picture, and a pale ring for a name with no colour on file
+    expect(within(region('Birch')).getByRole('heading').querySelector('[data-swatch="image"]')).not.toBeNull()
+    expect(within(region(/Teal/)).getByRole('heading').querySelector('[data-swatch="none"]')).not.toBeNull()
+    expect(within(region('Every colour')).getByRole('heading').querySelector('[data-swatch]')).toBeNull()
+    // the box says what a photo belongs to: no line of it on the tile
+    expect(screen.getByRole('button', { name: 'Birch front' })).not.toHaveAttribute('aria-describedby')
+  })
+
+  test('dragged within its box it is reordered, still that colour\'s', async () => {
+    vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
+    shelf()
+    await drag('Birch side', tileOf('Birch front'))
+    expect(placePhoto).toHaveBeenCalledWith({ id: 'c', before: 'a', box: { variantId: 'birch' } })
+  })
+
+  test("dragged into another box it belongs to that colour and keeps its place in the product's order: no place is sent, and it shows there at once where that place puts it", async () => {
+    let finish: (result: { ok: true; data: undefined }) => void = () => {}
+    vi.mocked(placePhoto).mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+    shelf()
+    // dropped on a tile of the other box all the same: the box as a whole, never a place in it
+    await drag('Birch side', tileOf('Oak front'))
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'c', box: { variantId: 'oak' } })
+    // Birch side is third of the product's photos and Oak front second: it is after it in Oak's slideshow
+    expect(tileNames(region('Oak'))).toEqual(['Oak front', 'Birch side'])
+    expect(tileNames(region('Birch'))).toEqual(['Birch front'])
+    await act(async () => finish({ ok: true, data: undefined }))
+    vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
+    await drag('Birch front', region('Every colour'))
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'a', box: { variantId: null } })
+    await drag('Being made', region(/Teal/))
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'd', box: { variantId: 'teal' } })
+  })
+
+  test('the drawing does not drag, and nothing is dropped in its box', async () => {
+    shelf()
+    expect(tileOf('Its sizes')).toHaveAttribute('draggable', 'false')
+    await drag('Birch front', region('Dimensions drawing'))
+    expect(placePhoto).not.toHaveBeenCalled()
+    // it has no menu: there is nowhere for it to go
+    expect(screen.queryByRole('button', { name: 'Move Its sizes' })).toBeNull()
+  })
+
+  test("the menu: earlier and later within its box, and Move to each other box", async () => {
+    vi.mocked(placePhoto).mockResolvedValue({ ok: true, data: undefined })
+    shelf()
+    await userEvent.click(screen.getByRole('button', { name: 'Move Birch front' }))
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Move later', 'Move to Teal', 'Move to Oak', 'Move to Every colour'])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Move later' }))
+    // last of its box, not of all the photos
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'a', before: null, box: { variantId: 'birch' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Move Oak front' }))
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Move to Birch', 'Move to Teal', 'Move to Every colour'])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Move to Teal' }))
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'b', box: { variantId: 'teal' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Move Being made' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Move to Birch' }))
+    expect(placePhoto).toHaveBeenLastCalledWith({ id: 'd', box: { variantId: 'birch' } })
+  })
+
+  describe('a box is by what a photo shows, as the website files it', () => {
+    const sized: Variant[] = [
+      { id: 'ws', optionValues: ['Walnut', 'Small'], priceCents: 35000, weightLb: null, forSale: true },
+      { id: 'wl', optionValues: ['Walnut', 'Large'], priceCents: 55000, weightLb: null, forSale: true },
+    ]
+    const row = (id: string, alt: string, position: number, variantId: string | null, optionValues: string[]): ProductPhoto => ({ id, url: '/images/kit/shelf.svg', alt, position, isDimensions: false, variantId, optionValues })
+    const rows = [
+      row('t', 'Tied small', 0, 'ws', ['Walnut', 'Small']),
+      row('u', 'Untied small', 1, null, ['walnut', 'small']),
+      row('f', 'Walnut alone', 2, null, ['Walnut']),
+      row('n', 'Being made', 3, null, []),
+    ]
+    const rack = () => shelf({ optionNames: ['Color', 'Size'], variants: sized, photos: rows })
+
+    test('an untied photo that shows a variant is in its box; one that shows a finish alone is with every option and says what it shows', () => {
+      rack()
+      expect(tileNames(region('Walnut / Small'))).toEqual(['Tied small', 'Untied small'])
+      expect(tileNames(region('Walnut / Large'))).toEqual([])
+      expect(tileNames(region('Every option'))).toEqual(['Walnut alone', 'Being made'])
+      const alone = screen.getByRole('button', { name: 'Walnut alone' })
+      expect(document.getElementById(alone.getAttribute('aria-describedby')!)?.textContent).toBe('Shows Walnut on the website')
+      expect(screen.getByRole('button', { name: 'Being made' })).not.toHaveAttribute('aria-describedby')
+      expect(screen.getByRole('button', { name: 'Untied small' })).not.toHaveAttribute('aria-describedby')
+    })
+
+    test('reordered inside Every option it still says what it shows: the page changes its place and nothing else', async () => {
+      let finish: (result: { ok: true; data: undefined }) => void = () => {}
+      vi.mocked(placePhoto).mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+      rack()
+      await userEvent.click(screen.getByRole('button', { name: 'Move Walnut alone' }))
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Move later' }))
+      expect(placePhoto).toHaveBeenLastCalledWith({ id: 'f', before: null, box: { variantId: null } })
+      // shown at once, while the save is still out
+      expect(tileNames(region('Every option'))).toEqual(['Being made', 'Walnut alone'])
+      const alone = screen.getByRole('button', { name: 'Walnut alone' })
+      expect(document.getElementById(alone.getAttribute('aria-describedby')!)?.textContent).toBe('Shows Walnut on the website')
+      await act(async () => finish({ ok: true, data: undefined }))
+    })
+
+    test('reordered inside a variant\'s box an untied photo stays in it', async () => {
+      let finish: (result: { ok: true; data: undefined }) => void = () => {}
+      vi.mocked(placePhoto).mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+      rack()
+      await drag('Untied small', tileOf('Tied small'))
+      expect(placePhoto).toHaveBeenLastCalledWith({ id: 'u', before: 't', box: { variantId: 'ws' } })
+      expect(tileNames(region('Walnut / Small'))).toEqual(['Untied small', 'Tied small'])
+      await act(async () => finish({ ok: true, data: undefined }))
+    })
+  })
+
+  test('a shelf with no options has nothing to box by: one grid', () => {
+    shelf({ optionNames: [], variants: [{ id: 'v0', optionValues: [], priceCents: 1, weightLb: null, forSale: true }], photos: [shot('d', 'Being made', 0, null)] })
+    expect(screen.queryAllByRole('region')).toHaveLength(0)
+  })
 })
