@@ -910,6 +910,26 @@ test('a Receipt form saved over an order that changed while it was open is refus
   await expect(form.getByLabel('Tax')).toHaveValue('$43.31')
   await form.getByLabel('Shipping').fill('30')
   await expect(form.getByText('Stripe took $568.31. This makes the total $573.31. Nothing is charged or refunded here.')).toBeVisible()
+  await form.getByRole('button', { name: 'Cancel' }).click()
+  await form.getByRole('button', { name: 'Discard' }).click()
+
+  // THE CUSTOMER FORM, the same: its address is changed elsewhere (the label's own change, another tab) while it is open
+  await card(page, 'Customer').getByRole('button', { name: 'Edit' }).click()
+  const customer = page.getByRole('dialog', { name: 'Customer' })
+  const address = '12 Invented Street\nAustin, TX 78701'
+  await sql`update orders set address = ${address}, ship_to = ${JSON.stringify({ name: '', address: { line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } })}::jsonb where id = ${order.id}`
+  await customer.getByLabel('Phone').fill('512-555-0100')
+  await customer.getByRole('button', { name: 'Save' }).click()
+  await expect(customer.getByText(STALE, { exact: true })).toBeVisible()
+  expect(await sql`select customer_phone, address from orders where id = ${order.id}`).toEqual([{ customer_phone: null, address }])
+  await customer.getByRole('button', { name: 'Cancel' }).click()
+  await customer.getByRole('button', { name: 'Discard' }).click()
+  await card(page, 'Customer').getByRole('button', { name: 'Edit' }).click()
+  await expect(customer.getByLabel('Street')).toHaveValue('12 Invented Street')
+  await customer.getByLabel('Phone').fill('512-555-0100')
+  await customer.getByRole('button', { name: 'Save' }).click()
+  await expect(customer).toBeHidden()
+  expect(await sql`select customer_phone, address from orders where id = ${order.id}`).toEqual([{ customer_phone: '512-555-0100', address }])
   expect(errors).toEqual([])
 })
 

@@ -779,7 +779,10 @@ test.describe('the whole payment path, with Stripe stood in', () => {
 
     await page.goto(`/orders/${order.id}`)
     await expect(card(page, 'Receipt').getByText(/by Stripe$/)).toBeVisible()
-    await expect(page.getByText('To make', { exact: true }).first()).toBeVisible()
+    // Paid and still to make: the order is at its first step, with the day to build it by
+    const status = card(page, 'Status')
+    await expect(status.getByRole('list', { name: 'Status of the order' }).locator('button[aria-current="step"]')).toHaveText('Placed')
+    await expect(status.getByText(/^Build by/)).toBeVisible()
     await expectOnSchedule(page)
     // Back from Stripe's form, as its return address brings the customer: paid, no form
     await customer.goto(`${path}?note=back`)
@@ -833,8 +836,12 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     await expect(page.getByText('Unpaid', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('Payment clearing', { exact: true })).toHaveCount(0)
     await expect(card(page, 'Receipt').getByRole('button', { name: 'Mark paid' })).toBeVisible()
+    // The project's address leads to the order, whose page says the to-do in its notice (one sentence, so not an exact match)
     await page.goto(`/projects/${order.projectId}`)
-    await expect(page.getByText(personTaskTitle('failed', order.number), { exact: true })).toBeVisible()
+    await expect(page).toHaveURL(new RegExp(`/orders/${order.id}$`))
+    await expect(page.getByText(`Stripe needs you. ${personTaskTitle('failed', order.number)}.`)).toBeVisible()
+    // and it is an open to-do of the order's project
+    expect(await database()`select count(*)::int as n from tasks where project_id = ${order.projectId} and title = ${personTaskTitle('failed', order.number)} and completed_at is null`).toEqual([{ n: 1 }])
     // No build task went onto the Schedule
     expect(Number((await database()`select count(t.id)::int as n from order_items i join tasks t on t.id = i.task_id where i.order_id = ${order.id}`)[0].n)).toBe(0)
 
