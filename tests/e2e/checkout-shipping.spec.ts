@@ -75,7 +75,8 @@ const headers = () => ({ Authorization: `Bearer ${E2E_STORE_API_SECRET}`, 'x-for
 
 /** A checkout for one variant, then its address priced: what the shipping call answered and what the row holds. */
 async function priced(request: APIRequestContext, variant: string, to: unknown, base = '') {
-  const started = await request.post(`${base}/api/store/checkout`, { headers: headers(), data: { source: { kind: 'cart', lines: [{ variantId: variant, quantity: 1 }] }, delivery: 'ship' } })
+  // The start call is always the main server's (the second has no publishable key, so it cannot start one); only the shipping call goes to `base`
+  const started = await request.post('/api/store/checkout', { headers: headers(), data: { source: { kind: 'cart', lines: [{ variantId: variant, quantity: 1 }] }, delivery: 'ship' } })
   expect(started.status()).toBe(200)
   const { checkoutId } = (await started.json()) as { checkoutId: string }
   const begun = Date.now()
