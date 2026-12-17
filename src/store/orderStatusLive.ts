@@ -5,7 +5,8 @@ import { checkoutPayments } from '@/payments/stripe'
 import { createRateLimit } from '@/lib/rateLimit'
 import { db } from '@/db'
 import { customerAddress, type Answer } from './checkoutCore'
-import { createSessionCache, createStatusHandler, type Found, type OrderView, type StatusDeps, type StatusReads } from './orderStatus'
+import { stepDaysOf } from '@/orders/steps'
+import { VERSION_HEADER, createSessionCache, createStatusHandler, type Found, type OrderView, type StatusDeps, type StatusReads } from './orderStatus'
 
 // The order-status call as this server runs it: the real database and Stripe behind the handler of orderStatus.ts.
 // The route is thin. The limits and the five-second cache are this module's own (plain data and counters; no
@@ -28,7 +29,8 @@ export function liveReads(): StatusReads {
       if (!db) throw new Error('No database.')
       const [order] = (
         await db.execute(sql`
-          select o.id, o.number, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, o.stripe_paid_cents as paid_cents, o.refunded_cents,
+          select o.id, o.number, o.placed_day::text as placed_day, o.paid_day::text as paid_day, o.paid_via, o.cancelled_at is not null as cancelled,
+            o.stripe_paid_cents as paid_cents, o.refunded_cents, o.step, o.step_days,
             o.delivery, o.shipping_cents, o.tax_cents, o.discount_cents, o.ship_to::text as ship_to, o.checkout_id
           from orders o where o.status_token = ${token} limit 1`)
       ).rows
@@ -41,10 +43,14 @@ export function liveReads(): StatusReads {
         ])
         const view: OrderView = {
           number: Number(order.number),
-          paid: order.paid === true,
+          placedDay: String(order.placed_day),
+          paidDay: text(order.paid_day),
+          paidVia: text(order.paid_via),
           cancelled: order.cancelled === true,
           paidCents: whole(order.paid_cents),
           refundedCents: whole(order.refunded_cents),
+          step: text(order.step),
+          stepDays: stepDaysOf(order.step_days),
           delivery: order.delivery as OrderView['delivery'],
           shippingCents: Number(order.shipping_cents),
           taxCents: Number(order.tax_cents),
@@ -75,6 +81,9 @@ const respond = (answer: Answer) => Response.json(answer.body, { status: answer.
 export async function orderStatus(request: Request, token: string, deps: StatusDeps = liveStatusDeps()): Promise<Response> {
   const handle = createStatusHandler({ wrongSecret: (caller, now) => wrong.allow(caller, now), status: (address, now) => calls.allow(address, now) }, customerAddress)
   return respond(
-    await handle({ authorization: request.headers.get('authorization'), callerIp: clientIp(request.headers), clientIp: request.headers.get('x-store-client-ip'), token }, deps),
+    await handle(
+      { authorization: request.headers.get('authorization'), callerIp: clientIp(request.headers), clientIp: request.headers.get('x-store-client-ip'), token, version: request.headers.get(VERSION_HEADER) },
+      deps,
+    ),
   )
 }

@@ -1,4 +1,4 @@
-import { customerPaymentOf, customerStateOf, customerStepsOf, paymentWords, receiptDay, refundedAll, textNumberOf, type CustomerFacts } from './customer'
+import { customerPaymentOf, customerStateOf, customerStepsOf, customerTotalOf, paymentWords, receiptDay, refundedAll, strayStripe, textNumberOf, type CustomerFacts } from './customer'
 
 const facts = (over: Partial<CustomerFacts> = {}): CustomerFacts => ({
   delivery: 'shipping', step: null, stepDays: {}, placedDay: '2026-12-05', paidDay: '2026-12-05', paidVia: 'stripe', cancelled: false, paidCents: 86_625, refundedCents: null, ...over,
@@ -11,6 +11,27 @@ test('refundedAll: Stripe took money and gave all of it back, whatever else the 
   expect(refundedAll({ paidCents: 86_625, refundedCents: null })).toBe(false)
   expect(refundedAll({ paidCents: null, refundedCents: 500 })).toBe(false)
   expect(refundedAll({ paidCents: 0, refundedCents: 0 })).toBe(false)
+  // Stripe was paid for the order, the order is not paid now, or it does not say how it was paid: Stripe's money is the order's
+  for (const how of [{ paidDay: '2026-12-05', paidVia: 'stripe' }, { paidDay: null, paidVia: null }, { paidDay: '2026-12-05', paidVia: null }, {}]) {
+    expect(strayStripe(how)).toBe(false)
+    expect(refundedAll({ paidCents: 5000, refundedCents: 5000, ...how })).toBe(true)
+    expect(customerTotalOf({ paidCents: 5000, refundedCents: null, ...how }, 86_625)).toBe(5000)
+  }
+})
+
+test('a stray Stripe payment on an order paid another way is not the order\'s money: never refunded by it, never its total, never its refund', () => {
+  for (const paidVia of ['cash', 'transfer', 'other', 'shopify']) {
+    const how = { paidDay: '2026-12-05', paidVia }
+    expect(strayStripe(how)).toBe(true)
+    expect(refundedAll({ paidCents: 5000, refundedCents: 5000, ...how })).toBe(false)
+    expect(customerTotalOf({ paidCents: 5000, refundedCents: null, ...how }, 86_625)).toBe(86_625)
+    expect(customerPaymentOf({ paidCents: 5000, refundedCents: 5000, ...how })).toMatchObject({ status: 'paid', refundedCents: 0 })
+    expect(customerStateOf(facts({ paidCents: 5000, refundedCents: 5000, ...how }))).toBe('paid')
+    expect(customerStepsOf(facts({ paidCents: 5000, refundedCents: 5000, ...how }))).not.toEqual([])
+  }
+  // No Stripe amount: the lines, shipping and tax less the discount, never below zero
+  expect(customerTotalOf({ paidCents: null, refundedCents: null }, 86_625)).toBe(86_625)
+  expect(customerTotalOf({ paidCents: null, refundedCents: null }, -5)).toBe(0)
 })
 
 test.each([

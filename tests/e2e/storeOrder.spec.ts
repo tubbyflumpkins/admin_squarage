@@ -2,6 +2,8 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { E2E_STORE_API_SECRET } from '../../scripts/e2eEnv'
 import { deleteCollectionsNamed, deleteOrdersNamed, deleteProductsNamed, e2eDatabase as database } from './database'
 import { fakeStripe } from './fakeStripe'
+import { todayInStudio } from '@/kit/days'
+import { newStatusToken } from '@/store/checkout'
 
 // A website checkout paid through the fake Stripe becomes an order (the webhook, src/store/paidWebhook.ts), and the
 // website asks what became of it (GET /api/store/order/<statusToken>, src/store/orderStatus.ts), on the tests' own
@@ -88,7 +90,17 @@ test('a paid checkout through the fake Stripe: the order is made by the webhook,
   const paid = await statusOf(request, statusToken)
   expect(paid.status).toBe(200)
   expect(paid.cache).toBe('no-store')
-  expect(Object.keys(paid.body).sort()).toEqual(['delivery', 'discountCents', 'lines', 'number', 'shipTo', 'shipments', 'shippingCents', 'state', 'subtotalCents', 'taxCents', 'totalCents'])
+  expect(Object.keys(paid.body).sort()).toEqual(['delivery', 'discountCents', 'lines', 'number', 'payment', 'placedDay', 'shipTo', 'shipments', 'shippingCents', 'state', 'steps', 'subtotalCents', 'taxCents', 'totalCents'])
+  // The receipt's keys (the orders redesign): the day placed, whether, when and how it was paid, and the steps to draw
+  const today = todayInStudio()
+  expect(paid.body).toMatchObject({ placedDay: today, payment: { status: 'paid', day: today, how: 'online', refundedCents: 0 } })
+  expect(paid.body.steps).toEqual([
+    { key: 'placed', label: 'Order placed', reached: true, day: today },
+    { key: 'in_production', label: 'In production', reached: false, day: null },
+    { key: 'built', label: 'Built', reached: false, day: null },
+    { key: 'shipped', label: 'Shipped', reached: false, day: null },
+    { key: 'delivered', label: 'Delivered', reached: false, day: null },
+  ])
   expect(paid.body).toMatchObject({
     state: 'paid', number: orders[0].number, subtotalCents: 24_600, discountCents: 0, shippingCents: 1500, taxCents: 123, totalCents: 26_223, delivery: 'shipping', shipTo: { city: 'Austin', state: 'TX' }, shipments: [],
     lines: [{ title: `${PREFIX}Shelf`, variantTitle: 'Oak', quantity: 2, unitCents: 12_300, lineCents: 24_600, imageSrc: null }],
@@ -114,7 +126,75 @@ test('a payment that is not the amount the checkout asked for still makes its or
   expect((await statusOf(request, made.statusToken)).body).toMatchObject({ state: 'paid' })
 })
 
-test('the order\'s state follows its own fields: shipped, delivered, refunded, cancelled', async ({ request, baseURL }) => {
+test('the state is read from the order\'s step once it is stored: the step wins over the shipments, ready for pickup is paid, and the steps carry their days', async ({ request, baseURL }) => {
+  const made = await paidCheckout(request, baseURL, 'ship')
+  await fakeStripe.deliverHeld()
+  const sql = database()
+  const [order] = await sql`select id from orders where checkout_id = ${made.checkoutId}`
+  const read = async () => (await statusOf(request, made.statusToken)).body as { state: string; steps: { key: string; reached: boolean; day: string | null }[] }
+  const at = async (step: string, days: object) => {
+    await sql`update orders set step = ${step}, step_days = ${JSON.stringify(days)}::jsonb where id = ${order.id}`
+    return read()
+  }
+  expect(await at('in_production', { in_production: '2026-12-11' })).toMatchObject({ state: 'paid' })
+  expect((await at('built', { in_production: '2026-12-11', built: '2026-12-14' })).steps.map((step) => [step.key, step.reached, step.day]).slice(1, 4)).toEqual([
+    ['in_production', true, '2026-12-11'], ['built', true, '2026-12-14'], ['shipped', false, null],
+  ])
+  // Shipped by hand with no tracking: no shipment row, and the customer still reads shipped
+  expect(await at('shipped', { shipped: '2026-12-15' })).toMatchObject({ state: 'shipped', shipments: [] })
+  expect(await at('delivered', { delivered: '2026-12-16' })).toMatchObject({ state: 'delivered' })
+  // Set back to Built while a live shipment remains: the step is what the office said
+  await sql`insert into shipments (id, order_id, carrier, tracking_number, status, shipped_at) values (${crypto.randomUUID()}, ${order.id}, 'UPS', '1Z-E2E-STEP', 'shipped', now())`
+  expect(await at('built', {})).toMatchObject({ state: 'paid', shipments: [{ trackingNumber: '1Z-E2E-STEP' }] })
+  // A pickup that is ready: paid, never shipped
+  await sql`update orders set delivery = 'pickup' where id = ${order.id}`
+  const ready = await at('ready_for_pickup', { ready_for_pickup: '2026-12-15' })
+  expect(ready.state).toBe('paid')
+  expect(ready.steps.map((step) => [step.key, step.reached])).toEqual([['placed', true], ['in_production', true], ['built', true], ['ready_for_pickup', true], ['picked_up', false]])
+  expect((await at('picked_up', {})).state).toBe('delivered')
+  // Cancelled: no steps to draw
+  await sql`update orders set cancelled_at = now() where id = ${order.id}`
+  expect(await read()).toMatchObject({ state: 'cancelled', steps: [] })
+})
+
+test('an order that is not paid (one typed in at the office) is answered only to a caller that sends X-Store-Order-Version: 2', async ({ request }) => {
+  const sql = database()
+  const ids = { order: crypto.randomUUID(), project: crypto.randomUUID() }
+  const token = newStatusToken()
+  await sql`insert into projects (id, name) values (${ids.project}, '')`
+  await sql`insert into orders (id, source, customer_name, customer_email, placed_day, project_id, status_token, delivery, shipping_cents, tax_cents)
+    values (${ids.order}, 'manual', ${NAME}, ${EMAIL}, '2026-12-10', ${ids.project}, ${token}, 'pickup', 0, 1000)`
+  await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${crypto.randomUUID()}, ${ids.order}, 0, ${`${PREFIX}Bench`}, 2, 40000)`
+  const version = (value: string) => ({ 'X-Store-Order-Version': value })
+
+  // A caller from before the receipt page, and any value but 2: the JSON 404, as ever
+  for (const extra of [{}, version('1'), version('3'), version('2.0')]) {
+    const old = await statusOf(request, token, E2E_STORE_API_SECRET, extra)
+    expect([old.status, old.body]).toEqual([404, { problem: 'not_found' }])
+    expect(old.type).toContain('application/json')
+  }
+  const asked = await statusOf(request, token, E2E_STORE_API_SECRET, version('2'))
+  expect(asked.status).toBe(200)
+  expect(asked.cache).toBe('no-store')
+  expect(asked.body).toMatchObject({
+    state: 'unpaid', placedDay: '2026-12-10', subtotalCents: 80_000, taxCents: 1000, totalCents: 81_000, delivery: 'pickup', shipTo: null, shipments: [],
+    payment: { status: 'unpaid', day: null, how: null, refundedCents: 0 },
+    lines: [{ title: `${PREFIX}Bench`, variantTitle: '', quantity: 2, unitCents: 40_000, lineCents: 80_000, imageSrc: null }],
+  })
+  expect((asked.body.steps as { key: string; reached: boolean }[]).map((step) => [step.key, step.reached])).toEqual([['placed', true], ['in_production', false], ['built', false], ['ready_for_pickup', false], ['picked_up', false]])
+  const said = JSON.stringify(asked.body)
+  for (const leak of [EMAIL, NAME, ids.order, ids.project, token]) expect(said, 'the answer never holds a customer field, an id or the token').not.toContain(leak)
+
+  // Paid in cash: every caller is answered, and how it was paid is a plain word
+  await sql`update orders set paid_day = '2026-12-12', paid_via = 'cash' where id = ${ids.order}`
+  for (const extra of [{}, version('2')]) {
+    expect((await statusOf(request, token, E2E_STORE_API_SECRET, extra)).body).toMatchObject({ state: 'paid', totalCents: 81_000, payment: { status: 'paid', day: '2026-12-12', how: 'cash', refundedCents: 0 } })
+  }
+  // The header is still behind the secret
+  expect((await statusOf(request, token, null, version('2'))).status).toBe(401)
+})
+
+test('the order\'s state follows its own fields while its step is not stored (the rule from before the steps): shipped, delivered, refunded, cancelled', async ({ request, baseURL }) => {
   const made = await paidCheckout(request, baseURL, 'ship')
   await fakeStripe.deliverHeld()
   const [order] = await database()`select id, stripe_paid_cents as took from orders where checkout_id = ${made.checkoutId}`

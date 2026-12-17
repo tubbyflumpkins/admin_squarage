@@ -2,7 +2,7 @@ import { createRateLimit } from '@/lib/rateLimit'
 import type { CheckoutPayments } from '@/payments/stripe'
 import { customerAddress } from './checkoutCore'
 import {
-  NOT_FOUND, answerLines, createSessionCache, createStatusHandler, orderAnswer, orderStateOf,
+  NOT_FOUND, answerLines, answerStateOf, createSessionCache, createStatusHandler, orderAnswer, orderStateOf,
   type Found, type OrderView, type StateFacts, type StatusDeps, type StatusReads,
 } from './orderStatus'
 
@@ -24,7 +24,7 @@ const FROZEN = JSON.stringify([
 ])
 
 const order = (over: Partial<OrderView> = {}): OrderView => ({
-  number: 41, paid: true, cancelled: false, paidCents: 71_500, refundedCents: null, delivery: 'shipping', shippingCents: 1500, taxCents: 321, discountCents: 0,
+  number: 41, placedDay: '2026-12-10', paidDay: '2026-12-10', paidVia: 'stripe', cancelled: false, paidCents: 71_500, refundedCents: null, step: null, stepDays: {}, delivery: 'shipping', shippingCents: 1500, taxCents: 321, discountCents: 0,
   shipTo: JSON.stringify({ name: NAME, phone: PHONE, address: { line1: STREET, city: 'Austin', state: 'TX', postal_code: ZIP, country: 'US' } }),
   lines: [{ title: 'Shelf, Oak', quantity: 2, unitCents: 30_000 }, { title: 'Stool', quantity: 1, unitCents: 10_000 }],
   frozen: FROZEN, shipments: [], ...over,
@@ -98,6 +98,125 @@ describe('the state of an order', () => {
   })
 })
 
+describe('the state the answer gives is read from the step, held against the old rule case by case', () => {
+  type Row = Partial<OrderView>
+  const live = (over: Partial<OrderView['shipments'][number]> = {}): OrderView['shipments'][number] => ({ carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: null, status: 'shipped', shippedAt: DAY, deliveredAt: null, ...over })
+  const arrived = live({ status: 'delivered', deliveredAt: DAY })
+  const done = live({ carrier: null, trackingNumber: null, status: 'delivered', shippedAt: null, deliveredAt: DAY })
+  const oldRule = (view: OrderView) => orderStateOf({ cancelled: view.cancelled, paidCents: view.paidCents, refundedCents: view.refundedCents, shipments: view.shipments })
+
+  // Each order as the office leaves it after the event: the stored step and the shipments together
+  const SAME: [string, Row, string][] = [
+    ['paid, nothing shipped, step not stored', {}, 'paid'],
+    ['paid, set back to Placed by hand', { step: 'placed' }, 'paid'],
+    ['in production', { step: 'in_production' }, 'paid'],
+    ['built', { step: 'built' }, 'paid'],
+    ['a label being bought (not confirmed)', { step: 'built', shipments: [live({ status: 'buying', shippedAt: null })] }, 'paid'],
+    ['a label bought', { step: 'shipped', shipments: [live()] }, 'shipped'],
+    ['tracking added by hand', { step: 'shipped', shipments: [live({ carrier: 'Freight Co', status: 'shipped' })] }, 'shipped'],
+    ['in transit', { step: 'shipped', shipments: [live({ status: 'in_transit' })] }, 'shipped'],
+    ['the label voided: built again', { step: 'built', shipments: [live({ status: 'voided' })] }, 'paid'],
+    ['the tracking removed: built again', { step: 'built', shipments: [] }, 'paid'],
+    ['one of two labels voided: still shipped', { step: 'shipped', shipments: [live({ status: 'voided' }), live()] }, 'shipped'],
+    ['delivered, by the carrier or by Mark delivered', { step: 'delivered', shipments: [arrived] }, 'delivered'],
+    ['one of two parcels arrived', { step: 'shipped', shipments: [arrived, live({ status: 'in_transit' })] }, 'shipped'],
+    ['a pickup ready for pickup', { delivery: 'pickup', step: 'ready_for_pickup' }, 'paid'],
+    ['a pickup picked up', { delivery: 'pickup', step: 'picked_up', shipments: [done] }, 'delivered'],
+    ['a local delivery built', { delivery: 'local_delivery', step: 'built' }, 'paid'],
+    ['a local delivery delivered', { delivery: 'local_delivery', step: 'delivered', shipments: [done] }, 'delivered'],
+    ['refunded in part', { step: 'built', refundedCents: 500 }, 'paid'],
+    ['refunded in part after it shipped', { step: 'shipped', refundedCents: 500, shipments: [live()] }, 'shipped'],
+    ['refunded in full', { step: 'built', refundedCents: 71_500 }, 'refunded'],
+    ['refunded in full after it shipped', { step: 'shipped', refundedCents: 71_500, shipments: [live()] }, 'refunded'],
+    ['refunded in full and cancelled', { step: 'in_production', refundedCents: 71_500, cancelled: true }, 'refunded'],
+    ['cancelled', { step: 'in_production', cancelled: true }, 'cancelled'],
+    ['cancelled after it shipped', { step: 'shipped', cancelled: true, shipments: [live()] }, 'cancelled'],
+    ['paid in cash, Stripe took nothing', { step: 'built', paidVia: 'cash', paidCents: null }, 'paid'],
+  ]
+  test.each(SAME)('%s: the old rule and the new say the same', (_, over, state) => {
+    const view = order(over)
+    expect(oldRule(view)).toBe(state)
+    expect(answerStateOf(view)).toBe(state)
+    expect(orderAnswer(view).state).toBe(state)
+  })
+
+  test('a step that is not stored (placed, or an order from before the backfill): the old rule answers, whatever its shipments say', () => {
+    const sets: OrderView['shipments'][] = [[], [live()], [live({ status: 'in_transit' })], [arrived], [arrived, live()], [done], [live({ status: 'voided' })], [live({ status: 'buying', shippedAt: null })]]
+    for (const delivery of ['shipping', 'local_delivery', 'pickup'] as const) {
+      for (const shipments of sets) {
+        for (const money of [{}, { refundedCents: 500 }, { refundedCents: 71_500 }, { cancelled: true }]) {
+          const view = order({ delivery, step: null, shipments, ...money })
+          expect(answerStateOf(view)).toBe(oldRule(view))
+        }
+      }
+    }
+    expect(answerStateOf(order({ step: null, shipments: [live()] }))).toBe('shipped')
+    expect(answerStateOf(order({ step: null, shipments: [arrived] }))).toBe('delivered')
+  })
+
+  // Where the two differ, each on purpose: the step is what the office said, the shipments only what a carrier knows
+  const DIFFERENT: [string, Row, string, string][] = [
+    ['shipped by hand with no tracking', { step: 'shipped' }, 'paid', 'shipped'],
+    ['delivered by hand with no shipment', { step: 'delivered' }, 'paid', 'delivered'],
+    ['picked up, set by hand', { delivery: 'pickup', step: 'picked_up' }, 'paid', 'delivered'],
+    ['set back to Built by hand while a label is live', { step: 'built', shipments: [live()] }, 'shipped', 'paid'],
+    ['a local delivery that holds tracking from when it was a shipment: it has no Shipped step', { delivery: 'local_delivery', step: 'built', shipments: [live()] }, 'shipped', 'paid'],
+    ['paid in cash, a stray Stripe payment refunded in full: the order is not refunded', { step: 'built', paidVia: 'cash', paidCents: 5000, refundedCents: 5000 }, 'refunded', 'paid'],
+  ]
+  test.each(DIFFERENT)('%s', (_, over, old, now) => {
+    const view = order(over)
+    expect(oldRule(view)).toBe(old)
+    expect(answerStateOf(view)).toBe(now)
+  })
+
+  test('ready for pickup is paid, never shipped, even when the order holds a live shipment', () => {
+    expect(answerStateOf(order({ delivery: 'pickup', step: 'ready_for_pickup', shipments: [live()] }))).toBe('paid')
+    // a pickup's leftover Shipped reads as ready for pickup, as the office reads it
+    expect(answerStateOf(order({ delivery: 'pickup', step: 'shipped' }))).toBe('paid')
+  })
+})
+
+describe('the receipt keys', () => {
+  test('placedDay, payment (whether, when and how, never by whom) and the steps to draw', () => {
+    const answer = orderAnswer(order({ step: 'shipped', stepDays: { in_production: '2026-12-11', built: '2026-12-14', shipped: '2026-12-15' } }))
+    expect(answer.placedDay).toBe('2026-12-10')
+    expect(answer.payment).toEqual({ status: 'paid', day: '2026-12-10', how: 'online', refundedCents: 0 })
+    expect(answer.steps).toEqual([
+      { key: 'placed', label: 'Order placed', reached: true, day: '2026-12-10' },
+      { key: 'in_production', label: 'In production', reached: true, day: '2026-12-11' },
+      { key: 'built', label: 'Built', reached: true, day: '2026-12-14' },
+      { key: 'shipped', label: 'Shipped', reached: true, day: '2026-12-15' },
+      { key: 'delivered', label: 'Delivered', reached: false, day: null },
+    ])
+    expect(JSON.stringify(answer)).not.toMatch(/stripe|shopify/i)
+  })
+
+  test('how it was paid is one of three words or null; a part refund stays paid with its amount', () => {
+    expect(orderAnswer(order({ paidVia: 'cash', paidCents: null })).payment).toEqual({ status: 'paid', day: '2026-12-10', how: 'cash', refundedCents: 0 })
+    expect(orderAnswer(order({ paidVia: 'transfer', paidCents: null })).payment.how).toBe('transfer')
+    expect(orderAnswer(order({ paidVia: 'other', paidCents: null })).payment.how).toBeNull()
+    expect(orderAnswer(order({ paidVia: null, paidCents: null })).payment.how).toBeNull()
+    expect(orderAnswer(order({ refundedCents: 500 })).payment).toEqual({ status: 'paid', day: '2026-12-10', how: 'online', refundedCents: 500 })
+  })
+
+  test('cancelled or refunded in full: no steps to draw; the pickup and the local delivery have their own rows', () => {
+    expect(orderAnswer(order({ cancelled: true, step: 'built' })).steps).toEqual([])
+    expect(orderAnswer(order({ refundedCents: 71_500, step: 'built' }))).toMatchObject({ steps: [], payment: { status: 'refunded', refundedCents: 71_500 } })
+    expect(orderAnswer(order({ delivery: 'pickup', step: 'ready_for_pickup' })).steps.map((step) => [step.key, step.reached])).toEqual([
+      ['placed', true], ['in_production', true], ['built', true], ['ready_for_pickup', true], ['picked_up', false],
+    ])
+    expect(orderAnswer(order({ delivery: 'local_delivery' })).steps.map((step) => step.label)).toEqual(['Order placed', 'In production', 'Built', 'Delivered'])
+  })
+
+  test('an order paid another way that holds a stray Stripe payment: the total is the lines, shipping and tax, and the stray refund is not the customer\'s', () => {
+    const answer = orderAnswer(order({ paidVia: 'cash', paidCents: 5000, refundedCents: 5000 }))
+    expect(answer).toMatchObject({ state: 'paid', totalCents: 71_821, payment: { status: 'paid', how: 'cash', refundedCents: 0 } })
+    expect(answer.steps).toHaveLength(5)
+    // Stripe was paid for the order: its amount is the total, as before
+    expect(orderAnswer(order({ paidCents: 69_000 })).totalCents).toBe(69_000)
+  })
+})
+
 describe('shipments that do not count (A6)', () => {
   test('a voided shipment, and one still being bought, are no shipment: the order is paid again, never shipped', () => {
     expect(orderStateOf(facts({ shipments: [shipment({ status: 'voided', shippedAt: DAY })] }))).toBe('paid')
@@ -136,7 +255,9 @@ describe('shipments that do not count (A6)', () => {
 describe('the answer for an order', () => {
   test('exactly the allowed keys, in the lines, the shipments and the answer', () => {
     const answer = orderAnswer(order({ shipments: [{ carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: 'https://track.invalid/1Z999', status: 'in_transit', shippedAt: DAY, deliveredAt: null }] }))
-    expect(Object.keys(answer).sort()).toEqual(['delivery', 'discountCents', 'lines', 'number', 'shipTo', 'shipments', 'shippingCents', 'state', 'subtotalCents', 'taxCents', 'totalCents'])
+    expect(Object.keys(answer).sort()).toEqual(['delivery', 'discountCents', 'lines', 'number', 'payment', 'placedDay', 'shipTo', 'shipments', 'shippingCents', 'state', 'steps', 'subtotalCents', 'taxCents', 'totalCents'])
+    expect(Object.keys(answer.payment).sort()).toEqual(['day', 'how', 'refundedCents', 'status'])
+    for (const step of answer.steps) expect(Object.keys(step).sort()).toEqual(['day', 'key', 'label', 'reached'])
     for (const line of answer.lines) expect(Object.keys(line).sort()).toEqual(['imageSrc', 'lineCents', 'quantity', 'title', 'unitCents', 'variantTitle'])
     expect(Object.keys(answer.shipTo!).sort()).toEqual(['city', 'state'])
     expect(Object.keys(answer.shipments[0]).sort()).toEqual(['carrier', 'status', 'trackingNumber', 'trackingUrl'])
@@ -255,7 +376,37 @@ describe('the call', () => {
   })
 
   test('an order that was never paid has nothing to show: the 404', async () => {
-    expect(await harness({ kind: 'order', order: order({ paid: false, paidCents: null }) }).ask()).toEqual(NOT_FOUND)
+    expect(await harness({ kind: 'order', order: order({ paidDay: null, paidVia: null, paidCents: null }) }).ask()).toEqual(NOT_FOUND)
+  })
+
+  test('version 2 asks about an order that is not paid: answered as unpaid, with the total due and its steps; any other header value is the 404', async () => {
+    const unpaid = order({ paidDay: null, paidVia: null, paidCents: null, step: 'in_production', stepDays: { in_production: '2026-12-12' }, frozen: null })
+    const { ask, readSession } = harness({ kind: 'order', order: unpaid })
+    const answer = await ask({ version: '2' })
+    expect(answer.status).toBe(200)
+    expect(answer.body).toMatchObject({
+      state: 'unpaid', number: 41, placedDay: '2026-12-10', subtotalCents: 70_000, totalCents: 71_821,
+      payment: { status: 'unpaid', day: null, how: null, refundedCents: 0 },
+    })
+    expect((answer.body as ReturnType<typeof orderAnswer>).steps.map((step) => [step.key, step.reached, step.day])).toEqual([
+      ['placed', true, '2026-12-10'], ['in_production', true, '2026-12-12'], ['built', false, null], ['shipped', false, null], ['delivered', false, null],
+    ])
+    expect(readSession).not.toHaveBeenCalled()
+    for (const version of [null, undefined, '', '1', '3', '2.0', ' 2', 'two']) expect(await ask({ version })).toEqual(NOT_FOUND)
+  })
+
+  test('a caller that did not ask is never told unpaid: an order not paid that it is answered about (cancelled, or Stripe took money) keeps the old words', async () => {
+    const cancelled = order({ paidDay: null, paidVia: null, paidCents: null, cancelled: true })
+    expect((await harness({ kind: 'order', order: cancelled }).ask()).body).toMatchObject({ state: 'cancelled', steps: [] })
+    expect((await harness({ kind: 'order', order: cancelled }).ask({ version: '2' })).body).toMatchObject({ state: 'cancelled', steps: [] })
+    const refunded = order({ paidDay: null, paidVia: null, refundedCents: 71_500 })
+    expect((await harness({ kind: 'order', order: refunded }).ask()).body).toMatchObject({ state: 'refunded', payment: { status: 'refunded', refundedCents: 71_500 }, steps: [] })
+    const held = order({ paidDay: null, paidVia: null, refundedCents: 500 })
+    expect((await harness({ kind: 'order', order: held }).ask()).body).toMatchObject({ state: 'paid' })
+    expect((await harness({ kind: 'order', order: held }).ask({ version: '2' })).body).toMatchObject({ state: 'unpaid' })
+    // A paid order reads the same with the header and without
+    const paid = order({ step: 'built' })
+    expect((await harness({ kind: 'order', order: paid }).ask({ version: '2' })).body).toEqual((await harness({ kind: 'order', order: paid }).ask()).body)
   })
 
   test('an order is read once and Stripe never asked', async () => {

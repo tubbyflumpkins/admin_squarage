@@ -3,6 +3,9 @@ import type { CheckoutPayments } from '@/payments/stripe'
 import { bearerMatches } from './auth'
 import { STATUS_TOKEN } from './checkout'
 import { RETRY, TOO_MANY, UNAUTHORIZED, named, why, type Answer } from './checkoutCore'
+import type { Day } from '@/kit/days'
+import { customerPaymentOf, customerStateOf, customerStepsOf, customerTotalOf, refundedAll, type CustomerState } from '@/orders/customer'
+import type { StepDays } from '@/orders/order'
 import { customerVisible } from '@/shipping/labels'
 import { frozenOrderTitle } from './freeze'
 
@@ -13,16 +16,24 @@ import { frozenOrderTitle } from './freeze'
 // - A token that is none of a checkout's or an order's (and one that is not a token at all, refused before any
 //   query): 404 with one body, `{ problem: 'not_found' }`, JSON. The website reads a JSON 404 as "no such order"
 //   and anything else as "no answer", so this answer is always JSON.
-// - An order: `{ state, number, lines, subtotalCents, discountCents, shippingCents, taxCents, totalCents,
-//   delivery, shipTo: { city, state } | null, shipments }`. Never the email, the phone, the name, the street, the
-//   ZIP, the payment, or an id but the order's number: the answer is built from the fields below and nothing else.
+// - An order: `{ state, number, placedDay, lines, subtotalCents, discountCents, shippingCents, taxCents,
+//   totalCents, payment, delivery, shipTo: { city, state } | null, steps, shipments }`. Never the email, the phone,
+//   the name, the street, the ZIP, a payment's id, or an id but the order's number: the answer is built from the
+//   fields below and nothing else. `payment` is whether, when and how (cash, transfer, online), never by whom.
+// - An order that is not paid (and not cancelled, and Stripe took nothing for it) is the same 404, unless the
+//   caller sent `X-Store-Order-Version: 2`: then it is answered with `state: 'unpaid'`. A caller from before the
+//   receipt page never gets that word, so it never shows an unpaid order as paid.
 // - A checkout with no order: `expired` (the row is ended, or its time is up, and its session was not paid in its
 //   last moments), `confirming` (the row is completed, or Stripe says the session is complete), else `open`.
 //   Stripe is asked for the session's status at most about once in five seconds per checkout (a cache).
 
-/** The states of an order, as the website shows them. */
+/** The states of an order, as the website shows them. A caller that asks for version 2 may also be told `unpaid` (CustomerState). */
 export const ORDER_STATES = ['paid', 'shipped', 'delivered', 'refunded', 'cancelled'] as const
 export type OrderState = (typeof ORDER_STATES)[number]
+
+/** The request header a caller sends, and the value, to be answered about an order that is not paid. */
+export const VERSION_HEADER = 'x-store-order-version'
+export const ASKS_UNPAID = '2'
 
 /** What the state is worked out from: the order's own fields and its shipments. */
 export type StateFacts = {
@@ -38,6 +49,10 @@ export type StateFacts = {
 const SENT = ['shipped', 'in_transit', 'out_for_delivery', 'delivered']
 
 /**
+ * THE OLD RULE, from before an order had a step (migration 0006). It still answers for an order whose step is
+ * not stored (see answerStateOf), so a deploy is never wrong about an order the backfill has not reached, and it
+ * is what the emails' "is this order refunded or cancelled" was read from. Do not change what it answers.
+ *
  * The order's state, the conservative reading wherever the design is silent:
  * - `refunded`: Stripe took money and all of it was refunded. Before `cancelled`: it is the fact the customer
  *   most wants to know, and an order both cancelled and refunded in full is shown as refunded;
@@ -52,21 +67,55 @@ const SENT = ['shipped', 'in_transit', 'out_for_delivery', 'delivered']
 export function orderStateOf(facts: StateFacts): OrderState {
   if (facts.paidCents !== null && facts.paidCents > 0 && (facts.refundedCents ?? 0) >= facts.paidCents) return 'refunded'
   if (facts.cancelled) return 'cancelled'
-  const shipments = customerVisible(facts.shipments)
+  return stateByShipments(facts.shipments)
+}
+
+/** The old rule's reading of the shipments alone: delivered, shipped, or paid. */
+function stateByShipments(all: StateFacts['shipments']): 'paid' | 'shipped' | 'delivered' {
+  const shipments = customerVisible(all)
   const arrived = (one: StateFacts['shipments'][number]) => one.deliveredAt !== null || one.status === 'delivered'
   if (shipments.length > 0 && shipments.every(arrived)) return 'delivered'
   if (shipments.some((one) => arrived(one) || one.shippedAt !== null || SENT.includes(one.status))) return 'shipped'
   return 'paid'
 }
 
+/**
+ * The state the answer gives, READ FROM THE ORDER'S STEP (src/orders/customer.ts, the rule the receipt email
+ * shares), in this order:
+ * - `refunded`, then `cancelled`, as before. One correction to the old rule: a Stripe payment refunded in full on
+ *   an order that was paid another way (cash, a transfer) is a stray payment given back, not the order refunded;
+ * - an order that is not paid: `unpaid` for a caller that asked (`asksUnpaid`); for any other caller the old rule's
+ *   word, never `unpaid` (such a caller is only ever answered about one Stripe took money for);
+ * - an order whose step is not stored (null: placed, or an order the backfill has not reached): THE OLD RULE, from
+ *   its shipments. Once the shipping writes move the step themselves (src/shipping/shipStatements.ts) the two say
+ *   the same of such an order: no live shipment, `paid`;
+ * - else the step: Placed, In production, Built and Ready for pickup are `paid` (nothing has shipped; `steps`
+ *   says the rest), Shipped is `shipped`, Delivered and Picked up are `delivered`.
+ */
+export function answerStateOf(order: OrderView, asksUnpaid = false): CustomerState {
+  if (refundedAll(order)) return 'refunded'
+  if (order.cancelled) return 'cancelled'
+  if (order.paidDay === null) return asksUnpaid ? 'unpaid' : stateByShipments(order.shipments)
+  if (order.step === null) return stateByShipments(order.shipments)
+  return customerStateOf(order)
+}
+
 /** An order as the status call reads it. Never put into the answer whole. */
 export type OrderView = {
   number: number
-  /** Whether it was paid at all: an order that was not has nothing to show. */
-  paid: boolean
+  /** The day it was placed, 'YYYY-MM-DD' in the studio's time. */
+  placedDay: Day
+  /** The day it was paid, or null: an order that is not paid has nothing to show a caller that did not ask for it. */
+  paidDay: Day | null
+  /** orders.paid_via, or null. Read only into `payment.how` (cash, transfer, online): never passed on as it is. */
+  paidVia: string | null
   cancelled: boolean
+  /** What Stripe took, in cents, or null when it took none. */
   paidCents: number | null
   refundedCents: number | null
+  /** orders.step as stored, or null (placed, or not written yet), and the days its steps were reached. */
+  step: string | null
+  stepDays: StepDays
   delivery: 'shipping' | 'local_delivery' | 'pickup'
   shippingCents: number
   taxCents: number
@@ -127,22 +176,30 @@ function placeOf(order: OrderView): { city: string; state: string } | null {
   }
 }
 
-/** The order's answer: every key named here, and none other (a test holds the key set). */
-export function orderAnswer(order: OrderView) {
+/**
+ * The order's answer: every key named here, and none other (a test holds the key set). `asksUnpaid` is whether
+ * the caller sent version 2: only then is an order that is not paid said to be `unpaid`.
+ */
+export function orderAnswer(order: OrderView, asksUnpaid = false) {
   const lines = answerLines(order)
   const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
   return {
-    state: orderStateOf({ cancelled: order.cancelled, paidCents: order.paidCents, refundedCents: order.refundedCents, shipments: order.shipments }),
+    state: answerStateOf(order, asksUnpaid),
     number: order.number,
+    placedDay: order.placedDay,
     lines,
     subtotalCents,
     discountCents: order.discountCents,
     shippingCents: order.shippingCents,
     taxCents: order.taxCents,
-    // What Stripe took when the order has it (what the customer paid), else the lines, shipping and tax less the discount
-    totalCents: order.paidCents ?? Math.max(0, subtotalCents + order.shippingCents + order.taxCents - order.discountCents),
+    // What Stripe took when Stripe was paid for the order (what the customer paid), else the lines, shipping and tax less the discount: for an order not paid, the total due
+    totalCents: customerTotalOf(order, subtotalCents + order.shippingCents + order.taxCents - order.discountCents),
+    // Whether, when and how: never a payment's id, never a company's name
+    payment: customerPaymentOf(order),
     delivery: order.delivery,
     shipTo: placeOf(order),
+    // The row of steps to draw, each with its day; none for an order cancelled or refunded in full
+    steps: customerStepsOf(order),
     shipments: customerVisible(order.shipments).map((one) => ({ carrier: one.carrier, trackingNumber: one.trackingNumber, trackingUrl: one.trackingUrl, status: one.status })),
   }
 }
@@ -203,6 +260,8 @@ export type StatusInput = {
   /** `X-Store-Client-IP`, as sent: trusted only once the secret matched, and only for the rate limit. */
   clientIp: string | null
   token: string
+  /** `X-Store-Order-Version`, as sent, or null: exactly `2` asks to be answered about an order that is not paid. */
+  version?: string | null
 }
 
 /** The limits this call uses: wrong secrets per calling address, and calls per customer address. */
@@ -227,7 +286,13 @@ export function createStatusHandler(limits: StatusLimits, customerAddress: (head
       return RETRY
     }
     if (found === null) return NOT_FOUND
-    if (found.kind === 'order') return found.order.paid || found.order.cancelled || (found.order.paidCents ?? 0) > 0 ? { status: 200, body: orderAnswer(found.order) } : NOT_FOUND
+    if (found.kind === 'order') {
+      const asksUnpaid = input.version === ASKS_UNPAID
+      const { order } = found
+      // An order that is not paid, not cancelled, and that Stripe took nothing for: nothing to show, but to a caller that asked
+      const shown = order.paidDay !== null || order.cancelled || (order.paidCents ?? 0) > 0 || asksUnpaid
+      return shown ? { status: 200, body: orderAnswer(order, asksUnpaid) } : NOT_FOUND
+    }
 
     const { checkout } = found
     // Completed, and the order is not there yet: the payment was recorded as made, so it is being confirmed

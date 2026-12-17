@@ -80,7 +80,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   const hasEmail = order.customerEmail.trim() !== ''
   const mailOf = (kind: string) => mail?.find((row) => row.kind === kind) ?? null
   // An order cancelled, or refunded in full, is mailed nothing more: the sender would refuse it
-  const mayEmail = mail !== null && !order.cancelled && !refundedAll({ paidCents: order.stripePaidCents, refundedCents: order.refundedCents })
+  const mayEmail = mail !== null && !order.cancelled && !refundedAll({ paidDay: order.paidDay, paidVia: order.paidVia, paidCents: order.stripePaidCents, refundedCents: order.refundedCents })
   const stepEmail = stepEmailOf(order.step)
   const stepMail = mayEmail && stepEmail !== null ? { kind: stepEmail, ...mailStanding('Customer email', mailOf(stepEmail), now) } : null
   const sent = [emailLine('Confirmation', mailOf('confirmation'), now), emailLine('Receipt', mailOf('receipt'), now)].filter((line) => line !== null)

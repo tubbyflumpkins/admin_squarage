@@ -32,21 +32,40 @@ export type CustomerState = 'paid' | 'shipped' | 'delivered' | 'refunded' | 'can
 
 const HOW: Record<string, PaidHow> = { cash: 'cash', transfer: 'transfer', stripe: 'online', shopify: 'online' }
 
-/** Stripe took money and gave all of it back (the status answer's own rule: before cancelled, whatever the order was paid by). */
-export function refundedAll(facts: Pick<CustomerFacts, 'paidCents' | 'refundedCents'>): boolean {
-  return facts.paidCents !== null && facts.paidCents > 0 && (facts.refundedCents ?? 0) >= facts.paidCents
+/** The money facts of an order. The day and the way it was paid may be left out by a caller that does not hold them: Stripe's money then counts, as it always did. */
+export type MoneyFacts = Pick<CustomerFacts, 'paidCents' | 'refundedCents'> & { paidDay?: Day | null; paidVia?: string | null }
+
+/**
+ * Whether what Stripe took is NOT this order's payment: the order is paid, and by something else (cash, a
+ * transfer). A stray Stripe payment on such an order is the office's to refund: the customer's page and receipt
+ * never count it, as the office's own Refunded mark does not (refundedInFull, ./rules). An order that is not
+ * paid now (a Stripe payment refunded, the order marked not paid) and one that does not say how it was paid
+ * still read Stripe's money as theirs.
+ */
+export function strayStripe(facts: Pick<MoneyFacts, 'paidDay' | 'paidVia'>): boolean {
+  return facts.paidDay != null && facts.paidVia != null && facts.paidVia !== 'stripe'
 }
 
-/** The order's money: refunded once Stripe gave all of it back, else paid (with its day, and how when that is known), else unpaid. */
+/** Stripe was paid for this order and gave all of it back. Said before cancelled: it is the fact a customer most wants. */
+export function refundedAll(facts: MoneyFacts): boolean {
+  return !strayStripe(facts) && facts.paidCents !== null && facts.paidCents > 0 && (facts.refundedCents ?? 0) >= facts.paidCents
+}
+
+/** The total a customer is shown: what Stripe took when Stripe was paid for the order, else the lines, shipping and tax less the discount (`added`). */
+export function customerTotalOf(facts: MoneyFacts, added: number): number {
+  return !strayStripe(facts) && facts.paidCents !== null ? facts.paidCents : Math.max(0, added)
+}
+
+/** The order's money: refunded once Stripe gave all of it back, else paid (with its day, and how when that is known), else unpaid. A stray Stripe payment's refund is not the customer's: 0. */
 export function customerPaymentOf(facts: Pick<CustomerFacts, 'paidDay' | 'paidVia' | 'paidCents' | 'refundedCents'>): CustomerPayment {
-  const refundedCents = Math.max(0, facts.refundedCents ?? 0)
+  const refundedCents = strayStripe(facts) ? 0 : Math.max(0, facts.refundedCents ?? 0)
   const paid = { day: facts.paidDay, how: facts.paidDay === null ? null : (HOW[facts.paidVia ?? ''] ?? null), refundedCents }
   if (refundedAll(facts)) return { status: 'refunded', ...paid }
   return { status: facts.paidDay !== null ? 'paid' : 'unpaid', ...paid }
 }
 
 /** The row of steps to draw: the delivery's steps in order, each reached or not, with its day. None for an order cancelled or refunded in full. */
-export function customerStepsOf(facts: Pick<CustomerFacts, 'delivery' | 'step' | 'stepDays' | 'placedDay' | 'cancelled' | 'paidCents' | 'refundedCents'>): CustomerStep[] {
+export function customerStepsOf(facts: Pick<CustomerFacts, 'delivery' | 'step' | 'stepDays' | 'placedDay' | 'cancelled'> & MoneyFacts): CustomerStep[] {
   if (facts.cancelled || refundedAll(facts)) return []
   return trackerOf({ delivery: facts.delivery, step: stepOf(facts.delivery, facts.step), placedDay: facts.placedDay, stepDays: facts.stepDays }).map((step) => ({
     key: step.key,
@@ -61,7 +80,7 @@ export function customerStepsOf(facts: Pick<CustomerFacts, 'delivery' | 'step' |
  * delivered (delivered or picked up), shipped, else paid; `unpaid` for an order that is not paid and is none of
  * those. Ready for pickup is `paid`: nothing has shipped, and the steps say the rest.
  */
-export function customerStateOf(facts: Pick<CustomerFacts, 'delivery' | 'step' | 'paidDay' | 'cancelled' | 'paidCents' | 'refundedCents'>): CustomerState {
+export function customerStateOf(facts: Pick<CustomerFacts, 'delivery' | 'step' | 'paidDay' | 'paidVia' | 'cancelled' | 'paidCents' | 'refundedCents'>): CustomerState {
   if (refundedAll(facts)) return 'refunded'
   if (facts.cancelled) return 'cancelled'
   if (facts.paidDay === null) return 'unpaid'
