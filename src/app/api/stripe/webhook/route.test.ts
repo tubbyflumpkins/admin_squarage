@@ -1,10 +1,15 @@
 // @vitest-environment node
+import { after } from 'next/server'
 import { eventReader } from '@/payments/stripe'
 import { handleWebhook } from '@/payments/webhook'
 import { POST } from './route'
 
 vi.mock('@/payments/stripe', () => ({ eventReader: vi.fn() }))
 vi.mock('@/payments/webhook', async (original) => ({ ...(await original<typeof import('@/payments/webhook')>()), handleWebhook: vi.fn() }))
+
+// next/server's after runs its work once the response is sent; here the callbacks are held, so a test runs them when it chooses
+vi.mock('next/server', async (original) => ({ ...(await original<typeof import('next/server')>()), after: vi.fn() }))
+vi.mock('@/mail/orderMailLive', () => ({ sendRow: vi.fn(), waitingConfirmations: vi.fn() }))
 
 const reader = { read: vi.fn() }
 
@@ -15,6 +20,7 @@ function post(body: BodyInit | null, headers: Record<string, string> = {}) {
 beforeEach(() => {
   vi.mocked(eventReader).mockReset().mockReturnValue(reader)
   vi.mocked(handleWebhook).mockReset().mockResolvedValue({ status: 200 })
+  vi.mocked(after).mockReset()
 })
 
 test('the raw body and the Stripe-Signature header go to the handler as they came, and its status is the answer', async () => {
@@ -60,4 +66,48 @@ test('a body over 64 KB of bytes read is 413 and never reaches the handler, what
 test('POST is the only method', async () => {
   const route = await import('./route')
   expect(Object.keys(route).filter((name) => /^[A-Z]+$/.test(name))).toEqual(['POST'])
+})
+
+describe('the confirmation email', () => {
+  const sendRow = async () => (await import('@/mail/orderMailLive')).sendRow as unknown as ReturnType<typeof vi.fn>
+  const waiting = async () => (await import('@/mail/orderMailLive')).waitingConfirmations as unknown as ReturnType<typeof vi.fn>
+
+  test('an order made by the event: Stripe is answered 200 first, and nothing is sent until the answer is out', async () => {
+    vi.mocked(handleWebhook).mockResolvedValue({ status: 200, paidOrderNumber: 41 })
+    const send = await sendRow()
+    ;(await waiting()).mockResolvedValue(['email1'])
+    const response = await post('{}', { 'stripe-signature': 's' })
+    expect(response.status).toBe(200)
+    // queued for after the response, not run inside the request
+    expect(after).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+    await (vi.mocked(after).mock.calls[0][0] as () => Promise<void>)()
+    expect(send).toHaveBeenCalledExactlyOnceWith('email1')
+  })
+
+  test('a send that fails changes nothing Stripe was told, and the task never rejects', async () => {
+    vi.mocked(handleWebhook).mockResolvedValue({ status: 200, paidOrderNumber: 41 })
+    ;(await waiting()).mockRejectedValue(new Error('db down'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect((await post('{}')).status).toBe(200)
+    await expect(Promise.resolve().then(() => (vi.mocked(after).mock.calls[0][0] as () => Promise<void>)())).resolves.toBeUndefined()
+  })
+
+  test('the scheduler throwing still answers Stripe 200 for a committed payment', async () => {
+    vi.mocked(handleWebhook).mockResolvedValue({ status: 200, paidOrderNumber: 41 })
+    vi.mocked(after).mockImplementation(() => {
+      throw new Error('outside a request scope')
+    })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await post('{}')
+    expect(response.status).toBe(200)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not be scheduled'))
+  })
+
+  test('an event that made no order queues no mail, and neither does a refusal', async () => {
+    await post('{}')
+    vi.mocked(handleWebhook).mockResolvedValue({ status: 400 })
+    await post('{}')
+    expect(after).not.toHaveBeenCalled()
+  })
 })

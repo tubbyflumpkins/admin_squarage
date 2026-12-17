@@ -1,6 +1,8 @@
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { canSee, requireSection } from '@/auth/access'
+import { confirmationLine } from '@/mail/states'
+import { readConfirmation } from '@/mail/queries'
 import { listCollections, listPickable } from '@/catalog/queries'
 import { formatDay, todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
@@ -40,7 +42,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   if (!order) notFound()
   const today = todayInStudio()
   const connected = payments() !== null
-  const [project, rows, doneCount, people, projects, pickable, collections, stripeSettings, payLink] = await Promise.all([
+  const [project, rows, doneCount, people, projects, pickable, collections, stripeSettings, payLink, confirmation] = await Promise.all([
     getProject(order.projectId),
     listOpenTasks({ viewer: user.role, projectId: order.projectId }),
     countDoneTasks(order.projectId),
@@ -50,6 +52,8 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
     listCollections(),
     getStripeSettings(),
     connected ? payLinkOf(order.id) : null,
+    // A read that fails leaves the order standing: the line is simply not there
+    readConfirmation(order.id).catch(() => null),
   ])
   if (!project) notFound()
   const status = orderStatus(order)
@@ -74,7 +78,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
         Placed {formatDay(order.placedDay, today)}
       </PageHeader>
       <div className="mb-6 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-start gap-6">
-        <CustomerCard customer={order} />
+        <CustomerCard customer={order} confirmation={confirmationLine(confirmation, new Date())} />
         <ItemsCard
           orderId={order.id}
           items={order.items}

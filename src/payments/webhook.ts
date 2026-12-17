@@ -244,9 +244,10 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
  * nothing read. A signature that does not verify (wrong, missing, changed body, older than the SDK's
  * tolerance): 400, nothing written. A verified event: 200, whatever it did (ignored, a duplicate, no order).
  * A write that failed: 500, so Stripe sends it again. A refund or dispute that came before its payment
- * (waitsForItsPayment): 503, nothing written, one fixed line, so Stripe sends it again.
+ * (waitsForItsPayment): 503, nothing written, one fixed line, so Stripe sends it again. `paidOrderNumber` is set
+ * when the event made an order: the route sends that order's confirmation after the answer (src/mail/orderMail.ts).
  */
-export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 | 503 }> {
+export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 | 503; paidOrderNumber?: number }> {
   if (!reader) {
     console.error('Stripe webhook: STRIPE_WEBHOOK_SECRET is not set, so no event can be verified.')
     return { status: 500 }
@@ -272,7 +273,8 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
       return { status: 503 }
     }
     console.log(`${what}: ${handled}${number === null ? '' : `, order #${number}`}`)
-    return { status: 200 }
+    // A payment made an order: its confirmation email is waiting, and the route sends it once Stripe has its answer
+    return (handled === 'paid' || handled === 'paid_differs') && number !== null ? { status: 200, paidOrderNumber: number } : { status: 200 }
   } catch (error) {
     if (error instanceof ChargeOrderReadFailed) {
       console.error(`${what}: the read of its order failed, so it is sent again: ${error.cause instanceof Error ? error.cause.name : 'unknown error'}`)

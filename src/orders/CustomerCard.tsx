@@ -9,6 +9,7 @@ import Notice from '@/kit/Notice'
 import Segmented from '@/kit/Segmented'
 import Select from '@/kit/Select'
 import Text from '@/kit/Text'
+import TextLink from '@/kit/TextLink'
 import TextField from '@/kit/TextField'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
@@ -83,7 +84,7 @@ function CustomerForm({ customer, onClose, guard }: { customer: Customer; onClos
 }
 
 /** The order's customer: who, how to reach them, how it gets to them, where it came from. Edit opens the fields. */
-export default function CustomerCard({ customer }: { customer: Customer }) {
+export default function CustomerCard({ customer, confirmation = null }: { customer: Customer; /** "Confirmation sent 12/16" and the like, from the Emails tab's log; null when the order has none */ confirmation?: string | null }) {
   const [open, setOpen] = useState(false)
   const close = () => setOpen(false)
   const { guard, requestClose } = useGuardedClose(close)
@@ -99,6 +100,13 @@ export default function CustomerCard({ customer }: { customer: Customer }) {
           { label: 'Came from', value: orNone(customer.channel) },
         ]}
       />
+      {confirmation !== null && (
+        <div className="mt-3">
+          <Text size="sm" tone="muted">
+            <TextLink href="/emails">{confirmation}</TextLink>
+          </Text>
+        </div>
+      )}
       <Dialog open={open} onClose={requestClose} title="Customer" width="w-[min(92vw,560px)]">
         {open && <CustomerForm customer={customer} onClose={close} guard={guard} />}
       </Dialog>

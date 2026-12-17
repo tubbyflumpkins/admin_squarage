@@ -8,3 +8,9 @@ test('the account section is everyone\'s', () => {
   expect(canSee('admin', 'account')).toBe(true)
   expect(canSee('creator', 'account')).toBe(true)
 })
+
+test('the emails section is the admin\'s alone', () => {
+  expect(SECTIONS).toContain('emails')
+  expect(canSee('admin', 'emails')).toBe(true)
+  expect(canSee('creator', 'emails')).toBe(false)
+})

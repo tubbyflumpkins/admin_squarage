@@ -1,0 +1,48 @@
+---
+name: emails
+description: Use when touching the customer's emails (order confirmation, shipped), the one function that mails, MAIL_ALLOWED_TO, the order_emails rows and their states, adding a template, or the Emails tab (templates, the Sent log, subscribers and the CSV)
+---
+
+# Emails
+
+A paid website order queues one `order_emails` row (kind `confirmation`, status `queued`); the sender sends it after the webhook has answered Stripe. A `shipped` row (one per shipment) is built the same way; queueing it belongs to the label-buying task, not here.
+
+## The one function
+
+`sendMail` in `src/mail/send.ts` is the only code that imports `resend` (`src/mail/sendMail.test.ts` scans the source for it). Order: no `RESEND_API_KEY` gives `off`, nothing built; then the guard; then one send with a 10 s deadline, the message's idempotency key (and `X-Entity-Ref-ID`, which a message may fix so a retry is byte for byte the first request) and the sender and reply-to (`RESEND_FROM_EMAIL`, `RESEND_REPLY_TO`, else the studio's default). It never throws and returns `sent | held | off | failed`, each with a short reason that never holds an address. The welcome email goes through it too.
+
+**The guard** (`src/mail/guard.ts`, pure): production for mail is `VERCEL_ENV === 'production'` AND `NODE_ENV === 'production'` (Stripe's and Shippo's guards read `VERCEL_ENV` alone; this one has no key prefix to fall back on, so a machine running `next dev` is never production for mail, whatever its settings file says). Outside production mail goes only to the one address in `MAIL_ALLOWED_TO` (trimmed, case-insensitive, one whole address: no list, no display name); unset or blank, nothing is sent. In production the variable is ignored. So a mail key on a laptop or a preview cannot reach a customer. Put the key on a machine only with `MAIL_ALLOWED_TO` set to your own address. A test machine never holds `VERCEL_ENV=production` (`vercel env pull` of production variables would put it there: do not).
+
+## The sender and the states
+
+`src/mail/orderMail.ts` (pure, the store and `sendMail` injected), `orderMailStatements.ts` (the two statements), `orderMailLive.ts` (this server's). `sendOrderEmail(id)`: no key: nothing is claimed. Otherwise one `update ... returning` claims the row (so two senders never both take it), the order is read as it is now, the template built, `sendMail` called with idempotency key `order-email/<row id>`, and the outcome recorded. A row whose order was refunded in full or cancelled before sending is not sent and says why (`failed`, "Not sent: ..."). A row whose order is gone cannot be claimed (the foreign key deletes it).
+
+The status column holds only `queued`, `sent`, `failed` (never add one without a migration, which needs Dylan). The two states between are marks in `error` while the status stays `queued` (`src/mail/marks.ts`, read in words by `states.ts`):
+
+| Shown | Status | `error` |
+|---|---|---|
+| Waiting | queued | empty |
+| Sending | queued | `sending <time>` (a claim; one older than 10 minutes is a dead sender: the screen reads it as Waiting and offers Send now, which claims it again) |
+| Held on this machine | queued | `Held: ...` (the guard refused the address; it is fine and sends in production) |
+| Sent | sent | empty (`resend_id`, `sent_at` set) |
+| Failed | failed | the short reason |
+
+**Idempotency (Resend's docs, read 2026-12-16):** a key is honoured for 24 hours and is at most 256 characters; a retry with the same key and the same body returns the first response; the same key with a different body, or while the first request still runs, is a 409; a failed request is not stored. So `invalid_idempotent_request` can only mean a mail with this key already went out, and `sendMail` returns it as `sent` (no provider id): a row is never left `failed` for a mail that left, and never sent again under a new key. `concurrent_idempotent_requests` is a plain failure (the first is still running; Send again is safe later). Every attempt at a row uses the row's own key and its own `X-Entity-Ref-ID`, so "Send again" is byte for byte the first request unless the order changed, in which case the 409 above says it was sent. The outcome is recorded only while the row still holds the sender's own `sending <time>` mark.
+
+**When it runs:** `POST /api/stripe/webhook` returns `paidOrderNumber` from `handleWebhook` when the event made an order; the route then calls `after(afterPayment(...))` from `next/server`, so the work starts once the response has gone and never changes it. `afterPayment` never rejects. Nothing sends at any other time: opening the Emails tab sends nothing. The office presses **Send now** (waiting or held) or **Send again** (failed).
+
+**A daily sweep** (not built; the plan allows one scheduled run a day) would need: a route behind a secret header (a cron route is public to the platform, so it checks `CRON_SECRET`), reading ids of `queued` rows with no mark or a stale `sending` mark (and not `Held:` rows, which only production should send), calling `sendRow` for each with a small cap per run, and an entry in `vercel.json`.
+
+## Templates
+
+`src/mail/orderEmails.email.ts`: `confirmationEmail(data)` and `shippedEmail(data)`, pure, plain data in (never a row), `{ subject, html, text }` out. It is an `*.email.ts` file, so the kit rule skips its markup and refuses any import in it: the helpers it needs are its own. The wordmark is a picture (`public/images/email/wordmark.png`, 2x, cut from the top band of `public/images/logo_main.png`, which is the website's `public/images/logo_main.png`), "Studio" is live text. The confirmation has a `note` slot (a paragraph under the greeting, unset), where the owner puts lead-time wording; no template promises a date or a number of days.
+
+To add a template: write the pure function in a `*.email.ts` file with a test for its content, escaping (a `<script>` title, an `&` in an address), the text version, and no date promise; add its name to `TEMPLATES` and a sample to `src/mail/samples.ts` so the Emails tab shows it; send it only through `sendMail`.
+
+## The Emails tab (`/emails`, section `emails`, admin only)
+
+Templates (each rendered with an invented order in a phone or desktop frame, subject above; **Send me a test** sends it to the signed-in user's own address, subject starting `[Test] `, nothing written to `order_emails`), Sent (the log, newest first, 25 a page, `?sent=`), Subscribers (count, table, `?subscribers=`, **Export CSV** from `GET /emails/subscribers.csv`, behind the section, never cached, columns Email, Joined, Source). Subscribers are read only. An order's page shows "Confirmation sent 12/16", "waiting" or "failed", linking here.
+
+## Seeing an email locally
+
+Open `/emails` and pick the template: the frame is the real HTML. To send one, set `RESEND_API_KEY` and `MAIL_ALLOWED_TO` (your own address) in `.env.local` yourself, and press Send me a test. With no key the answer is "Email is not set up on this machine." The e2e run blanks both, so nothing can leave it.

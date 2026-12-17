@@ -3,6 +3,7 @@ import BarChart from '../BarChart'
 import Button from '../Button'
 import Card from '../Card'
 import Divider from '../Divider'
+import EmailFrame from '../EmailFrame'
 import EmptyState from '../EmptyState'
 import Facts from '../Facts'
 import IconButton from '../IconButton'
@@ -16,6 +17,7 @@ import Notice from '../Notice'
 import PersonChip from '../PersonChip'
 import Receipt from '../Receipt'
 import Photo from '../Photo'
+import Pager from '../Pager'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
 import Stat from '../Stat'
@@ -334,6 +336,21 @@ export default function DisplayDemo() {
             />
           </Card>
         </div>
+      </Part>
+
+      <Part name="EmailFrame">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <EmailFrame title="A sample email at phone width" width="phone" html='<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#fffaf4;font-family:sans-serif"><h1 style="font-size:24px;margin:0 0 8px">Thank you</h1><p style="margin:0;color:#6f6a62">An email as a phone shows it.</p></body></html>' />
+            <Text size="sm" tone="muted">An email in a frame as wide as a phone (390px) or a desktop reader (680px). Sandboxed: nothing in it can run.</Text>
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Pager">
+        <Card>
+          <Pager label="Demo pages" page={2} pages={5} hrefFor={(n) => `#page-${n}`} />
+        </Card>
       </Part>
 
       <Part name="Facts">

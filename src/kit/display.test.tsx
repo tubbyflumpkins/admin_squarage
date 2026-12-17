@@ -126,3 +126,10 @@ test('a still logo skips its animation in its layout effect, not while rendering
   render(<FreshLogo instanceId="t" still />)
   expect(fresh.hasAnimatedThisPageLoad).toBe(true)
 })
+
+test('a Button with download is a plain link that saves a file, not a page change', () => {
+  render(<Button href="/emails/subscribers.csv" download="subscribers.csv">Export CSV</Button>)
+  const link = screen.getByRole('link', { name: 'Export CSV' })
+  expect(link).toHaveAttribute('href', '/emails/subscribers.csv')
+  expect(link).toHaveAttribute('download', 'subscribers.csv')
+})
