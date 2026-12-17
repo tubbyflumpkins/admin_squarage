@@ -19,12 +19,12 @@ export function claimStatement(id: string, now: Date): SQL {
         or (status = 'queued' and (error is null or left(error, ${HELD_PREFIX.length}) = ${HELD_PREFIX}))
         or (status = 'queued' and left(error, ${SENDING_PREFIX.length}) = ${SENDING_PREFIX} and substr(error, ${SENDING_PREFIX.length + 1})::timestamptz < ${stale}::timestamptz)
       )
-    returning id, order_id, shipment_id, kind, to_email`
+    returning id, order_id, shipment_id, kind, to_email, error`
 }
 
-/** The outcome, written only while the row is still the sender's claim. */
-export function recordStatement(id: string, recorded: Recorded): SQL {
-  const claimed = sql`status = 'queued' and left(error, ${SENDING_PREFIX.length}) = ${SENDING_PREFIX}`
+/** The outcome, written only while the row still holds THIS sender's claim (`mark`, the text its claim wrote). */
+export function recordStatement(id: string, mark: string, recorded: Recorded): SQL {
+  const claimed = sql`status = 'queued' and error = ${mark}`
   if (recorded.status === 'sent') {
     return sql`update order_emails set status = 'sent', resend_id = ${recorded.resendId}, sent_at = ${recorded.at.toISOString()}::timestamptz, error = null where id = ${id} and ${claimed}`
   }

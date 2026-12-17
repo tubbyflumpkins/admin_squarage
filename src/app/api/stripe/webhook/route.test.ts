@@ -93,6 +93,17 @@ describe('the confirmation email', () => {
     await expect(Promise.resolve().then(() => (vi.mocked(after).mock.calls[0][0] as () => Promise<void>)())).resolves.toBeUndefined()
   })
 
+  test('the scheduler throwing still answers Stripe 200 for a committed payment', async () => {
+    vi.mocked(handleWebhook).mockResolvedValue({ status: 200, paidOrderNumber: 41 })
+    vi.mocked(after).mockImplementation(() => {
+      throw new Error('outside a request scope')
+    })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await post('{}')
+    expect(response.status).toBe(200)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not be scheduled'))
+  })
+
   test('an event that made no order queues no mail, and neither does a refusal', async () => {
     await post('{}')
     vi.mocked(handleWebhook).mockResolvedValue({ status: 400 })

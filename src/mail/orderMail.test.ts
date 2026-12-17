@@ -2,7 +2,7 @@ import { HELD_WORDS } from './guard'
 import { afterPayment, buildOrderEmail, sendOrderEmail, SENDING_PREFIX, type EmailRow, type MailDeps, type MailStore, type OrderFacts, type Recorded } from './orderMail'
 import type { MailMessage, MailResult } from './send'
 
-const ROW: EmailRow = { id: 'row1', orderId: 'o1', shipmentId: null, kind: 'confirmation', toEmail: 'buyer@squarage.test' }
+const ROW: EmailRow = { id: 'row1', orderId: 'o1', shipmentId: null, kind: 'confirmation', toEmail: 'buyer@squarage.test', mark: 'sending 2026-12-16T12:00:00.000Z' }
 const FACTS: OrderFacts = {
   number: 12,
   customerName: 'Buyer Test',
@@ -35,7 +35,8 @@ function fakeStore(facts: OrderFacts | null = FACTS, row: EmailRow = ROW) {
     async load() {
       return facts
     },
-    async record(_id, recorded) {
+    async record(_id, mark, recorded) {
+      if (mark !== row.mark) return
       state.recorded.push(recorded)
       state.claimed = false
       if (recorded.status === 'sent') state.done = true
@@ -67,7 +68,7 @@ test('sent: the template from the order, the row id as the idempotency key, and 
   const { made, sent, state } = deps()
   expect(await sendOrderEmail('row1', made)).toEqual({ kind: 'sent' })
   expect(sent).toHaveLength(1)
-  expect(sent[0]).toMatchObject({ to: ROW.toEmail, subject: 'Your Squarage order #12', idempotencyKey: 'order-email/row1' })
+  expect(sent[0]).toMatchObject({ to: ROW.toEmail, subject: 'Your Squarage order #12', idempotencyKey: 'order-email/row1', refId: 'order-email/row1' })
   expect(sent[0].html).toContain('https://www.squarage.test/order/TOKENTOKEN')
   expect(sent[0].html).toContain('$550.00')
   expect(state?.recorded).toEqual([{ status: 'sent', resendId: 'resend-1', at: new Date('2026-12-16T12:00:00Z') }])
@@ -150,4 +151,15 @@ describe('after the payment', () => {
     expect(log).toHaveBeenCalledWith(expect.stringContaining('#12'))
     expect(JSON.stringify(log.mock.calls)).not.toContain('x@y')
   })
+})
+
+test('the outcome is written only under the claim that sent it: a sender that overran the limit cannot overwrite a newer claim', async () => {
+  const written: { mark: string; recorded: Recorded }[] = []
+  const store: MailStore = {
+    claim: async () => ROW,
+    load: async () => FACTS,
+    record: async (_id, mark, recorded) => void written.push({ mark, recorded }),
+  }
+  await sendOrderEmail('row1', deps({ store }).made)
+  expect(written).toEqual([{ mark: ROW.mark, recorded: expect.objectContaining({ status: 'sent' }) }])
 })

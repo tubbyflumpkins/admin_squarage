@@ -14,7 +14,7 @@ function fake(result: Promise<unknown>) {
 
 test('no key: nothing is built or sent, and it says so', async () => {
   const { send, mailer } = fake(Promise.resolve({}))
-  expect(await makeSendMail({ env: { VERCEL_ENV: 'production' }, mailer })(MESSAGE)).toEqual({ kind: 'off' })
+  expect(await makeSendMail({ env: { VERCEL_ENV: 'production', NODE_ENV: 'production' }, mailer })(MESSAGE)).toEqual({ kind: 'off' })
   expect(mailer).not.toHaveBeenCalled()
   expect(send).not.toHaveBeenCalled()
 })
@@ -36,15 +36,45 @@ test('sent: the id, the text, the idempotency key; a failure names no address', 
   expect(options).toMatchObject({ idempotencyKey: 'order-email/abc' })
 
   const refused = fake(Promise.resolve({ data: null, error: { name: 'validation_error', message: `bad ${TO}` } }))
-  const result = await makeSendMail({ env: { RESEND_API_KEY: KEY, VERCEL_ENV: 'production' }, mailer: refused.mailer })(MESSAGE)
+  const result = await makeSendMail({ env: { RESEND_API_KEY: KEY, VERCEL_ENV: 'production', NODE_ENV: 'production' }, mailer: refused.mailer })(MESSAGE)
   expect(result).toEqual({ kind: 'failed', reason: 'Resend refused it (validation_error)' })
   const broken = fake(Promise.reject(new Error(`ECONNRESET ${TO} ${KEY}`)))
-  const thrown = await makeSendMail({ env: { RESEND_API_KEY: KEY, VERCEL_ENV: 'production' }, mailer: broken.mailer })(MESSAGE)
+  const thrown = await makeSendMail({ env: { RESEND_API_KEY: KEY, VERCEL_ENV: 'production', NODE_ENV: 'production' }, mailer: broken.mailer })(MESSAGE)
   expect(thrown).toEqual({ kind: 'failed', reason: 'The send failed.' })
 })
 
-test('no source file but src/mail/send.ts reaches the Resend client', () => {
-  const root = join(__dirname, '..')
+test('the recipient is trimmed once: the guard and Resend see the same value', async () => {
+  const ok = fake(Promise.resolve({ data: { id: 'r1' }, error: null }))
+  await makeSendMail({ env: { RESEND_API_KEY: KEY, VERCEL_ENV: 'preview', MAIL_ALLOWED_TO: TO }, mailer: ok.mailer })({ ...MESSAGE, to: `  ${TO}\n` })
+  expect((ok.send.mock.calls[0] as unknown as [{ to: string }])[0].to).toBe(TO)
+})
+
+test('a message with a refId is byte for byte the same on every attempt; without one each attempt has its own', async () => {
+  const env = { RESEND_API_KEY: KEY, VERCEL_ENV: 'production', NODE_ENV: 'production' }
+  const a = fake(Promise.resolve({ data: { id: 'r1' }, error: null }))
+  const send = makeSendMail({ env, mailer: a.mailer })
+  await send({ ...MESSAGE, refId: 'order-email/abc' })
+  await send({ ...MESSAGE, refId: 'order-email/abc' })
+  const [first, second] = a.send.mock.calls.map((call) => (call as unknown as [unknown])[0])
+  expect(second).toEqual(first)
+  expect((first as { headers: Record<string, string> }).headers['X-Entity-Ref-ID']).toBe('order-email/abc')
+  await send(MESSAGE)
+  await send(MESSAGE)
+  const [, , third, fourth] = a.send.mock.calls.map((call) => (call as unknown as [{ headers: Record<string, string> }])[0].headers['X-Entity-Ref-ID'])
+  expect(third).not.toBe(fourth)
+})
+
+test('Resend answering invalid_idempotent_request means the mail already went out: sent, never failed, never sent again', async () => {
+  const env = { RESEND_API_KEY: KEY, VERCEL_ENV: 'production', NODE_ENV: 'production' }
+  const replayed = fake(Promise.resolve({ data: null, error: { name: 'invalid_idempotent_request', message: 'x', statusCode: 409 } }))
+  expect(await makeSendMail({ env, mailer: replayed.mailer })(MESSAGE)).toEqual({ kind: 'sent', id: null })
+  expect(replayed.send).toHaveBeenCalledTimes(1)
+  const busy = fake(Promise.resolve({ data: null, error: { name: 'concurrent_idempotent_requests', message: 'x', statusCode: 409 } }))
+  expect((await makeSendMail({ env, mailer: busy.mailer })(MESSAGE)).kind).toBe('failed')
+})
+
+test('no source file but src/mail/send.ts reaches the Resend client, and nothing calls its API by hand', () => {
+  const root = join(__dirname, '..', '..')
   const found: string[] = []
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -52,10 +82,10 @@ test('no source file but src/mail/send.ts reaches the Resend client', () => {
       if (entry.isDirectory()) walk(path)
       else if (/\.[cm]?[jt]sx?$/.test(entry.name) && !/\.test\./.test(entry.name)) {
         const source = readFileSync(path, 'utf8')
-        if (/from\s+['"]resend['"]|require\(\s*['"]resend['"]|import\(\s*['"]resend['"]|new\s+Resend\b|\bemails\.send\b/.test(source)) found.push(relative(root, path).split(sep).join('/'))
+        if (/from\s+['"]resend['"]|require\(\s*['"]resend['"]|import\(\s*['"]resend['"]|new\s+Resend\b|\bemails\.send\b|api\.resend\.com/.test(source)) found.push(relative(root, path).split(sep).join('/'))
       }
     }
   }
-  walk(root)
-  expect(found).toEqual(['mail/send.ts'])
+  for (const folder of ['src', 'scripts', 'tests']) walk(join(root, folder))
+  expect(found).toEqual(['src/mail/send.ts'])
 })

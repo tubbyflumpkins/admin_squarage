@@ -15,7 +15,8 @@ import { confirmationEmail, shippedEmail, type RenderedEmail } from './orderEmai
 export { SENDING_PREFIX, SENDING_STALE_MS } from './marks'
 export const NOT_SET_UP = 'Email is not set up on this machine.'
 
-export type EmailRow = { id: string; orderId: string; shipmentId: string | null; kind: 'confirmation' | 'shipped'; toEmail: string }
+/** `mark` is the `sending <time>` the claim wrote: the outcome is recorded only while the row still holds it. */
+export type EmailRow = { id: string; orderId: string; shipmentId: string | null; kind: 'confirmation' | 'shipped'; toEmail: string; mark: string }
 
 /** The order as the sender reads it: the fields the status call shows, plus what the customer needs written. */
 export type OrderFacts = {
@@ -49,8 +50,8 @@ export interface MailStore {
   /** Takes the row if it is waiting (or failed, held, or claimed so long ago that its sender died): one statement, so only one caller gets it. */
   claim(id: string, now: Date): Promise<EmailRow | null>
   load(row: EmailRow): Promise<OrderFacts | null>
-  /** Writes the outcome, only while the row is still claimed. */
-  record(id: string, recorded: Recorded): Promise<void>
+  /** Writes the outcome, only while the row still holds this sender's own claim (`mark`): a sender that overran the limit cannot write over a newer claim's result. */
+  record(id: string, mark: string, recorded: Recorded): Promise<void>
 }
 
 export type MailDeps = {
@@ -121,27 +122,27 @@ export async function sendOrderEmail(id: string, deps: MailDeps): Promise<SendOu
     const facts = await deps.store.load(row)
     const built = facts === null ? { problem: 'Not sent: the order is gone.' } : buildOrderEmail(row.kind, facts, deps.siteUrl)
     if ('problem' in built) {
-      await deps.store.record(row.id, { status: 'failed', error: built.problem })
+      await deps.store.record(row.id, row.mark, { status: 'failed', error: built.problem })
       return { kind: 'not_sent', reason: built.problem }
     }
-    const result = await deps.sendMail({ to: row.toEmail, ...built.email, idempotencyKey: `order-email/${row.id}`, tags: [{ name: 'category', value: 'transactional' }] })
+    const result = await deps.sendMail({ to: row.toEmail, ...built.email, idempotencyKey: `order-email/${row.id}`, refId: `order-email/${row.id}`, tags: [{ name: 'category', value: 'transactional' }] })
     switch (result.kind) {
       case 'sent':
-        await deps.store.record(row.id, { status: 'sent', resendId: result.id, at: deps.now() })
+        await deps.store.record(row.id, row.mark, { status: 'sent', resendId: result.id, at: deps.now() })
         return { kind: 'sent' }
       case 'held':
-        await deps.store.record(row.id, { status: 'queued', error: short(result.reason) })
+        await deps.store.record(row.id, row.mark, { status: 'queued', error: short(result.reason) })
         return { kind: 'held' }
       case 'off':
-        await deps.store.record(row.id, { status: 'queued', error: null })
+        await deps.store.record(row.id, row.mark, { status: 'queued', error: null })
         return { kind: 'off' }
       case 'failed':
-        await deps.store.record(row.id, { status: 'failed', error: short(result.reason) })
+        await deps.store.record(row.id, row.mark, { status: 'failed', error: short(result.reason) })
         return { kind: 'failed', reason: result.reason }
     }
   } catch {
     // Nothing from the error: a database error carries its parameters, the customer's address among them
-    if (row !== null) await deps.store.record(row.id, { status: 'failed', error: 'The send failed.' }).catch(() => {})
+    if (row !== null) await deps.store.record(row.id, row.mark, { status: 'failed', error: 'The send failed.' }).catch(() => {})
     return { kind: 'failed', reason: 'The send failed.' }
   }
 }

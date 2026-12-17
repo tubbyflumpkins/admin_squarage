@@ -19,6 +19,8 @@ export type MailMessage = {
   html: string
   text?: string
   idempotencyKey: string
+  /** The X-Entity-Ref-ID header. Give the same one on every attempt at one message (a retry is then byte for byte the first request, which Resend compares); left out, a fresh one is made. */
+  refId?: string
   tags?: { name: string; value: string }[]
 }
 
@@ -42,7 +44,9 @@ export function makeSendMail({ env, mailer = (apiKey) => new Resend(apiKey) }: S
   return async function sendMail(message: MailMessage): Promise<MailResult> {
     const apiKey = env.RESEND_API_KEY
     if (!apiKey) return { kind: 'off' }
-    const verdict = mailVerdict(env, message.to)
+    // Trimmed once: the guard compares this value and Resend gets this value
+    const to = message.to.trim()
+    const verdict = mailVerdict(env, to)
     if (!verdict.send) return { kind: 'held', reason: HELD_WORDS[verdict.why] }
     const from = env.RESEND_FROM_EMAIL || DEFAULT_SENDER
     try {
@@ -50,17 +54,22 @@ export function makeSendMail({ env, mailer = (apiKey) => new Resend(apiKey) }: S
         mailer(apiKey).emails.send(
           {
             from: `Squarage <${from}>`,
-            to: message.to,
+            to,
             replyTo: env.RESEND_REPLY_TO || DEFAULT_SENDER,
             subject: message.subject,
             html: message.html,
             ...(message.text === undefined ? {} : { text: message.text }),
-            headers: { 'X-Entity-Ref-ID': randomUUID() },
+            headers: { 'X-Entity-Ref-ID': message.refId ?? randomUUID() },
             ...(message.tags === undefined ? {} : { tags: message.tags }),
           },
           { idempotencyKey: message.idempotencyKey, signal },
         ),
       )
+      // Resend stores a key only for a request that succeeded, so 409 invalid_idempotent_request (the key was used
+      // within 24 hours with a different body) means a mail with this key already went out: never a failure to
+      // record, and never a reason to send again under a new key. 409 concurrent_idempotent_requests is a failure:
+      // the first request is still running, and a later retry is safe.
+      if (error?.name === 'invalid_idempotent_request') return { kind: 'sent', id: null }
       if (error) return { kind: 'failed', reason: `Resend refused it (${String(error.name).slice(0, 40)})` }
       return { kind: 'sent', id: data?.id ?? null }
     } catch (error) {

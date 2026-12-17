@@ -21,7 +21,7 @@ export const liveStore: MailStore = {
   async claim(id, now) {
     const [row] = (await database().execute(claimStatement(id, now))).rows
     if (row === undefined) return null
-    return { id: String(row.id), orderId: String(row.order_id), shipmentId: text(row.shipment_id), kind: row.kind === 'shipped' ? 'shipped' : 'confirmation', toEmail: String(row.to_email) } satisfies EmailRow
+    return { id: String(row.id), orderId: String(row.order_id), shipmentId: text(row.shipment_id), kind: row.kind === 'shipped' ? 'shipped' : 'confirmation', toEmail: String(row.to_email), mark: String(row.error) } satisfies EmailRow
   },
   async load(row) {
     const store = database()
@@ -57,9 +57,9 @@ export const liveStore: MailStore = {
       shipment: found === undefined ? null : { carrier: text(found.carrier), trackingNumber: text(found.tracking_number), trackingUrl: text(found.tracking_url) },
     } satisfies OrderFacts
   },
-  async record(id, recorded) {
+  async record(id, mark, recorded) {
     try {
-      await database().execute(recordStatement(id, recorded))
+      await database().execute(recordStatement(id, mark, recorded))
     } finally {
       revalidateOffice()
     }
