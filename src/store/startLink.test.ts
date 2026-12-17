@@ -98,6 +98,24 @@ describe('what is refused, all in one body', () => {
   })
 })
 
+describe('the website always sends ship for a link; the link decides', () => {
+  test('the answer has the same keys as a cart\'s, with null variant ids, for a shelf, an invoice (pickup shape) and a shipped invoice', async () => {
+    const { ask } = setup()
+    const cartDeps = fakeDeps()
+    const cart = await ask(cartDeps, { source: { kind: 'cart', lines: [{ variantId: 'v-oak', quantity: 1 }] }, delivery: 'ship' })
+    const keys = Object.keys(cart.body as object).sort()
+    const shipped = invoiceRow({ shippingCents: 4_000 })
+    ;(shipped.render as { delivery: string }).delivery = 'fixed'
+    for (const rows of [[shelfRow()], [invoiceRow()], [shipped]]) {
+      const answer = await ask(withLink(rows), link({ delivery: 'ship' }))
+      expect(answer.status).toBe(200)
+      expect(Object.keys(answer.body as object).sort()).toEqual(keys)
+      expect(body(answer).lines.every((line) => line.variantId === null)).toBe(true)
+    }
+    expect(body(await ask(withLink([invoiceRow()]), link({ delivery: 'ship' }))).shipping).toEqual({ mode: 'pickup' })
+  })
+})
+
 describe('a link already paid', () => {
   test('is closed with the status token only when the request names the checkout that was paid', async () => {
     const { ask } = setup()
