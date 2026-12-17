@@ -188,6 +188,8 @@ function Buying({ view }: { view: OrderShippingView }) {
   function getPrices() {
     setTried(true)
     if (problem.some((one) => one !== null)) return
+    // What the last Buy press was refused for was about the prices before these
+    buy.clear()
     void quote.run({ orderId: view.orderId, boxes })
   }
 
@@ -291,13 +293,6 @@ function Buying({ view }: { view: OrderShippingView }) {
               This order has no email address, so nothing can be sent.
             </Text>
           )}
-          {buy.message && (
-            <Notice tone="danger">
-              <span className="flex flex-col gap-1">
-                {buy.message.split('\n').map((line, at) => (at === 0 ? <span key={at}>{line}</span> : <Text as="span" size="sm" key={at}>{line}</Text>))}
-              </span>
-            </Notice>
-          )}
           <div>
             <Button
               variant="primary"
@@ -309,6 +304,14 @@ function Buying({ view }: { view: OrderShippingView }) {
             </Button>
           </div>
         </div>
+      )}
+      {/* Outside the prices: a refusal that also takes the prices away ("The address changed.") must still be there to read, until prices are asked again */}
+      {buy.message && (
+        <Notice tone="danger">
+          <span className="flex flex-col gap-1">
+            {buy.message.split('\n').map((line, at) => (at === 0 ? <span key={at}>{line}</span> : <Text as="span" size="sm" key={at}>{line}</Text>))}
+          </span>
+        </Notice>
       )}
     </div>
   )

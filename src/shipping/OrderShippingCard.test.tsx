@@ -166,6 +166,22 @@ describe('prices that need care (F2, F3, F5)', () => {
     expect(screen.queryByText(/than the customer paid/)).toBeNull()
   })
 
+  test('a refusal stays on the card when the prices it was said about are gone (the address changed in another tab), until prices are asked again (review 2, m4)', async () => {
+    priced([rates[0]])
+    vi.mocked(buyShippingLabel).mockResolvedValue({ ok: false, message: 'The address changed. Get label prices again.' })
+    const { rerender } = draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Buy label · $12.10' }))
+    expect(await screen.findByText('The address changed. Get label prices again.')).toBeInTheDocument()
+    // the page comes back with the new address: the prices go, the reason stays
+    rerender(<ToastProvider><OrderShippingCard view={view({ shipTo: { ...shipTo, address: { ...shipTo.address, line1: '9 Moved Road' } } })} today={TODAY} /></ToastProvider>)
+    expect(screen.queryByRole('button', { name: /^Buy label/ })).toBeNull()
+    expect(screen.getByText('The address changed. Get label prices again.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
+    await screen.findByRole('button', { name: 'Buy label · $12.10' })
+    expect(screen.queryByText('The address changed. Get label prices again.')).toBeNull()
+  })
+
   test('a carrier that is not switched on shows the studio\'s line first and Shippo\'s sentence under it', async () => {
     priced([rates[0]])
     vi.mocked(buyShippingLabel).mockResolvedValue({ ok: false, message: "UPS is not switched on in Shippo yet. Switch it on in Shippo's carrier settings, or pick another service.\nThe UPS account is not yet registered." })
