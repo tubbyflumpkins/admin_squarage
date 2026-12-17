@@ -220,7 +220,7 @@ describe('a photo for each colour', () => {
     card()
     await userEvent.click(screen.getByRole('button', { name: 'Choose photo for Teal' }))
     const dialog = screen.getByRole('dialog', { name: 'Photo for Teal' })
-    expect(within(dialog).getByText('The page switches to this photo when the colour is picked. The cart shows it too.')).toBeInTheDocument()
+    expect(within(dialog).getByText('The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none.')).toBeInTheDocument()
     const tiles = within(within(dialog).getByRole('group', { name: 'Photos' })).getAllByRole('button')
     expect(tiles.map((tile) => tile.textContent)).toEqual(['Main viewEvery colour', 'In blackBlack', 'In blueBlue'])
     // it has none yet: nothing to take away

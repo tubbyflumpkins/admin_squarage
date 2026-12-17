@@ -97,9 +97,9 @@ export const HELD_BY_WEBSITE: Readonly<Record<WebsitePage, string>> = {
 
 /** What the website does with the photo chosen for a colour, for the page that draws the product. */
 export const COLOUR_PHOTO_USE: Readonly<Record<WebsitePage, string>> = {
-  table: 'The page switches to this photo when the colour is picked. The cart shows it too.',
+  table: 'The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none.',
   shelf: "It becomes the first photo of this one's slideshow. The cart shows it too.",
-  chair: "The chair's page draws the chair itself. This photo is for the cart.",
+  chair: "The chair's page draws the chair itself. This photo is for the cart. A photo taken from another colour leaves that colour with none.",
 }
 
 /**
@@ -108,8 +108,8 @@ export const COLOUR_PHOTO_USE: Readonly<Record<WebsitePage, string>> = {
  * customer sees changes yet. Reword this the day the website reads admin.
  */
 export const ON_WEBSITE_EXPLAINED =
-  'On the website: the product is in the list the website reads, with its photos and prices, and can be bought there. Off, it is left out. The live website still reads Shopify until the switch, so today customers see no change.'
+  'On the website: the product is in the list the website reads, with its photos and prices, and can be bought there. Off, it is left out. The live website still reads Shopify until it moves to admin, so today customers see no change.'
 
 /** What choosing a labs design does: nothing but the Design card reads it (not the feed, not orders, not labs). */
 export const LABS_DESIGN_EXPLAINED =
-  'This ties the product to the labs design it is made from. Its drawing shows here and the design opens in labs. It changes nothing on the website.'
+  'This ties the product to the labs design it is made from. Its drawing shows here. Open labs opens labs, where the design can be picked. It changes nothing on the website.'
