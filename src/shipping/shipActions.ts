@@ -41,14 +41,18 @@ function logFailure(what: string, error: unknown) {
   console.error(`Shipping: ${what}: ${failureClass(error)}`)
 }
 
-/** The first thing wrong with the boxes typed, in words, or null. */
+/**
+ * The first thing wrong with the boxes typed, in words, or null. Each box is checked by the box rule, one at a time: how MANY boxes a label takes is the
+ * label's own limit (MAX_LABEL_BOXES, in the action's schema), not a product's (a product is set up with at most 10; an order of several products has more).
+ */
 function boxesProblem(boxes: readonly BoxText[]): string | null {
   for (const [at, box] of boxes.entries()) {
     const problems = boxProblems(boxInputOf(box))
     if (problems !== null) return `Box ${at + 1}: ${problems.box ?? Object.values(problems.fields)[0]}`
+    const parsed = productShippingSchema.safeParse({ kind: 'parcel', boxes: [{ lengthIn: Number(box.length), widthIn: Number(box.width), heightIn: Number(box.height), weightLb: Number(box.weight) }] })
+    if (!parsed.success) return `Box ${at + 1}: ${parsed.error.issues[0]?.message ?? 'Check this box.'}`
   }
-  const parsed = productShippingSchema.safeParse({ kind: 'parcel', boxes: boxes.map((box) => ({ lengthIn: Number(box.length), widthIn: Number(box.width), heightIn: Number(box.height), weightLb: Number(box.weight) })) })
-  return parsed.success ? null : (parsed.error.issues[0]?.message ?? 'Check the boxes.')
+  return null
 }
 
 type OrderRow = { delivery: string; paid: boolean; cancelled: boolean; refunded: boolean; customerName: string; shipTo: string | null; shippingService: string | null; checkoutId: string | null }

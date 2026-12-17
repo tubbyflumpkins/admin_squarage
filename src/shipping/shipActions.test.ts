@@ -125,6 +125,21 @@ describe('label prices', () => {
     expect(quoteLabel).not.toHaveBeenCalled()
   })
 
+  test('more than 10 boxes can be priced, up to the 20 the card offers: each box is checked by the box rule, the count by the label\'s own limit (review 2, m5)', async () => {
+    live.rows = [order()]
+    vi.mocked(quoteLabel).mockResolvedValue({ messages: [], rates: [{ rateId: 'r1', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, shipmentId: 'shp-1', currency: 'USD', estimatedDays: 5 }] })
+    expect((await getLabelPrices({ orderId: 'o1', boxes: Array.from({ length: 11 }, () => box) })).ok).toBe(true)
+    expect(vi.mocked(quoteLabel).mock.calls[0][0].parcels).toHaveLength(11)
+    live.rows = [order()]
+    expect((await getLabelPrices({ orderId: 'o1', boxes: Array.from({ length: 20 }, () => box) })).ok).toBe(true)
+    // a wrong box among many is still named, and 21 is still refused, before Shippo is asked
+    vi.mocked(quoteLabel).mockClear()
+    live.rows = [order()]
+    expect(await getLabelPrices({ orderId: 'o1', boxes: [...Array.from({ length: 11 }, () => box), { ...box, length: '200' }] })).toEqual({ ok: false, message: 'Box 12: Too big for UPS or FedEx. Use Freight, or enter the flat-packed boxes.' })
+    expect((await getLabelPrices({ orderId: 'o1', boxes: Array.from({ length: 21 }, () => box) })).ok).toBe(false)
+    expect(quoteLabel).not.toHaveBeenCalled()
+  })
+
   test('the recipient\'s name and street address, and the studio\'s ship-from, are what Shippo is given; never an email or a phone', async () => {
     live.rows = [order()]
     vi.mocked(quoteLabel).mockResolvedValue({ messages: [], rates: [{ rateId: 'r1', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, shipmentId: 'shp-1', currency: 'USD', estimatedDays: 5 }] })
