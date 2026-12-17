@@ -126,6 +126,17 @@ describe('the answer for an order', () => {
     for (const leak of [EMAIL, PHONE, STREET, ZIP, NAME, INTENT, 'checkout', 'cs_test', 'order-']) expect(said).not.toContain(leak)
   })
 
+  test('a custom link\'s order answers with a cart\'s key set, its lines from the frozen lines (no variant behind them)', () => {
+    const frozen = JSON.stringify([{ variantId: null, productId: null, title: 'Tall Wave', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null }])
+    const link = orderAnswer(order({ lines: [{ title: 'Tall Wave, Console / Walnut', quantity: 1, unitCents: 120_000 }], frozen, paidCents: 138_500, shippingCents: 18_500, taxCents: 0 }))
+    expect(Object.keys(link).sort()).toEqual(Object.keys(orderAnswer(order())).sort())
+    expect(link.lines).toEqual([{ title: 'Tall Wave', variantTitle: 'Console / Walnut', quantity: 1, unitCents: 120_000, lineCents: 120_000, imageSrc: null }])
+    expect(link).toMatchObject({ state: 'paid', subtotalCents: 120_000, shippingCents: 18_500, totalCents: 138_500 })
+    // an invoice's lines have no variant title: none is invented
+    const invoice = orderAnswer(order({ lines: [{ title: 'Edge banding', quantity: 2, unitCents: 2_500 }], frozen: JSON.stringify([{ variantId: null, productId: null, title: 'Edge banding', variantTitle: '', collection: '', quantity: 2, unitCents: 2_500, fromStock: true, imageSrc: null }]) }))
+    expect(invoice.lines).toEqual([{ title: 'Edge banding', variantTitle: '', quantity: 2, unitCents: 2_500, lineCents: 5_000, imageSrc: null }])
+  })
+
   test('a pickup, an order with no stored address, and an address that is not data: no place', () => {
     expect(orderAnswer(order({ delivery: 'pickup' })).shipTo).toBeNull()
     expect(orderAnswer(order({ shipTo: null })).shipTo).toBeNull()
