@@ -52,18 +52,6 @@ export async function expenseYears(): Promise<number[]> {
   return rows.map((r) => Number(r.year)).sort((a, b) => b - a)
 }
 
-/** The category names, by name. */
-export async function listExpenseCategories(): Promise<string[]> {
-  const rows = await database().select({ name: expenseCategories.name }).from(expenseCategories).orderBy(sql`lower(${expenseCategories.name})`)
-  return rows.map((r) => r.name)
-}
-
-/** Who can pay, by name. */
-export async function listPaidBy(): Promise<string[]> {
-  const rows = await database().select({ name: expensePaidBy.name }).from(expensePaidBy).orderBy(sql`lower(${expensePaidBy.name})`)
-  return rows.map((r) => r.name)
-}
-
 /** A category or paid-by as the manage dialog reads it: its id, its name, and how many expenses store that name. */
 export type ExpenseLookup = { id: string; name: string; uses: number }
 

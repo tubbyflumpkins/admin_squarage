@@ -13,7 +13,7 @@ Thomas's and Dylan's record of money out and money in. Admins only: the page cal
 src/expenses/dates.ts          dayOfStoredDate, storedDateOfDay (pure)
 src/expenses/expense.ts        ExpenseRow, directionOf, signedCents, summarize, spendOf (pure, client-safe)
 src/expenses/filter.ts         ExpenseFilter, readFilter, filterHref: the filter in the address (pure)
-src/expenses/queries.ts        listExpenses(filter), listSpend(year), expenseYears, listExpenseCategories, listPaidBy,
+src/expenses/queries.ts        listExpenses(filter), listSpend(year), expenseYears,
                                listExpenseLookups() (each category and paid-by with its id and how many expenses use it)
 src/expenses/actions.ts        saveExpense, deleteExpense, addExpenseCategory, addPaidBy, renameExpenseLookup, removeExpenseLookup (section expenses)
 src/expenses/ExpenseList.tsx   the List; a row opens the dialog; its menu's Delete asks first in a small dialog
