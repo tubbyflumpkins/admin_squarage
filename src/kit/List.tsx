@@ -37,6 +37,8 @@ interface ListBaseProps<Row> {
   empty: { title: string; hint?: string }
   /** e.g. a "Done (14)" link. */
   footer?: ReactNode
+  /** The key of a row to mark for a moment, such as a task just added: a soft green tint and `data-marked`. The caller clears it. */
+  markedKey?: string | null
 }
 
 /** A row either opens a page or is selected (to open a dialog, say), never both. */
@@ -118,6 +120,7 @@ export default function List<Row>({
   roomy = false,
   empty,
   footer,
+  markedKey = null,
 }: ListProps<Row>): JSX.Element {
   const template = listTemplate(columns, leading !== undefined, trailing !== undefined)
   const sections: readonly ListGroup<Row>[] = groups
@@ -130,13 +133,16 @@ export default function List<Row>({
     const href = rowHref?.(row)
     const selectable = onRowSelect !== undefined && (canSelect?.(row) ?? true)
     const pressable = href !== undefined || selectable
+    const key = rowKey(row)
+    const marked = markedKey !== null && key === markedKey
     return (
       <div
-        key={rowKey(row)}
+        key={key}
         role="row"
         data-list-row=""
+        data-marked={marked ? '' : undefined}
         style={subgrid}
-        className={`${lineClass} ${rowHeight} relative text-squarage-black ${index > 0 ? 'border-t border-gray-100' : ''} ${pressable ? 'transition-colors duration-150 hover:bg-gray-50' : ''}`}
+        className={`${lineClass} ${rowHeight} relative text-squarage-black transition-colors duration-150 ${index > 0 ? 'border-t border-gray-100' : ''} ${marked ? 'bg-squarage-green/10' : pressable ? 'hover:bg-gray-50' : ''}`}
       >
         {leading && (
           <div role="cell" className="relative z-10 flex items-center">

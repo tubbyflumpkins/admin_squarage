@@ -92,3 +92,14 @@ test('canSelect: a row it refuses is plain, with no button and no hover; the oth
   expect(onRowSelect).toHaveBeenLastCalledWith(b)
   expect(screen.getAllByRole('button', { name: 'check' })).toHaveLength(2)
 })
+
+test('markedKey tints that one row and marks it; no key marks none', () => {
+  const { container, rerender } = render(<List columns={cols} rows={[a, b]} rowKey={(r) => r.id} markedKey="2" empty={{ title: 'x' }} />)
+  const rows = [...container.querySelectorAll<HTMLElement>('[data-list-row]')]
+  expect(rows[0]).not.toHaveAttribute('data-marked')
+  expect(rows[1]).toHaveAttribute('data-marked')
+  expect(rows[1].className).toContain('bg-squarage-green/10')
+  rerender(<List columns={cols} rows={[a, b]} rowKey={(r) => r.id} empty={{ title: 'x' }} />)
+  expect(container.querySelector('[data-marked]')).toBeNull()
+})
+test('ListDemo shows a row just added', () => { render(<ListDemo />); expect(screen.getByRole('heading', { level: 2, name: 'List, a row just added' })).toBeInTheDocument() })
