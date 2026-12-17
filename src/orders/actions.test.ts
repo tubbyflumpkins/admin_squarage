@@ -215,8 +215,9 @@ test('createOrder writes the project and the order in one transaction: manual, p
   expect(project).toEqual({ text: "insert into projects (id, name) values ($1, '')", params: [projectId] })
   // The number is the database's: never written
   expect(order).toEqual({
-    text: 'insert into orders (id, source, customer_name, customer_email, shipping_cents, placed_day, project_id, share_token) values ($1, $2, $3, $4, $5, $6, $7, $8)',
-    params: [id, 'manual', 'Sarah K.', '', 0, '2026-12-10', projectId, null],
+    text: 'insert into orders (id, source, customer_name, customer_email, shipping_cents, placed_day, project_id, share_token, status_token) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+    // its receipt link from the start: a new token each time (the bearer of its page on the website)
+    params: [id, 'manual', 'Sarah K.', '', 0, '2026-12-10', projectId, null, expect.stringMatching(/^[A-Za-z0-9_-]{32}$/)],
   })
   expect(named).toEqual({
     // orderLabel in SQL: "Order #0023 · Sarah K.", the number at least four digits and never cut when it is longer

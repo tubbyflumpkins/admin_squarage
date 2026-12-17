@@ -427,7 +427,8 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
     expect(linkLock.params).toEqual(['link:' + TOKEN])
     expect(project.text).toBe("insert into projects (id, name) values ($1, '')")
     // custom_link, the link's name, no email, shipping 0 (labs left it to Shopify), placed and paid on labs' day, the token
-    expect(made.params).toEqual([orderId, 'custom_link', NAME, '', 0, '2026-12-02', projectId, TOKEN])
+    // ...and the order's own receipt link, new with it
+    expect(made.params).toEqual([orderId, 'custom_link', NAME, '', 0, '2026-12-02', projectId, TOKEN, expect.stringMatching(/^[A-Za-z0-9_-]{32}$/)])
     expect(named.params).toEqual([orderId, projectId])
     expect(add.text).toMatch(/^insert into order_items \(id, order_id, position, title, unit_cents\)/)
     const lineId = add.params[0]

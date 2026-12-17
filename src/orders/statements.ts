@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { STUDIO_TIME_ZONE, type Day } from '@/kit/days'
+import { newStatusToken } from '@/store/checkout'
 import { MAX_ORDER_CENTS } from './money'
 import type { Delivery, ItemState, OrderSource, OrderStep, PaidVia } from './order'
 import { taskAfterState } from './rules'
@@ -49,20 +50,23 @@ export type NewOrderRow = {
   shippingCents?: number
   /** The labs link the order is made from (orders_share_token_unique: one order per link). */
   shareToken?: string
+  /** The order's receipt link (orders.status_token): made here when not given. */
+  statusToken?: string
 }
 
 /**
  * A new order and its own project, three statements for one transaction: the project with an empty name, the
  * order (its number the database's), then the project named from the order's row (projectNameOf), so the
- * placeholder is never seen. The one copy: createOrder and addLinkToOrders send these.
+ * placeholder is never seen. The one copy: createOrder and addLinkToOrders send these. Every order gets its
+ * receipt link as it is made (a new status token, the bearer of its page on the website: never logged).
  */
 export function newOrderRows(order: NewOrderRow): [SQL, SQL, SQL] {
   return [
     sql`insert into projects (id, name) values (${order.projectId}, '')`,
     sql`
-      insert into orders (id, source, customer_name, customer_email, shipping_cents, placed_day, project_id, share_token)
+      insert into orders (id, source, customer_name, customer_email, shipping_cents, placed_day, project_id, share_token, status_token)
       values (${order.id}, ${order.source}, ${order.customerName}, ${order.customerEmail ?? ''}, ${order.shippingCents ?? 0}, ${order.placedDay},
-        ${order.projectId}, ${order.shareToken ?? null})`,
+        ${order.projectId}, ${order.shareToken ?? null}, ${order.statusToken ?? newStatusToken()})`,
     sql`update projects set name = (select ${projectNameOf('o')} from orders o where o.id = ${order.id}) where id = ${order.projectId}`,
   ]
 }
