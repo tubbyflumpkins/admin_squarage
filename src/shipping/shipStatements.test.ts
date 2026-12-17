@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, JS_TRIM, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, JS_TRIM, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, handOffBatch, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -218,6 +218,12 @@ describe('giving a label back, and the rest', () => {
     expect(sql).toContain("s.status not in ('voided', 'buying')")
     expect(sql).not.toContain('order_emails')
     expect(sql).not.toContain('label_url')
+    // behind the order's row lock, as a buy and tracking by hand are: the second of two presses at once finds the first's row (review 2, m12)
+    const both = handOffBatch({ id: 's1', orderId: 'o1', delivery: 'pickup', service: 'Pickup' })
+    expect(both).toHaveLength(2)
+    expect(q(both[0]).sql).toBe('select id from orders where id = $1 for update')
+    expect(q(both[0]).params).toEqual(['o1'])
+    expect(q(both[1]).sql).toBe(sql)
   })
 
   test('the address is written as data and as text in ONE statement, and a paid order is marked changed', () => {

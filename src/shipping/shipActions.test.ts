@@ -99,10 +99,17 @@ describe('by hand, and the deliveries with no label', () => {
     expect(live.executed).toHaveLength(1)
   })
 
-  test('a local delivery is marked with its own words; marked again, it says so', async () => {
-    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }], [{ id: 's9' }]]
+  test('a local delivery is marked with its own words, behind the order\'s lock (two presses at once make one row); marked again, it says so (review 2, m12)', async () => {
+    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }]]
+    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's9' }] }]]
     expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: true, data: undefined })
-    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }], []]
+    // one batch (one transaction): the order's row locked, then the insert; nothing written outside it
+    expect(live.batches).toHaveLength(1)
+    expect(live.batches[0]).toHaveLength(2)
+    expect(JSON.stringify((live.batches[0] as unknown[])[0])).toContain('for update')
+    expect(live.executed).toHaveLength(1)
+    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }]]
+    live.batchAnswers = [[{ rows: [] }, { rows: [] }]]
     expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: false, message: 'That is marked already.' })
   })
 })

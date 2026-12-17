@@ -14,7 +14,7 @@ import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
-import { addByHandBatch, changeAddress, deliverShipment, handOff, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, undoDelivered, voidShipment } from './shipStatements'
+import { addByHandBatch, changeAddress, deliverShipment, handOffBatch, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, undoDelivered, voidShipment } from './shipStatements'
 import { ShippoError, failureClass, getTransaction, listLabelsOf, quoteLabel, refundLabel, type Transaction } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
@@ -563,7 +563,9 @@ export async function markHandedOff(input: unknown): Promise<ActionResult> {
     const order = await readOrder(data.orderId)
     if (!order) return fail(GONE)
     if (order.delivery !== 'local_delivery' && order.delivery !== 'pickup') return fail('Only a local delivery or a pickup is marked this way.')
-    const rows = (await database().execute(handOff({ id: crypto.randomUUID(), orderId: data.orderId, delivery: order.delivery, service: HANDOFF[order.delivery].service }))).rows
+    // Behind the order's row lock: of two presses at once the second finds the first's row. The insert's answer is the batch's second
+    const answers = await batch(handOffBatch({ id: crypto.randomUUID(), orderId: data.orderId, delivery: order.delivery, service: HANDOFF[order.delivery].service }))
+    const rows = answers[1].rows
     revalidateOffice()
     if (rows.length > 0) return ok()
     return fail(order.paid && !order.cancelled ? 'That is marked already.' : 'This order is not paid, or is cancelled.')

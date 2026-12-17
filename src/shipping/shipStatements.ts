@@ -201,6 +201,11 @@ export function handOff(input: { id: string; orderId: string; delivery: 'local_d
     returning id`
 }
 
+/** The hand-off behind the order's row lock, as a buy and tracking by hand are: of two presses at once the second finds the first's row and writes nothing. */
+export function handOffBatch(input: Parameters<typeof handOff>[0]): [SQL, SQL] {
+  return [lockOrder(input.orderId), handOff(input)]
+}
+
 /**
  * The address as data and as text, together (`ship_to` and `address`). The phone stays; the name and address are replaced; a paid order's `ship_to`
  * carries `changedAt`, which the card shows as "Changed after payment". One statement, so the two can never disagree.
