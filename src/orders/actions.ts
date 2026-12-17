@@ -412,7 +412,8 @@ export async function markOrderPaid(input: unknown): Promise<ActionResult> {
     const dueDay = dueDayFor(data.paidDay, await getLeadTimeDays())
     const shut = await closeFirst(order.id)
     if ('refusal' in shut) return fail(shut.refusal)
-    const paying = await writeClosedOrder(order.id, payOrder({ id: order.id, paidDay: data.paidDay, paidVia: data.paidVia, dueDay }), shut.closed)
+    // The step then follows the lines: an old order paid with lines already started is in production, not placed, at once
+    const paying = await writeClosedOrder(order.id, payOrder({ id: order.id, paidDay: data.paidDay, paidVia: data.paidVia, dueDay }), shut.closed, [stepFollowsLines(order.id)])
     if (!paying) return fail(CHANGED)
     const [answer] = paying
     // Not paid by this call: the order changed after it was read. It is read again to say how

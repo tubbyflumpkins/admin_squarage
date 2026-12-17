@@ -585,10 +585,10 @@ const pay = { id: 'o1', paidDay: '2026-12-05', paidVia: 'transfer' }
 const SAVE_FAILED = 'That did not save. Try again.'
 
 describe('markOrderPaid', () => {
-  test('one transaction: the order paid only while not paid, due a lead time later, a line from stock ready only on the order this paid; then the reconcile', async () => {
+  test('one transaction: the order paid only while not paid, due a lead time later, a line from stock ready only on the order this paid; then the reconcile, then the step follows the lines', async () => {
     fake.results = [closedAnswers([{ paid: 1 }])]
     expect(await markOrderPaid(pay)).toEqual({ ok: true, data: undefined })
-    const statement = written()
+    const statement = written('o1', 'u-build', { closed: null }, true)
     expect(statement.text).toBe(
       // A line from stock becomes ready, as before; and an order moved past placed while it was not paid has every line take the state its step means
       `with paid as (update orders o set paid_day = $1, paid_via = $2, due_day = $3, payment_pending_at = null, updated_at = now() where o.id = $4 and o.paid_day is null and o.cancelled_at is null and exists (select 1 from order_items i where i.order_id = o.id) returning o.id, o.step::text as step), stocked as (update order_items it set state = ${LINE_TARGET('paid.step')}, updated_at = now() from paid where it.order_id = paid.id and it.state <> ${LINE_TARGET('paid.step')} and (${RANK('paid.step')} > 0 or (it.from_stock and it.state in ('to_build', 'building'))) returning it.id) select count(*)::int as paid from paid`,
@@ -606,7 +606,7 @@ describe('markOrderPaid', () => {
       again()
       fake.results = [closedAnswers([{ paid: 1 }])]
       expect((await markOrderPaid(pay)).ok).toBe(true)
-      written()
+      written('o1', 'u-build', { closed: null }, true)
       sent.push(executed())
     }
     expect(sent[1]).toEqual(sent[0])
@@ -616,14 +616,14 @@ describe('markOrderPaid', () => {
     vi.mocked(getLeadTimeDays).mockResolvedValue(45)
     fake.results = [closedAnswers([{ paid: 1 }])]
     expect((await markOrderPaid({ ...pay, paidDay: '2026-01-31' })).ok).toBe(true)
-    expect(written().params.slice(0, 3)).toEqual(['2026-01-31', 'transfer', '2026-03-17'])
+    expect(written('o1', 'u-build', { closed: null }, true).params.slice(0, 3)).toEqual(['2026-01-31', 'transfer', '2026-03-17'])
   })
 
   test('build tasks go to nobody when nobody is picked', async () => {
     vi.mocked(getBuildOwnerId).mockResolvedValue(null)
     fake.results = [closedAnswers([{ paid: 1 }])]
     expect((await markOrderPaid(pay)).ok).toBe(true)
-    written('o1', null)
+    written('o1', null, { closed: null }, true)
   })
 
   test.each([
@@ -658,7 +658,7 @@ describe('markOrderPaid', () => {
     stored(unpaid(), paid({ items: [line({ taskId: 't1', taskOpen: true })] }))
     fake.results = [closedAnswers([{ paid: 0 }])]
     expect(await markOrderPaid(pay)).toEqual({ ok: false, message: 'This order is already paid.' })
-    written()
+    written('o1', 'u-build', { closed: null }, true)
     expect(revalidatePath).toHaveBeenCalled()
   })
 
