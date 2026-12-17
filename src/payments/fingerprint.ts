@@ -1,5 +1,6 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
+import { canonical } from '@/lib/canonical'
 import { elementsFixedPart, type ElementsSessionRequest } from './elementsSession'
 import type { SessionRequest } from './session'
 
@@ -11,15 +12,6 @@ import type { SessionRequest } from './session'
 
 /** The one key the fingerprint goes under in the session's own metadata (never the payment intent's). */
 export const FINGERPRINT_KEY = 'request_fingerprint'
-
-/** A value with every object's keys sorted, so the same content serializes the same whatever the key order. */
-export function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical)
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical((value as Record<string, unknown>)[key])]))
-  }
-  return value
-}
 
 /**
  * The fingerprint of a session request made at the Stripe API version `apiVersion` (stripe.ts's STRIPE_API_VERSION:
