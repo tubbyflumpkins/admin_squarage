@@ -174,7 +174,7 @@ describe('a new link checkout', () => {
     const got = body(answer)
     expect(got.delivery).toBe('ship')
     expect(got.subtotalCents).toBe(120_000)
-    expect(got.lines).toEqual([{ variantId: null, title: 'Tall Wave', variantTitle: 'Console / Walnut', quantity: 1, unitCents: 120_000, lineCents: 120_000, imageSrc: null }])
+    expect(got.lines).toEqual([{ variantId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', quantity: 1, unitCents: 120_000, lineCents: 120_000, imageSrc: null }])
     expect(got.changes).toEqual([])
     expect(got.shipping).toEqual({ mode: 'calculated' })
     expect(got).toMatchObject({ shipTo: null, options: [], selectedId: null })
@@ -182,12 +182,12 @@ describe('a new link checkout', () => {
 
     const row = deps.db.held.get(got.checkoutId)!
     expect(row).toMatchObject({ kind: 'link', status: 'open', shareToken: TOKEN, shareOption: 1, shareFingerprint: linkFingerprint(shelfRow()), subtotalCents: 120_000, delivery: 'ship', shipTo: null, offers: null })
-    expect(row.lines).toEqual([{ variantId: null, productId: null, title: 'Tall Wave', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null }])
+    expect(row.lines).toEqual([{ variantId: null, productId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null, officeTitle: 'Tall Wave, Console / Walnut' }])
     expect(row.expiresAt.getTime()).toBe(deps.at.now.getTime() + CHECKOUT_SECONDS * 1000)
     // the session holds that line, and nothing says the link
     const [made] = deps.stripe.of('create')
     expect(made.request.line_items).toHaveLength(1)
-    expect(made.request.line_items[0]).toMatchObject({ quantity: 1, price_data: { unit_amount: 120_000, product_data: { name: 'Tall Wave, Console / Walnut' } } })
+    expect(made.request.line_items[0]).toMatchObject({ quantity: 1, price_data: { unit_amount: 120_000, product_data: { name: 'Warped Console, Console / Walnut' } } })
     expect(JSON.stringify(made.request)).not.toContain(TOKEN)
     expect(made.request.metadata).toMatchObject({ order_id: row.orderId, checkout_id: row.id })
     expectCleanLogs(deps)
@@ -206,7 +206,9 @@ describe('a new link checkout', () => {
     const deps = withLink([shelfRow({ optionNumber: 1 }), shelfRow({ optionNumber: 2, priceCents: 90_000, finish: 'Oak', designName: 'Tall Wave Two' })])
     const got = body(await ask(deps, link({}, 2)))
     expect(got.subtotalCents).toBe(90_000)
-    expect(got.lines[0]).toMatchObject({ title: 'Tall Wave Two', variantTitle: 'Console / Oak' })
+    expect(got.lines[0]).toMatchObject({ title: 'Warped Console', variantTitle: 'Option 2 / Console / Oak' })
+    expect(deps.db.held.get(got.checkoutId)?.lines[0].officeTitle).toBe('Tall Wave Two, Console / Oak')
+    expect(JSON.stringify(got)).not.toContain('Tall Wave')
     expect(deps.db.held.get(got.checkoutId)).toMatchObject({ shareOption: 2, shareFingerprint: linkFingerprint(shelfRow({ optionNumber: 2, priceCents: 90_000, finish: 'Oak', designName: 'Tall Wave Two' })) })
   })
 

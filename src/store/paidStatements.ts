@@ -4,7 +4,7 @@ import { orderWrite, payOrder, projectNameOf } from '@/orders/statements'
 import { lockLink, personTask, recordedAs, titleLock, type EventBatch, type EventRow } from '@/payments/statements'
 import { CHECKOUT_FLAGS, differs, taskEnd, unknownCheckoutTitle, unreadablePaymentTitle, unusableCheckoutTitle, type Flag, type OrderRecord, type PaidFacts } from './paidCheckout'
 import type { CheckoutRow } from './checkoutRows'
-import { frozenLineName } from './freeze'
+import { frozenOrderTitle } from './freeze'
 
 // The SQL of a website checkout's webhook events. Each event is one batch (the Neon HTTP driver has no
 // interactive transaction), every statement "if absent", so Stripe sending an event twice, or the completed and
@@ -158,7 +158,7 @@ export function paidCheckoutBatch(
     ...row.lines.map(
       (line, position) => sql`
         insert into order_items (id, order_id, position, title, collection, quantity, unit_cents, from_stock, product_id, variant_id)
-        select ${ids.lineIds[position]}, o.id, ${position}::int, ${frozenLineName(line)}, ${line.collection}, ${line.quantity}::int, ${line.unitCents}::int, ${line.fromStock}::boolean,
+        select ${ids.lineIds[position]}, o.id, ${position}::int, ${frozenOrderTitle(line)}, ${line.collection}, ${line.quantity}::int, ${line.unitCents}::int, ${line.fromStock}::boolean,
           (select p.id from catalog_products p where p.id = ${line.productId}::text), (select v.id from catalog_variants v where v.id = ${line.variantId}::text)
         from orders o
         where o.id = ${orderId} and ${pays}

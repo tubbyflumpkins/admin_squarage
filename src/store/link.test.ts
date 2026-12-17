@@ -3,17 +3,42 @@ import { shelfRow, invoiceRow } from './checkoutFakes'
 import { linkCustomerName, linkFingerprint, linkUnchanged, planLink, type LinkRow } from './link'
 
 describe('a shelf option', () => {
-  test('is one line at its price: the design name, then the variant and finish as the variant title, a thing to build', () => {
+  test('is one line at its price: the PRODUCT\'s name as the link page words it (never the design, which names a person), the type and finish as the variant title, a thing to build; the design is the office\'s title', () => {
     const plan = planLink([shelfRow()], 1)
     expect(plan.kind).toBe('ok')
     if (plan.kind !== 'ok') return
-    expect(plan.offer.lines).toEqual([{ variantId: null, productId: null, title: 'Tall Wave', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null }])
+    expect(plan.offer.lines).toEqual([{ variantId: null, productId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null, officeTitle: 'Tall Wave, Console / Walnut' }])
     expect(plan.offer).toMatchObject({ subtotalCents: 120_000, delivery: 'ship', shipping: { mode: 'calculated', shipsLikeVariantId: 'v-ship' }, customerName: 'Link Customer', customerEmail: 'link.customer@example.test' })
   })
 
-  test('without a design name the line is named as an order made from a link is: "Custom console"', () => {
+  test('without a design name the office\'s title is "Custom console, Console / Walnut", and the customer still reads the product', () => {
     const plan = planLink([shelfRow({ designName: '  ' })], 1)
-    expect(plan.kind === 'ok' && plan.offer.lines[0].title).toBe('Custom console')
+    expect(plan.kind === 'ok' && plan.offer.lines[0]).toMatchObject({ title: 'Warped Console', officeTitle: 'Custom console, Console / Walnut' })
+  })
+
+  test('each type reads as the link page words it, and a customer\'s name in the design never reaches the customer\'s line', () => {
+    const read = (variant: string) => {
+      const plan = planLink([shelfRow({ variant: variant as 'standard', finish: 'Oak', designName: 'Stripe proof: Test Customer' })], 1)
+      if (plan.kind !== 'ok') throw new Error('not ok')
+      return plan.offer.lines[0]
+    }
+    expect(read('standard')).toMatchObject({ title: 'Warped Shelf', variantTitle: 'Standard / Oak', officeTitle: 'Stripe proof: Test Customer, Standard / Oak' })
+    expect(read('corner')).toMatchObject({ title: 'Warped Corner Shelf', variantTitle: 'Corner Unit / Oak' })
+    expect(read('console')).toMatchObject({ title: 'Warped Console', variantTitle: 'Console / Oak' })
+    for (const variant of ['standard', 'corner', 'console']) expect(JSON.stringify({ title: read(variant).title, variantTitle: read(variant).variantTitle })).not.toContain('Test Customer')
+  })
+
+  test('with more than one option the line says which, first: "Option 2 / Standard / Oak"; one revoked leaves one live, so none', () => {
+    const rows = [shelfRow({ optionNumber: 1, variant: 'standard', finish: 'Oak' }), shelfRow({ optionNumber: 2, variant: 'standard', finish: 'Birch' })]
+    const two = planLink(rows, 2)
+    expect(two.kind === 'ok' && two.offer.lines[0].variantTitle).toBe('Option 2 / Standard / Birch')
+    const alone = planLink([rows[0], { ...rows[1], status: 'revoked' }], 1)
+    expect(alone.kind === 'ok' && alone.offer.lines[0].variantTitle).toBe('Standard / Oak')
+  })
+
+  test('an invoice\'s lines keep their own names and have no office title', () => {
+    const plan = planLink([invoiceRow()], 1)
+    expect(plan.kind === 'ok' && plan.offer.lines.every((line) => line.officeTitle === undefined)).toBe(true)
   })
 
   test('its shipping follows the row: none stored is calculated, 0 is free, an amount is fixed', () => {

@@ -3,7 +3,7 @@ import type { CheckoutPayments } from '@/payments/stripe'
 import { bearerMatches } from './auth'
 import { STATUS_TOKEN } from './checkout'
 import { RETRY, TOO_MANY, UNAUTHORIZED, named, why, type Answer } from './checkoutCore'
-import { frozenLineName } from './freeze'
+import { frozenOrderTitle } from './freeze'
 
 // GET /api/store/order/<statusToken>: what became of a checkout, for the website's done page. The token is the
 // bearer: whoever holds it may see the order's lines and where it is, never who bought it. Read only: it makes
@@ -87,7 +87,7 @@ export interface StatusReads {
   find(token: string): Promise<Found | null>
 }
 
-const frozen = z.array(z.object({ title: z.string(), variantTitle: z.string(), imageSrc: z.string().nullable() }))
+const frozen = z.array(z.object({ title: z.string(), variantTitle: z.string(), imageSrc: z.string().nullable(), officeTitle: z.string().optional() }))
 const place = z.object({ address: z.object({ city: z.string(), state: z.string() }) })
 
 /** The lines as the answer gives them: the order's own quantities and prices, with the variant's title and photo from the frozen line it was made from, when it still is that line. */
@@ -101,7 +101,7 @@ export function answerLines(order: Pick<OrderView, 'lines' | 'frozen'>) {
   }
   return order.lines.map((line, at) => {
     const was = from[at]
-    const same = was !== undefined && frozenLineName(was) === line.title
+    const same = was !== undefined && frozenOrderTitle(was) === line.title
     const image = same ? was.imageSrc : null
     return {
       title: same ? was.title : line.title,

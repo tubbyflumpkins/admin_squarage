@@ -127,7 +127,7 @@ function sameAtStripe(a: readonly FrozenLine[], b: readonly FrozenLine[]): boole
 
 /** Whether the row would hold the same lines: every field of every line. */
 function sameLines(a: readonly FrozenLine[], b: readonly FrozenLine[]): boolean {
-  const flat = (line: FrozenLine) => JSON.stringify([line.variantId, line.productId, line.title, line.variantTitle, line.collection, line.quantity, line.unitCents, line.fromStock, line.imageSrc])
+  const flat = (line: FrozenLine) => JSON.stringify([line.variantId, line.productId, line.title, line.variantTitle, line.collection, line.quantity, line.unitCents, line.fromStock, line.imageSrc, line.officeTitle ?? null])
   return a.length === b.length && a.every((line, at) => flat(line) === flat(b[at]))
 }
 

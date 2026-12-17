@@ -147,6 +147,15 @@ describe('the batch of a paid link checkout', () => {
     expect(item.params).toContain(null)
   })
 
+  test('a shelf link\'s order line and build task keep the office\'s name (the design), while the customer\'s frozen line says the product', async () => {
+    const named = row({ lines: [{ variantId: null, productId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null, officeTitle: 'Tall Wave, Console / Walnut' }] })
+    const { deps, sent } = stand({ row: named, projectId: 'project-link' })
+    await post(deps)
+    const item = sent[0].map(textOf).find((statement) => statement.sql.includes('insert into order_items'))!
+    expect(item.params).toContain('Tall Wave, Console / Walnut')
+    expect(item.params).not.toContain('Warped Console, Console / Walnut')
+  })
+
   test('the checkout is completed for a payment or a second payment, the others of the link are ended only after a first, and the refund task is on the order that holds the link', async () => {
     const { deps, sent } = stand({ row: row(), projectId: 'project-link' })
     await post(deps)

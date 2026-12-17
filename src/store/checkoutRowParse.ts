@@ -44,6 +44,7 @@ const frozenLine = z.object({
   unitCents: z.number().int().min(0),
   fromStock: z.boolean(),
   imageSrc: z.string().nullable(),
+  officeTitle: z.string().optional(),
 })
 const shipTo = z.object({
   name: z.string(),

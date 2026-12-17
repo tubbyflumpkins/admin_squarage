@@ -70,6 +70,9 @@ export type LinkPlan = { kind: 'ok'; offer: LinkOffer } | { kind: 'closed' } | {
 const MATERIALS = 'materials'
 const SHELF_VARIANTS = ['standard', 'corner', 'console'] as const
 const WORDS: Record<string, string> = { standard: 'Standard', corner: 'Corner', console: 'Console' }
+// What the link page calls the piece and its type (the website's SHARED_PRODUCT_NAMES and SHARED_VARIANT_LABELS, lib/sharedDesign.ts): the customer reads these
+const PRODUCT_NAMES: Record<string, string> = { standard: 'Warped Shelf', corner: 'Warped Corner Shelf', console: 'Warped Console' }
+const TYPE_LABELS: Record<string, string> = { standard: 'Standard', corner: 'Corner Unit', console: 'Console' }
 
 const invoice = z.object({
   items: z.array(z.object({ description: z.string().trim().min(1).max(500), quantity: z.number().int().min(1).max(999), unitCents: z.number().int().min(0).max(MAX_UNIT_CENTS) })).min(1),
@@ -116,7 +119,8 @@ export function linkFingerprint(row: LinkRow): string {
 }
 
 /** The link's option as the checkout would freeze it, or the reason it cannot be: never the row's own values in a message. */
-function offerOf(row: LinkRow): LinkOffer | 'too_many_lines' | null {
+/** `several`: the link has more than one option, so the customer's line says which. */
+function offerOf(row: LinkRow, several: boolean): LinkOffer | 'too_many_lines' | null {
   if (row.currency.trim().toLowerCase() !== 'usd') return null
   const price = centsOf(row.priceCents)
   if (price === null || price < MIN_CHARGE_CENTS || price > MAX_ORDER_CENTS) return null
@@ -152,8 +156,12 @@ function offerOf(row: LinkRow): LinkOffer | 'too_many_lines' | null {
     if (!(SHELF_VARIANTS as readonly string[]).includes(row.variant)) return null
     const name = (row.designName ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
     title = name === '' ? optionTitle(row.variant, '').trim() : name
+    // The customer reads the product ("Warped Shelf") and the option as the link page words it; the design's own name (the studio names it
+    // after the customer) is only the office's: the order's line, its build task and its project keep it, as the by-hand path's do
+    const finish = row.finish.trim()
     lines = [{
-      variantId: null, productId: null, title, variantTitle: `${WORDS[row.variant]} / ${row.finish.trim()}`, collection: 'Warped', quantity: 1, unitCents: price, fromStock: false, imageSrc: null,
+      variantId: null, productId: null, title: PRODUCT_NAMES[row.variant], variantTitle: `${several ? `Option ${row.optionNumber} / ` : ''}${TYPE_LABELS[row.variant]} / ${finish}`, collection: 'Warped', quantity: 1, unitCents: price, fromStock: false, imageSrc: null,
+      officeTitle: `${title}, ${WORDS[row.variant]} / ${finish}`,
     }]
     shipping = shippingCents === null ? { mode: 'calculated', shipsLikeVariantId: row.shipsLikeVariantId } : fixedOrFree(shippingCents)
   }
@@ -180,7 +188,7 @@ export function planLink(rows: readonly LinkRow[], option: number): LinkPlan {
   if (rows.some((row) => row.status === 'paid')) return { kind: 'closed' }
   const row = rows.find((one) => one.optionNumber === option)
   if (!row || row.status !== 'open' || row.revokedAt !== null) return { kind: 'not_found' }
-  const offer = offerOf(row)
+  const offer = offerOf(row, rows.filter((one) => one.status === 'open' && one.revokedAt === null).length > 1)
   if (offer === 'too_many_lines') return { kind: 'not_found', reason: 'too_many_lines' }
   return offer === null ? { kind: 'not_found' } : { kind: 'ok', offer }
 }

@@ -33,6 +33,12 @@ export type FrozenLine = {
   fromStock: boolean
   /** The photo's absolute address, as the feed gives it, or null with no photo. */
   imageSrc: string | null
+  /**
+   * What the order's line, and so its build task and project, are named when that is not the customer-facing name
+   * (a custom link's shelf: the design, which the studio names after the customer; the customer reads the product's name).
+   * Absent: the line is named as the customer reads it (frozenLineName).
+   */
+  officeTitle?: string
 }
 
 /** Why a cart line is not as the site sent it (a link's option has no variant: `variantId` null, reason `price` when its price moved): the variant cannot be bought, its price differs from the one shown, or its quantity was clamped. */
@@ -57,6 +63,11 @@ export type Frozen = { lines: FrozenLine[]; subtotalCents: number; changes: Cart
 /** The name of a frozen line for Stripe and for an order's line: `The Chuck, Yellow`, or the bare title with no options. */
 export function frozenLineName(line: Pick<FrozenLine, 'title' | 'variantTitle'>): string {
   return line.variantTitle === '' || line.variantTitle === 'Default Title' ? line.title : `${line.title}, ${line.variantTitle}`
+}
+
+/** The name the order's line is made with: the office's when the line has one, else what the customer reads. */
+export function frozenOrderTitle(line: Pick<FrozenLine, 'title' | 'variantTitle' | 'officeTitle'>): string {
+  return line.officeTitle ?? frozenLineName(line)
 }
 
 /** What a frozen line costs: its quantity times its price each. */
