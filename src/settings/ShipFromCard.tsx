@@ -32,7 +32,9 @@ function ShipFromForm({ shipFrom }: { shipFrom: ShipFrom | null }) {
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    void save.run(form)
+    // An email left empty is not sent at all, so a studio that gives none stores exactly what it stored before the field existed
+    const { email, ...rest } = form
+    void save.run(email.trim() === '' ? rest : { ...rest, email })
   }
 
   const fields = save.fields

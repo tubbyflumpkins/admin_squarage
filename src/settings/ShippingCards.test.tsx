@@ -33,7 +33,7 @@ describe('Ships from', () => {
     expect(options.map((o) => o.textContent)).toContain('District of Columbia (DC)')
   })
 
-  test('saving sends the fields as typed (the email is optional: empty when not typed) and says so', async () => {
+  test('saving sends the fields as typed (the email is left out when not typed) and says so', async () => {
     wrap(<ShipFromCard shipFrom={null} />)
     await userEvent.type(screen.getByLabelText('Business name'), 'Test Studio')
     await userEvent.type(screen.getByLabelText('Street'), '1 Test St')
@@ -42,7 +42,7 @@ describe('Ships from', () => {
     await userEvent.type(screen.getByLabelText('ZIP'), '90012')
     await userEvent.type(screen.getByLabelText('Phone'), '555-0100')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(vi.mocked(saveShipFrom).mock.calls).toEqual([[{ ...studio, email: '' }]])
+    expect(vi.mocked(saveShipFrom).mock.calls).toEqual([[studio]])
     expect(await screen.findByText('Ship-from saved.')).toBeInTheDocument()
   })
 
