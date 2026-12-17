@@ -5,7 +5,7 @@ const TO = 'someone@squarage.test'
 const CODE = 'WELCOME10-ABC123'
 const KEY = 'fake-resend-key'
 /** In production the guard lets every address through, as the welcome email always has. */
-const PRODUCTION = { VERCEL_ENV: 'production' }
+const PRODUCTION = { VERCEL_ENV: 'production', NODE_ENV: 'production' }
 
 test("the HTML is the old admin's rendering, byte for byte", () => {
   // sha256 of the old WelcomeEmail template rendered by @react-email/render with this code
