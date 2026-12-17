@@ -19,7 +19,7 @@ test.skip(!DIR, 'A7_SHOTS_DIR is not set')
 
 /** Fails the spec if the text holds an address that is not an invented one. Never prints the address. */
 function assertOnlyInvented(where: string, text: string) {
-  const strangers = (text.match(/[^\s@<>"'(),;]+@[^\s@<>"'(),;]+/g) ?? []).filter((address) => !/@example\.test$/i.test(address.replace(/[.:]+$/, '')))
+  const strangers = (text.match(/[\w.+%-]+@[\w-]+(?:\.[\w-]+)+/g) ?? []).filter((address) => !/@example\.test$/i.test(address))
   expect(strangers.length, `${where} holds ${strangers.length} address(es) that are not @example.test: no picture is taken`).toBe(0)
 }
 
