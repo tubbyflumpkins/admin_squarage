@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
+import { orderLabel } from '@/orders/order'
 import { cancelOrderRow, deleteOrderRows, orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
-import { REFUND_AHEAD_PREFIX, apiVersionTitle, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from '@/payments/payment'
+import { PERSON_TASKS, REFUND_AHEAD_PREFIX, apiVersionTitle, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from '@/payments/payment'
 import { stopWaiting, storeSession } from '@/payments/statements'
 import { leadTimeDaysOf } from '@/settings/values'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
@@ -54,8 +55,8 @@ const refunded = (intent: string, cents: number) =>
 const disputed = (intent: string) => eventBody('charge.dispute.created', { id: `du_e2eWebhook${unique()}`, object: 'dispute', currency: 'usd', amount: TOTAL, charge: 'ch_e2eWebhookX', payment_intent: intent, status: 'needs_response' })
 
 /** An order with two lines to make, and a payment for it (invented session and payment ids). */
-async function orderToPay(over: { email?: string; address?: string; token?: string } = {}) {
-  const order = await makeOrder(NAME)
+async function orderToPay(over: { email?: string; address?: string; token?: string } = {}, made?: { id: string; projectId: string; number: number }) {
+  const order = made ?? (await makeOrder(NAME))
   const sql = database()
   await sql`update orders set customer_email = ${over.email ?? ''}, address = ${over.address ?? ''}, pay_token = ${over.token ?? null} where id = ${order.id}`
   await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values
@@ -333,6 +334,34 @@ test('a dispute lost: the open dispute task is finished and one task says what S
   expect(await deliver(request, lost.body)).toBe(200)
   expect(await deliver(request, dispute.closed('lost').body)).toBe(200)
   expect(await tasksTitled(order.projectId, personTaskTitle('dispute_lost', number))).toHaveLength(1)
+})
+
+test('a to-do titled the old way (the number bare, before #0102) still counts: the dispute raises no second one beside it, its closing finishes it, and the next is titled the new way', async ({ request }) => {
+  const sql = database()
+  // A number under 1000, given by hand: the tests' database counts far past it, where both ways of writing a number are one
+  const [free] = await sql`select n from generate_series(1, 999) n where not exists (select 1 from orders where number = n) order by n limit 1`
+  const made = { id: crypto.randomUUID(), projectId: crypto.randomUUID(), number: Number(free.n) }
+  await sql.transaction([
+    sql`insert into projects (id, name) values (${made.projectId}, ${orderLabel(made.number, NAME)})`,
+    sql`insert into orders (id, number, source, customer_name, placed_day, project_id) overriding system value values (${made.id}, ${made.number}, 'manual', ${NAME}, ${todayInStudio()}, ${made.projectId})`,
+  ])
+  const order = await orderToPay({}, made)
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const old = `${PERSON_TASKS.dispute}${order.number}`
+  const written = personTaskTitle('dispute', order.number)
+  expect(old).not.toBe(written)
+  await sql`insert into tasks (id, title, project_id) values (${crypto.randomUUID()}, ${old}, ${order.projectId})`
+
+  // The dispute comes: the open to-do is the old one, and no second is raised beside it
+  const dispute = disputeOf(order.pay.intent)
+  expect(await deliver(request, dispute.created().body)).toBe(200)
+  expect(await personTasks(order.projectId)).toEqual([old])
+  // Its closing finishes the old one
+  expect(await deliver(request, dispute.closed('won').body)).toBe(200)
+  expect(await tasksTitled(order.projectId, old)).toEqual([{ done: true, notes: '' }])
+  // The next dispute's to-do is written as the number is now
+  expect(await deliver(request, disputeOf(order.pay.intent).created().body)).toBe(200)
+  expect(await tasksTitled(order.projectId, written)).toEqual([{ done: false, notes: '' }])
 })
 
 test('a dispute won, and an inquiry closed: the dispute task is finished and no task is raised', async ({ request }) => {
