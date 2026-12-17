@@ -3,6 +3,10 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 import { newStatusToken } from '@/store/checkout'
 import { CHANGED, rowUnchanged } from '@/store/paidStatements'
+import { checkoutRowOf, readStatement } from '@/store/checkoutRowParse'
+import { fulfilCheckoutEvent } from '@/store/paidFulfil'
+import type { EventBatch } from '@/payments/statements'
+import { unreadablePaymentTitle, unusableCheckoutTitle } from '@/store/paidCheckout'
 import { orphanDisputeTitle } from '@/payments/payment'
 import { taskTitle, unknownCheckoutTitle, type Flag } from '@/store/paidCheckout'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
@@ -24,13 +28,18 @@ const LOCAL = { id: 'shr_e2eLocal', kind: 'local_delivery', label: 'Local delive
 const OFFERS = { options: [STANDARD, LOCAL], selectedId: STANDARD.id, totals: { subtotalCents: 70_000, shippingCents: 1500, taxCents: 0, totalCents: 71_500 } }
 
 const intents: string[] = []
+/** Every checkout row a test here made, deleted by id after each test (pass or fail): a malformed row must never outlive its test, the tests' database is shared. */
+const madeIds: string[] = []
 
 test.afterEach(async () => {
   const sql = database()
+  await sql`delete from checkouts where id = any(${madeIds.splice(0)}::text[])`
   await deleteOrdersNamed(PREFIX)
-  await sql`delete from checkouts c where exists (select 1 from jsonb_array_elements(c.lines) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
+  await sql`delete from checkouts c where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(c.lines) = 'array' then c.lines else '[]'::jsonb end) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
   await sql`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
-  for (const intent of intents.splice(0)) await sql`delete from tasks where title in (${unknownCheckoutTitle(intent)}, ${orphanDisputeTitle(intent)})`
+  for (const intent of intents.splice(0)) {
+    await sql`delete from tasks where title in (${unknownCheckoutTitle(intent)}, ${orphanDisputeTitle(intent)}, ${unusableCheckoutTitle(intent)}, ${unreadablePaymentTitle({ kind: 'Payment', id: intent })})`
+  }
   await sql`delete from catalog_products where left(title, length(${PREFIX})) = ${PREFIX}`
 })
 
@@ -53,6 +62,7 @@ async function checkout(over: { status?: string; delivery?: 'ship' | 'pickup'; l
   const subtotal = lines.reduce((sum, one) => sum + one.quantity * one.unitCents, 0)
   const made: Made = { id: crypto.randomUUID(), orderId: crypto.randomUUID(), projectId: crypto.randomUUID(), token: newStatusToken(), session: `cs_test_e2ePaid${unique()}`, intent: `pi_e2ePaid${unique()}`, subtotal, delivery }
   intents.push(made.intent)
+  madeIds.push(made.id)
   const contact = over.contact ?? { name: `${PREFIX}Contact Person`, email: null, phone: '512-555-0199' }
   const shipTo = over.shipTo === undefined ? (delivery === 'ship' ? { name: `${PREFIX}Invented Customer`, phone: '512-555-0100', address: ADDRESS } : null) : over.shipTo
   const offers = over.offers === undefined ? (delivery === 'ship' ? OFFERS : null) : over.offers
@@ -389,4 +399,152 @@ test('the guard: passes while the row is as it was read, and fails with the code
   // And a change that moves the marker (every writer's rule) makes the old one fail
   await database()`update checkouts set updated_at = updated_at + interval '1 microsecond' where id = ${made.id}`
   expect(await codeOf(rowUnchanged(made.id, row.marker as string))).toBe(CHANGED)
+})
+
+const dialect = new PgDialect()
+/** What the tasks without a project say, by the exact title. */
+const looseTasks = async (title: string) => Number((await database()`select count(*)::int as n from tasks where title = ${title} and project_id is null`)[0].n)
+
+test('the guard in place: the row changes between the handler\'s read and its batch, the batch fails closed, the handler reads again and makes exactly one correct order', async () => {
+  const made = await checkout()
+  const paid = JSON.parse(completed(made).body) as { id: string; type: string; created: number; livemode: boolean; data: { object: unknown } }
+  const sql = database()
+  let reads = 0
+  let attempts = 0
+  const readCheckout = async (id: string) => {
+    const read = dialect.sqlToQuery(readStatement(id))
+    const [found] = await sql.query(read.sql, read.params)
+    reads += 1
+    // Another writer of the row, after the first read (every writer moves the marker)
+    if (reads === 1) await sql`update checkouts set updated_at = clock_timestamp() where id = ${id}`
+    const row = checkoutRowOf(found)
+    return row === null ? ('unreadable' as const) : { row, projectId: made.projectId }
+  }
+  const run = async (batch: EventBatch) => {
+    attempts += 1
+    const answers = await sql.transaction((txn) => batch.statements.map((one) => { const q = dialect.sqlToQuery(one); return txn.query(q.sql, q.params) }))
+    return { handled: String(answers[batch.recordAt][0].outcome) as 'paid', number: Number(answers[batch.numberAt!][0].number) }
+  }
+  const result = await fulfilCheckoutEvent(paid, made.id, { buildOwnerId: async () => null, leadTimeDays: async () => 30, now: () => new Date(), readCheckout, isChanged: (error) => (error as { code?: string }).code === CHANGED }, run, { id: paid.id, type: paid.type, objectId: made.session })
+  expect(reads).toBe(2)
+  expect(attempts).toBe(2)
+  expect(result.handled).toBe('paid')
+  expect(await count('orders', 'checkout_id', made.id)).toBe(1)
+  expect(await itemsOf(made)).toHaveLength(2)
+  expect(await buildTasks(made)).toBe(2)
+  expect(await emailsOf(made)).toHaveLength(1)
+  expect(await count('stripe_events', 'id', paid.id)).toBe(1)
+  expect(await rowOf(made.id)).toMatchObject({ status: 'completed', done: true })
+})
+
+test('a second payment, and the same payment\'s other event, leave the email rows and the checkout as the first left them', async ({ request }) => {
+  const made = await checkout()
+  expect(await deliver(request, completed(made).body)).toBe(200)
+  const first = { row: await database()`select stripe_payment_intent_id as intent, completed_at::text as at, updated_at::text as marker from checkouts where id = ${made.id}`, emails: await emailsOf(made) }
+  expect(first.emails).toHaveLength(1)
+  for (const again of [succeeded(made), completed(made, {}, { sessionId: `cs_test_e2eTwice${unique()}`, intent: `pi_e2ePaidTwice${unique()}` })]) {
+    expect(await deliver(request, again.body)).toBe(200)
+    expect(await emailsOf(made)).toEqual(first.emails)
+    expect(await count('order_emails', 'order_id', made.orderId)).toBe(1)
+    expect(await database()`select stripe_payment_intent_id as intent, completed_at::text as at, updated_at::text as marker from checkouts where id = ${made.id}`).toEqual(first.row)
+  }
+})
+
+test('the expiry\'s slack at its edges: four minutes before the row\'s time closes it, six does not, a row already past does', async ({ request }) => {
+  for (const [minutes, closed] of [[4, true], [6, false], [-30, true]] as const) {
+    const made = await checkout({ expiresInMinutes: minutes })
+    const event = expired(made)
+    expect(await deliver(request, event.body)).toBe(200)
+    expect(await rowOf(made.id), `${minutes} minutes`).toMatchObject({ status: closed ? 'expired' : 'open' })
+    expect(await eventRow(event.id)).toMatchObject({ outcome: closed ? 'expired' : 'ignored' })
+  }
+})
+
+test('two events for one payment of a checkout that does not exist, at once: one task', async ({ request }) => {
+  const intent = `pi_e2ePaidRace${unique()}`
+  intents.push(intent)
+  const made: Made = { id: crypto.randomUUID(), orderId: crypto.randomUUID(), projectId: crypto.randomUUID(), token: newStatusToken(), session: `cs_test_e2ePaid${unique()}`, intent, subtotal: 40_000, delivery: 'ship' }
+  const events = [completed(made), succeeded(made), completed(made)]
+  expect(await Promise.all(events.map((event) => deliver(request, event.body)))).toEqual([200, 200, 200])
+  expect(await looseTasks(unknownCheckoutTitle(intent))).toBe(1)
+})
+
+test('two disputes for one payment with no order, at once: one task', async ({ request }) => {
+  const intent = `pi_e2ePaidDisputes${unique()}`
+  intents.push(intent)
+  expect(await Promise.all([1, 2, 3].map(() => deliver(request, dispute(intent, 2 * 60 * 60).body)))).toEqual([200, 200, 200])
+  expect(await looseTasks(orphanDisputeTitle(intent))).toBe(1)
+})
+
+const PARTS: { part: string; over: (made: Made) => Record<string, unknown>; flags: Flag[]; email?: boolean }[] = [
+  { part: 'total_details', over: () => ({ total_details: 'broken' }), flags: ['amount'] },
+  { part: 'amount_subtotal', over: () => ({ amount_subtotal: 'broken' }), flags: ['lines'] },
+  { part: 'shipping_cost', over: () => ({ shipping_cost: 'broken' }), flags: ['amount', 'delivery'] },
+  { part: 'collected_information', over: () => ({ collected_information: 'broken' }), flags: ['delivery'] },
+  { part: 'customer_details', over: () => ({ customer_details: 'broken' }), flags: ['no_email'], email: false },
+]
+for (const { part, over, flags, email } of PARTS) {
+  test(`a paid session whose ${part} cannot be read still makes its order, with the matching task${email === false ? ' and no confirmation' : ''}`, async ({ request }) => {
+    const made = await checkout()
+    const paid = completed(made, over(made))
+    expect(await deliver(request, paid.body)).toBe(200)
+    const number = await numberOf(made)
+    expect(await tasksOf(made)).toEqual([...flags.map((flag) => taskTitle(flag, number)), `Build 2 × ${PREFIX}Shelf, Oak`, `Build ${PREFIX}Stool`].sort())
+    expect((await eventRow(paid.id))?.outcome).toBe(flags.includes('no_email') ? 'paid' : 'paid_differs')
+    expect((await orderOf(made)).paid).toBe(true)
+    expect(await emailsOf(made)).toHaveLength(email === false ? 0 : 1)
+  })
+}
+
+test('a paid session whose core cannot be read is recorded unreadable with a task naming its payment, makes no order and is never ignored', async ({ request }) => {
+  const made = await checkout()
+  const broken = completed(made, { amount_total: null })
+  expect(await deliver(request, broken.body)).toBe(200)
+  expect(await eventRow(broken.id)).toMatchObject({ outcome: 'unreadable', order: made.orderId })
+  expect(await count('orders', 'checkout_id', made.id)).toBe(0)
+  expect(await rowOf(made.id)).toMatchObject({ status: 'open', done: false })
+  expect(await looseTasks(unreadablePaymentTitle({ kind: 'Payment', id: made.intent }))).toBe(1)
+  // The same payment's other event, readable, still makes its order
+  expect(await deliver(request, succeeded(made).body)).toBe(200)
+  expect(await count('orders', 'checkout_id', made.id)).toBe(1)
+})
+
+test('a payment for a row the webhook cannot use (a link\'s, no lines, lines it cannot read): recorded unreadable_checkout with a task, 200, no order', async ({ request }) => {
+  const sql = database()
+  const rows = [
+    await checkout(),
+    await checkout(),
+    await checkout(),
+  ]
+  await sql`update checkouts set kind = 'link' where id = ${rows[0].id}`
+  await sql`update checkouts set lines = '[]'::jsonb where id = ${rows[1].id}`
+  await sql`update checkouts set lines = '{"not":"lines"}'::jsonb where id = ${rows[2].id}`
+  for (const made of rows) {
+    const paid = completed(made)
+    expect(await deliver(request, paid.body)).toBe(200)
+    expect(await eventRow(paid.id)).toMatchObject({ outcome: 'unreadable_checkout', order: made.orderId })
+    expect(await count('orders', 'checkout_id', made.id)).toBe(0)
+    expect(await looseTasks(unusableCheckoutTitle(made.intent))).toBe(1)
+    expect((await rowOf(made.id)).status).toBe('open')
+  }
+})
+
+test('a row whose offers it cannot read, or whose offer has keys it does not know, is still a checkout: the first fails the delivery check, the second passes it', async ({ request }) => {
+  const unknownKeys = await checkout({ offers: { ...OFFERS, options: [{ ...STANDARD, carrier: 'UPS', serviceToken: 'ups_ground' }, LOCAL] } })
+  expect(await deliver(request, completed(unknownKeys).body)).toBe(200)
+  expect(await tasksOf(unknownKeys)).toHaveLength(2)
+  // The stored offers are as they were: the webhook never writes them
+  expect((await database()`select offers from checkouts where id = ${unknownKeys.id}`)[0].offers).toEqual({ ...OFFERS, options: [{ ...STANDARD, carrier: 'UPS', serviceToken: 'ups_ground' }, LOCAL] })
+  const unreadable = await checkout({ offers: { options: 'x' } })
+  expect(await deliver(request, completed(unreadable).body)).toBe(200)
+  expect(await tasksOf(unreadable)).toContain(taskTitle('delivery', await numberOf(unreadable)))
+})
+
+test('the recipient is the name Stripe holds from the shipping details, with no task for a name alone', async ({ request }) => {
+  const made = await checkout()
+  const paid = completed(made, { collected_information: { shipping_details: { name: `${PREFIX}Renamed At Stripe`, address: { ...ADDRESS, line2: null } } } })
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await orderOf(made)).toMatchObject({ name: `${PREFIX}Renamed At Stripe` })
+  expect((await orderOf(made)).ship_to).toMatchObject({ name: `${PREFIX}Renamed At Stripe`, phone: '512-555-0100' })
+  expect(await tasksOf(made)).toHaveLength(2)
 })

@@ -301,6 +301,7 @@ describe('its own checkout.session.expired events', () => {
       await store.updateSession(id, shippingPart({ name: 'Pat Invented', address: { line1: '1 Invented Way', city: 'Los Angeles', state: 'CA', postal_code: '90012', country: 'US' } }, [{ kind: 'carrier', label: 'Standard', amountCents: 1500 }], { tax: true }))
       await control('complete', { id, ...over })
       await control('deliver', {})
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return received[received.length - 1].data.object as Record<string, any>
     }
 

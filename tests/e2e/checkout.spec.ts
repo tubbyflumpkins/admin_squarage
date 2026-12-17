@@ -18,10 +18,10 @@ const TEXAS = { name: NAME, phone: '512-555-0100', address: { line1: '12 Invente
 const CALIFORNIA = { name: NAME, address: { line1: '34 Invented Avenue', city: 'Los Angeles', state: 'ca', postal_code: '90012' } }
 
 /** The checkout rows a test here made: every one holds a line titled "E2E checkout: …". */
-const ours = () => database()`select c.id, c.status, c.stripe_session_id as session from checkouts c where exists (select 1 from jsonb_array_elements(c.lines) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
+const ours = () => database()`select c.id, c.status, c.stripe_session_id as session from checkouts c where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(c.lines) = 'array' then c.lines else '[]'::jsonb end) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
 
 async function cleanUp() {
-  await database()`delete from checkouts c where exists (select 1 from jsonb_array_elements(c.lines) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
+  await database()`delete from checkouts c where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(c.lines) = 'array' then c.lines else '[]'::jsonb end) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
   await deleteProductsNamed(PREFIX)
   await deleteCollectionsNamed(PREFIX, HANDLE_PREFIX)
 }

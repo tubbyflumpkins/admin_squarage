@@ -18,7 +18,7 @@ const TEXAS = { name: NAME, phone: PHONE, address: { line1: '12 Invented Street'
 async function cleanUp() {
   const sql = database()
   await deleteOrdersNamed(PREFIX)
-  await sql`delete from checkouts c where exists (select 1 from jsonb_array_elements(c.lines) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
+  await sql`delete from checkouts c where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(c.lines) = 'array' then c.lines else '[]'::jsonb end) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
   await sql`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
   await deleteProductsNamed(PREFIX)
   await deleteCollectionsNamed(PREFIX, HANDLE_PREFIX)
@@ -58,9 +58,9 @@ async function paidCheckout(request: APIRequestContext, baseURL: string | undefi
   return { checkoutId, statusToken, orderId: row.order_id as string, session: row.session as string, ...complete }
 }
 
-const statusOf = async (request: APIRequestContext, token: string, secret: string | null = E2E_STORE_API_SECRET) => {
-  const response = await request.get(token === '' ? '/api/store/order' : `/api/store/order/${token}`, { headers: headers(secret) })
-  return { status: response.status(), cache: response.headers()['cache-control'], type: response.headers()['content-type'], body: (await response.json()) as Record<string, unknown> }
+const statusOf = async (request: APIRequestContext, token: string, secret: string | null = E2E_STORE_API_SECRET, extra: Record<string, string> = {}) => {
+  const response = await request.get(token === '' ? '/api/store/order' : `/api/store/order/${token}`, { headers: { ...headers(secret), ...extra } })
+  return { status: response.status(), cache: response.headers()['cache-control'], retryAfter: response.headers()['retry-after'], type: response.headers()['content-type'], body: (await response.json()) as Record<string, unknown> }
 }
 
 test('a paid checkout through the fake Stripe: the order is made by the webhook, and the status call follows it from confirming to paid', async ({ request, baseURL }) => {
@@ -141,6 +141,7 @@ test('the status call: 401 without the secret, and a token that names nothing an
     const refused = await statusOf(request, 'A'.repeat(32), secret)
     expect(refused.status).toBe(401)
     expect(refused.body).toEqual({ problem: 'unauthorized' })
+    expect(refused.cache).toBe('no-store')
   }
   const never = await statusOf(request, 'A'.repeat(32))
   expect(never).toMatchObject({ status: 404, body: { problem: 'not_found' }, cache: 'no-store' })
@@ -162,4 +163,48 @@ test('a checkout past its time reads expired; one ended by the clock too', async
   expect((await statusOf(request, statusToken)).body).toEqual({ state: 'expired' })
   await database()`update checkouts set expires_at = now() + interval '1 hour', status = 'expired' where id = ${checkoutId}`
   expect((await statusOf(request, statusToken)).body).toEqual({ state: 'expired' })
+})
+
+test('the status call is never cached: no-store on 200, 401, 404, 429 and 503, Retry-After on 429; another method is a JSON 405', async ({ request, baseURL }) => {
+  const made = await paidCheckout(request, baseURL, 'ship')
+  await fakeStripe.deliverHeld()
+  const ok = await statusOf(request, made.statusToken)
+  expect([ok.status, ok.cache]).toEqual([200, 'no-store'])
+  expect((await statusOf(request, made.statusToken, 'wrong')).cache).toBe('no-store')
+  expect((await statusOf(request, 'A'.repeat(32))).cache).toBe('no-store')
+
+  // 503: an open checkout while Stripe cannot be read
+  const ids = await catalog()
+  const started = await request.post('/api/store/checkout', { headers: headers(), data: { source: { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 1 }] }, delivery: 'pickup' } })
+  const { statusToken } = (await started.json()) as Started
+  await fakeStripe.answer({ read: 'error' })
+  const down = await statusOf(request, statusToken)
+  expect([down.status, down.cache, down.body]).toEqual([503, 'no-store', { problem: 'retry' }])
+  await fakeStripe.answer({ read: 'ok' })
+
+  // 429: more than 120 a minute from one customer address
+  const same = { 'x-store-client-ip': '203.0.113.200' }
+  let limited = null
+  for (let i = 0; i < 125 && limited === null; i++) {
+    const one = await statusOf(request, 'B'.repeat(32), E2E_STORE_API_SECRET, same)
+    if (one.status === 429) limited = one
+  }
+  expect(limited).toMatchObject({ status: 429, cache: 'no-store', retryAfter: '60', body: { problem: 'retry' } })
+
+  for (const method of ['post', 'put', 'patch', 'delete'] as const) {
+    const refused = await request[method](`/api/store/order/${made.statusToken}`, { headers: headers() })
+    expect(refused.status()).toBe(405)
+    expect(refused.headers().allow).toBe('GET')
+    expect(await refused.json()).toEqual({ problem: 'method' })
+  }
+})
+
+test('a checkout ended for more than a day is expired with no Stripe read', async ({ request }) => {
+  const ids = await catalog()
+  const started = await request.post('/api/store/checkout', { headers: headers(), data: { source: { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 1 }] }, delivery: 'pickup' } })
+  const { checkoutId, statusToken } = (await started.json()) as Started
+  await database()`update checkouts set status = 'expired', expires_at = now() - interval '25 hours' where id = ${checkoutId}`
+  await fakeStripe.answer({ read: 'error' })
+  expect((await statusOf(request, statusToken)).body).toEqual({ state: 'expired' })
+  await fakeStripe.answer({ read: 'ok' })
 })
