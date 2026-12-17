@@ -1,7 +1,7 @@
 import { STATUS_TOKEN, type Delivery, type ShipAddress } from '@/store/checkout'
 import { frozenLineName, type FrozenLine } from '@/store/freeze'
 import { MAX_OFFERS, type OfferDraft } from '@/shipping/rates'
-import { INTEGRATION_IDENTIFIER, PRODUCT_TAX_CODE, SHIPPING_TAX_CODE, productName, type SessionLineItem } from './session'
+import { INTEGRATION_IDENTIFIER, NO_ADAPTIVE_PRICING, PRODUCT_TAX_CODE, SHIPPING_TAX_CODE, productName, type SessionLineItem } from './session'
 
 // The website checkout's Checkout Session (the design's "The Stripe session"): the second request builder, beside
 // sessionRequest. Stripe's own-page mode (`ui_mode: 'elements'`): the site's page draws everything, only the
@@ -44,6 +44,8 @@ export type ElementsSessionRequest = {
   integration_identifier: typeof INTEGRATION_IDENTIFIER
   line_items: SessionLineItem[]
   automatic_tax?: { enabled: true }
+  /** Off, always: the Dashboard's Adaptive Pricing switch never decides the currency (NO_ADAPTIVE_PRICING). */
+  adaptive_pricing: typeof NO_ADAPTIVE_PRICING
   /** A delivery only: required for `server_only`. */
   shipping_address_collection?: { allowed_countries: ['US'] }
   /** A delivery only: the browser cannot set the address or pick an offer the server did not write. */
@@ -144,7 +146,8 @@ export function returnUrl(siteUrl: string, statusToken: string): string {
  * Pickup: no address, no permissions; one $0 "Pickup" option; each line taxed at the studio's tax location.
  *
  * Both: Stripe's own-page mode, the lines from the frozen lines, tax by the Settings switch as /pay
- * (automatic_tax and the tax codes only when it is on), ACH left out, Link off, the order and the checkout named
+ * (automatic_tax and the tax codes only when it is on), Adaptive Pricing off (US dollars, whatever the Dashboard
+ * says), ACH left out, Link off, the order and the checkout named
  * in the session's and the payment's metadata, Stripe's label for the integration as sessionRequest sends it,
  * expiring when the checkout does.
  *
@@ -161,6 +164,7 @@ export function elementsSessionRequest(checkout: ElementsCheckout, settings: Tax
     integration_identifier: INTEGRATION_IDENTIFIER,
     line_items: elementsLineItems(checkout.lines, checkout.delivery, settings),
     ...(settings.tax ? { automatic_tax: { enabled: true } } : {}),
+    adaptive_pricing: NO_ADAPTIVE_PRICING,
     ...(checkout.delivery === 'pickup'
       ? { shipping_options: [shippingOption({ label: PICKUP_LABEL, amountCents: 0 }, settings)] }
       : { shipping_address_collection: { allowed_countries: ['US'] }, permissions: { update_shipping_details: 'server_only' } }),

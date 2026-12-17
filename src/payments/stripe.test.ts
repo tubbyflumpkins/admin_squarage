@@ -151,6 +151,8 @@ describe('createSession', () => {
     expect([...form.keys()].filter((key) => /payment_method_(types|configuration|options)/.test(key))).toEqual([])
     expect(form.get('metadata[order_id]')).toBe('order-1')
     expect(form.get('payment_intent_data[metadata][order_id]')).toBe('order-1')
+    // Adaptive Pricing off, as Stripe reads it on the wire: the Dashboard's switch never decides the currency
+    expect(form.get('adaptive_pricing[enabled]')).toBe('false')
   })
 
   test('a session with no client secret is an error, not a form that cannot mount', async () => {
@@ -457,7 +459,7 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
     const form = Object.fromEntries(new URLSearchParams(seen[0].body))
     expect(form).toMatchObject({
       mode: 'payment', ui_mode: 'elements', 'permissions[update_shipping_details]': 'server_only', 'shipping_address_collection[allowed_countries][0]': 'US',
-      'excluded_payment_method_types[0]': 'us_bank_account', 'wallet_options[link][display]': 'never', 'automatic_tax[enabled]': 'true',
+      'excluded_payment_method_types[0]': 'us_bank_account', 'wallet_options[link][display]': 'never', 'automatic_tax[enabled]': 'true', 'adaptive_pricing[enabled]': 'false',
       return_url: `https://www.example.com/checkout/done?t=${TOKEN}`, client_reference_id: 'order-1',
       'metadata[order_id]': 'order-1', 'metadata[checkout_id]': 'checkout-1', 'payment_intent_data[metadata][order_id]': 'order-1', 'payment_intent_data[metadata][checkout_id]': 'checkout-1',
       'line_items[0][price_data][unit_amount]': '500', 'line_items[0][quantity]': '2', 'line_items[0][price_data][product_data][tax_code]': 'txcd_99999999',

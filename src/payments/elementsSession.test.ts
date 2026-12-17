@@ -34,6 +34,7 @@ test('a delivery with tax on, field by field: the design\'s shape, with no shipp
       { price_data: { currency: 'usd', unit_amount: 4_500, tax_behavior: 'exclusive', product_data: { name: 'Stool', tax_code: 'txcd_99999999' } }, quantity: 1 },
     ],
     automatic_tax: { enabled: true },
+    adaptive_pricing: { enabled: false },
     shipping_address_collection: { allowed_countries: ['US'] },
     permissions: { update_shipping_details: 'server_only' },
     excluded_payment_method_types: ['us_bank_account'],
@@ -66,6 +67,7 @@ test('a pickup with tax on, field by field: no address, no permissions, one $0 P
       { price_data: { currency: 'usd', unit_amount: 4_500, tax_behavior: 'exclusive', product_data: { name: 'Stool', tax_details: { tax_code: 'txcd_99999999', performance_location: LOCATION } } }, quantity: 1 },
     ],
     automatic_tax: { enabled: true },
+    adaptive_pricing: { enabled: false },
     shipping_options: [{ shipping_rate_data: { type: 'fixed_amount', display_name: 'Pickup', fixed_amount: { amount: 0, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000' } }],
     excluded_payment_method_types: ['us_bank_account'],
     wallet_options: { link: { display: 'never' } },
@@ -84,6 +86,15 @@ test('a pickup with tax off: the Pickup option and the lines carry no tax field'
   expect(request.line_items[0]).toEqual({ price_data: { currency: 'usd', unit_amount: 12_000, product_data: { name: 'Side table, Oak / Large' } }, quantity: 2 })
   expect(request.shipping_address_collection).toBeUndefined()
   expect(request.permissions).toBeUndefined()
+})
+
+test('Adaptive Pricing is switched off on every shape, so the Dashboard never decides the currency a customer pays in', () => {
+  for (const settings of [on, off]) {
+    for (const shape of [checkout, pickup]) {
+      // Sent, and false: left out, Stripe falls back to the Dashboard's setting
+      expect(elementsSessionRequest(shape, settings, at).adaptive_pricing).toEqual({ enabled: false })
+    }
+  }
 })
 
 test('never in any shape: a list of payment methods, a receipt email, a customer email, or a shipping option on a delivery', () => {
