@@ -1,0 +1,104 @@
+import type { Day } from '@/kit/days'
+import type { Delivery } from '@/orders/order'
+import { HELD_PREFIX } from '@/mail/marks'
+import { stateOf } from '@/mail/states'
+import { decodeLabels, isLive, type ChosenService, type StoredShipTo } from './labels'
+
+// What the order page's Shipping card and the Shipping page are given: plain data, built from rows here (pure, so a
+// test builds it from invented rows). Never a status token, a payment, a Shippo id or a key.
+
+/** The state of one shipment's shipped email, in the words the card shows. */
+export type EmailLine = { state: 'none' | 'no_address' | 'waiting' | 'sending' | 'held' | 'sent' | 'failed'; words: string; action: 'Send now' | 'Send again' | null }
+
+export type ShipmentView = {
+  id: string
+  carrier: string | null
+  service: string | null
+  trackingNumber: string | null
+  trackingUrl: string | null
+  labelUrls: string[]
+  status: string
+  costCents: number | null
+  shippedDay: Day | null
+  deliveredDay: Day | null
+  /** Bought through Shippo (so it can be refreshed and given back) */
+  throughShippo: boolean
+  email: EmailLine
+}
+
+export type OrderShippingView = {
+  orderId: string
+  delivery: Delivery
+  paid: boolean
+  cancelled: boolean
+  /** The service the customer picked and is current for the delivery, or null */
+  service: string | null
+  shippingCents: number
+  chosen: ChosenService | null
+  shipTo: StoredShipTo | null
+  /** `orders.address`, as text */
+  addressText: string
+  customerName: string
+  hasEmail: boolean
+  shipFromSet: boolean
+  /** The boxes the order's lines make, as typed text for the editor; empty when none can be worked out */
+  boxes: { length: string; width: string; height: string; weight: string }[]
+  /** Said when the lines do not give the boxes: "Freight", or lines with no set-up */
+  boxesNote: string | null
+  /** A shipment that is `buying` */
+  unsettled: ShipmentView | null
+  shipments: ShipmentView[]
+}
+
+type EmailRow = { id: string; status: string; error: string | null } | null
+
+/** The email line of a shipment, from its shipped-email row (if any), the order's email, and whether the shipment still counts. */
+export function emailLineOf(row: EmailRow, hasAddress: boolean, status: string, now: Date): EmailLine {
+  if (!isLive(status)) return { state: 'none', words: '', action: null }
+  if (row === null) return hasAddress ? { state: 'none', words: 'Email not sent', action: 'Send now' } : { state: 'no_address', words: 'No email on this order', action: null }
+  const state = stateOf(row, now)
+  switch (state) {
+    case 'sent':
+      return { state, words: 'Emailed', action: null }
+    case 'failed':
+      return { state, words: 'Email failed', action: 'Send again' }
+    case 'held':
+      return { state, words: row.error?.startsWith(HELD_PREFIX) ? row.error : 'Held on this machine', action: 'Send now' }
+    case 'sending':
+      return { state, words: 'Email sending', action: null }
+    default:
+      return { state, words: 'Email waiting', action: 'Send now' }
+  }
+}
+
+export type ShipmentRow = {
+  id: string
+  carrier: string | null
+  service: string | null
+  trackingNumber: string | null
+  trackingUrl: string | null
+  labelUrl: string | null
+  shippoTransactionId: string | null
+  costCents: number | null
+  status: string
+  shippedDay: Day | null
+  deliveredDay: Day | null
+}
+
+export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: boolean, now: Date): ShipmentView {
+  const stored = decodeLabels(row.labelUrl, row.shippoTransactionId)
+  return {
+    id: row.id,
+    carrier: row.carrier,
+    service: row.service,
+    trackingNumber: row.trackingNumber,
+    trackingUrl: row.trackingUrl,
+    labelUrls: stored.urls,
+    status: row.status,
+    costCents: row.costCents,
+    shippedDay: row.shippedDay,
+    deliveredDay: row.deliveredDay,
+    throughShippo: stored.transactionIds.length > 0,
+    email: emailLineOf(email, hasAddress, row.status, now),
+  }
+}

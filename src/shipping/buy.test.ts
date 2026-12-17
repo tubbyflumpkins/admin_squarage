@@ -1,6 +1,7 @@
 import {
   BUSY,
   NOT_FOUND_YET,
+  NOT_NOW,
   NOT_SAVED,
   NOT_SET_UP,
   NO_ANSWER,
@@ -31,10 +32,10 @@ function setup(over: { shippo?: Partial<BuyShippo>; store?: Partial<BuyStore>; n
   let ids = 0
   const store: BuyStore = {
     async begin(input) {
-      if ([...rows.values()].some((row) => row.orderId === input.orderId && row.done === undefined)) return false
+      if ([...rows.values()].some((row) => row.orderId === input.orderId && row.done === undefined)) return 'busy'
       rows.set(input.id, { id: input.id, orderId: input.orderId, carrier: input.carrier, service: input.service, shippoTransactionId: null, createdAt: NOW })
       log.push('begin')
-      return true
+      return 'began'
     },
     async release(id) {
       rows.delete(id)
@@ -109,6 +110,12 @@ describe('buying', () => {
     expect((await first).ok).toBe(true)
     expect(log.filter((line) => line === 'begin')).toHaveLength(1)
     expect(log.filter((line) => line === 'purchase')).toHaveLength(0) // the second deps' purchase was never called (the first one used its own)
+  })
+
+  test('an order that cannot get a label now (not paid, cancelled, not a carrier delivery) buys nothing', async () => {
+    const { deps, log } = setup({ store: { begin: async () => 'ineligible' } })
+    expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: NOT_NOW })
+    expect(log).toEqual([])
   })
 
   test('a key the guard refuses stops before any row or call', async () => {

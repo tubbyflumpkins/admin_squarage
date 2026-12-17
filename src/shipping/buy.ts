@@ -36,8 +36,8 @@ export type Row = { id: string; orderId: string; carrier: string | null; service
 
 /** What the rule needs of the database. Each answers whether it changed a row. */
 export interface BuyStore {
-  /** The buying row, if the order took its turn (false: another is buying, or the order cannot get a label now) */
-  begin(input: { id: string; orderId: string; carrier: string; service: string }): Promise<boolean>
+  /** The buying row, if the order took its turn: `busy` (another press holds it), `ineligible` (the order cannot get a label now) */
+  begin(input: { id: string; orderId: string; carrier: string; service: string }): Promise<'began' | 'busy' | 'ineligible'>
   /** Row gone: nothing was bought */
   release(id: string): Promise<void>
   /** Shippo holds an unfinished purchase: remember its transaction */
@@ -124,13 +124,14 @@ export async function buyLabel(input: { orderId: string; rateId: string; expecte
   if (rate.amountCents !== input.expectedCents) return { ok: false, message: PRICE_CHANGED }
 
   const id = deps.newId()
-  let began: boolean
+  let began: 'began' | 'busy' | 'ineligible'
   try {
     began = await deps.store.begin({ id, orderId: input.orderId, carrier: rate.carrier, service: rate.service })
   } catch {
     return { ok: false, message: 'That did not save. Nothing was bought. Try again.' }
   }
-  if (!began) return { ok: false, message: BUSY }
+  if (began === 'busy') return { ok: false, message: BUSY }
+  if (began === 'ineligible') return { ok: false, message: NOT_NOW }
 
   const emailId = input.emailCustomer ? deps.newId() : null
   let purchase: Purchase

@@ -1,0 +1,361 @@
+'use server'
+
+import { sql } from 'drizzle-orm'
+import { z } from 'zod'
+import { requireSectionForAction } from '@/auth/access'
+import { failureOf } from '@/lib/action'
+import { fail, ok, type ActionResult } from '@/lib/result'
+import { revalidateOffice } from '@/lib/revalidate'
+import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
+import { sendRow } from '@/mail/orderMailLive'
+import { NOT_NOW, buyLabel, checkPurchase } from './buy'
+import { HANDOFF, MAX_LABEL_BOXES, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, parseShipTo, serviceInForce, trackedStatus, type PriceRow } from './labels'
+import { productShippingSchema } from './productShipping'
+import { getShippingSettings } from '@/settings/queries'
+import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
+import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
+import { addByHand, changeAddress, deliverShipment, handOff, trackShipment, voidShipment } from './shipStatements'
+import { ShippoError, failureClass, getTransaction, quoteLabel, refundLabel } from './shippo'
+
+// The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
+// the rule is buy.ts (read its table), and these only hand it the real store and Shippo. Never a customer's name, address or email in a log:
+// a failure is logged as its class alone.
+
+const id = z.string().min(1).max(255)
+const GONE = 'That order is gone.'
+const SHIPMENT_GONE = 'That shipment is gone.'
+const SHIPPO_DOWN = 'Shippo could not be reached. Nothing changed. Try again.'
+const boxText = z.object({ length: z.string().max(12), width: z.string().max(12), height: z.string().max(12), weight: z.string().max(12) })
+
+function logFailure(what: string, error: unknown) {
+  console.error(`Shipping: ${what}: ${failureClass(error)}`)
+}
+
+/** The first thing wrong with the boxes typed, in words, or null. */
+function boxesProblem(boxes: readonly BoxText[]): string | null {
+  for (const [at, box] of boxes.entries()) {
+    const problems = boxProblems(boxInputOf(box))
+    if (problems !== null) return `Box ${at + 1}: ${problems.box ?? Object.values(problems.fields)[0]}`
+  }
+  const parsed = productShippingSchema.safeParse({ kind: 'parcel', boxes: boxes.map((box) => ({ lengthIn: Number(box.length), widthIn: Number(box.width), heightIn: Number(box.height), weightLb: Number(box.weight) })) })
+  return parsed.success ? null : (parsed.error.issues[0]?.message ?? 'Check the boxes.')
+}
+
+type OrderRow = { delivery: string; paid: boolean; cancelled: boolean; customerName: string; shipTo: string | null; shippingService: string | null; checkoutId: string | null }
+
+async function readOrder(orderId: string): Promise<OrderRow | null> {
+  const [row] = (
+    await database().execute(sql`
+      select o.delivery, o.paid_day is not null as paid, o.cancelled_at is not null as cancelled, o.customer_name, o.ship_to::text as ship_to, o.shipping_service, o.checkout_id
+      from orders o where o.id = ${orderId}`)
+  ).rows
+  if (row === undefined) return null
+  return {
+    delivery: String(row.delivery),
+    paid: row.paid === true,
+    cancelled: row.cancelled === true,
+    customerName: String(row.customer_name),
+    shipTo: row.ship_to === null ? null : String(row.ship_to),
+    shippingService: row.shipping_service === null ? null : String(row.shipping_service),
+    checkoutId: row.checkout_id === null ? null : String(row.checkout_id),
+  }
+}
+
+/** A shipment and its order, or null. */
+async function readShipment(shipmentId: string) {
+  const [row] = (
+    await database().execute(sql`
+      select s.id, s.order_id, s.status, s.shippo_transaction_id, s.label_url
+      from shipments s where s.id = ${shipmentId}`)
+  ).rows
+  return row === undefined ? null : { id: String(row.id), orderId: String(row.order_id), status: String(row.status), transactionId: row.shippo_transaction_id === null ? null : String(row.shippo_transaction_id), labelUrl: row.label_url === null ? null : String(row.label_url) }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Press one: label prices
+
+export type LabelPrices = { rates: PriceRow[]; defaultRateId: string | null; notice: string | null }
+
+const pricesSchema = z.object({ orderId: id, boxes: z.array(boxText).min(1, 'Add at least one box.').max(MAX_LABEL_BOXES, `At most ${MAX_LABEL_BOXES} boxes.`) })
+
+/**
+ * "Get label prices": today's rates for the order's address and the boxes as typed. Nothing is bought. The service the customer chose is the default
+ * when it is among them; when it is not, the others are shown and the notice says so.
+ */
+export async function getLabelPrices(input: unknown): Promise<ActionResult<LabelPrices>> {
+  try {
+    await requireSectionForAction('orders')
+    const data = pricesSchema.parse(input)
+    const order = await readOrder(data.orderId)
+    if (!order) return fail(GONE)
+    if (!order.paid || order.cancelled || order.delivery !== 'shipping') return fail(NOT_NOW)
+    const problem = boxesProblem(data.boxes)
+    if (problem) return fail(problem)
+    const shipTo = parseShipTo(order.shipTo)
+    const addressProblem = labelAddressProblem(shipTo, order.customerName)
+    if (addressProblem || shipTo === null) return fail(addressProblem ?? 'This order has no address.')
+    const { shipFrom } = await getShippingSettings()
+    if (shipFrom === null) return fail('Set the ship-from address in Settings first.')
+    let quote
+    try {
+      quote = await quoteLabel(
+        {
+          from: { name: shipFrom.name, street1: shipFrom.street1, ...(shipFrom.street2 ? { street2: shipFrom.street2 } : {}), city: shipFrom.city, state: shipFrom.state, zip: shipFrom.zip, phone: shipFrom.phone },
+          to: { name: shipTo.name || order.customerName, street1: shipTo.address.line1, ...(shipTo.address.line2 ? { street2: shipTo.address.line2 } : {}), city: shipTo.address.city, state: shipTo.address.state.toUpperCase(), zip: shipTo.address.postal_code },
+          parcels: data.boxes.map((box) => ({ lengthIn: Number(box.length), widthIn: Number(box.width), heightIn: Number(box.height), weightLb: Number(box.weight) })),
+        },
+        undefined,
+      )
+    } catch (error) {
+      logFailure('label prices', error)
+      if (error instanceof ShippoError && error.kind === 'refused') return fail(`Shippo is not set up on this machine.`)
+      return fail(error instanceof ShippoError && error.kind === 'rejected' ? 'Shippo could not price that address or those boxes. Check them.' : SHIPPO_DOWN)
+    }
+    // The cheapest of each service
+    const cheapest = new Map<string, (typeof quote.rates)[number]>()
+    for (const rate of quote.rates) {
+      const key = `${rate.carrier}\u0000${rate.serviceToken}`
+      const held = cheapest.get(key)
+      if (held === undefined || rate.amountCents < held.amountCents) cheapest.set(key, rate)
+    }
+    const rates: PriceRow[] = byPrice([...cheapest.values()]).map((rate) => ({ rateId: rate.rateId, carrier: rate.carrier, service: rate.service, serviceToken: rate.serviceToken, amountCents: rate.amountCents, estimatedDays: rate.estimatedDays }))
+    if (rates.length === 0) return fail('Shippo has no service for that address and those boxes.')
+    const offers = order.checkoutId === null ? null : (await database().execute(sql`select c.offers::text as offers from checkouts c where c.id = ${order.checkoutId}`)).rows[0]?.offers
+    let stored: unknown = null
+    try {
+      stored = typeof offers === 'string' ? JSON.parse(offers) : null
+    } catch {
+      stored = null
+    }
+    const chosen = chosenService(stored, serviceInForce('shipping', order.shippingService))
+    const picked = defaultRate(rates, chosen)
+    const notice =
+      picked !== null
+        ? null
+        : chosen !== null
+          ? `The service the customer chose (${chosen.label}) is not offered today. Pick another.`
+          : 'This order has no carrier service chosen. Pick one.'
+    return ok({ rates, defaultRateId: picked?.rateId ?? null, notice })
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Press two: buy
+
+const buySchema = z.object({
+  orderId: id,
+  rateId: z.string().min(1).max(200),
+  expectedCents: z.number().int().min(0).max(99_999_999),
+  boxCount: z.number().int().min(1).max(MAX_LABEL_BOXES),
+  emailCustomer: z.boolean(),
+})
+
+/** "Buy label": the rule of buy.ts, with the real store and Shippo. The shipped email, if asked, is sent after the response. */
+export async function buyShippingLabel(input: unknown): Promise<ActionResult<{ message: string }>> {
+  try {
+    await requireSectionForAction('orders')
+    const data = buySchema.parse(input)
+    const answer = await buyLabel({ orderId: data.orderId, rateId: data.rateId, expectedCents: data.expectedCents, parcelCount: data.boxCount, emailCustomer: data.emailCustomer }, liveBuyDeps())
+    revalidateOffice()
+    if (!answer.ok) return fail(answer.message)
+    sendAfterResponse(answer.emailId)
+    return ok({ message: 'Label bought.' })
+  } catch (error) {
+    revalidateOffice()
+    return failureOf(error)
+  }
+}
+
+const byShipment = z.object({ shipmentId: id })
+
+/** "Check again" on a purchase whose answer was lost: asks Shippo for the transaction marked with the row's id. */
+export async function checkLabelPurchase(input: unknown): Promise<ActionResult<{ message: string }>> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byShipment.parse(input)
+    const answer = await checkPurchase(data.shipmentId, liveBuyDeps())
+    revalidateOffice()
+    return answer.ok ? ok({ message: 'The label is saved.' }) : fail(answer.message)
+  } catch (error) {
+    revalidateOffice()
+    return failureOf(error)
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Void, track, deliver
+
+/** The label given back: Shippo is asked for the refund of every label of the shipment first, and only then is the shipment voided (the order is waiting again). */
+export async function voidLabel(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byShipment.parse(input)
+    const shipment = await readShipment(data.shipmentId)
+    if (!shipment) return fail(SHIPMENT_GONE)
+    if (shipment.status === 'voided') return ok()
+    if (shipment.status === 'buying') return fail('This label is not confirmed yet. Check it first.')
+    const { transactionIds } = decodeLabels(shipment.labelUrl, shipment.transactionId)
+    for (const transactionId of transactionIds) {
+      try {
+        // A label already given back needs no second request
+        const held = await getTransaction(transactionId)
+        if (held.state === 'refunded') continue
+        const asked = await refundLabel(transactionId)
+        if (asked.kind === 'refused') return fail(asked.messages.length > 0 ? asked.messages.join(' ') : 'Shippo refused the refund. The label may have been used.')
+      } catch (error) {
+        logFailure('void', error)
+        return fail(SHIPPO_DOWN)
+      }
+    }
+    await batch(voidShipment(shipment.orderId, shipment.id))
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** "Refresh tracking": the carrier's word for a label bought through Shippo moves the shipment (on its way, delivered, ...). */
+export async function refreshTracking(input: unknown): Promise<ActionResult<{ message: string }>> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byShipment.parse(input)
+    const shipment = await readShipment(data.shipmentId)
+    if (!shipment) return fail(SHIPMENT_GONE)
+    if (shipment.status === 'voided' || shipment.status === 'buying') return fail('This shipment has no tracking to refresh.')
+    if (shipment.transactionId === null) return fail('This one was added by hand. Mark it delivered when it arrives.')
+    let word: string | null
+    let at: Date | null
+    try {
+      const held = await getTransaction(shipment.transactionId)
+      word = held.trackingStatus
+      at = held.trackingDate
+    } catch (error) {
+      logFailure('tracking', error)
+      return fail(SHIPPO_DOWN)
+    }
+    const status = trackedStatus(word)
+    if (status === null) return ok({ message: 'No news from the carrier yet.' })
+    await database().execute(trackShipment(shipment.id, status, at))
+    revalidateOffice()
+    return ok({ message: status === 'delivered' ? 'Delivered.' : status === 'in_transit' ? 'On its way.' : 'Tracking updated.' })
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** "Mark delivered", by hand, on any live shipment. */
+export async function markShipmentDelivered(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byShipment.parse(input)
+    const rows = (await database().execute(deliverShipment(data.shipmentId))).rows
+    revalidateOffice()
+    if (rows.length > 0) return ok()
+    return (await readShipment(data.shipmentId)) ? fail('A voided shipment cannot be marked delivered.') : fail(SHIPMENT_GONE)
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// By hand, and the two deliveries with no label
+
+/** "Add tracking by hand": a carrier, a number and, if there is one, an https tracking address. A shipment of the whole order, shipped now. */
+export async function addTrackingByHand(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byHandSchema.parse(input)
+    const order = await readOrder(data.orderId)
+    if (!order) return fail(GONE)
+    if (!order.paid || order.cancelled || order.delivery !== 'shipping') return fail('Tracking can be added to a paid order that ships by carrier.')
+    const emailId = data.emailCustomer ? crypto.randomUUID() : null
+    const [answer] = (await database().execute(addByHand({ id: crypto.randomUUID(), orderId: data.orderId, carrier: data.carrier, trackingNumber: data.trackingNumber, trackingUrl: data.trackingUrl === '' ? null : data.trackingUrl, emailId }))).rows
+    revalidateOffice()
+    if (Number(answer?.added) !== 1) return fail(NOT_NOW)
+    if (Number(answer?.queued) === 1) sendAfterResponse(emailId)
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+const handOffSchema = z.object({ orderId: id })
+
+/** "Mark delivered" / "Mark picked up": a local delivery or a pickup is done. One shipment row with no label, no carrier and no email. */
+export async function markHandedOff(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = handOffSchema.parse(input)
+    const order = await readOrder(data.orderId)
+    if (!order) return fail(GONE)
+    if (order.delivery !== 'local_delivery' && order.delivery !== 'pickup') return fail('Only a local delivery or a pickup is marked this way.')
+    const rows = (await database().execute(handOff({ id: crypto.randomUUID(), orderId: data.orderId, delivery: order.delivery, service: HANDOFF[order.delivery].service }))).rows
+    revalidateOffice()
+    if (rows.length > 0) return ok()
+    return fail(order.paid && !order.cancelled ? 'That is marked already.' : 'This order is not paid, or is cancelled.')
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The shipped email
+
+/** "Send now" on a shipment's email: the row is queued if it has none, then sent at once by the one guarded sender. Never for a voided or unconfirmed shipment. */
+export async function sendShippedNow(input: unknown): Promise<ActionResult<{ message: string }>> {
+  try {
+    await requireSectionForAction('orders')
+    const data = byShipment.parse(input)
+    const shipment = await readShipment(data.shipmentId)
+    if (!shipment) return fail(SHIPMENT_GONE)
+    if (shipment.status === 'voided') return fail('A voided label has no email to send.')
+    if (shipment.status === 'buying') return fail('This label is not confirmed yet. Check it first.')
+    const emailId = await ensureShippedEmail(shipment.id)
+    revalidateOffice()
+    if (emailId === null) return fail('This order has no email address.')
+    const outcome = await sendRow(emailId)
+    revalidateOffice()
+    switch (outcome.kind) {
+      case 'off':
+        return fail(MAIL_NOT_SET_UP)
+      case 'taken':
+        return fail('That email is sent or being sent already.')
+      case 'held':
+        return ok({ message: 'Held: this machine does not mail that address. It sends in production.' })
+      case 'not_sent':
+        return fail(outcome.reason)
+      case 'failed':
+        return fail(`It did not send. ${outcome.reason}`)
+      case 'sent':
+        return ok({ message: 'Sent.' })
+    }
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The address as paid, changed
+
+const changeSchema = addressFormSchema.extend({ orderId: id })
+
+/**
+ * "Change address": the address as data (`ship_to`) and as text (`address`) written together in one statement, and a paid order marked "Changed after payment".
+ * An order's address text is edited here only; the customer card's own field is for orders with no address as data.
+ */
+export async function changeShipTo(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = changeSchema.parse(input)
+    const address = { line1: data.line1, ...(data.line2 === '' ? {} : { line2: data.line2 }), city: data.city, state: data.state, postal_code: data.postalCode, country: 'US' }
+    const rows = (await database().execute(changeAddress({ orderId: data.orderId, name: data.name, address, text: addressTextOf(data), at: new Date() }))).rows
+    revalidateOffice()
+    return rows.length > 0 ? ok() : fail(GONE)
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
