@@ -48,10 +48,32 @@ test('Steps with onPick makes each step a button named for the step alone, the c
   expect(onPick.mock.calls).toEqual([['built'], ['placed']])
 })
 
-test('Steps disabled holds every button', () => {
+test('Steps disabled holds every button: said to be disabled and deaf to a press, but still where the keyboard is', () => {
   const onPick = vi.fn()
-  render(<Steps label="Status" steps={steps} current="placed" onPick={onPick} disabled />)
-  for (const button of screen.getAllByRole('button')) expect((button as HTMLButtonElement).disabled).toBe(true)
-  fireEvent.click(screen.getByRole('button', { name: 'Built' }))
+  const view = render(<Steps label="Status" steps={steps} current="placed" onPick={onPick} />)
+  const built = screen.getByRole('button', { name: 'Built' })
+  built.focus()
+  view.rerender(<Steps label="Status" steps={steps} current="placed" onPick={onPick} disabled />)
+  for (const button of screen.getAllByRole('button')) {
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    // not the disabled attribute: that would drop the keyboard's place to the page
+    expect((button as HTMLButtonElement).disabled).toBe(false)
+  }
+  expect(built).toHaveFocus()
+  fireEvent.click(built)
   expect(onPick).not.toHaveBeenCalled()
+  view.rerender(<Steps label="Status" steps={steps} current="placed" onPick={onPick} />)
+  for (const button of screen.getAllByRole('button')) expect(button).not.toHaveAttribute('aria-disabled')
+  fireEvent.click(built)
+  expect(onPick).toHaveBeenCalledWith('built')
+})
+
+test('Steps tells a screen reader which steps are done, as a description: a step\'s name and text stay the step alone', () => {
+  const view = render(<Steps label="Status" steps={steps} current="built" onPick={() => {}} />)
+  const buttons = screen.getAllByRole('button')
+  expect(buttons.map((button) => button.getAttribute('aria-description'))).toEqual(['Done', 'Done', null, null])
+  expect(buttons.map((button) => button.textContent)).toEqual(['Placed', 'In production', 'Built', 'Shipped'])
+  // The showing kind says it on the list item
+  view.rerender(<Steps label="Status" steps={steps} current="built" />)
+  expect(screen.getAllByRole('listitem').map((item) => item.getAttribute('aria-description'))).toEqual(['Done', 'Done', null, null])
 })

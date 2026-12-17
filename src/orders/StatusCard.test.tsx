@@ -46,9 +46,9 @@ test('a step pressed is saved at once, forward or back, and shows at once', asyn
   expect(setOrderStep).toHaveBeenCalledWith({ id: 'o1', step: 'built' })
   expect(current()).toBe('Built')
   // While it saves, nothing else can be pressed
-  expect(screen.getByRole('button', { name: 'Placed' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Placed' })).toHaveAttribute('aria-disabled', 'true')
   done({ ok: true, data: undefined })
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Placed' })).toBeEnabled())
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Placed' })).not.toHaveAttribute('aria-disabled'))
   await userEvent.click(screen.getByRole('button', { name: 'Placed' }))
   expect(setOrderStep).toHaveBeenLastCalledWith({ id: 'o1', step: 'placed' })
 })

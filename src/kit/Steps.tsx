@@ -6,9 +6,11 @@ export type Step<K extends string = string> = { key: K; label: string; note?: st
 /**
  * Where something stands along a few steps in a row: a dot for each, joined by a thin line, its name under it and
  * a quiet note under that. The step at `current` and every one before it are green; `current` is said to a
- * screen reader (aria-current), the earlier ones carry a tick. With `onPick` each step is a button that hands on
- * its key, the current one too (the owner may press it again to no effect); without, it only shows. `disabled`
- * holds the buttons while a pick is being saved. An ordered list named `label`. No hooks: a server page renders
+ * screen reader (aria-current), the earlier ones carry a tick and are described to it as "Done" (a description,
+ * so a step's name and text stay the step alone). With `onPick` each step is a button that hands on its key, the
+ * current one too (the owner may press it again to no effect); without, it only shows. `disabled` holds the
+ * buttons while a pick is being saved: they are said to be disabled (aria-disabled) and ignore a press, but keep
+ * the keyboard's place, which a truly disabled button would drop to the page. An ordered list named `label`. No hooks: a server page renders
  * the showing kind. No box of its own: the parent puts it in a Card.
  */
 export default function Steps<K extends string>({
@@ -47,16 +49,17 @@ export default function Steps<K extends string>({
         )
         const name = <span className={`text-[13px] leading-5 ${here ? 'font-bold text-squarage-black' : reached ? 'font-medium text-squarage-black' : 'font-medium text-squarage-black/60'}`}>{step.label}</span>
         return (
-          <li key={step.key} aria-current={!onPick && here ? 'step' : undefined} className="relative flex min-w-0 flex-1 flex-col items-center text-center">
+          <li key={step.key} aria-current={!onPick && here ? 'step' : undefined} aria-description={!onPick && reached && !here ? 'Done' : undefined} className="relative flex min-w-0 flex-1 flex-col items-center text-center">
             {i > 0 && <span aria-hidden="true" className={`absolute top-[9px] right-1/2 left-0 h-0.5 ${reached ? 'bg-squarage-green' : 'bg-gray-200'}`} />}
             {i < steps.length - 1 && <span aria-hidden="true" className={`absolute top-[9px] right-0 left-1/2 h-0.5 ${i < at ? 'bg-squarage-green' : 'bg-gray-200'}`} />}
             {onPick ? (
               <button
                 type="button"
                 aria-current={here ? 'step' : undefined}
-                disabled={disabled}
-                onClick={() => onPick(step.key)}
-                className={`group relative flex flex-col items-center gap-1.5 rounded-md px-2 disabled:cursor-not-allowed disabled:opacity-60 ${focusRing}`}
+                aria-description={reached && !here ? 'Done' : undefined}
+                aria-disabled={disabled || undefined}
+                onClick={() => !disabled && onPick(step.key)}
+                className={`group relative flex flex-col items-center gap-1.5 rounded-md px-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 ${focusRing}`}
               >
                 {dot}
                 {name}
