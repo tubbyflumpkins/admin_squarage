@@ -16,6 +16,7 @@ export default function Text({
   tone = 'default',
   weight = 'regular',
   numeric = false,
+  breakAnywhere = false,
   children,
 }: {
   as?: 'p' | 'span' | 'h2' | 'h3'
@@ -23,7 +24,9 @@ export default function Text({
   tone?: 'default' | 'muted' | 'danger' | 'green'
   weight?: 'regular' | 'medium' | 'bold'
   numeric?: boolean
+  /** A long unbroken word (a 22-digit tracking number) wraps where it must instead of running past its column. */
+  breakAnywhere?: boolean
   children: ReactNode
 }) {
-  return <Tag className={`${sizes[size]} ${tones[tone]} ${weights[weight]}${numeric ? ' tabular-nums' : ''}`}>{children}</Tag>
+  return <Tag className={`${sizes[size]} ${tones[tone]} ${weights[weight]}${numeric ? ' tabular-nums' : ''}${breakAnywhere ? ' [overflow-wrap:anywhere]' : ''}`}>{children}</Tag>
 }

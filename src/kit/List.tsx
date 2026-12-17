@@ -8,6 +8,8 @@ export interface ListColumn<Row> {
   /** A grid track: '1fr', '120px'. Default '1fr' for the first column, 'max-content' after. */
   width?: string
   align?: 'left' | 'right'
+  /** The cell wraps (a long unbroken word breaks where it must) instead of being cut with an ellipsis: for a tracking number that must be read whole. Not for the first column, which is the row's link. */
+  wrap?: boolean
   render: (row: Row) => ReactNode
 }
 
@@ -37,6 +39,8 @@ interface ListBaseProps<Row> {
   empty: { title: string; hint?: string }
   /** e.g. a "Done (14)" link. */
   footer?: ReactNode
+  /** The key of a row to mark for a moment, such as a task just added: a soft green tint and `data-marked`. The caller clears it. */
+  markedKey?: string | null
 }
 
 /** A row either opens a page or is selected (to open a dialog, say), never both. */
@@ -118,6 +122,7 @@ export default function List<Row>({
   roomy = false,
   empty,
   footer,
+  markedKey = null,
 }: ListProps<Row>): JSX.Element {
   const template = listTemplate(columns, leading !== undefined, trailing !== undefined)
   const sections: readonly ListGroup<Row>[] = groups
@@ -130,13 +135,16 @@ export default function List<Row>({
     const href = rowHref?.(row)
     const selectable = onRowSelect !== undefined && (canSelect?.(row) ?? true)
     const pressable = href !== undefined || selectable
+    const key = rowKey(row)
+    const marked = markedKey !== null && key === markedKey
     return (
       <div
-        key={rowKey(row)}
+        key={key}
         role="row"
         data-list-row=""
+        data-marked={marked ? '' : undefined}
         style={subgrid}
-        className={`${lineClass} ${rowHeight} relative text-squarage-black ${index > 0 ? 'border-t border-gray-100' : ''} ${pressable ? 'transition-colors duration-150 hover:bg-gray-50' : ''}`}
+        className={`${lineClass} ${rowHeight} relative text-squarage-black transition-colors duration-150 ${index > 0 ? 'border-t border-gray-100' : ''} ${marked ? 'bg-squarage-green/10' : pressable ? 'hover:bg-gray-50' : ''}`}
       >
         {leading && (
           <div role="cell" className="relative z-10 flex items-center">
@@ -164,7 +172,7 @@ export default function List<Row>({
             )
           }
           return (
-            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 truncate *:align-middle ${align} ${pressable ? raised : ''}`}>
+            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 ${column.wrap ? '[overflow-wrap:anywhere]' : 'truncate *:align-middle'} ${align} ${pressable ? raised : ''}`}>
               {column.render(row)}
             </div>
           )

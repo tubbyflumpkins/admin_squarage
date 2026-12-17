@@ -194,7 +194,7 @@ export type LabelShipment = { from: LabelFrom; to: LabelTo; parcels: readonly Pa
 /** A rate that can be bought: the rate's own id with it. */
 export type LabelRate = ShippoRate & { rateId: string; /** The Shippo shipment the rate was quoted on, when the answer names it */ shipmentId: string | null }
 
-export type LabelQuote = { rates: LabelRate[] }
+export type LabelQuote = { rates: LabelRate[]; /** Shippo's own messages on the answer (why there may be no rates) */ messages: string[] }
 
 type Call = { method: 'GET' | 'POST'; path: string; body?: unknown; timeoutMs: number; signal?: AbortSignal }
 type Answered = { status: number; json: unknown }
@@ -294,7 +294,7 @@ export async function quoteLabel(shipment: LabelShipment, signal?: AbortSignal, 
   if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
   const rates = record(json)?.rates
   if (!Array.isArray(rates)) throw new ShippoError('malformed', status)
-  return { rates: rates.map(labelRateOf).filter((rate): rate is LabelRate => rate !== null) }
+  return { rates: rates.map(labelRateOf).filter((rate): rate is LabelRate => rate !== null), messages: messagesOf(json) }
 }
 
 /** One rate by its id, as Shippo has it now (its price, and the service it is for). Throws ShippoError. */

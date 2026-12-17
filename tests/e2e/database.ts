@@ -71,6 +71,13 @@ export async function deleteExpensesNamed(prefix: string): Promise<void> {
   await e2eDatabase()`delete from expenses where left(name, length(${prefix})) = ${prefix}`
 }
 
+/** Deletes the categories and paid-by names that start with `prefix`: one spec's own. The prefix must start "E2E ". */
+export async function deleteExpenseLookupsNamed(prefix: string): Promise<void> {
+  if (!prefix.startsWith('E2E ') || prefix.length <= 'E2E '.length) throw new Error('deleteExpenseLookupsNamed needs a spec prefix starting "E2E "')
+  await e2eDatabase()`delete from expense_categories where left(name, length(${prefix})) = ${prefix}`
+  await e2eDatabase()`delete from expense_paid_by where left(name, length(${prefix})) = ${prefix}`
+}
+
 /**
  * Deletes the orders whose customer's name starts with `prefix`: one spec's own. In one statement, in the order
  * the foreign keys allow: the orders first (their lines go with them), then the projects they owned (whose

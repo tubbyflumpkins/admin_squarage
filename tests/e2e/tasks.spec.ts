@@ -44,11 +44,12 @@ for (const [who, user, title] of [
     await expect(page.getByRole('heading', { level: 1, name: 'To-do' })).toBeVisible()
     await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1)
 
-    // One line and Enter: the line clears, the task lands under No date
-    const line = page.getByLabel('New task')
-    await line.fill(title)
-    await line.press('Enter')
-    await expect(line).toHaveValue('')
+    // Add task: the dialog, empty but for the owner; the task lands under No date
+    await page.getByRole('button', { name: 'Add task', exact: true }).click()
+    const adding = page.getByRole('dialog', { name: 'New task' })
+    await adding.getByLabel('Title').fill(title)
+    await adding.getByRole('button', { name: 'Save' }).click()
+    await expect(adding).toBeHidden()
     await expect(group(page, 'No date').getByText(title, { exact: true })).toBeVisible()
 
     // Today's date and a monthly repeat, in the dialog

@@ -15,7 +15,6 @@ import { monthSales } from '@/orders/numbers'
 import { listPaidLines, listToBuild } from '@/orders/queries'
 import { listProjectNames } from '@/projects/queries'
 import { listOpenTasks, listPeople } from '@/tasks/queries'
-import QuickAdd from '@/tasks/QuickAdd'
 import TaskList from '@/tasks/TaskList'
 import WhoSwitch from '@/tasks/WhoSwitch'
 
@@ -26,7 +25,7 @@ const TO_BUILD_SHOWN = 5
 
 /**
  * Home: the to-do list, two thirds wide (the same list as /tasks, Mine or Everyone in the address), and beside
- * it the rest of this week, the next lines to build, this month's sales, the quick links and the person's notes.
+ * it the quick links, the next lines to build, this month's sales, the rest of this week and the person's notes.
  * Everything is read at once, then drawn. To build and Sales this month are for someone who can see orders only:
  * for anyone else no order is read at all.
  */
@@ -57,9 +56,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
             href={everyone ? '/tasks?who=everyone' : '/tasks'}
             action={<WhoSwitch who={everyone ? 'everyone' : 'mine'} path="/" />}
           >
-            <div className="mb-4">
-              <QuickAdd key={everyone ? 'everyone' : 'mine'} defaults={everyone ? {} : { ownerId: user.id }} />
-            </div>
             <TaskList
               rows={rows}
               today={today}
@@ -70,14 +66,15 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               showProject
               dense
               empty={{ title: 'Nothing to do.', hint: 'Add a task above.' }}
+              addDefaults={everyone ? {} : { ownerId: user.id }}
             />
           </Card>
         </div>
         <div className="flex min-w-0 flex-col gap-6">
-          <ThisWeekCard items={week} today={today} />
+          <LinksCard links={links} />
           {toBuild && <ToBuildCard rows={toBuild} today={today} />}
           {sales && <SalesMonthCard revenueCents={sales.revenueCents} orders={sales.orders} today={today} />}
-          <LinksCard links={links} />
+          <ThisWeekCard items={week} today={today} />
           <NotesCard notes={notes} />
         </div>
       </div>

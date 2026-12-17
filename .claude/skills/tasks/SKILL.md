@@ -5,7 +5,7 @@ description: Use when changing the to-do list, showing tasks on another page (Ho
 
 # Tasks
 
-The studio's to-do list, and the reason for the rebuild: the old one felt like a spreadsheet. A task has a title, one owner (or nobody), one due day (or none), notes, optionally a project, optionally a repeat. **Nothing else, ever**: no category, colour, priority or status. It must feel light: one line and Enter to add, one click to check off, the row gone at once.
+The studio's to-do list, and the reason for the rebuild: the old one felt like a spreadsheet. A task has a title, one owner (or nobody), one due day (or none), notes, optionally a project, optionally a repeat. **Nothing else, ever**: no category, colour, priority or status. It must feel light: Add task opens the task dialog with the place's owner and project set, one click checks off, the row gone at once. (A one-line Enter box was here until 2026-12-17; Dylan replaced it: he wanted to set the owner, day, project and notes as he adds, and to see where the task landed.)
 
 ## Files
 
@@ -15,9 +15,9 @@ src/tasks/repeat.ts      Repeat, REPEATS, REPEAT_LABELS, anchorDayOf, anchorAfte
 src/tasks/queries.ts     listOpenTasks({ viewer, ownerId?, projectId? }), listDoneTasks({ viewer, projectId?, limit? }) newest first (200),
                          countDoneTasks(projectId?), listPeople() (every user, by name). Throw with no database
 src/tasks/actions.ts     addTask, updateTask, completeTask, reopenTask, deleteTask (section home)
-src/tasks/TaskList.tsx   the List, grouped by default, CheckCircle in leading; a row opens TaskDialog
-src/tasks/TaskDialog.tsx the whole task in a Dialog: title, owner, due, repeat, project, notes; Save, Delete
-src/tasks/QuickAdd.tsx   one line and Enter, with the place's owner and project
+src/tasks/TaskList.tsx   the List, grouped by default, CheckCircle in leading; a row opens TaskDialog; with addDefaults, Add task above it
+src/tasks/TaskDialog.tsx the whole task in a Dialog: title, owner, due, repeat, project, notes; Save, Delete.
+                         NewTaskDialog: the same form empty ("New task"), the place's owner and project set, Save adds
 src/tasks/WhoSwitch.tsx  Mine or Everyone in the address (?who=everyone), for /tasks and Home (`path`)
 src/projects/queries.ts  listProjectNames(): open projects by name, for the project picker
 src/app/(office)/tasks/page.tsx, done/page.tsx
@@ -26,11 +26,12 @@ tests/e2e/tasks.spec.ts
 
 ## Using them elsewhere
 
-`TaskList`, `TaskDialog` and `QuickAdd` are reused on Home, project pages and the calendar; their props are a contract.
+`TaskList` and `TaskDialog` are reused on Home, project pages, an order's page and the calendar; their props are a contract.
 
-- `TaskList`: `rows`, `today`, `people`, `projects`, `canOpenOrders` (an order's task links its label and opens its dialog only when true; otherwise its row is plain but its circle still ticks), `showOwner?`, `showProject?`, `dense?`, `grouped?` (default true), `empty: { title, hint? }`. It holds its own dialog. A row whose `completedAt` is set shows a checked circle that reopens it (the Done view).
+- `TaskList`: `rows`, `today`, `people`, `projects`, `canOpenOrders` (an order's task links its label and opens its dialog only when true; otherwise its row is plain but its circle still ticks), `showOwner?`, `showProject?`, `dense?`, `grouped?` (default true), `empty: { title, hint? }`, `addDefaults?: { ownerId?, projectId?, projectName? }` (an Add task button above the list, sm when dense; it opens `NewTaskDialog` with these set). It holds its own dialogs.
+- After an add: a toast "Task added."; once the refreshed rows hold the new id, that row is the List's `markedKey` (a soft green tint) for 4 seconds and scrolled into view (`block: 'nearest'`). A task saved for another owner on Mine, or another project on a project's page, is not on this list: the toast says where it went ("Task added for Mateo.", "Task added with no owner.", "Task added to Pop-up.") and nothing is marked. A row whose `completedAt` is set shows a checked circle that reopens it (the Done view).
 - `TaskDialog`: `task: TaskRow | null` (open while set), `people`, `projects`, `onClose`. A task's own owner or project is kept in the pickers even when the list lacks it (a closed project).
-- `QuickAdd`: `defaults: { ownerId?, projectId? }`.
+- `NewTaskDialog`: `open`, `defaults: { ownerId?, projectId?, projectName? }` (the Project field names the default project by `projectName`, else the list's name, else "This project": a done project or an order's is in no open list; a page that knows the name passes it, as the project page does through `ProjectTasks`' `projectName`), `people`, `projects`, `onClose`, `onAdded({ id, ownerId, projectId })`. No Delete. `addTask` takes everything the dialog has (title, owner, due day, project, notes, repeat; a repeat needs a due day and stores its anchor).
 - They need the office layout's `ToastProvider` above them.
 
 ## Rules
@@ -38,7 +39,7 @@ tests/e2e/tasks.spec.ts
 - **A task in an order's project** (the orders skill): `listOpenTasks` and `listDoneTasks` take the `viewer`'s role and, for one that cannot see orders, blank such a task's notes in the read itself. That role may tick it and reopen it, nothing else: `addTask` into the project, and `updateTask` or `deleteTask` on a task in it (or moved into it), say "Not allowed.".
 - **A build task** is the task an order's line points at (`order_items.task_id`); `TaskRow.buildItemId` names the line, null for every other task. The order makes it, retitles it, moves its due day and removes it (the orders skill). From here: `deleteTask` refuses it ("This is an order's build task. Mark the item From stock on the order.", and the delete's own `WHERE` checks no line points at it); `updateTask` saves its title, owner, due day and notes but keeps its project and repeat as stored, whatever is sent. Ticking or reopening it moves its line's state in the same statement (below). `TaskDialog` says "Build task for <order label>" and shows no Repeat, Project or Delete.
 
-- `/tasks` and `/tasks/done` use section `home`, as do all five actions; they are not in the bar (Home links them). Mine is the default, Everyone is `?who=everyone`; on Mine the one-line add owns the task to you, on Everyone to nobody. `/tasks/done?project=<id>` narrows Done to one project.
+- `/tasks` and `/tasks/done` use section `home`, as do all five actions; they are not in the bar (Home links them). Mine is the default, Everyone is `?who=everyone`; on Mine Add task starts with you as the owner, on Everyone with nobody. `/tasks/done?project=<id>` narrows Done to one project.
 - Every action that writes calls `revalidateOffice()` (`src/lib/revalidate.ts`: every office page, the one it was called from refreshed). That refresh is what brings a successor onto the page.
 - An owner must be a real user and a project a real project (`fields.ownerId`, `fields.projectId`).
 - A repeat needs a due day (`fields.dueDay`). Setting one stores the due day's day of the month as `repeat_anchor_day`; monthly, quarterly and yearly aim for it and clamp to the month (Jan 31, Feb 28, Mar 31). A save keeps the stored anchor while the repeat stays and the due day is unchanged (`anchorAfterSave`), so the Feb 28 copy saved for a typo still aims for the 31st; a repeat newly set or a day moved takes the new day; no repeat, no anchor.
