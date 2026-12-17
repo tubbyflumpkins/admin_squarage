@@ -14,10 +14,13 @@ import type { StoredShipTo } from './labels'
 // actions read by position never shift. A new write of `shipments` adds it the same way. A row that is `buying`,
 // `voided` or released is not live, so an attempt that made no label, a partial void and a refused refund move nothing.
 
-/** Refunded in full: Stripe took money and gave all of it back. THE one rule: the buy, the eligibility read, the card's read, the by-hand add and the Shipping page all use this (the alias of orders is `o`). */
+/**
+ * Refunded in full: Stripe took money and gave all of it back. THE one rule: the buy, the eligibility read, the card's read, the by-hand add and the Shipping page all use this (the alias of orders is `o`).
+ * Not when the order is paid another way (cash, a transfer): that Stripe payment was a stray one given back, the order is still paid, and it still ships (strayStripe, src/orders/customer.ts: the customer's page and the emails read it the same).
+ */
 
 /** An order a label can be bought for: paid, not cancelled, not refunded in full (a part refund can still be shipped: the office decides), a carrier delivery. */
-export const refundedInFull = sql`(o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents)`
+export const refundedInFull = sql`(o.stripe_paid_cents is not null and o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents and not (o.paid_day is not null and o.paid_via is not null and o.paid_via <> 'stripe'))`
 
 export const buyable = sql`o.paid_day is not null and o.cancelled_at is null and o.delivery = 'shipping' and not ${refundedInFull}`
 

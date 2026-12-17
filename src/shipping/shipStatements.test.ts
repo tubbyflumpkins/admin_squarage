@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, JS_TRIM, addByHand, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, handOffBatch, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, JS_TRIM, addByHand, buyable, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, handOffBatch, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -208,6 +208,11 @@ describe('giving a label back, and the rest', () => {
 
   test('the refund rule is one fragment, and the refund is settled only on a voided shipment', () => {
     expect(q(refundedInFull).sql).toContain('o.stripe_paid_cents > 0 and coalesce(o.refunded_cents, 0) >= o.stripe_paid_cents')
+    // ... but never an order paid another way: a stray Stripe payment given back leaves a cash order paid, and it still ships (review T5-M1)
+    expect(q(refundedInFull).sql).toContain("and not (o.paid_day is not null and o.paid_via is not null and o.paid_via <> 'stripe')")
+    expect(q(refundedInFull).params).toEqual([])
+    // the label's eligibility and the by-hand add both stand on it
+    expect(q(buyable).sql).toContain(`and not ${q(refundedInFull).sql}`)
     expect(q(rememberSettled('s1', '{}')).sql).toContain("status = 'voided'")
   })
 

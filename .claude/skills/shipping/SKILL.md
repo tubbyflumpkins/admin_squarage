@@ -65,7 +65,7 @@ Boxes start from the order's lines (each line's product or variant set-up times 
 
 ## The Shipping page
 
-`/orders/shipping` (the Orders section, a button beside the Orders heading, not in the bar): Waiting to ship (paid, not cancelled, not refunded in full, a shipping or local delivery, no live shipment, not set to Shipped or Delivered by hand (`notSentYet`), oldest first; an order with an unconfirmed `buying` row says "Label not confirmed"), On their way (live, not delivered, a cancelled order's too with "Cancelled", returned and failed ones with their word; Print label), Delivered lately (30 days). Rows are two lines (the kit List's `roomy`).
+`/orders/shipping` (the Orders section, a button beside the Orders heading, not in the bar): Waiting to ship (paid, not cancelled, not refunded in full (`refundedInFull`, the one rule a label's eligibility uses too: never an order paid another way whose stray Stripe payment was given back; such an order is still paid and still ships), a shipping or local delivery, no live shipment, not set to Shipped or Delivered by hand (`notSentYet`), oldest first; an order with an unconfirmed `buying` row says "Label not confirmed"), On their way (live, not delivered, a cancelled order's too with "Cancelled", returned and failed ones with their word; Print label), Delivered lately (30 days). Rows are two lines (the kit List's `roomy`).
 
 ## The shipped email
 

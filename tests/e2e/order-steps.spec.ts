@@ -5,7 +5,8 @@ import { planBuildTasks } from '@/orders/buildTasks'
 import { DELIVERIES, ITEM_STATES, ORDER_STEPS, orderDigits, orderLabel, orderNumber, type Delivery, type ItemState, type OrderStep } from '@/orders/order'
 import { deleteOrderRows, lockOrder, orderDigitsOf, orderWrite, projectNameOf, payOrder, setStep, stepAfterShipment, stepAfterUndelivered, stepAfterUnshipment, stepFollowsLines, unpayOrder } from '@/orders/statements'
 import { SHIPMENT_STATUSES } from '@/shipping/labels'
-import { undoDelivered } from '@/shipping/shipStatements'
+import { refundedInFull as shippingRefunded, undoDelivered } from '@/shipping/shipStatements'
+import { refundedAll } from '@/orders/customer'
 import { STEPS_FOR, lineStateFor, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
 import { e2eDatabase as database } from './database'
 import { PREFIX, addTwoLines, callAction, card, errorsOf, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
@@ -94,6 +95,22 @@ test('an order\'s number is written the same by SQL and on a screen: at least fo
     expect(row.digits).toBe(orderDigits(Number(row.number)))
     expect(row.name).toBe(orderLabel(Number(row.number), 'A'))
   }
+})
+
+test('refunded in full, as the shipping reads it in SQL, is what the customer is told: a stray Stripe payment given back on an order paid another way is not the order refunded', async () => {
+  const cases: { paidCents: number | null; refundedCents: number | null; paidDay: string | null; paidVia: string | null }[] = []
+  for (const [paidCents, refundedCents] of [[null, null], [0, 0], [5000, null], [5000, 4999], [5000, 5000], [5000, 6000], [null, 5000]] as const) {
+    for (const [paidDay, paidVia] of [['2026-12-10', 'stripe'], ['2026-12-10', 'cash'], ['2026-12-10', 'transfer'], ['2026-12-10', 'other'], ['2026-12-10', null], [null, null], [null, 'cash']] as const) {
+      cases.push({ paidCents, refundedCents, paidDay, paidVia })
+    }
+  }
+  const values = text.join(cases.map((one, at) => text`(${at}::int, ${one.paidCents}::int, ${one.refundedCents}::int, ${one.paidDay}::date, ${one.paidVia}::text)`), text`, `)
+  const [rows] = await send([text`select o.at, ${shippingRefunded} as refunded from (values ${values}) as o(at, stripe_paid_cents, refunded_cents, paid_day, paid_via) order by o.at`])
+  expect(rows).toHaveLength(cases.length)
+  for (const row of rows) expect(row.refunded, JSON.stringify(cases[Number(row.at)])).toBe(refundedAll(cases[Number(row.at)]))
+  // the case it is for: paid in cash, a stray payment refunded in full
+  expect(refundedAll({ paidCents: 5000, refundedCents: 5000, paidDay: '2026-12-10', paidVia: 'cash' })).toBe(false)
+  expect(refundedAll({ paidCents: 5000, refundedCents: 5000, paidDay: '2026-12-10', paidVia: 'stripe' })).toBe(true)
 })
 
 test('a cancelled order is never moved, by hand or by a shipment', async () => {
