@@ -212,6 +212,102 @@ test("a reader's other failure (not a bad signature) is 500", async () => {
   expect(await handleWebhook('{}', 'x', broken, stand)).toEqual({ status: 500 })
 })
 
+describe('a dispute closed (charge.dispute.closed)', () => {
+  const closed = (status: string, over: Record<string, unknown> = {}) => ({ id: 'du_unitInvented', object: 'dispute', currency: 'usd', amount: 71_500, charge: 'ch_unitInvented', payment_intent: 'pi_unitInvented', status, ...over })
+  const flat = (statement: SQL) => { const { sql: text, params } = textOf(statement); return { sql: text.replace(/\s+/g, ' '), params } }
+  const sendClosed = async (status: string, outcome: string, over: Record<string, unknown> = {}) => {
+    logs = []
+    const { stand, sent } = deps((statements) => statements.map((_, i) => (i === 1 ? [{ outcome, number: outcome === 'no_order' ? null : 12 }] : [])))
+    const payload = body('charge.dispute.closed', closed(status, over))
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    expect(sent).toHaveLength(1)
+    return { stand, texts: sent[0].map(flat) }
+  }
+
+  test('lost: recorded dispute_lost on the order holding the payment, the open dispute task finished, and one task naming what Stripe took back', async () => {
+    const { stand, texts } = await sendClosed('lost', 'dispute_lost')
+    expect(logs).toEqual(['Stripe event …654321 (charge.dispute.closed): dispute_lost, order #12'])
+    expect(texts).toHaveLength(8)
+    const [lock, record, clear, lost, orphanLock, clearOrphan, lostLock, last] = texts
+    expect(lock.sql).toContain('where o.stripe_payment_intent_id = $1 for update')
+    expect(record.sql).toContain('insert into stripe_events')
+    expect(record.sql).toContain("case when o.id is null then 'no_order' else")
+    expect(record.params).toEqual(expect.arrayContaining(['evt_unitInvented654321', 'charge.dispute.closed', 'du_unitInvented', 'dispute_lost', 'pi_unitInvented']))
+    // The mark: the order's open "Stripe dispute" task, finished only for a closing recorded on the order
+    expect(clear.sql).toContain('update tasks t set completed_at = now(), updated_at = now() from orders o')
+    expect(clear.sql).toContain('t.completed_at is null')
+    expect(clear.params).toEqual(expect.arrayContaining(['Stripe dispute: order #', 'pi_unitInvented', 'dispute_lost', 'dispute_won', 'dispute_closed']))
+    // ... and never while another dispute of the order is recorded and not closed
+    expect(clear.sql).toContain("and not exists ( select 1 from stripe_events d where d.order_id = o.id and d.type = 'charge.dispute.created' and d.outcome = 'disputed' and d.object_id <>")
+    expect(clear.sql).toContain("and not exists (select 1 from stripe_events c where c.type = 'charge.dispute.closed' and c.object_id = d.object_id")
+    // The lost task: on the order, once while open, the amount in its notes
+    expect(lost.sql).toContain('insert into tasks (id, title, owner_id, due_day, notes, project_id)')
+    expect(lost.sql).toContain('and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title =')
+    expect(lost.params).toEqual(expect.arrayContaining(['Stripe dispute lost: order #', 'The dispute is closed and lost. Stripe took $715.00 back. Stripe has the details.', 'user-builder', '2026-12-14', 'dispute_lost']))
+    expect(lost.params).not.toContain('no_order')
+    // With no order: the payment's own open task finished, and a lost one's own, each behind its title's lock
+    expect(orphanLock.sql).toContain('pg_advisory_xact_lock')
+    expect(orphanLock.params).toEqual(['Stripe dispute with no order. Look at it in Stripe. Payment …vented.'])
+    expect(clearOrphan.sql).toContain('update tasks t set completed_at = now(), updated_at = now() where t.title = $1 and t.project_id is null and t.completed_at is null')
+    expect(lostLock.params).toEqual(['Stripe dispute lost with no order. Look at it in Stripe. Payment …vented.'])
+    expect(last.sql).toContain('null::varchar')
+    expect(last.params).toEqual(expect.arrayContaining(['Stripe dispute lost with no order. Look at it in Stripe. Payment …vented.', 'no_order']))
+    expect(last.params).not.toContain('dispute_lost')
+    // One division only (the event's own row): a batch holds exactly one
+    expect(texts.filter((one) => one.sql.includes('1 /'))).toHaveLength(1)
+    expect(stand.chargeOrder).not.toHaveBeenCalled()
+  })
+
+  test('won, and an inquiry closed: the mark is cleared and no task is raised; neither touches an order\'s money', async () => {
+    for (const [status, outcome] of [['won', 'dispute_won'], ['warning_closed', 'dispute_closed']] as const) {
+      const { texts } = await sendClosed(status, outcome)
+      expect(logs).toEqual([`Stripe event …654321 (charge.dispute.closed): ${outcome}, order #12`])
+      expect(texts).toHaveLength(5)
+      expect(texts[1].params).toContain(outcome)
+      expect(texts[2].sql).toContain('update tasks t set completed_at = now()')
+      expect(texts[3].sql).toContain('pg_advisory_xact_lock')
+      expect(texts[4].sql).toContain('update tasks t set completed_at = now()')
+      const all = texts.map((one) => one.sql).join('\n')
+      expect(all).not.toContain('insert into tasks')
+      expect(all).not.toContain('update orders')
+    }
+  })
+
+  test('lost never touches an order\'s money either: a lost dispute is no refund', async () => {
+    const { texts } = await sendClosed('lost', 'dispute_lost')
+    expect(texts.map((one) => one.sql).join('\n')).not.toContain('update orders')
+  })
+
+  test('no order holds the payment: recorded no_order, 200, never a wait', async () => {
+    const { stand } = await sendClosed('lost', 'no_order')
+    expect(logs).toEqual(['Stripe event …654321 (charge.dispute.closed): no_order'])
+    expect(stand.chargeOrder).not.toHaveBeenCalled()
+  })
+
+  test('a status that closes nothing is recorded ignored, one statement', async () => {
+    const { stand, sent } = deps((statements) => [[{ outcome: 'ignored', number: null }], ...statements.slice(1).map(() => [])])
+    const payload = body('charge.dispute.closed', closed('needs_response'))
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    expect(sent[0]).toHaveLength(1)
+    expect(textOf(sent[0][0]).params).toEqual(expect.arrayContaining(['ignored']))
+  })
+
+  test('its created event arriving after it: stale, so no dispute task is raised for a dispute already closed', async () => {
+    const { stand, sent } = deps((statements) => statements.map((_, i) => (i === 1 ? [{ outcome: 'stale', number: 12 }] : [])))
+    const payload = body('charge.dispute.created', closed('needs_response'), { created: Math.floor(Date.now() / 1000) - 2 * EARLY_CHARGE_RETRY_SECONDS })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
+    const [, record, task, , orphan] = sent[0].map(flat)
+    expect(record.sql).toContain("case when exists (select 1 from stripe_events c where c.type = 'charge.dispute.closed' and c.object_id = ")
+    expect(record.sql).toContain("then 'stale' when o.id is null then 'no_order' else 'disputed' end")
+    expect(record.params).toEqual(expect.arrayContaining(['du_unitInvented', 'dispute_lost', 'dispute_won', 'dispute_closed', 'no_order']))
+    // Both tasks are for their own outcomes only, never for stale
+    expect(task.params).toContain('disputed')
+    expect(task.params).not.toContain('stale')
+    expect(orphan.params).toContain('no_order')
+    expect(orphan.params).not.toContain('stale')
+  })
+})
+
 describe('an event at another API version than the pinned one', () => {
   const OLD = '2020-08-27'
   const TEST_TITLE = `Stripe is sending test events at another version than admin expects. Set the sandbox endpoint or the listener to ${STRIPE_API_VERSION}.`

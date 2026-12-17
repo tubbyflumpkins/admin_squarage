@@ -1,3 +1,5 @@
+import { formatMoney } from '@/kit/money'
+
 // Stripe payments' types and constants. Pure and client-safe: no database, no Stripe.
 
 /**
@@ -9,6 +11,8 @@
  *   so it is no longer clearing (unpaid again, or still paid if it was marked paid by hand meanwhile);
  *   `expired`: the order's stored session expired and is forgotten;
  * - `refunded`: what Stripe refunded is on the order; `disputed`: a dispute, and a task for it;
+ * - a dispute closed (`charge.dispute.closed`): `dispute_lost` (a task naming what Stripe took back), `dispute_won`,
+ *   `dispute_closed` (an inquiry closed with no chargeback); each finishes the order's open dispute task;
  * - `already_paid`: this payment is already on the order (the other event of one payment, or a bank payment
  *   that began after it was paid): nothing changed;
  * - a payment where it should not be, recorded on the order with a refund task: `paid_by_hand` (paid another way),
@@ -25,7 +29,7 @@
 export const OUTCOMES = [
   'paid', 'paid_differs', 'pending', 'failed', 'expired', 'refunded', 'disputed', 'already_paid', 'paid_by_hand', 'paid_twice',
   'cancelled', 'no_items', 'no_order', 'stale', 'ignored', 'live_outside_production', 'test_in_production', 'no_checkout',
-  'unreadable', 'unreadable_checkout',
+  'unreadable', 'unreadable_checkout', 'dispute_lost', 'dispute_won', 'dispute_closed',
 ] as const
 export type Outcome = (typeof OUTCOMES)[number]
 
@@ -63,12 +67,14 @@ export function payAddress(baseUrl: string, token: string, note?: PayNote): stri
 /**
  * The tasks the webhook adds for a person, in the order's project, each at most once per order: the title is
  * this and the order's number. A payment Stripe took where it should not have, a bank payment that failed, a
- * dispute.
+ * dispute (open while the dispute is: it is the order's only mark of one, and the dispute's closing finishes it), a
+ * dispute lost.
  */
 export const PERSON_TASKS = {
   refund: 'Refund a Stripe payment: order #',
   failed: 'A bank payment failed: order #',
   dispute: 'Stripe dispute: order #',
+  dispute_lost: 'Stripe dispute lost: order #',
 } as const
 
 /** A person's task for an order: "Refund a Stripe payment: order #12". */
@@ -79,6 +85,20 @@ export function personTaskTitle(kind: keyof typeof PERSON_TASKS, orderNumber: nu
 /** The task for a dispute that found no order holding its payment: names the payment by its last six characters, never a customer. */
 export function orphanDisputeTitle(paymentIntentId: string): string {
   return `Stripe dispute with no order. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
+}
+
+/** The task for a lost dispute that found no order holding its payment: as orphanDisputeTitle, by the payment's last six characters. */
+export function orphanDisputeLostTitle(paymentIntentId: string): string {
+  return `Stripe dispute lost with no order. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
+}
+
+/**
+ * A lost dispute's task's notes: the amount the bank took back (the dispute's `amount`), the only place it is kept
+ * (an order has no column for it). Null amount: the event carried none.
+ */
+export function disputeLostNotes(amountCents: number | null): string {
+  const took = amountCents === null ? 'Stripe took the disputed amount back.' : `Stripe took ${formatMoney(amountCents, { cents: 'always' })} back.`
+  return `The dispute is closed and lost. ${took} Stripe has the details.`
 }
 
 /**

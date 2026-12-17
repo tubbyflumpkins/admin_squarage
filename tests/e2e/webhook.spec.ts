@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { addDays, todayInStudio } from '@/kit/days'
 import { cancelOrderRow, deleteOrderRows, orderWrite, payOrder, unpayOrder } from '@/orders/statements'
 import { PAY_CLEARING } from '@/payments/payWords'
-import { apiVersionTitle, personTaskTitle } from '@/payments/payment'
+import { apiVersionTitle, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, personTaskTitle } from '@/payments/payment'
 import { stopWaiting, storeSession } from '@/payments/statements'
 import { leadTimeDaysOf } from '@/settings/values'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
@@ -296,6 +296,107 @@ test('a dispute adds one task to the order it paid, however many times it comes'
   // A dispute is a task, nothing more: the order stays paid by Stripe, with its build tasks
   expect(await orderRow(order.id)).toMatchObject({ paid: todayInStudio(), via: 'stripe', took: TOTAL, refunded: null })
   expect(await buildTasks(order.id)).toBe(2)
+})
+
+const disputeObject = (intent: string, id: string, status: string) => ({ id, object: 'dispute', currency: 'usd', amount: TOTAL, charge: 'ch_e2eWebhookX', payment_intent: intent, status })
+/** A dispute's two events, for one dispute id: its `created`, and its `closed` with how it ended (lost, won, warning_closed). */
+const disputeOf = (intent: string) => {
+  const id = `du_e2eWebhook${unique()}`
+  return { id, created: () => eventBody('charge.dispute.created', disputeObject(intent, id, 'needs_response')), closed: (status: string) => eventBody('charge.dispute.closed', disputeObject(intent, id, status)) }
+}
+/** The order's project's tasks titled so: open or finished, with their notes. */
+const tasksTitled = async (projectId: string, title: string) => (await database()`select completed_at is not null as done, notes from tasks where project_id = ${projectId} and title = ${title} order by created_at`).map((row) => ({ done: Boolean(row.done), notes: String(row.notes) }))
+
+test('a dispute lost: the open dispute task is finished and one task says what Stripe took back; the order and its money are as they were; sent again, nothing moves', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const dispute = disputeOf(order.pay.intent)
+  expect(await deliver(request, dispute.created().body)).toBe(200)
+  const number = order.number
+  expect(await tasksTitled(order.projectId, personTaskTitle('dispute', number))).toEqual([{ done: false, notes: '' }])
+  const before = await orderRow(order.id)
+
+  const lost = dispute.closed('lost')
+  expect(await deliver(request, lost.body)).toBe(200)
+  expect(await eventRow(lost.id)).toEqual({ type: 'charge.dispute.closed', object: dispute.id, order: order.id, outcome: 'dispute_lost' })
+  expect(await tasksTitled(order.projectId, personTaskTitle('dispute', number))).toEqual([{ done: true, notes: '' }])
+  expect(await tasksTitled(order.projectId, personTaskTitle('dispute_lost', number))).toEqual([{ done: false, notes: disputeLostNotes(TOTAL) }])
+  // A lost dispute is no refund: the order's own columns do not move (its marker too)
+  expect(await orderRow(order.id)).toEqual(before)
+  expect(await buildTasks(order.id)).toBe(2)
+
+  // The same event again, and Stripe's second event for the same closing: no second task
+  expect(await deliver(request, lost.body)).toBe(200)
+  expect(await deliver(request, dispute.closed('lost').body)).toBe(200)
+  expect(await tasksTitled(order.projectId, personTaskTitle('dispute_lost', number))).toHaveLength(1)
+})
+
+test('a dispute won, and an inquiry closed: the dispute task is finished and no task is raised', async ({ request }) => {
+  for (const [status, outcome] of [['won', 'dispute_won'], ['warning_closed', 'dispute_closed']] as const) {
+    const order = await orderToPay()
+    expect(await deliver(request, completed(order.pay).body)).toBe(200)
+    const dispute = disputeOf(order.pay.intent)
+    expect(await deliver(request, dispute.created().body)).toBe(200)
+    const closed = dispute.closed(status)
+    expect(await deliver(request, closed.body)).toBe(200)
+    expect(await eventRow(closed.id)).toMatchObject({ outcome, order: order.id })
+    expect(await tasksTitled(order.projectId, personTaskTitle('dispute', order.number))).toEqual([{ done: true, notes: '' }])
+    expect(await personTasks(order.projectId)).toEqual([personTaskTitle('dispute', order.number)])
+  }
+})
+
+test('a dispute closed before its created event arrives: the late created is stale and raises no dispute task; a lost one still has its task', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const dispute = disputeOf(order.pay.intent)
+  expect(await deliver(request, dispute.closed('lost').body)).toBe(200)
+  const late = dispute.created()
+  expect(await deliver(request, late.body)).toBe(200)
+  expect(await eventRow(late.id)).toMatchObject({ outcome: 'stale', order: order.id })
+  expect(await personTasks(order.projectId)).toEqual([personTaskTitle('dispute_lost', order.number)])
+})
+
+test('two disputes on one order: closing one leaves the mark while the other is open; closing the other clears it', async ({ request }) => {
+  const order = await orderToPay()
+  expect(await deliver(request, completed(order.pay).body)).toBe(200)
+  const [one, other] = [disputeOf(order.pay.intent), disputeOf(order.pay.intent)]
+  expect(await deliver(request, one.created().body)).toBe(200)
+  expect(await deliver(request, other.created().body)).toBe(200)
+  const mark = personTaskTitle('dispute', order.number)
+  expect(await tasksTitled(order.projectId, mark)).toEqual([{ done: false, notes: '' }])
+  expect(await deliver(request, one.closed('won').body)).toBe(200)
+  expect(await tasksTitled(order.projectId, mark)).toEqual([{ done: false, notes: '' }])
+  expect(await deliver(request, other.closed('won').body)).toBe(200)
+  expect(await tasksTitled(order.projectId, mark)).toEqual([{ done: true, notes: '' }])
+})
+
+test('a dispute with no order, then closed: lost finishes its task and raises one for the loss; won only finishes it; a status that closes nothing is ignored', async ({ request }) => {
+  const loose = async (title: string) => (await database()`select completed_at is not null as done, notes from tasks where title = ${title} and project_id is null`).map((row) => ({ done: Boolean(row.done), notes: String(row.notes) }))
+  const intents = [`pi_e2eWebhookLost${unique()}`, `pi_e2eWebhookWon${unique()}`]
+  try {
+    const [lost, won] = intents.map((intent) => ({ intent, dispute: disputeOf(intent) }))
+    for (const one of [lost, won]) {
+      // Old enough never to wait for a payment
+      expect(await deliver(request, madeAgo(one.dispute.created(), 2 * 60 * 60).body)).toBe(200)
+      expect(await loose(orphanDisputeTitle(one.intent))).toEqual([{ done: false, notes: '' }])
+    }
+    const open = lost.dispute.closed('needs_response')
+    expect(await deliver(request, open.body)).toBe(200)
+    expect(await eventRow(open.id)).toMatchObject({ outcome: 'ignored' })
+    expect(await loose(orphanDisputeTitle(lost.intent))).toEqual([{ done: false, notes: '' }])
+
+    const closedLost = lost.dispute.closed('lost')
+    expect(await Promise.all([deliver(request, closedLost.body), deliver(request, closedLost.body), deliver(request, lost.dispute.closed('lost').body)])).toEqual([200, 200, 200])
+    expect(await eventRow(closedLost.id)).toMatchObject({ outcome: 'no_order', order: null })
+    expect(await loose(orphanDisputeTitle(lost.intent))).toEqual([{ done: true, notes: '' }])
+    expect(await loose(orphanDisputeLostTitle(lost.intent))).toEqual([{ done: false, notes: disputeLostNotes(TOTAL) }])
+
+    expect(await deliver(request, won.dispute.closed('won').body)).toBe(200)
+    expect(await loose(orphanDisputeTitle(won.intent))).toEqual([{ done: true, notes: '' }])
+    expect(await loose(orphanDisputeLostTitle(won.intent))).toEqual([])
+  } finally {
+    await database()`delete from tasks where project_id is null and title = any(${intents.flatMap((intent) => [orphanDisputeTitle(intent), orphanDisputeLostTitle(intent)])}::text[])`
+  }
 })
 
 /** An event's body made `secondsAgo` before now (its `created`, which the server compares with its own clock); signed now. */

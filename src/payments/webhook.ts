@@ -14,6 +14,7 @@ import {
   apiVersionTask,
   chargeOrderRead,
   disputeBatch,
+  disputeClosedBatch,
   expiredBatch,
   failedBatch,
   paidSessionBatch,
@@ -235,6 +236,9 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
       return chargeEvent(effect, event, deps, async () => refundBatch(row, effect))
     case 'dispute':
       return chargeEvent(effect, event, deps, async () => disputeBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }))
+    case 'dispute_closed':
+      // Never waits for its payment: a dispute closes days after the payment it is about
+      return run(disputeClosedBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }), deps)
     case 'unmatched':
       return run(recordOnly(row, 'no_order'), deps)
     case 'ignore':

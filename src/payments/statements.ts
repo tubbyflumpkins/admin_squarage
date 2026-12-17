@@ -1,8 +1,8 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Day } from '@/kit/days'
 import { linesOf, orderWrite, payOrder } from '@/orders/statements'
-import type { PaidSession } from './events'
-import { MIN_CHARGE_CENTS, PERSON_TASKS, orphanDisputeTitle, type Outcome } from './payment'
+import type { DisputeResult, PaidSession } from './events'
+import { MIN_CHARGE_CENTS, PERSON_TASKS, disputeLostNotes, orphanDisputeLostTitle, orphanDisputeTitle, type Outcome } from './payment'
 import { LINK_MAX_CENTS } from './rules'
 import { STRIPE_LINES_MAX } from './session'
 
@@ -420,12 +420,84 @@ export function apiVersionTask(title: string, at: { ownerId: string | null; toda
   ]
 }
 
-/** A dispute: a task on the order paid with its payment, once. */
+/** The outcomes a closed dispute is recorded with on its order (disputeClosedBatch). */
+const DISPUTE_CLOSED = { lost: 'dispute_lost', won: 'dispute_won', closed: 'dispute_closed' } as const satisfies Record<DisputeResult, Outcome>
+const CLOSED: readonly Outcome[] = Object.values(DISPUTE_CLOSED)
+
+/**
+ * True when the dispute `disputeId` (an sql value) is recorded closed: a `charge.dispute.closed` row about it, on an
+ * order or matching none (never a wrong-mode or ignored one). Stripe promises no order of delivery, so a dispute's
+ * `created` can come after its `closed`.
+ */
+const disputeClosed = (disputeId: SQL): SQL =>
+  sql`exists (select 1 from stripe_events c where c.type = 'charge.dispute.closed' and c.object_id = ${disputeId} and c.outcome in (${sql.join([...CLOSED, 'no_order' as const].map((one) => sql`${one}`), sql`, `)}))`
+
+/**
+ * A dispute: a task on the order paid with its payment, once. The open task is the order's only mark of a dispute
+ * (there is no column), so a dispute already recorded closed (its `closed` event came first) is `stale` and adds none.
+ */
 export function disputeBatch(event: EventRow, found: { paymentIntentId: string }, at: { ownerId: string | null; today: Day }): EventBatch {
   const order = { paymentIntentId: found.paymentIntentId }
-  const outcome = sql`case when o.id is null then 'no_order' else 'disputed' end`
+  const outcome = sql`case when ${disputeClosed(sql`${event.objectId}`)} then 'stale' when o.id is null then 'no_order' else 'disputed' end`
   return {
     statements: [lockPaidOrder(found.paymentIntentId), recordEvent(event, order, outcome), personTask(event.id, order, 'dispute', ['disputed'], at), titleLock(orphanDisputeTitle(found.paymentIntentId)), orphanDisputeTask(event.id, found.paymentIntentId, at)],
+    recordAt: 1,
+  }
+}
+
+/**
+ * A dispute closed (charge.dispute.closed), on the order paid with its payment: recorded `dispute_lost`,
+ * `dispute_won` or `dispute_closed` (`no_order` when no order holds the payment).
+ * - The mark is cleared: the order's open "Stripe dispute" task is finished, whichever way it ended (there is
+ *   nothing left to answer), unless the order has another dispute recorded and not closed.
+ * - Lost: a task on the order, once while one is open, its notes naming what Stripe took back (disputeLostNotes:
+ *   the only place the amount is kept; the order's money columns are not touched, a lost dispute is no refund).
+ * - The open "dispute with no order" task of this payment is finished too (its `created` found no order). With no
+ *   order still, a lost one raises its own task in no project.
+ * Stripe may send it twice (the second is a duplicate) or before its `created` (disputeBatch then adds no task).
+ */
+export function disputeClosedBatch(event: EventRow, found: { disputeId: string; paymentIntentId: string; result: DisputeResult; amountCents: number | null }, at: { ownerId: string | null; today: Day }): EventBatch {
+  const order = { paymentIntentId: found.paymentIntentId }
+  const outcome = sql`case when o.id is null then 'no_order' else ${DISPUTE_CLOSED[found.result]}::varchar end`
+  const lost = found.result === 'lost'
+  const notes = disputeLostNotes(found.amountCents)
+  const markTitle = sql`${PERSON_TASKS.dispute}::text || o.number`
+  const clearMark = sql`
+    update tasks t set completed_at = now(), updated_at = now()
+    from orders o
+    where o.stripe_payment_intent_id = ${found.paymentIntentId} and t.project_id = o.project_id and t.title = ${markTitle} and t.completed_at is null
+      and ${recordedAs(event.id, CLOSED)}
+      and not exists (
+        select 1 from stripe_events d
+        where d.order_id = o.id and d.type = 'charge.dispute.created' and d.outcome = 'disputed' and d.object_id <> ${found.disputeId}
+          and not ${disputeClosed(sql`d.object_id`)})`
+  const lostTitle = sql`${PERSON_TASKS.dispute_lost}::text || o.number`
+  const lostTask = sql`
+    insert into tasks (id, title, owner_id, due_day, notes, project_id)
+    select gen_random_uuid()::text, ${lostTitle}, ${at.ownerId}::varchar, ${at.today}::date, ${notes}::text, o.project_id
+    from orders o
+    where o.stripe_payment_intent_id = ${found.paymentIntentId} and ${recordedAs(event.id, ['dispute_lost'])}
+      and not exists (select 1 from tasks t where t.project_id = o.project_id and t.title = ${lostTitle} and t.completed_at is null)`
+  const orphan = orphanDisputeTitle(found.paymentIntentId)
+  const clearOrphan = sql`
+    update tasks t set completed_at = now(), updated_at = now()
+    where t.title = ${orphan} and t.project_id is null and t.completed_at is null and ${recordedAs(event.id, [...CLOSED, 'no_order'])}`
+  const orphanLost = orphanDisputeLostTitle(found.paymentIntentId)
+  const orphanLostTask = sql`
+    insert into tasks (id, title, owner_id, due_day, notes, project_id)
+    select gen_random_uuid()::text, ${orphanLost}, ${at.ownerId}::varchar, ${at.today}::date, ${notes}::text, null::varchar
+    where ${recordedAs(event.id, ['no_order'])}
+      and not exists (select 1 from tasks t where t.title = ${orphanLost} and t.completed_at is null)`
+  return {
+    statements: [
+      lockPaidOrder(found.paymentIntentId),
+      recordEvent(event, order, outcome),
+      clearMark,
+      ...(lost ? [lostTask] : []),
+      titleLock(orphan),
+      clearOrphan,
+      ...(lost ? [titleLock(orphanLost), orphanLostTask] : []),
+    ],
     recordAt: 1,
   }
 }
