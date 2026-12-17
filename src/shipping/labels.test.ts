@@ -1,0 +1,154 @@
+import { LOCAL_DELIVERY_LABEL } from './labels'
+import { LOCAL_DELIVERY_LABEL as PRICED_LABEL, MAX_PARCELS } from './priceShipping'
+import {
+  MAX_LABEL_BOXES,
+  addressFormSchema,
+  addressTextOf,
+  byHandSchema,
+  byPrice,
+  chosenService,
+  customerVisible,
+  decodeLabels,
+  defaultRate,
+  encodeLabels,
+  isLive,
+  labelAddressProblem,
+  parseShipTo,
+  serviceInForce,
+  statusWord,
+  trackedStatus,
+  waitedDays,
+  waitedWords,
+} from './labels'
+
+test('the studio\'s own delivery is named as the pricing rule names it, and a label takes as many boxes as a quote does', () => {
+  expect(LOCAL_DELIVERY_LABEL).toBe(PRICED_LABEL)
+  expect(MAX_LABEL_BOXES).toBe(MAX_PARCELS)
+})
+
+describe('which shipments count', () => {
+  test('a shipment being bought or given back is not live; the rest are', () => {
+    expect(isLive('buying')).toBe(false)
+    expect(isLive('voided')).toBe(false)
+    for (const status of ['shipped', 'in_transit', 'delivered', 'returned', 'failure', 'FEDEX_ODD_WORD']) expect(isLive(status)).toBe(true)
+    expect(customerVisible([{ status: 'voided' }, { status: 'shipped' }, { status: 'buying' }])).toEqual([{ status: 'shipped' }])
+  })
+
+  test('words for a status, a carrier\'s own word shown as it is', () => {
+    expect(statusWord('buying')).toBe('Not confirmed')
+    expect(statusWord('in_transit')).toBe('On its way')
+    expect(statusWord('exception')).toBe('exception')
+  })
+
+  test('a tracking word moves a shipment; unknown changes nothing', () => {
+    expect(trackedStatus('TRANSIT')).toBe('in_transit')
+    expect(trackedStatus('DELIVERED')).toBe('delivered')
+    expect(trackedStatus('RETURNED')).toBe('returned')
+    expect(trackedStatus('FAILURE')).toBe('failure')
+    expect(trackedStatus('PRE_TRANSIT')).toBe('shipped')
+    expect(trackedStatus('UNKNOWN')).toBeNull()
+    expect(trackedStatus(null)).toBeNull()
+  })
+})
+
+describe('the address of a label', () => {
+  const stored = { name: 'Pat', phone: '555', address: { line1: '1 Test St', city: 'Los Angeles', state: 'CA', postal_code: '90012', country: 'US' } }
+  test('read from the stored JSON or value; no street, city or state is no address', () => {
+    expect(parseShipTo(JSON.stringify(stored))?.address.city).toBe('Los Angeles')
+    expect(parseShipTo(stored)?.name).toBe('Pat')
+    expect(parseShipTo({ ...stored, address: { ...stored.address, line1: '' } })).toBeNull()
+    expect(parseShipTo(null)).toBeNull()
+    expect(parseShipTo('not json')).toBeNull()
+    // the phone is not read at all
+    expect(JSON.stringify(parseShipTo(stored))).not.toContain('555')
+  })
+  test('what a label needs, said in words', () => {
+    expect(labelAddressProblem(parseShipTo(stored), 'Pat')).toBeNull()
+    expect(labelAddressProblem(null, 'Pat')).toMatch(/no address as data/)
+    expect(labelAddressProblem(parseShipTo({ ...stored, name: '' }), '')).toMatch(/name/)
+    expect(labelAddressProblem(parseShipTo({ ...stored, name: '' }), 'Pat')).toBeNull()
+    expect(labelAddressProblem(parseShipTo({ ...stored, address: { ...stored.address, state: 'California' } }), 'Pat')).toMatch(/state/)
+    expect(labelAddressProblem(parseShipTo({ ...stored, address: { ...stored.address, postal_code: '9001' } }), 'Pat')).toMatch(/ZIP/)
+  })
+  test('the change form takes a name, street, city, a two-letter state and a ZIP; the state is upper-cased', () => {
+    const good = { name: ' Pat ', line1: '2 Test Ave', line2: '', city: 'Austin', state: 'tx', postalCode: '78701' }
+    expect(addressFormSchema.parse(good)).toEqual({ name: 'Pat', line1: '2 Test Ave', line2: '', city: 'Austin', state: 'TX', postalCode: '78701' })
+    for (const bad of [{ state: 'Texas' }, { postalCode: '787' }, { line1: ' ' }, { name: '' }, { city: '' }]) expect(addressFormSchema.safeParse({ ...good, ...bad }).success).toBe(false)
+    expect(addressTextOf({ line1: '2 Test Ave', line2: 'Apt 4', city: 'Austin', state: 'TX', postalCode: '78701' })).toBe('2 Test Ave\nApt 4\nAustin, TX 78701')
+    expect(addressTextOf({ line1: '2 Test Ave', line2: '', city: 'Austin', state: 'TX', postalCode: '78701' })).toBe('2 Test Ave\nAustin, TX 78701')
+  })
+})
+
+describe('the service the customer paid for', () => {
+  test('a carrier service is current for a shipping order only, the studio\'s own delivery for a local one only, none for a pickup', () => {
+    expect(serviceInForce('shipping', 'UPS Ground')).toBe('UPS Ground')
+    expect(serviceInForce('local_delivery', 'UPS Ground')).toBeNull()
+    expect(serviceInForce('pickup', 'UPS Ground')).toBeNull()
+    expect(serviceInForce('local_delivery', 'Local delivery')).toBe('Local delivery')
+    expect(serviceInForce('shipping', 'Local delivery')).toBeNull()
+    expect(serviceInForce('shipping', null)).toBeNull()
+    expect(serviceInForce('shipping', ' ')).toBeNull()
+  })
+
+  const offers = { options: [{ id: 'a', label: 'UPS Ground', kind: 'carrier', amountCents: 1500, carrier: 'UPS', serviceToken: 'ups_ground' }, { id: 'b', label: 'Local delivery', kind: 'local_delivery', amountCents: 0 }], selectedId: 'a' }
+  test('the chosen offer is the stored one that carries the order\'s service label and names a carrier and token', () => {
+    expect(chosenService(offers, 'UPS Ground')).toEqual({ label: 'UPS Ground', carrier: 'UPS', serviceToken: 'ups_ground' })
+    expect(chosenService(offers, 'Local delivery')).toBeNull()
+    expect(chosenService(offers, null)).toBeNull()
+    expect(chosenService(null, 'UPS Ground')).toBeNull()
+    expect(chosenService({ options: 'x' }, 'UPS Ground')).toBeNull()
+  })
+
+  test('among today\'s rates the default is the same carrier and token; without it there is none, and rates are listed cheapest first', () => {
+    const rates = [
+      { carrier: 'USPS', serviceToken: 'usps_priority', amountCents: 2655 },
+      { carrier: 'UPS', serviceToken: 'ups_ground', amountCents: 1210 },
+      { carrier: 'UPS', serviceToken: 'ups_second_day_air', amountCents: 3480 },
+    ]
+    const chosen = { label: 'UPS Ground', carrier: 'UPS', serviceToken: 'ups_ground' }
+    expect(defaultRate(rates, chosen)).toBe(rates[1])
+    expect(defaultRate(rates, { ...chosen, carrier: 'FedEx' })).toBeNull()
+    expect(defaultRate(rates, { ...chosen, serviceToken: 'ups_3_day_select' })).toBeNull()
+    expect(defaultRate(rates, null)).toBeNull()
+    expect(byPrice(rates).map((r) => r.amountCents)).toEqual([1210, 2655, 3480])
+  })
+})
+
+describe('a stored label', () => {
+  test('one label is its address alone; several are kept as JSON with every transaction, and read back', () => {
+    expect(encodeLabels(['https://a.test/1.pdf'], ['t1'])).toBe('https://a.test/1.pdf')
+    const many = encodeLabels(['https://a.test/1.pdf', 'https://a.test/2.pdf'], ['t1', 't2'])!
+    expect(JSON.parse(many)).toEqual({ labels: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactions: ['t1', 't2'] })
+    expect(decodeLabels('https://a.test/1.pdf', 't1')).toEqual({ urls: ['https://a.test/1.pdf'], transactionIds: ['t1'] })
+    expect(decodeLabels(many, 't1')).toEqual({ urls: ['https://a.test/1.pdf', 'https://a.test/2.pdf'], transactionIds: ['t1', 't2'] })
+    expect(decodeLabels(null, 't1')).toEqual({ urls: [], transactionIds: ['t1'] })
+    expect(decodeLabels(null, null)).toEqual({ urls: [], transactionIds: [] })
+    expect(decodeLabels('{broken', 't1')).toEqual({ urls: [], transactionIds: ['t1'] })
+    expect(encodeLabels([], [])).toBeNull()
+  })
+})
+
+describe('tracking by hand', () => {
+  const good = { orderId: 'o1', carrier: 'Freight Co', trackingNumber: 'ABC123', trackingUrl: 'https://carrier.test/t/ABC123', emailCustomer: true }
+  test('an https address, or none, is taken; any other address is refused with its words', () => {
+    expect(byHandSchema.safeParse(good).success).toBe(true)
+    expect(byHandSchema.safeParse({ ...good, trackingUrl: '' }).success).toBe(true)
+    for (const bad of ['http://carrier.test/t', 'javascript:alert(1)', 'ftp://x.test', 'carrier.test/t', '//carrier.test']) {
+      const result = byHandSchema.safeParse({ ...good, trackingUrl: bad })
+      expect(result.success, bad).toBe(false)
+      expect(result.error?.issues[0].message).toBe('The tracking address must start with https://.')
+    }
+    expect(byHandSchema.safeParse({ ...good, carrier: ' ' }).success).toBe(false)
+    expect(byHandSchema.safeParse({ ...good, trackingNumber: '' }).success).toBe(false)
+  })
+})
+
+test('days waited are whole studio days, never negative, said plainly', () => {
+  expect(waitedDays('2026-12-10', '2026-12-13')).toBe(3)
+  expect(waitedDays('2026-12-13', '2026-12-13')).toBe(0)
+  expect(waitedDays('2026-12-14', '2026-12-13')).toBe(0)
+  expect(waitedDays('2026-12-31', '2027-01-02')).toBe(2)
+  expect(waitedWords(0)).toBe('Paid today')
+  expect(waitedWords(1)).toBe('Waiting 1 day')
+  expect(waitedWords(3)).toBe('Waiting 3 days')
+})
