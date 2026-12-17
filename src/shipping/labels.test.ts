@@ -16,6 +16,7 @@ import {
   parseShipTo,
   plainName,
   serviceInForce,
+  shipStateOf,
   statusWord,
   trackedStatus,
   waitedDays,
@@ -158,4 +159,33 @@ test('a service name is shown without the carrier\'s marks', () => {
   expect(plainName('UPS 2nd Day Air®')).toBe('UPS 2nd Day Air')
   expect(plainName('Next Day Air®  Early')).toBe('Next Day Air Early')
   expect(plainName('Ground')).toBe('Ground')
+})
+
+describe('what the shipments say of an order', () => {
+  const at = new Date('2026-12-16T10:00:00Z')
+  test('none live: nothing; any live: shipped; every live one arrived: delivered; a voided or unconfirmed one is not there', () => {
+    expect(shipStateOf([])).toBeNull()
+    expect(shipStateOf([{ status: 'voided', deliveredAt: null }, { status: 'buying', deliveredAt: null }])).toBeNull()
+    expect(shipStateOf([{ status: 'shipped', deliveredAt: null }])).toBe('shipped')
+    expect(shipStateOf([{ status: 'delivered', deliveredAt: at }, { status: 'in_transit', deliveredAt: null }])).toBe('shipped')
+    expect(shipStateOf([{ status: 'delivered', deliveredAt: at }, { status: 'voided', deliveredAt: null }])).toBe('delivered')
+    expect(shipStateOf([{ status: 'shipped', deliveredAt: at }])).toBe('delivered')
+  })
+
+  test('it says what the customer\'s status call says: the two read the same shipments the same way', async () => {
+    const { orderStateOf } = await import('@/store/orderStatus')
+    const cases: { status: string; shippedAt: Date | null; deliveredAt: Date | null }[][] = [
+      [],
+      [{ status: 'voided', shippedAt: at, deliveredAt: null }],
+      [{ status: 'buying', shippedAt: null, deliveredAt: null }],
+      [{ status: 'shipped', shippedAt: at, deliveredAt: null }],
+      [{ status: 'delivered', shippedAt: at, deliveredAt: at }],
+      [{ status: 'delivered', shippedAt: at, deliveredAt: at }, { status: 'in_transit', shippedAt: at, deliveredAt: null }],
+      [{ status: 'delivered', shippedAt: at, deliveredAt: at }, { status: 'voided', shippedAt: at, deliveredAt: null }],
+    ]
+    for (const shipments of cases) {
+      const state = orderStateOf({ cancelled: false, paidCents: 100, refundedCents: null, shipments })
+      expect(shipStateOf(shipments), JSON.stringify(shipments)).toBe(state === 'paid' ? null : state)
+    }
+  })
 })

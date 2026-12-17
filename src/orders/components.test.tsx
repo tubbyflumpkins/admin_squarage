@@ -52,6 +52,25 @@ test('the list groups orders, and a row opens its order, named by its number', (
   expect(screen.getByText('No items yet')).toBeInTheDocument()
 })
 
+test('an order whose shipments say shipped or arrived wears a badge; an unpaid or a cancelled one wears none', () => {
+  render(
+    <OrderList
+      rows={[
+        summary({ id: 'o1', number: 31, status: 'to_make', group: 'to_make', shipState: 'shipped' }),
+        summary({ id: 'o2', number: 32, status: 'to_make', group: 'to_make', shipState: 'delivered' }),
+        summary({ id: 'o3', number: 33, status: 'to_make', group: 'to_make', shipState: null }),
+        summary({ id: 'o4', number: 34, status: 'cancelled', group: 'cancelled', shipState: 'shipped' }),
+      ]}
+      today="2026-12-10"
+    />,
+  )
+  const badge = (number: number) => (screen.getByRole('link', { name: `Order ${number}` }).closest('[role="row"]') as HTMLElement).textContent ?? ''
+  expect(badge(31)).toContain('Shipped')
+  expect(badge(32)).toContain('Arrived')
+  expect(badge(33)).not.toMatch(/Shipped|Arrived/)
+  expect(badge(34)).not.toMatch(/Shipped|Arrived/)
+})
+
 test('a clearing order sits in Unpaid with a Payment clearing badge; a refunded one in its paid group with a Refunded badge; others wear none', () => {
   render(
     <OrderList

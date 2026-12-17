@@ -29,7 +29,12 @@ export default function OrderList({ rows, today }: { rows: readonly OrderSummary
         {
           key: 'badge',
           render: (row) =>
-            row.status === 'clearing' || row.status === 'refunded' ? <Pill tone={STATUS_TONES[row.status]}>{STATUS_LABELS[row.status]}</Pill> : null,
+            row.status === 'clearing' || row.status === 'refunded' ? (
+              <Pill tone={STATUS_TONES[row.status]}>{STATUS_LABELS[row.status]}</Pill>
+            ) : row.shipState != null && row.status !== 'cancelled' && row.status !== 'unpaid' ? (
+              // What its shipments say, beside what the building says: a parcel on its way, or arrived
+              <Pill tone={row.shipState === 'delivered' ? 'green' : 'blue'}>{row.shipState === 'delivered' ? 'Arrived' : 'Shipped'}</Pill>
+            ) : null,
         },
         {
           key: 'items',

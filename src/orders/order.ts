@@ -69,6 +69,8 @@ export type Order = {
   stripePaidAt: Date | null
   /** What Stripe has refunded of what it took. */
   refundedCents: number | null
+  /** What its shipments say (labels bought, tracking by hand, a delivery marked done), or null when none is live: `shipped` or `delivered` (src/shipping/labels.ts shipStateOf) */
+  shipState?: 'shipped' | 'delivered' | null
   /** A website order's phone and the delivery choice the customer picked ("Standard shipping"); null on any other. Left out where a page never reads them. */
   customerPhone?: string | null
   shippingService?: string | null
@@ -87,6 +89,8 @@ export type OrderSummary = {
   placedDay: Day
   paidDay: Day | null
   dueDay: Day | null
+  /** What its shipments say: a badge on the list */
+  shipState?: 'shipped' | 'delivered' | null
 }
 
 /**

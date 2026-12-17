@@ -5,7 +5,7 @@ description: Use when touching the customer's emails (order confirmation, shippe
 
 # Emails
 
-A paid website order (a cart's, or a custom link's: `source` `custom_link`, lines with no product and no photo, fixed, free or pickup delivery; `orderMailLink.test.ts`) queues one `order_emails` row (kind `confirmation`, status `queued`); the sender sends it after the webhook has answered Stripe. A `shipped` row (one per shipment) is built the same way; queueing it belongs to the label-buying task, not here.
+A paid website order (a cart's, or a custom link's: `source` `custom_link`, lines with no product and no photo, fixed, free or pickup delivery; `orderMailLink.test.ts`) queues one `order_emails` row (kind `confirmation`, status `queued`); the sender sends it after the webhook has answered Stripe. A `shipped` row (one per shipment) is built the same way; it is queued when a label is bought or tracking added (A6, below).
 
 ## The one function
 

@@ -58,6 +58,18 @@ export function trackedStatus(word: string | null): ShipmentStatus | null {
 /** A carrier's or service's name as a person reads it: UPS writes `2nd Day Air®`; the mark is dropped (the checkout's offers do the same). */
 export const plainName = (name: string): string => name.replace(/[®™℠]/g, '').replace(/\s+/g, ' ').trim()
 
+/**
+ * Where an order stands as far as its shipments say, for the office's lists and the order page: `delivered` when there is at least one live shipment and
+ * every one arrived (a delivered time, or the status), `shipped` when there is a live shipment, else null. The customer's status call says the same
+ * (orderStateOf, src/store/orderStatus.ts), which also reads the order's money; a test holds the two equal.
+ */
+export type ShipState = 'shipped' | 'delivered'
+export function shipStateOf(shipments: readonly { status: string; deliveredAt: Date | null }[]): ShipState | null {
+  const live = customerVisible(shipments)
+  if (live.length === 0) return null
+  return live.every((one) => one.deliveredAt !== null || one.status === DELIVERED) ? 'delivered' : 'shipped'
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The address a label goes to
 
