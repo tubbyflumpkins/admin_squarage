@@ -879,6 +879,32 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect(await refundsAsked()).toEqual([])
   })
 
+  test('two boxes saved with one label: Refresh tracking reads Shippo\'s list first, says so, and the second label can be printed; while the list cannot be read the tracking still moves and the words say it (re-review R10)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: TWO })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    await fakeShippo.list('short')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByText('1 of 2 labels read. The rest were paid for too. Read them again.')).toBeVisible()
+    // the list cannot be read: the carrier's word is still taken, and the labels are said to be as they were
+    await fakeShippo.list('siblingserror')
+    await fakeShippo.track('TRANSIT')
+    await shipping.getByRole('button', { name: 'Refresh tracking' }).click()
+    await expect(page.getByText('On its way. Still 1 of 2 labels. Shippo could not list them.')).toBeVisible()
+    expect((await shipmentsOf(order.id))[0].status).toBe('in_transit')
+    await expect(shipping.getByRole('link', { name: /Print label/ })).toHaveCount(1)
+    // the list back: the same press heals the record
+    await fakeShippo.list('ok')
+    await shipping.getByRole('button', { name: 'Refresh tracking' }).click()
+    await expect(page.getByText('On its way. All 2 labels are here now.')).toBeVisible()
+    await expect(shipping.getByRole('link', { name: 'Print label 2' })).toBeVisible()
+    await expect(shipping.getByText(/labels read/)).toHaveCount(0)
+    const made = await fakeShippo.transactions()
+    expect((JSON.parse(String((await shipmentsOf(order.id))[0].label_url)) as { transactions: string[] }).transactions).toEqual(made.map((one) => one.id))
+    expect(await refundsAsked()).toEqual([])
+  })
+
   test('two boxes saved with one label: Void is refused while Shippo\'s list cannot be read, nothing asked or marked; with the list back BOTH labels are given back and only then is it voided (review 2, I2)', async ({ page, context, baseURL, request }) => {
     await signIn(context, baseURL)
     const order = await seed({ boxes: TWO })
