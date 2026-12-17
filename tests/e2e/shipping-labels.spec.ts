@@ -357,7 +357,7 @@ test.describe('buying a label', () => {
     expect(answers[1]).toHaveLength(0)
     expect(await shipmentsOf(order.id)).toHaveLength(0)
     // the same press against the address as it is now writes the row
-    const now = await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to: { ...old, street1: '9 moved road' } }))
+    const now = await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to: { ...old, street1: '9 Moved Road' } }))
     expect(now[1]).toHaveLength(1)
   })
 
@@ -613,13 +613,13 @@ test.describe('giving a label back, tracking, by hand', () => {
     await shot(page, 'card-address-changed-after-label')
   })
 
-  test('two by-hand presses at once behind the order lock make one row and one email', async () => {
+  test('two by-hand presses at once behind the order lock make one row and one email (the same number)', async () => {
     const order = await seed()
     const input = (number: string) => ({ id: crypto.randomUUID(), orderId: order.id, carrier: 'Freight Co', trackingNumber: number, trackingUrl: null, emailId: crypto.randomUUID() })
     await whileRowLocked(
       'orders',
       order.id,
-      () => Promise.all([send(addByHandBatch(input('A-1'))), send(addByHandBatch(input('A-2')))]),
+      () => Promise.all([send(addByHandBatch(input('A-1'))), send(addByHandBatch(input('A-1')))]),
       async (settled) => expect(settled()).toBe(false),
       2,
     )
@@ -640,7 +640,14 @@ test.describe('giving a label back, tracking, by hand', () => {
     await expect(header.getByText('Arrived', { exact: true })).toHaveCount(0)
   })
 
-  test('a by-hand repeat is refused: the same number, or a second hand row a moment later', async ({ page, context, baseURL }) => {
+  test('an address with accented and non-Latin text is found equal by the insert itself (no case folding to disagree)', async () => {
+    const order = await seed()
+    await database()`update orders set ship_to = jsonb_set(jsonb_set(ship_to, '{address,line1}', '"Rue Éloïse 12, 日本橋 Ünï"'), '{address,city}', '"Zürich-Ö"') where id = ${order.id}`
+    const to = { ...toOf(order), street1: 'Rue Éloïse 12, 日本橋 Ünï', city: 'Zürich-Ö' }
+    expect((await send(beginBuying({ id: crypto.randomUUID(), orderId: order.id, carrier: 'UPS', service: 'Ground', known: 0, to })))[1]).toHaveLength(1)
+  })
+
+  test('a by-hand repeat is refused: the same number only', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()
     await page.goto(`/orders/${order.id}`)
@@ -648,10 +655,8 @@ test.describe('giving a label back, tracking, by hand', () => {
     const act = (number: string) => callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'addTrackingByHand', input(number))
     expect(await act('FRT-1')).toContain('"ok":true')
     expect(await act('FRT-1')).toContain('added already')
-    expect(await act('FRT-2')).toContain('added already')
     expect(await shipmentsOf(order.id)).toHaveLength(1)
-    // outside the 60 seconds a different number is accepted
-    await database()`update shipments set created_at = now() - interval '5 minutes' where order_id = ${order.id}`
+    // a different number is accepted at any time (two honest boxes a minute apart, or at once)
     expect(await act('FRT-2')).toContain('"ok":true')
     expect(await shipmentsOf(order.id)).toHaveLength(2)
   })

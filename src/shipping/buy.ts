@@ -59,7 +59,7 @@ export interface BuyStore {
   /** A released attempt (voided, marked released), or null */
   loadReleased(id: string): Promise<Row | null>
   /** A label turned up for a released attempt: write its labels into the stored labels */
-  recordFound(id: string, labelUrl: string, transactionId: string): Promise<boolean>
+  recordFound(id: string, labelUrl: string, transactionId: string, facts: { costCents: number | null; carrier: string | null; service: string | null; trackingNumber: string | null; trackingUrl: string | null }): Promise<boolean>
   /** Shippo holds an unfinished purchase: remember its transaction */
   keepPending(id: string, transactionId: string): Promise<void>
   /** The row completed, and the shipped email row queued when `emailId` is given; the email row's id when one was queued, null when not. Throws when the database cannot be written. */
@@ -103,7 +103,7 @@ export type BuyDeps = { store: BuyStore; shippo: BuyShippo; newId: () => string;
 
 /** The answer to a press: the shipment's id and the email row to send, or the words to show. `unsettled` marks a row left `buying`. */
 export type BuyAnswer =
-  | { ok: true; shipmentId: string; emailId: string | null; outcome: 'saved' | 'released' | 'found' }
+  | { ok: true; shipmentId: string; emailId: string | null; outcome: 'saved' | 'released' | 'found' | 'unchanged' }
   | { ok: false; message: string; shipmentId?: string; unsettled?: boolean }
 
 const wordsOf = (messages: readonly string[], fallback: string) => (messages.length > 0 ? messages.join(' ') : fallback)
@@ -291,7 +291,8 @@ export async function checkPurchase(shipmentId: string, deps: BuyDeps): Promise<
  */
 export async function releaseUnconfirmed(shipmentId: string, by: string, deps: BuyDeps): Promise<BuyAnswer> {
   const row = await deps.store.load(shipmentId).catch(() => null)
-  if (row === null) return { ok: true, shipmentId, emailId: null, outcome: 'saved' }
+  // A row that is not buying any more (released already, completed, gone): nothing changes, and the words say so
+  if (row === null) return { ok: true, shipmentId, emailId: null, outcome: 'unchanged' }
   if (deps.now().getTime() - row.createdAt.getTime() < RELEASE_AFTER_MS) return { ok: false, message: TOO_YOUNG, shipmentId, unsettled: true }
   try {
     deps.shippo.ready()
@@ -356,9 +357,17 @@ export async function checkReleased(shipmentId: string, deps: BuyDeps): Promise<
   const made = seen.transactions.filter((one) => one.state === 'success')
   if (made.length === 0) return { ok: false, message: 'Shippo has a record of this attempt but no label that can be used.', shipmentId }
   const stored = decodeLabels(row.labelUrl ?? null, row.shippoTransactionId)
-  const labelUrl = reencode(stored, { urls: made.flatMap((one) => (one.labelUrl === null ? [] : [one.labelUrl])), transactionIds: made.map((one) => one.id), refunded: [], found: true })!
+  const labelUrl = reencode(stored, { urls: made.flatMap((one) => (one.labelUrl === null ? [] : [one.labelUrl])), transactionIds: made.map((one) => one.id), found: true })!
   try {
-    await deps.store.recordFound(row.id, labelUrl, made[0].id)
+    // Its cost, carrier, service and tracking, like any recovered label: the amount from the transaction, else from the rate
+    const info = made[0].rateId === null ? null : await deps.shippo.rateInfo(made[0].rateId).catch(() => null)
+    await deps.store.recordFound(row.id, labelUrl, made[0].id, {
+      costCents: made[0].amountCents ?? info?.amountCents ?? null,
+      carrier: made[0].carrier === null ? null : plainName(made[0].carrier),
+      service: made[0].service === null ? null : plainName(made[0].service),
+      trackingNumber: made[0].trackingNumber,
+      trackingUrl: made[0].trackingUrl,
+    })
   } catch {
     return { ok: false, message: NOT_SAVED, shipmentId }
   }

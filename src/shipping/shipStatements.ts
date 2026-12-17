@@ -27,12 +27,14 @@ export const COOLDOWN_SECONDS = 60
 /** The address the press compared with Shippo's shipment, tested again inside the insert (after the lock), so a Change address that lands in between buys nothing. */
 export type ExpectedTo = { name: string; street1: string; street2: string; city: string; state: string; zip: string }
 
-/** SQL: the order's address as it is now equals `to` (trimmed, case-insensitive), the name being `ship_to.name` else the customer's. */
+/** SQL: the order's address as it is now equals `to` (trimmed, exact; the state upper-cased), the name being `ship_to.name` else the customer's. */
 export function addressIs(to: ExpectedTo): SQL {
-  const same = (column: SQL, want: string) => sql`lower(btrim(coalesce(${column}, ''))) = ${want.trim().toLowerCase()}`
+  // Trimmed text compared EXACTLY (no case folding on either side: the database's lower() and JavaScript's toLowerCase() can differ on a non-ASCII street and would refuse an honest buy for ever); the state alone is upper-cased, and a state is two ASCII letters
+  const same = (column: SQL, want: string) => sql`btrim(coalesce(${column}, '')) = ${want.trim()}`
+  const state = (column: SQL, want: string) => sql`upper(btrim(coalesce(${column}, ''))) = ${want.trim().toUpperCase()}`
   return sql`${same(sql`coalesce(nullif(btrim(o.ship_to ->> 'name'), ''), o.customer_name)`, to.name)}
     and ${same(sql`o.ship_to #>> '{address,line1}'`, to.street1)} and ${same(sql`o.ship_to #>> '{address,line2}'`, to.street2)}
-    and ${same(sql`o.ship_to #>> '{address,city}'`, to.city)} and ${same(sql`o.ship_to #>> '{address,state}'`, to.state)} and ${same(sql`o.ship_to #>> '{address,postal_code}'`, to.zip)}`
+    and ${same(sql`o.ship_to #>> '{address,city}'`, to.city)} and ${state(sql`o.ship_to #>> '{address,state}'`, to.state)} and ${same(sql`o.ship_to #>> '{address,postal_code}'`, to.zip)}`
 }
 
 export function beginBuying(input: { id: string; orderId: string; carrier: string; service: string; known: number; to: ExpectedTo }): [SQL, SQL] {
@@ -153,7 +155,6 @@ export function addByHand(input: { id: string; orderId: string; carrier: string;
       select ${input.id}, o.id, ${input.carrier}, ${input.trackingNumber}, ${input.trackingUrl}::text, 'shipped', now(), now(), now()
       from orders o where o.id = ${input.orderId} and ${buyable}
         and not exists (select 1 from shipments s where s.order_id = o.id and s.status <> 'voided' and s.tracking_number = ${input.trackingNumber})
-        and not exists (select 1 from shipments s where s.order_id = o.id and s.status <> 'voided' and s.shippo_transaction_id is null and s.label_url is null and s.created_at > now() - make_interval(secs => ${COOLDOWN_SECONDS}))
       returning id, order_id
     ), queued as (
       insert into order_emails (id, order_id, shipment_id, kind, to_email, status)
@@ -223,9 +224,10 @@ export function keepReleased(id: string, transactionId: string | null, labelUrl:
   return sql`update shipments set status = 'voided', shippo_transaction_id = coalesce(shippo_transaction_id, ${transactionId}::text), label_url = ${labelUrl}, updated_at = now() where id = ${id} and status = 'buying' returning id`
 }
 
-/** A label turned up in Shippo for a released attempt: its labels and ids are written into the stored labels; the row stays `voided`. */
-export function recordFound(id: string, labelUrl: string, transactionId: string): SQL {
-  return sql`update shipments set label_url = ${labelUrl}, shippo_transaction_id = coalesce(shippo_transaction_id, ${transactionId}), updated_at = now() where id = ${id} and status = 'voided' and label_url like '%"released"%' returning id`
+/** A label turned up in Shippo for a released attempt: its labels and ids are written into the stored labels, and its cost, carrier, service and tracking like any recovered label (money that left has its amount on the record); the row stays `voided`. */
+export function recordFound(id: string, labelUrl: string, transactionId: string, facts: { costCents: number | null; carrier: string | null; service: string | null; trackingNumber: string | null; trackingUrl: string | null }): SQL {
+  return sql`update shipments set label_url = ${labelUrl}, shippo_transaction_id = coalesce(shippo_transaction_id, ${transactionId}),
+    cost_cents = ${facts.costCents}::int, carrier = coalesce(${facts.carrier}::text, carrier), service = coalesce(${facts.service}::text, service), tracking_number = ${facts.trackingNumber}::text, tracking_url = ${facts.trackingUrl}::text, updated_at = now() where id = ${id} and status = 'voided' and label_url like '%"released"%' returning id`
 }
 
 /** Shippo says every refund of a voided shipment is final: remembered in the stored labels (a voided shipment only). */

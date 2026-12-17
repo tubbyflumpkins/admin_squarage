@@ -31,8 +31,11 @@ describe('the first step of a purchase', () => {
     const { sql, params } = q(insert)
     expect(sql).toContain("coalesce(nullif(btrim(o.ship_to ->> 'name'), ''), o.customer_name)")
     for (const part of ["o.ship_to #>> '{address,line1}'", "'{address,line2}'", "'{address,city}'", "'{address,state}'", "'{address,postal_code}'"]) expect(sql).toContain(part)
-    expect(params).toEqual(expect.arrayContaining(['pat', '2 test ave', 'austin', 'tx', '78701']))
-    expect(q(addressIs({ ...TO, street1: ' 9 MOVED ' })).params).toContain('9 moved')
+    // compared exactly, trimmed: no case folding on either side (the database's lower() and JavaScript's can differ off ASCII); the state alone is upper-cased
+    expect(params).toEqual(expect.arrayContaining(['Pat', '2 Test Ave', 'Austin', 'TX', '78701']))
+    expect(sql).not.toContain('lower(')
+    expect(q(addressIs({ ...TO, street1: ' 9 Moved ' })).params).toContain('9 Moved')
+    for (const street of ['Rue Éloïse 12', 'ул. Ленина 5', '日本橋 1-2-3', 'Straße ẞ 9']) expect(q(addressIs({ ...TO, street1: street })).params).toContain(street)
   })
 
   test('only a paid order that is not cancelled, not refunded in full, and ships by carrier takes a label', () => {
@@ -118,13 +121,19 @@ describe('giving a label back, and the rest', () => {
     expect(q(email).sql).toContain("status = 'queued'")
   })
 
+  test('a label found late records its cost, carrier, service and tracking like any recovered label', () => {
+    const { sql, params } = q(recordFound('s1', '{}', 'tx-2', { costCents: 4904, carrier: 'USPS', service: 'Priority Mail', trackingNumber: 'T9', trackingUrl: 'https://c.test/T9' }))
+    for (const column of ['cost_cents = $', 'carrier = coalesce', 'service = coalesce', 'tracking_number = $', 'tracking_url = $']) expect(sql).toContain(column)
+    expect(params).toEqual(expect.arrayContaining([4904, 'USPS', 'Priority Mail', 'T9']))
+  })
+
   test('the owner\'s release KEEPS the row as voided with its mark and any transaction id, only while buying', () => {
     const { sql, params } = q(keepReleased('s1', 'tx-1', '{"released":{}}'))
     expect(sql).toContain("set status = 'voided'")
     expect(sql).not.toContain('delete')
     expect(sql).toContain("and status = 'buying'")
     expect(params).toContain('tx-1')
-    expect(q(recordFound('s1', '{}', 'tx-2')).sql).toContain("status = 'voided' and label_url like '%\"released\"%'")
+    expect(q(recordFound('s1', '{}', 'tx-2', { costCents: 4904, carrier: 'USPS', service: 'Priority Mail', trackingNumber: 'T', trackingUrl: null })).sql).toContain("status = 'voided' and label_url like '%\"released\"%'")
   })
 
   test('delivered by hand: a live shipment only; tracking never moves a delivered or given-back one', () => {
@@ -142,10 +151,10 @@ describe('giving a label back, and the rest', () => {
     expect(sql).toContain("insert into order_emails")
   })
 
-  test('by hand: the same number for the order is refused, and so is a second hand row within 60 seconds (two rows are two emails)', () => {
+  test('by hand: the same number for the order is refused, and nothing else is (a different number is accepted at any time)', () => {
     const { sql, params } = q(addByHand({ id: 's1', orderId: 'o1', carrier: 'Freight Co', trackingNumber: 'F1', trackingUrl: null, emailId: 'e1' }))
     expect(sql).toContain("s.status <> 'voided' and s.tracking_number = $")
-    expect(sql).toContain('s.shippo_transaction_id is null and s.label_url is null and s.created_at > now() - make_interval')
+    expect(sql).not.toContain('make_interval')
     expect(params).toContain('F1')
   })
 

@@ -330,6 +330,11 @@ describe('a released attempt (N2)', () => {
     expect(vi.mocked(releaseUnconfirmed).mock.calls[0][1]).toBe('u1')
   })
 
+  test('a second release says what is true, not that a label was saved (m2)', async () => {
+    vi.mocked(releaseUnconfirmed).mockResolvedValueOnce({ ok: true, shipmentId: 's1', emailId: null, outcome: 'unchanged' })
+    expect(await releaseLabelAttempt({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'Nothing changed. This attempt is not waiting any more.' } })
+  })
+
   test('Check again on a released attempt looks for the attempt\'s label and says it loudly when one is there; on a live row it is the ordinary check', async () => {
     live.rows = [row(kept())]
     expect(await checkLabelPurchase({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'Shippo now shows a label for this attempt. Void it to get it refunded.' } })

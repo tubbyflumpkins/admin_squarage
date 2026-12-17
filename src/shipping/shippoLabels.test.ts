@@ -253,7 +253,7 @@ describe('a rate tied to its order, and what Shippo holds for it (C1, I2)', () =
   test('only a rate\'s own transactions count, whatever the list returns (a filter that were ignored)', async () => {
     const rate = await priced()
     const foreign = { object_id: 'tx-other', status: 'SUCCESS', rate: 'rate_of_another_order', metadata: '', tracking_number: 'T', label_url: 'https://l.test/x.pdf' }
-    const mine = { object_id: 'tx-mine', status: 'SUCCESS', rate: { object_id: rate.rateId, amount: '12.10', provider: 'UPS' }, metadata: '', tracking_number: 'T2', label_url: 'https://l.test/y.pdf' }
+    const mine = { object_id: 'tx-mine', status: 'SUCCESS', rate: rate.rateId, metadata: '', tracking_number: 'T2', label_url: 'https://l.test/y.pdf' }
     const fake = (async () => Response.json({ results: [foreign, mine], next: null })) as unknown as typeof fetch
     const listed = await listRateTransactions(rate.rateId, { env: { SHIPPO_API_KEY: TEST }, fetch: fake })
     expect(listed.map((t) => t.id)).toEqual(['tx-mine'])

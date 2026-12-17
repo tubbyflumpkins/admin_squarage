@@ -42,6 +42,7 @@ const tx = (over: Partial<Transaction> = {}): Transaction => ({
 function setup(over: { shippo?: Partial<BuyShippo>; store?: Partial<BuyStore>; now?: Date } = {}) {
   const rows = new Map<string, Row & { done?: Completion; kept?: { transactionId: string | null; labelUrl: string } }>()
   const log: string[] = []
+  const found: { costCents: number | null; carrier: string | null; service: string | null; trackingNumber: string | null; trackingUrl: string | null }[] = []
   let ids = 0
   const store: BuyStore = {
     async begin(input) {
@@ -77,8 +78,9 @@ function setup(over: { shippo?: Partial<BuyShippo>; store?: Partial<BuyStore>; n
       const row = rows.get(id)
       return row?.kept ? row : null
     },
-    async recordFound(id, labelUrl, transactionId) {
+    async recordFound(id, labelUrl, transactionId, facts) {
       const row = rows.get(id)!
+      found.push(facts)
       row.labelUrl = labelUrl
       row.shippoTransactionId = transactionId
       log.push('found')
@@ -109,7 +111,7 @@ function setup(over: { shippo?: Partial<BuyShippo>; store?: Partial<BuyStore>; n
     ...over.shippo,
   }
   const deps: BuyDeps = { store, shippo, newId: () => `id-${++ids}`, now: () => over.now ?? NOW }
-  return { deps, rows, log }
+  return { deps, rows, log, found }
 }
 const BY = 'user-1'
 const press = (over: Partial<BuyInput> = {}): BuyInput => ({ orderId: 'o1', rateId: 'rate-1', expectedCents: 1210, expected: { to: TO, parcels: [BOX] }, known: 0, emailCustomer: true, ...over })
@@ -478,6 +480,32 @@ describe('the owner\'s release keeps a record (I3, N2)', () => {
     expect(JSON.parse(rows.get('id-1')!.labelUrl!)).toMatchObject({ transactions: ['tx-8', 'tx-9'], found: true, released: { by: BY } })
     // still a kept voided record: it never became a shipment
     expect(rows.get('id-1')!.done).toBeUndefined()
+  })
+
+  test('a label found late records its cost (from the rate when the row has none), carrier, service and tracking (m1)', async () => {
+    const again = setup({ now: LATER, shippo: { purchase: async () => { throw new ShippoError('timeout') } } })
+    await buyLabel(press(), again.deps)
+    await releaseUnconfirmed('id-1', BY, again.deps)
+    again.deps.shippo.find = async () => ({ kind: 'found', transactions: [tx({ amountCents: null, carrier: 'USPS', service: 'Priority Mail®', trackingNumber: 'T9' })] })
+    again.deps.shippo.rateInfo = async () => ({ amountCents: 4904, parcelCount: 1 })
+    await checkReleased('id-1', again.deps)
+    expect(again.found).toEqual([{ costCents: 4904, carrier: 'USPS', service: 'Priority Mail', trackingNumber: 'T9', trackingUrl: 'https://carrier.test/t/TRACK1' }])
+  })
+
+  test('Check again on a released attempt keeps the refunds already remembered and the refund-final mark (m3)', async () => {
+    const made = setup({ now: LATER, shippo: { purchase: async () => { throw new ShippoError('timeout') } } })
+    await buyLabel(press(), made.deps)
+    await releaseUnconfirmed('id-1', BY, made.deps)
+    made.rows.get('id-1')!.labelUrl = JSON.stringify({ labels: [], transactions: ['tx-8'], released: { at: LATER.toISOString(), by: BY }, found: true, refunded: ['tx-8'], settled: true, askedAt: '2026-12-16T11:00:00.000Z' })
+    made.deps.shippo.find = async () => ({ kind: 'found', transactions: [tx({ id: 'tx-8' })] })
+    await checkReleased('id-1', made.deps)
+    expect(JSON.parse(made.rows.get('id-1')!.labelUrl!)).toMatchObject({ refunded: ['tx-8'], settled: true, askedAt: '2026-12-16T11:00:00.000Z', found: true })
+  })
+
+  test('a second release of the same row says nothing changed (m2)', async () => {
+    const { deps } = await stuck({ now: LATER })
+    expect(await releaseUnconfirmed('id-1', BY, deps)).toMatchObject({ ok: true, outcome: 'released' })
+    expect(await releaseUnconfirmed('id-1', BY, deps)).toMatchObject({ ok: true, outcome: 'unchanged' })
   })
 
   test('Check again on a row that was never released has nothing to do here', async () => {

@@ -231,7 +231,7 @@ export async function releaseLabelAttempt(input: unknown): Promise<ActionResult<
     const answer = await releaseUnconfirmed(data.shipmentId, user.id, liveBuyDeps())
     revalidateOffice()
     if (!answer.ok) return fail(answer.message)
-    return ok({ message: answer.outcome === 'released' ? 'Released, and kept as a record. You can get label prices again.' : 'The label was there, and is saved.' })
+    return ok({ message: answer.outcome === 'released' ? 'Released, and kept as a record. You can get label prices again.' : answer.outcome === 'unchanged' ? 'Nothing changed. This attempt is not waiting any more.' : 'The label was there, and is saved.' })
   } catch (error) {
     revalidateOffice()
     return failureOf(error)

@@ -48,8 +48,8 @@ export const liveBuyStore: BuyStore = {
   async keepReleased(id, transactionId, labelUrl) {
     return (await database().execute(keepReleased(id, transactionId, labelUrl))).rows.length > 0
   },
-  async recordFound(id, labelUrl, transactionId) {
-    return (await database().execute(recordFound(id, labelUrl, transactionId))).rows.length > 0
+  async recordFound(id, labelUrl, transactionId, facts) {
+    return (await database().execute(recordFound(id, labelUrl, transactionId, facts))).rows.length > 0
   },
   async loadReleased(id) {
     const [row] = (await database().execute(sql`select s.id, s.order_id, s.carrier, s.service, s.shippo_transaction_id, s.created_at, s.label_url from shipments s where s.id = ${id} and s.status = 'voided' and s.label_url like '%"released"%'`)).rows

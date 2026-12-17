@@ -33,7 +33,7 @@ scripts/fakeShippo.ts           the fake: rates with ids, purchases (modes: decl
 
 **A release keeps a record**: the row becomes `voided` with its transaction id if any and a `released` mark (who, when, Shippo's word) in the stored labels; the card lists it as "Released attempt". Check again on it looks for the attempt's label by its mark: one that turned up is recorded (`found`), said loudly, and Void label refunds it. Only a plain Shippo refusal deletes a row (nothing was at stake). Remove tracking / Undo delivered also keep the row (`voided`, a waiting email ended, a sent one told to the office); a delete would take the email record with it.
 
-Before the insert, the address compared with Shippo's shipment is tested again inside the insert's own statement (`addressIs`), so a Change address in between buys nothing.
+Before the insert, the address compared with Shippo's shipment is tested again inside the insert's own statement (`addressIs`: trimmed text compared exactly, no case folding on either side, the state alone upper-cased), so a Change address in between buys nothing.
 
 A row left `buying` is never shown to a customer and is not a shipment anywhere; the order is busy while it stands.
 
@@ -69,6 +69,6 @@ Shippo's tracking webhook needs a public address (not built: Refresh tracking is
 
 - A voided shipment whose email was sent: "The customer was emailed this tracking before the label was voided. Tell them." (no automatic email). Its cost reads "refund asked" until Check refund finds Shippo's own word REFUNDED on every label (remembered as `settled` in the stored labels).
 - "Refunded in full" is one SQL rule (`shipStatements.ts:refundedInFull`) read by the buy, the eligibility read, the card, by-hand and the Shipping page.
-- Add tracking by hand refuses a number the order already has and a second by-hand row within 60 seconds (two rows would mean two customer emails).
+- Add tracking by hand refuses a number the order already has (under the order's row lock, so two presses at once make one row and one email); a different number is accepted at any time.
 - A voided label's refund is read from Shippo's own words: REFUNDED is final ("refunded"); REFUNDPENDING or a queued refund is "refund asked <day>" (the day kept in the stored labels, `askedAt`), and after 14 days "Not refunded after 14 days. Ask Shippo."; REFUNDREJECTED, REFUNDERROR or ERROR is a warning and never reads as money back; any other word is shown as Shippo's. Check refund reads them.
 - In Shippo's real transactions LIST a row's `rate` is a string id (a single transaction's is an object): the mark path, the sibling match and the cost (read from the rate when the row has none) all work with a string.
