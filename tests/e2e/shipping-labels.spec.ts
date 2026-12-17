@@ -328,7 +328,7 @@ test.describe('buying a label', () => {
     const order = await seed()
     await page.goto(`/orders/${order.id}`)
     await pricesAndBuy(page)
-    const rate = await priceOf(order.id)
+    const rate = await priceOf()
     expect(rate).not.toBeNull()
     await fakeShippo.purchase('ok', 800)
     const input = { orderId: order.id, rateId: rate!.rateId, expectedCents: 1210, boxCount: 1, emailCustomer: true }
@@ -347,7 +347,7 @@ test.describe('buying a label', () => {
     const order = await seed()
     await page.goto(`/orders/${order.id}`)
     const shipping = await pricesAndBuy(page)
-    const rate = await priceOf(order.id)
+    const rate = await priceOf()
     await shipping.getByRole('button', { name: 'Buy label · $12.10' }).click()
     await expect(shipping.getByText('Label $12.10')).toBeVisible()
     const text = await callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'buyShippingLabel', { orderId: order.id, rateId: rate!.rateId, expectedCents: 1210, boxCount: 1, emailCustomer: true })
@@ -370,7 +370,7 @@ test.describe('buying a label', () => {
 })
 
 /** The rate id of the fake's UPS Ground for the order's last quote (read from the fake's own record). */
-async function priceOf(_orderId: string): Promise<{ rateId: string } | null> {
+async function priceOf(): Promise<{ rateId: string } | null> {
   const found = await fakeShippo.rates()
   const ground = found.find((rate) => rate.token === 'ups_ground')
   return ground ? { rateId: ground.id } : null
