@@ -257,10 +257,14 @@ export function refundViewOf(stored: StoredLabels, now: Date, since: string | nu
   return { kind: old ? 'overdue' : 'asked', day, word: null }
 }
 
-/** What a card says of a shipment's labels when some were given back and not all, or null. (Fewer labels than boxes is `labelsShort`.) */
+/**
+ * What a card says of a live shipment's labels when some were given back and not all, or null. Counted against the boxes when there are more boxes than
+ * labels on record: a void while a label was still being made gives back every label on record, and that refund is said too. (Fewer labels than boxes
+ * is `labelsShort`.)
+ */
 export function labelNotice(stored: StoredLabels): string | null {
-  const made = stored.transactionIds.length
-  if (stored.refunded.length > 0 && stored.refunded.length < made) return `${stored.refunded.length} of ${made} labels refunded. Void again to finish.`
+  const all = Math.max(stored.transactionIds.length, stored.boxes ?? 0)
+  if (stored.refunded.length > 0 && stored.refunded.length < all) return `${stored.refunded.length} of ${all} labels refunded. Void again to finish.`
   return null
 }
 

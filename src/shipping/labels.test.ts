@@ -171,6 +171,12 @@ describe('a stored label', () => {
     expect(labelNotice(decodeLabels(encodeLabels(['a', 'b', 'c'].map((x) => `https://a.test/${x}`), ['t1', 't2', 't3'], 3, ['t1']), 't1'))).toBe('1 of 3 labels refunded. Void again to finish.')
     expect(labelNotice(decodeLabels(encodeLabels(['a', 'b'].map((x) => `https://a.test/${x}`), ['t1', 't2'], 2), 't1'))).toBeNull()
     expect(labelNotice(decodeLabels('https://a.test/1.pdf', 't1'))).toBeNull()
+    // every label on record given back while the shipment has more boxes than labels on record (one was still being made at the void): the refund that
+    // was asked is said all the same, counted against the boxes (re-review R4)
+    expect(labelNotice(decodeLabels(JSON.stringify({ labels: [], transactions: ['t1'], boxes: 2, refunded: ['t1'] }), 't1'))).toBe('1 of 2 labels refunded. Void again to finish.')
+    expect(labelNotice(decodeLabels(JSON.stringify({ labels: [], transactions: ['t1', 't2'], boxes: 3, refunded: ['t1'] }), 't1'))).toBe('1 of 3 labels refunded. Void again to finish.')
+    // every label of every box given back is a void, not a notice
+    expect(labelNotice(decodeLabels(JSON.stringify({ labels: [], transactions: ['t1', 't2'], boxes: 2, refunded: ['t1', 't2'] }), 't1'))).toBeNull()
   })
 })
 
