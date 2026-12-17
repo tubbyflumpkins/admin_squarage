@@ -8,6 +8,7 @@
  *   npx tsx scripts/backfill-order-steps.ts --list                   the same, and each order to set, by number
  *   npx tsx scripts/backfill-order-steps.ts --apply --host <label>   write, naming the label the dry run printed
  *   ... --production                                                 production: refused unless DATABASE_URL came from the command's environment
+ *   ... --e2e                                                        the tests' own database (E2E_DATABASE_URL), as the migration runner's --e2e
  *
  * Prints the database's host label, counts, order numbers, steps and days: never a customer's name, email or
  * address, and never a token. An order that holds a step is left as it is, and so is one that has a link, so
@@ -35,12 +36,16 @@ async function main(): Promise<number> {
   const source = process.env.DATABASE_URL ? 'environment' : '.env.local'
   config({ path: join(fileURLToPath(new URL('..', import.meta.url)), '.env.local'), quiet: true })
   const args = process.argv.slice(2)
-  const caution = productionCheck(args, source)
-  const label = databaseLabel(process.env.DATABASE_URL)
+  // The tests' own database, by the migration runner's flag: never production's, whatever else is said
+  const e2e = args.includes('--e2e')
+  if (e2e && args.includes('--production')) throw new RunnerError('--e2e and --production together. Nothing read. Pick one.')
+  const variable = e2e ? 'E2E_DATABASE_URL' : 'DATABASE_URL'
+  const caution = e2e ? null : productionCheck(args, source)
+  const label = databaseLabel(process.env[variable], variable)
   console.log(`Database: ${label}. ${args.includes('--apply') ? 'APPLY: this run writes to it.' : 'Dry run, nothing will be written.'}`)
   if (caution) console.log(caution)
   requireHostForApply(args, label)
-  const sql = neon(process.env.DATABASE_URL as string)
+  const sql = neon(process.env[variable] as string)
   // The order's project's name as the app writes it now, in SQL: the customer's name never leaves the database
   const name = new PgDialect().sqlToQuery(projectNameOf('o')).sql
   const misnamed = `from projects p join orders o on o.project_id = p.id where p.name is distinct from ${name}`
