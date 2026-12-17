@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { linkRowOf, linkRowsStatement, orderOfLinkStatement, productOfVariantStatement } from './linkRead'
+import { linkRowOf, linkRowsStatement, orderOfLinkStatement, productOfVariantStatement } from './linkRows'
 
 const query = (statement: Parameters<PgDialect['sqlToQuery']>[0]) => {
   const { sql, params } = new PgDialect().sqlToQuery(statement)
