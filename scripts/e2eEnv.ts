@@ -14,6 +14,7 @@ export const E2E_STORE_API_SECRET = 'e2e-store-feed-not-a-real-secret'
 // The second server has none (E2E_BACKUP_ENV), so the spec sees an address that cannot be priced on the same rows.
 export const E2E_STORE_SITE_URL = 'https://site.e2e.invalid'
 export const E2E_TEST_FLAT_RATE_CENTS = 1500
+export const E2E_TEXT_NUMBER = '3105550100'
 export const E2E_STORE_ENV = {
   BLOB_READ_WRITE_TOKEN: '',
   NEXT_PUBLIC_PHOTO_HOST: E2E_PHOTO_HOST,
@@ -25,6 +26,8 @@ export const E2E_STORE_ENV = {
   // Mail: the run has no key and no allowed address, whatever .env.local holds, so nothing can leave it (Emails tab: "Email is not set up on this machine.")
   RESEND_API_KEY: '',
   MAIL_ALLOWED_TO: '',
+  // The studio's number for texts is invented too (a 555-01xx number is never a real one), so the run never shows the machine's own
+  STUDIO_TEXT_NUMBER: E2E_TEXT_NUMBER,
 }
 // And Stripe stood in: the run's server never takes a key, a signing secret or an address from .env.local. It has
 // an invented test key (it looks like one, so payments are on in test mode, but Stripe would refuse it) and is

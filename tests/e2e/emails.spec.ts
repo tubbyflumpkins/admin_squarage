@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { claimStatement, recordStatement } from '@/mail/orderMailStatements'
+import { orderNumber } from '@/orders/order'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { makeOrder } from './orders'
 import { sessionCookie } from './session'
@@ -70,6 +71,23 @@ test('the templates: each one rendered with the invented order, at phone and des
   await expect(page.getByText('Subject: Your Squarage order #1001 has shipped')).toBeVisible()
   await expect(frame).toHaveAttribute('srcdoc', /Track your package/)
 
+  // The emails the office sends from an order's page, each with the invented order
+  const pick = (name: string) => page.getByRole('group', { name: 'Email' }).getByRole('button', { name, exact: true })
+  await expect(page.getByRole('group', { name: 'Email' }).getByRole('button')).toHaveText(['Welcome', 'Order confirmation', 'In production', 'Built', 'Shipped', 'Ready for pickup', 'Receipt'])
+  await pick('In production').click()
+  await expect(page.getByText('Subject: Your Squarage order #1001 is in production')).toBeVisible()
+  await expect(frame).toHaveAttribute('srcdoc', /We have started building your order\./)
+  await pick('Built').click()
+  await expect(page.getByText('Subject: Your Squarage order #1001 is built')).toBeVisible()
+  // Ready for pickup names the number the server has set (the run's invented one), shown as it will be sent, and no address
+  await pick('Ready for pickup').click()
+  await expect(page.getByText('Subject: Your Squarage order #1001 is ready for pickup')).toBeVisible()
+  await expect(frame).toHaveAttribute('srcdoc', /Reply to this email or text us at \(310\) 555-0100 to pick a time\./)
+  await expect(frame).not.toHaveAttribute('srcdoc', /1 Test St/)
+  await pick('Receipt').click()
+  await expect(page.getByText('Subject: Your Squarage receipt, order #1001')).toBeVisible()
+  await expect(frame).toHaveAttribute('srcdoc', /Paid Dec 5, 2026 online\./)
+
   await page.getByRole('button', { name: 'Send me a test' }).click()
   await expect(page.getByText('Email is not set up on this machine.')).toBeVisible()
   // Tests are not written to the log
@@ -104,7 +122,7 @@ test('the log says each state in words, shows the recipient and the error, links
   // A sender that died: after ten minutes the row reads Waiting and Send now claims it again
   await expect(row(dead)).toContainText('Waiting')
   await expect(row(dead).getByRole('button', { name: 'Send now' })).toBeVisible()
-  await expect(row(waiting).getByRole('link', { name: `order ${waiting.number}` })).toHaveAttribute('href', `/orders/${waiting.id}`)
+  await expect(row(waiting).getByRole('link', { name: `Order ${orderNumber(waiting.number)}` })).toHaveAttribute('href', `/orders/${waiting.id}`)
 
   // Opening the screen sent nothing and changed nothing; pressing Send with no key claims nothing
   await row(waiting).getByRole('button', { name: 'Send now' }).click()
