@@ -38,7 +38,7 @@ test.beforeEach(async () => {
 const eventId = () => `${EVENT_PREFIX}${unique()}`
 const eventBody = (type: string, object: Record<string, unknown>) => eventBodyOf(type, object, { id: eventId() })
 
-type Line = { variantId: null; productId: null; title: string; variantTitle: string; collection: string; quantity: number; unitCents: number; fromStock: boolean; imageSrc: null }
+type Line = { variantId: null; productId: null; title: string; variantTitle: string; collection: string; quantity: number; unitCents: number; fromStock: boolean; imageSrc: null; officeTitle?: string }
 const shelfLine = (over: Partial<Line> = {}): Line => ({ variantId: null, productId: null, title: `${PREFIX}Tall Wave`, variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: PRICE, fromStock: false, imageSrc: null, ...over })
 
 type Made = { id: string; orderId: string; projectId: string; statusToken: string; session: string; intent: string; subtotal: number; token: string; option: number; rate: string; delivery: 'ship' | 'pickup'; shipping: number }
@@ -407,6 +407,22 @@ test('the status call for a link\'s order: the same keys as a cart\'s, its lines
   })
   const said = JSON.stringify(paid)
   for (const leak of [EMAIL, '12 Invented Street', '78701', made.intent, made.id, made.orderId, made.session, token]) expect(said, 'the answer never holds a customer field, an id or the link\'s token').not.toContain(leak)
+})
+
+test('a shelf link\'s order: the customer\'s pages say the product, the order line, build task and project keep the design\'s name', async ({ request }) => {
+  const token = await link({ shippingCents: FIXED_CENTS })
+  const office = `${PREFIX}Tall Wave, Console / Walnut`
+  const made = await checkout({ token }, { lines: [shelfLine({ title: 'Warped Console', officeTitle: office })] })
+  expect(await deliver(request, completed(made).body)).toBe(200)
+  const [order] = await ordersOfLink(token)
+  expect((await itemsOf(made.orderId)).map((item) => item.title)).toEqual([office])
+  expect(await tasksOfProject(made.projectId)).toEqual([`Build ${office}`])
+  const [project] = await database()`select name from projects where id = ${made.projectId}`
+  expect(project.name).toBe(`Order ${order.number} · ${PREFIX}Invented Customer`)
+  const headers = { Authorization: `Bearer ${E2E_STORE_API_SECRET}`, 'x-forwarded-for': `e2e-${crypto.randomUUID()}` }
+  const seen = (await (await request.get(`/api/store/order/${made.statusToken}`, { headers })).json()) as { lines: { title: string; variantTitle: string }[] }
+  expect(seen.lines).toMatchObject([{ title: 'Warped Console', variantTitle: 'Console / Walnut' }])
+  expect(JSON.stringify(seen)).not.toContain('Tall Wave')
 })
 
 test('a link\'s payment event through the webhook logs no token, status token or customer field', async ({ request }) => {

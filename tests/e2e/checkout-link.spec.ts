@@ -56,14 +56,14 @@ test('a link is frozen as it is: one line at the price, the row\'s token, option
   const token = await link({ option: 2, priceCents: 90_000 })
   const first = await start(request, token, { option: 2, contact: { phone: '512-555-0100' } })
   expect(first.status).toBe(200)
-  expect(first.body).toMatchObject({ delivery: 'ship', subtotalCents: 90_000, shipping: { mode: 'calculated' }, shipTo: null, options: [], changes: [], lines: [{ variantId: null, title: `${PREFIX}Tall Wave`, variantTitle: 'Console / Walnut', quantity: 1, unitCents: 90_000, lineCents: 90_000, imageSrc: null }] })
+  expect(first.body).toMatchObject({ delivery: 'ship', subtotalCents: 90_000, shipping: { mode: 'calculated' }, shipTo: null, options: [], changes: [], lines: [{ variantId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', quantity: 1, unitCents: 90_000, lineCents: 90_000, imageSrc: null }] })
   expect(first.body.publishableKey).toMatch(/^pk_test_/)
   const row = await rowOf(first.body.checkoutId)
   expect(row).toMatchObject({ kind: 'link', status: 'open', share_token: token, share_option: 2, share_fingerprint: await fingerprintOf(token, 2), subtotal_cents: 90_000, delivery: 'ship', customer_name: `${PREFIX}Link Customer`, customer_email: 'invented.link.customer@example.com' })
-  expect(row.lines).toEqual([{ variantId: null, productId: null, title: `${PREFIX}Tall Wave`, variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 90_000, fromStock: false, imageSrc: null }])
+  expect(row.lines).toEqual([{ variantId: null, productId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 90_000, fromStock: false, imageSrc: null, officeTitle: `${PREFIX}Tall Wave, Console / Walnut` }])
   const calls = await writes()
   expect(calls.map(([what]) => what)).toEqual(['create'])
-  expect(calls[0][1]).toMatchObject({ 'line_items[0][price_data][unit_amount]': '90000', 'line_items[0][quantity]': '1', 'line_items[0][price_data][product_data][name]': `${PREFIX}Tall Wave, Console / Walnut`, return_url: `${E2E_STORE_SITE_URL}/checkout/done?t=${first.body.statusToken}` })
+  expect(calls[0][1]).toMatchObject({ 'line_items[0][price_data][unit_amount]': '90000', 'line_items[0][quantity]': '1', 'line_items[0][price_data][product_data][name]': 'Warped Console, Console / Walnut', return_url: `${E2E_STORE_SITE_URL}/checkout/done?t=${first.body.statusToken}` })
   expect(JSON.stringify(calls)).not.toContain(token)
   // the same checkout again: the same session, nothing changed at Stripe
   const again = await start(request, token, { option: 2, checkoutId: first.body.checkoutId })
@@ -209,4 +209,19 @@ test('an option that does not exist on a live link ends nothing; a link labs mar
   expect(await start(request, token)).toEqual({ status: 409, body: { problem: 'closed' } })
   expect(await rowOf(first.body.checkoutId)).toMatchObject({ status: 'expired' })
   expect((await fakeStripe.sessions()).filter((one) => one.status === 'open')).toEqual([])
+})
+
+test('the price moves while the customer types the address: the shipping call says expired, and the start that follows says the price moved', async ({ request }) => {
+  const token = await link({ shippingCents: 1_850 })
+  const first = await start(request, token)
+  await database()`update shared_designs set price_cents = 130000 where token = ${token}`
+  expect(await address(request, first.body.checkoutId)).toMatchObject({ status: 409, body: { problem: 'expired' } })
+  const next = await start(request, token, { checkoutId: first.body.checkoutId })
+  expect(next.body).toMatchObject({ subtotalCents: 130_000, changes: [{ variantId: null, reason: 'price' }] })
+  expect(next.body.checkoutId).not.toBe(first.body.checkoutId)
+  // a checkout id of another link learns nothing
+  const other = await link({ priceCents: 70_000 })
+  const theirs = await start(request, other)
+  await database()`update checkouts set status = 'expired' where id = ${theirs.body.checkoutId}`
+  expect((await start(request, token, { checkoutId: theirs.body.checkoutId })).body.changes).toEqual([])
 })

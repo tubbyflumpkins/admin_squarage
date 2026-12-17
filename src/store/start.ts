@@ -127,7 +127,7 @@ function sameAtStripe(a: readonly FrozenLine[], b: readonly FrozenLine[]): boole
 
 /** Whether the row would hold the same lines: every field of every line. */
 function sameLines(a: readonly FrozenLine[], b: readonly FrozenLine[]): boolean {
-  const flat = (line: FrozenLine) => JSON.stringify([line.variantId, line.productId, line.title, line.variantTitle, line.collection, line.quantity, line.unitCents, line.fromStock, line.imageSrc])
+  const flat = (line: FrozenLine) => JSON.stringify([line.variantId, line.productId, line.title, line.variantTitle, line.collection, line.quantity, line.unitCents, line.fromStock, line.imageSrc, line.officeTitle ?? null])
   return a.length === b.length && a.every((line, at) => flat(line) === flat(b[at]))
 }
 
@@ -244,7 +244,10 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     if (row === null || !mine) return fresh(start, settings, deps, now)
     if (row.status === 'completed') return closedAnswer(row.statusToken)
     const { sessionId, orderId, statusToken } = row
-    if (row.status !== 'open' || sessionId === null || orderId === null || statusToken === null) return fresh(start, settings, deps, now)
+    // This link and option's own earlier checkout, ended or not: what it was priced at is what the customer saw, so a new price is said
+    // (the shipping call ends a checkout whose link moved, and the page starts again with the same id). A row of another link, option, kind, or none: nothing is learned.
+    const was = start.link ? row.subtotalCents : undefined
+    if (row.status !== 'open' || sessionId === null || orderId === null || statusToken === null) return fresh(start, settings, deps, now, was)
 
     let session: ElementsSession
     try {
@@ -258,7 +261,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     if (session.status !== 'open' || session.clientSecret === null || row.expiresAt.getTime() <= now.getTime()) {
       // Its session is over, or its 4 hours are: the row is ended (best effort) and a new checkout begins
       await tryChange(deps.rows, id, row.marker, { status: 'expired' }, deps.log, 'the checkout could not be ended')
-      return fresh(start, settings, deps, now)
+      return fresh(start, settings, deps, now, was)
     }
     // The link is not as this checkout was made (re-priced, another finish, a shipping change, revoked): it is not reused. A new checkout
     // is made from the link as it is now, which ends this one and its session first.

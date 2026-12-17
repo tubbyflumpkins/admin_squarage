@@ -48,6 +48,15 @@ test('a shelf link\'s line carries the design name and its variant title; an inv
   expect(invoiceMail.html).not.toContain('Default Title')
 })
 
+test('a shelf link\'s confirmation names the product, never the person the design is named after', () => {
+  const office = 'Stripe proof: Test Customer, Console / Walnut'
+  const named = { variantId: null, productId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null, officeTitle: office }
+  const mail = render({ lines: [{ title: office, quantity: 1, unitCents: 120_000 }], frozen: frozen([named]) })
+  expect(mail.html).toContain('Warped Console')
+  expect(mail.text).toContain('Warped Console')
+  for (const part of [mail.subject, mail.html, mail.text]) expect(part).not.toContain('Test Customer')
+})
+
 test('delivery wording follows the link\'s shipping: the label for a fixed link, none promised for a pickup', () => {
   expect(render({}).text).toContain('Shipping')
   const pickup = render({ delivery: 'pickup', shippingCents: 0, shippingService: null, address: '', shipToName: null })

@@ -172,6 +172,13 @@ describe('the answer for an order', () => {
     expect(invoice.lines).toEqual([{ title: 'Edge banding', variantTitle: '', quantity: 2, unitCents: 2_500, lineCents: 5_000, imageSrc: null }])
   })
 
+  test('a shelf link\'s line reads as the product to the customer while the order\'s line keeps the office\'s name', () => {
+    const frozen = JSON.stringify([{ variantId: null, productId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null, officeTitle: 'Stripe proof: Test Customer, Console / Walnut' }])
+    const answer = orderAnswer(order({ lines: [{ title: 'Stripe proof: Test Customer, Console / Walnut', quantity: 1, unitCents: 120_000 }], frozen }))
+    expect(answer.lines).toEqual([{ title: 'Warped Console', variantTitle: 'Console / Walnut', quantity: 1, unitCents: 120_000, lineCents: 120_000, imageSrc: null }])
+    expect(JSON.stringify(answer)).not.toContain('Test Customer')
+  })
+
   test('a pickup, an order with no stored address, and an address that is not data: no place', () => {
     expect(orderAnswer(order({ delivery: 'pickup' })).shipTo).toBeNull()
     expect(orderAnswer(order({ shipTo: null })).shipTo).toBeNull()

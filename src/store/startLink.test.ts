@@ -174,7 +174,7 @@ describe('a new link checkout', () => {
     const got = body(answer)
     expect(got.delivery).toBe('ship')
     expect(got.subtotalCents).toBe(120_000)
-    expect(got.lines).toEqual([{ variantId: null, title: 'Tall Wave', variantTitle: 'Console / Walnut', quantity: 1, unitCents: 120_000, lineCents: 120_000, imageSrc: null }])
+    expect(got.lines).toEqual([{ variantId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', quantity: 1, unitCents: 120_000, lineCents: 120_000, imageSrc: null }])
     expect(got.changes).toEqual([])
     expect(got.shipping).toEqual({ mode: 'calculated' })
     expect(got).toMatchObject({ shipTo: null, options: [], selectedId: null })
@@ -182,12 +182,12 @@ describe('a new link checkout', () => {
 
     const row = deps.db.held.get(got.checkoutId)!
     expect(row).toMatchObject({ kind: 'link', status: 'open', shareToken: TOKEN, shareOption: 1, shareFingerprint: linkFingerprint(shelfRow()), subtotalCents: 120_000, delivery: 'ship', shipTo: null, offers: null })
-    expect(row.lines).toEqual([{ variantId: null, productId: null, title: 'Tall Wave', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null }])
+    expect(row.lines).toEqual([{ variantId: null, productId: null, title: 'Warped Console', variantTitle: 'Console / Walnut', collection: 'Warped', quantity: 1, unitCents: 120_000, fromStock: false, imageSrc: null, officeTitle: 'Tall Wave, Console / Walnut' }])
     expect(row.expiresAt.getTime()).toBe(deps.at.now.getTime() + CHECKOUT_SECONDS * 1000)
     // the session holds that line, and nothing says the link
     const [made] = deps.stripe.of('create')
     expect(made.request.line_items).toHaveLength(1)
-    expect(made.request.line_items[0]).toMatchObject({ quantity: 1, price_data: { unit_amount: 120_000, product_data: { name: 'Tall Wave, Console / Walnut' } } })
+    expect(made.request.line_items[0]).toMatchObject({ quantity: 1, price_data: { unit_amount: 120_000, product_data: { name: 'Warped Console, Console / Walnut' } } })
     expect(JSON.stringify(made.request)).not.toContain(TOKEN)
     expect(made.request.metadata).toMatchObject({ order_id: row.orderId, checkout_id: row.id })
     expectCleanLogs(deps)
@@ -206,7 +206,9 @@ describe('a new link checkout', () => {
     const deps = withLink([shelfRow({ optionNumber: 1 }), shelfRow({ optionNumber: 2, priceCents: 90_000, finish: 'Oak', designName: 'Tall Wave Two' })])
     const got = body(await ask(deps, link({}, 2)))
     expect(got.subtotalCents).toBe(90_000)
-    expect(got.lines[0]).toMatchObject({ title: 'Tall Wave Two', variantTitle: 'Console / Oak' })
+    expect(got.lines[0]).toMatchObject({ title: 'Warped Console', variantTitle: 'Option 2 / Console / Oak' })
+    expect(deps.db.held.get(got.checkoutId)?.lines[0].officeTitle).toBe('Tall Wave Two, Console / Oak')
+    expect(JSON.stringify(got)).not.toContain('Tall Wave')
     expect(deps.db.held.get(got.checkoutId)).toMatchObject({ shareOption: 2, shareFingerprint: linkFingerprint(shelfRow({ optionNumber: 2, priceCents: 90_000, finish: 'Oak', designName: 'Tall Wave Two' })) })
   })
 
@@ -648,5 +650,53 @@ describe('an invoice too long for the website', () => {
     const deps = withLink([invoiceRow({ priceCents: 5_100, render: lines(51) })], { office: async () => { throw stripeFailure() } })
     expect(await ask(deps, link())).toEqual(NOT_FOUND)
     expectCleanLogs(deps)
+  })
+})
+
+describe('the price notice on the address path', () => {
+  const address = async (shipping: ReturnType<typeof setup>['shipping'], deps: FakeDeps, checkoutId: string) =>
+    shipping({ authorization: BEARER, callerIp: '10.0.0.1', clientIp: '203.0.113.7', checkoutId, body: { name: CUSTOMER.name, address: { line1: CUSTOMER.line1, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' } } }, deps)
+
+  test('the price moves, the shipping call answers expired and ends the checkout, and the start that follows with that id says the price moved', async () => {
+    const { ask, shipping } = setup()
+    const deps = withLink([shelfRow({ shippingCents: 5_000 })])
+    const first = body(await ask(deps, link()))
+    deps.labs.set([shelfRow({ shippingCents: 5_000, priceCents: 130_000 })])
+    expect(await address(shipping, deps, first.checkoutId)).toEqual({ status: 409, body: { problem: 'expired' } })
+    expect(deps.db.held.get(first.checkoutId)?.status).toBe('expired')
+    const next = body(await ask(deps, link({ checkoutId: first.checkoutId })))
+    expect(next.checkoutId).not.toBe(first.checkoutId)
+    expect(next.subtotalCents).toBe(130_000)
+    expect(next.changes).toEqual([{ variantId: null, reason: 'price' }])
+    // and once it is said, asking again with the new checkout says nothing more
+    expect(body(await ask(deps, link({ checkoutId: next.checkoutId }))).changes).toEqual([])
+  })
+
+  test('an ended checkout of the same price says nothing (a session that ran out, the clock)', async () => {
+    const { ask } = setup()
+    const deps = withLink()
+    const first = body(await ask(deps, link()))
+    deps.at.now = new Date(deps.at.now.getTime() + CHECKOUT_SECONDS * 1000)
+    const next = body(await ask(deps, link({ checkoutId: first.checkoutId })))
+    expect(next.checkoutId).not.toBe(first.checkoutId)
+    expect(next.changes).toEqual([])
+  })
+
+  test('a checkoutId of another link, another option, a cart or none that exists learns nothing: no changes, and the row is not touched', async () => {
+    const { ask } = setup()
+    const other = shelfRow({ token: 'ZyXwVuTsRqPoNmLkJiHgFe', priceCents: 50_000 })
+    const deps = withLink([shelfRow({ optionNumber: 1, priceCents: 120_000 }), shelfRow({ optionNumber: 2, priceCents: 90_000 })])
+    deps.labs.set([other])
+    const theirs = body(await ask(deps, { source: { kind: 'link', token: other.token, option: 1 }, delivery: 'ship' }))
+    const option2 = body(await ask(deps, link({}, 2)))
+    const cart = body(await ask(deps, { source: { kind: 'cart', lines: [{ variantId: 'v-oak', quantity: 1 }] }, delivery: 'ship' }))
+    // end each, so none is "open and reused": the only thing left to learn from is the row's price
+    for (const id of [theirs.checkoutId, option2.checkoutId, cart.checkoutId]) deps.db.touch(id, { status: 'expired' })
+    deps.labs.set([shelfRow({ optionNumber: 1, priceCents: 120_000 }), shelfRow({ optionNumber: 2, priceCents: 90_000 })])
+    for (const named of [theirs.checkoutId, cart.checkoutId, '99999999-9999-4999-8999-999999999999']) {
+      expect(body(await ask(deps, link({ checkoutId: named }, 1))).changes, named).toEqual([])
+    }
+    // another option of this link: nothing either, whatever it cost
+    expect(body(await ask(deps, link({ checkoutId: option2.checkoutId }, 1))).changes).toEqual([])
   })
 })
