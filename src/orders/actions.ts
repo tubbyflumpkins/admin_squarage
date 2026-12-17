@@ -12,10 +12,11 @@ import { ORDER_CHANGED as CHANGED, closeFirst } from '@/payments/close'
 import { STRIPE_HOLDS_ORDER, STRIPE_HOLDS_PAYMENT, stripeHolds, stripeKeepsOrder } from '@/payments/rules'
 import { getLeadTimeDays } from '@/settings/queries'
 import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
-import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
+import { DELIVERIES, ITEM_STATES, ORDER_STEPS, type Delivery, type ItemState, type OrderStep } from './order'
 import { getBuildOrder, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
-import { addLine, cancelOrderRow, deleteOrderRows, linesOf, newOrderRows, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, stripePaymentWaiting, unpayOrder } from './statements'
+import { addLine, cancelOrderRow, deleteOrderRows, linesOf, newOrderRows, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, setStep, stepFollowsLines, stripePaymentWaiting, unpayOrder } from './statements'
+import { stepOf, stepProblem } from './steps'
 import { database, fromRead, sendClosedOrder, writeClosedOrder, writeNewOrder, writeOrder } from './write'
 
 // Every action here is the orders section's (admin only). An order owns its project from the moment it is
@@ -27,6 +28,10 @@ import { database, fromRead, sendClosedOrder, writeClosedOrder, writeNewOrder, w
 // (writeOrder): the order's row locked, its own guarded write, then the build tasks reconciled in SQL from the
 // rows as they are (statements.ts). What an action reads before that only chooses the words of a refusal:
 // nothing it read decides what the transaction writes.
+//
+// The step (steps.ts): one saved step per order. A write that changes a line's state, or which lines there are,
+// ends with stepFollowsLines in the same transaction, so the step and the lines never disagree; setOrderStep
+// moves the lines the other way.
 //
 // Stripe (src/payments): a write that changes what a customer would pay (a line, shipping or tax) or what the
 // open session was made with (the email, the delivery), pays the order, cancels it or deletes it first closes the order's open Checkout Session (closeFirst), and its
@@ -100,6 +105,7 @@ const paidSchema = z.object({
 })
 const dueSchema = z.object({ id, dueDay: z.string({ error: 'Pick a day.' }).refine(isDay, 'Pick a real day.') })
 const stateSchema = z.object({ id, state: z.enum(ITEM_STATES, { error: 'Pick a state.' }) })
+const stepSchema = z.object({ id, step: z.enum(ORDER_STEPS, { error: 'Pick a step.' }) })
 
 
 /** Whether the order is still there: what a write that changed nothing tells apart (gone, or too much). */
@@ -227,7 +233,7 @@ export async function addOrderItem(input: unknown): Promise<ActionResult<{ id: s
     const shut = await closeFirst(data.orderId)
     if ('refusal' in shut) return fail(shut.refusal)
     const newId = crypto.randomUUID()
-    const added = await writeClosedOrder(data.orderId, addLine({ id: newId, ...data }), shut.closed)
+    const added = await writeClosedOrder(data.orderId, addLine({ id: newId, ...data }), shut.closed, [stepFollowsLines(data.orderId)])
     if (!added) return fail(CHANGED)
     if (added.length === 0) {
       if (!(await orderExists(data.orderId))) return fail(GONE)
@@ -255,7 +261,7 @@ export async function updateOrderItem(input: unknown): Promise<ActionResult> {
     if (!order) return fromRead(fail(ITEM_GONE))
     const shut = await closeFirst(order.id)
     if ('refusal' in shut) return fail(shut.refusal)
-    const saved = await writeClosedOrder(order.id, saveLine(data), shut.closed)
+    const saved = await writeClosedOrder(order.id, saveLine(data), shut.closed, [stepFollowsLines(order.id)])
     if (!saved) return fail(CHANGED)
     if (saved.length === 0) {
       const [line] = await database().select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.id, data.id)).limit(1)
@@ -280,7 +286,7 @@ export async function removeOrderItem(input: unknown): Promise<ActionResult> {
     if (order.paidDay !== null && order.items.length === 1) return fromRead(fail(LAST_ITEM))
     const shut = await closeFirst(order.id)
     if ('refusal' in shut) return fail(shut.refusal)
-    const removing = await writeClosedOrder(order.id, removeLine(data.id), shut.closed)
+    const removing = await writeClosedOrder(order.id, removeLine(data.id), shut.closed, [stepFollowsLines(order.id)])
     if (!removing) return fail(CHANGED)
     const [removed] = removing
     // Not removed and still there: it had become the paid order's last line
@@ -415,9 +421,50 @@ export async function setItemState(input: unknown): Promise<ActionResult> {
     const order = await getBuildOrder({ itemId: data.id })
     const refused = stateRefusal(order, data.id, data.state)
     if (!order || refused) return fromRead(fail(refused ?? ITEM_GONE))
-    const [answer] = await writeOrder(order.id, setLineState(data.id, data.state))
+    const [answer] = await writeOrder(order.id, setLineState(data.id, data.state), [stepFollowsLines(order.id)])
     // Not moved: the order or the line changed after it was read. It is read again to say how
     if (Number(answer?.moved) !== 1) return fail(stateRefusal(await getBuildOrder({ itemId: data.id }), data.id, data.state) ?? SAVE_FAILED)
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** The order as a step change reads it: only to word a refusal. */
+async function readStep(orderId: string): Promise<{ delivery: Delivery; step: OrderStep; cancelled: boolean } | null> {
+  const [row] = await database().select({ delivery: orders.delivery, step: orders.step, cancelledAt: orders.cancelledAt }).from(orders).where(eq(orders.id, orderId)).limit(1)
+  return row ? { delivery: row.delivery, step: stepOf(row.delivery, row.step), cancelled: row.cancelledAt !== null } : null
+}
+
+/** Why this order cannot be set to this step, or null when it can: it is there, not cancelled, and its delivery has the step. */
+function stepRefusal(order: Awaited<ReturnType<typeof readStep>>, step: OrderStep): string | null {
+  if (!order) return GONE
+  if (order.cancelled) return CANCELLED
+  return stepProblem(order.delivery, step)
+}
+
+/**
+ * The order's step, set by hand: forward or back, to any step its delivery has, paid or not. One transaction
+ * behind the order's lock, as every order write is: the step, then on a paid order every line takes the state
+ * the step means and its build task follows (ticked from built on, reopened before it), and the reconcile gives
+ * a line set back to build the task it lacks. It changes nothing a customer pays, so the order's open Stripe
+ * session is left alone. Already at the step is fine. No email is sent from here.
+ */
+export async function setOrderStep(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = stepSchema.parse(input)
+    const order = await readStep(data.id)
+    const refused = stepRefusal(order, data.step)
+    if (!order || refused) return fromRead(fail(refused ?? GONE))
+    const moved = await writeOrder(data.id, setStep(data.id, data.step), [stepFollowsLines(data.id)])
+    if (moved.length === 0) {
+      // Not moved: it was there already (fine), or the order changed after it was read. It is read again to say how
+      const now = await readStep(data.id)
+      const refusal = stepRefusal(now, data.step)
+      if (refusal) return fail(refusal)
+      if (now?.step !== data.step) return fail(SAVE_FAILED)
+    }
     return ok()
   } catch (error) {
     return failureOf(error)

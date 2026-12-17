@@ -1,8 +1,9 @@
 import { sql, type SQL } from 'drizzle-orm'
-import type { Day } from '@/kit/days'
+import { STUDIO_TIME_ZONE, type Day } from '@/kit/days'
 import { MAX_ORDER_CENTS } from './money'
-import type { ItemState, OrderSource, PaidVia } from './order'
+import type { Delivery, ItemState, OrderSource, OrderStep, PaidVia } from './order'
 import { taskAfterState } from './rules'
+import { STEPS_FOR } from './steps'
 
 // The SQL of every order write that can change which lines have a build task. The Neon HTTP driver has no
 // interactive transactions: a batch of statements is handed over at once. So nothing here is planned from a read
@@ -104,10 +105,137 @@ export function reconcileBuildTasks(orderId: string, ownerId: string | null): [S
   ]
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// The order's step (steps.ts has the rules in TypeScript: change both together)
+
+/** STEP_RANK, in SQL, of a step expression: nothing stored is placed. */
+export const stepRankOf = (step: SQL): SQL =>
+  sql`(case coalesce(${step}, 'placed') when 'placed' then 0 when 'in_production' then 1 when 'built' then 2 when 'shipped' then 3 when 'ready_for_pickup' then 3 else 4 end)`
+
+/** The studio's today, in SQL, as 'YYYY-MM-DD' text. */
+const STUDIO_TODAY = sql.raw(`to_char(now() at time zone '${STUDIO_TIME_ZONE}', 'YYYY-MM-DD')`)
+
+/**
+ * stepDaysAfter, in SQL: the stored days `old` after a move to `step` today. Earlier steps keep their day, later
+ * ones lose it, the step itself keeps the day it had or takes today; placed keeps nothing.
+ */
+const daysAfter = (old: SQL, step: SQL): SQL => sql`(case when ${step} = 'placed' then '{}'::jsonb else
+  (select coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) from jsonb_each(coalesce(${old}, '{}'::jsonb)) e where ${stepRankOf(sql`e.key`)} < ${stepRankOf(step)})
+  || jsonb_build_object(${step}, coalesce(${old} ->> ${step}, ${STUDIO_TODAY})) end)`
+
+/** lineStateFor, in SQL: the state the line `it` takes when its order is set to `step`. */
+const lineTargetOf = (step: SQL): SQL =>
+  sql`(case ${stepRankOf(step)} when 0 then case when it.from_stock then 'ready' else 'to_build' end when 1 then case when it.from_stock then 'ready' else 'building' end when 4 then 'delivered' else 'ready' end)`
+
+/** The steps a delivery has, as a quoted SQL list (constants of this app, never a person's text). */
+const stepList = (delivery: Delivery) => sql.raw(STEPS_FOR[delivery].map((step) => `'${step}'`).join(', '))
+
+/**
+ * Moves an order to a step, and its lines and their build tasks with it, in one statement: only an order that is
+ * not cancelled, only when `to` (an expression over the order `o`; null moves nothing) is another step than the
+ * one it has, and with `forwardOnly` only to a later one. The days follow (daysAfter). On a paid order every
+ * line takes the state the step means (lineTargetOf), and its build task follows the line as it does on the
+ * Schedule: finished when the line is ready or delivered, reopened (with the line's title and the order's due
+ * day as they are now) when it is to build or building. An order not paid has no build tasks and its lines wait:
+ * they follow the step when it is paid (payOrder). Answers the step, in one row, when the order moved.
+ */
+function moveStep(orderId: string, to: SQL, options: { when?: SQL; forwardOnly?: boolean } = {}): SQL {
+  const target = lineTargetOf(sql`moved.step`)
+  const forward = options.forwardOnly ? sql` and ${stepRankOf(sql`target.step`)} > ${stepRankOf(sql`o.step`)}` : sql``
+  return sql`
+    with target as (
+      select o.id, (${to})::text as step from orders o where o.id = ${orderId} and o.cancelled_at is null and ${options.when ?? sql`true`}
+    ), moved as (
+      update orders o set step = target.step, step_days = ${daysAfter(sql`o.step_days`, sql`target.step`)}
+      from target
+      where o.id = target.id and target.step is not null and target.step <> coalesce(o.step, 'placed')${forward}
+      returning o.id, o.step::text as step, o.due_day, o.paid_day is not null as paid
+    ), lines as (
+      update order_items it set state = ${target}, updated_at = now()
+      from moved
+      where it.order_id = moved.id and moved.paid and it.state <> ${target}
+      returning it.task_id, it.state, ${buildTitleOf('it')} as title, moved.due_day
+    ), ticked as (
+      update tasks t set completed_at = now(), updated_at = now()
+      from lines where t.id = lines.task_id and lines.state in ('ready', 'delivered') and t.completed_at is null
+      returning t.id
+    ), reopened as (
+      update tasks t set completed_at = null, title = lines.title, due_day = lines.due_day, updated_at = now()
+      from lines where t.id = lines.task_id and lines.state in ('to_build', 'building') and t.completed_at is not null
+      returning t.id
+    )
+    select moved.step from moved`
+}
+
+/**
+ * The step set by hand, forward or back, to any step the order's delivery has (stepProblem, in SQL). The write of
+ * an orderWrite: the lines and their build tasks follow in this statement, the reconcile after it gives a line
+ * set back to build the task it lacks. Answers the step when the order moved; nothing when it was there already,
+ * is cancelled, is gone, or has no such step.
+ */
+export function setStep(orderId: string, step: OrderStep): SQL {
+  const has = sql`(case o.delivery when 'shipping' then ${step}::text in (${stepList('shipping')}) when 'pickup' then ${step}::text in (${stepList('pickup')}) else ${step}::text in (${stepList('local_delivery')}) end)`
+  return moveStep(orderId, sql`${step}`, { when: has })
+}
+
+/**
+ * After a shipment was made, or a carrier's word moved one (a label bought, tracking added by hand, a delivery or a
+ * pickup marked done, tracking refreshed): the order goes FORWARD to what its live shipments say, and never back.
+ * Every live shipment arrived: delivered (picked up for a pickup). Else one is live: shipped (a pickup's is ready
+ * for pickup; a local delivery has no such step and stays). One statement, for a batch that holds the order's lock.
+ */
+export function stepAfterShipment(orderId: string): SQL {
+  const live = sql`s.order_id = o.id and s.status not in ('buying', 'voided')`
+  const to = sql`case
+    when not exists (select 1 from shipments s where ${live}) then null
+    when not exists (select 1 from shipments s where ${live} and s.delivered_at is null and s.status <> 'delivered') then case o.delivery when 'pickup' then 'picked_up' else 'delivered' end
+    else case o.delivery when 'shipping' then 'shipped' when 'pickup' then 'ready_for_pickup' end end`
+  return moveStep(orderId, to, { forwardOnly: true })
+}
+
+/**
+ * After a shipment was taken back (a label voided, tracking removed, a delivery undone): an order that had
+ * shipped or arrived and has no live shipment left is built again. One with a live shipment left, or one not yet
+ * shipped, stays. One statement, for a batch that holds the order's lock.
+ */
+export function stepAfterUnshipment(orderId: string): SQL {
+  return moveStep(orderId, sql`'built'`, { when: sql`${stepRankOf(sql`o.step`)} >= 3 and not exists (select 1 from shipments s where s.order_id = o.id and s.status not in ('buying', 'voided'))` })
+}
+
+/**
+ * stepAfterLines, in SQL: while a paid order that is not cancelled has not shipped, its lines to make decide the
+ * step: placed while none is started, built once every one is ready (or delivered), in production between. An
+ * order with no line to make keeps its step, and so does one shipped or later. `orderId` is the order's id, or
+ * an expression that finds it (stepFollowsLinesOfTask). Run again, it changes nothing. It ends every
+ * transaction that changes a line's state or which lines an order has (a line added, saved, removed or set on
+ * the Schedule, a step set by hand, a build task ticked or reopened), behind the order's lock: a new writer of
+ * order_items adds it, or the step and the lines drift apart.
+ */
+export function stepFollowsLines(orderId: string | SQL): SQL {
+  const id = typeof orderId === 'string' ? sql`${orderId}` : orderId
+  return sql`
+    update orders o set step = said.step, step_days = ${daysAfter(sql`o.step_days`, sql`said.step`)}
+    from (
+      select (case when bool_and(it.state in ('ready', 'delivered')) then 'built' when bool_or(it.state <> 'to_build') then 'in_production' else 'placed' end)::text as step
+      from order_items it where it.order_id = ${id} and not it.from_stock
+      having count(*) > 0
+    ) said
+    where o.id = ${id} and o.paid_day is not null and o.cancelled_at is null
+      and ${stepRankOf(sql`o.step`)} <= 2 and said.step <> coalesce(o.step, 'placed')
+    returning o.step`
+}
+
+/** stepFollowsLines for the order whose line points at this task: the last statement of a build task's tick or reopen (the tasks' actions). A task no line points at finds no order. */
+export function stepFollowsLinesOfTask(taskId: string): SQL {
+  return stepFollowsLines(sql`(select line.order_id from order_items line where line.task_id = ${taskId})`)
+}
+
 /**
  * One order write, whole: the lock, the write, the reconcile. A write that closed the order's open Stripe
  * session first carries `guard` (sessionGuard, src/payments/statements.ts) right after the lock. The write's
- * answer follows the lock and the guard.
+ * answer follows the lock and the guard. A write that changes a line's state, or which lines there are, is
+ * followed by stepFollowsLines (the orders' actions hand it to writeOrder as `after`): the reconcile does not
+ * move the step.
  */
 export function orderWrite(orderId: string, write: SQL, ownerId: string | null, guard: readonly SQL[] = []): SQL[] {
   return [lockOrder(orderId), ...guard, write, ...reconcileBuildTasks(orderId, ownerId)]
@@ -123,7 +251,8 @@ export function linesOf(except?: string): SQL {
  * Marks an order paid: only while it is not paid, not cancelled and has a line. A bank payment clearing is
  * cleared with it (paid by hand anyway, the order then never reads clearing again; the payment stays recorded,
  * so its success lands as a stray payment). A line from stock still to build or being built becomes ready, only
- * on the order this statement paid. Answers `paid`: 1 when this call
+ * on the order this statement paid; and when the order was moved past placed while it was not paid, every line
+ * takes the state its step means (lineTargetOf), so no build task is made for work already done. Answers `paid`: 1 when this call
  * paid it, 0 when it took nothing (a second press, another tab). The build tasks are the reconcile's.
  * `onlyIf`, a condition of the caller's added to the WHERE: the Stripe webhook's, that its event was recorded
  * as one that pays (src/payments/statements.ts). Marking paid by hand has none.
@@ -135,11 +264,12 @@ export function payOrder(order: { id: string; paidDay: Day; paidVia: PaidVia; du
       update orders o set paid_day = ${order.paidDay}, paid_via = ${order.paidVia}, due_day = ${order.dueDay}, payment_pending_at = null, updated_at = now()
       where o.id = ${order.id} and o.paid_day is null and o.cancelled_at is null
         and exists (select 1 from order_items i where i.order_id = o.id)${also}
-      returning o.id
+      returning o.id, o.step::text as step
     ), stocked as (
-      update order_items it set state = 'ready', updated_at = now()
+      update order_items it set state = ${lineTargetOf(sql`paid.step`)}, updated_at = now()
       from paid
-      where it.order_id = paid.id and it.from_stock and it.state in ('to_build', 'building')
+      where it.order_id = paid.id and it.state <> ${lineTargetOf(sql`paid.step`)}
+        and (${stepRankOf(sql`paid.step`)} > 0 or (it.from_stock and it.state in ('to_build', 'building')))
       returning it.id
     )
     select count(*)::int as paid from paid`

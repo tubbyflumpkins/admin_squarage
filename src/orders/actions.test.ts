@@ -7,7 +7,7 @@ import { payments, type Payments } from '@/payments/stripe'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
 import {
   addOrderItem, cancelOrder, createOrder, deleteOrder, markOrderPaid, markOrderUnpaid, removeOrderItem, saveOrderDetails, saveOrderMoney,
-  setItemState, setOrderDueDay, updateOrderItem,
+  setItemState, setOrderDueDay, setOrderStep, updateOrderItem,
 } from './actions'
 import type { BuildItem } from './buildTasks'
 import { getBuildOrder, type BuildOrder } from './queries'
@@ -111,16 +111,27 @@ function guardedBy<T>(statements: T[], orderId: string, closed: string | null): 
   return rest
 }
 
+// STEP_RANK and lineStateFor as the statements write them, of a step expression
+const RANK = (step: string) => `(case coalesce(${step}, 'placed') when 'placed' then 0 when 'in_production' then 1 when 'built' then 2 when 'shipped' then 3 when 'ready_for_pickup' then 3 else 4 end)`
+const LINE_TARGET = (step: string) =>
+  `(case ${RANK(step)} when 0 then case when it.from_stock then 'ready' else 'to_build' end when 1 then case when it.from_stock then 'ready' else 'building' end when 4 then 'delivered' else 'ready' end)`
+// The days after a move: earlier steps keep theirs, later ones lose it, the step keeps its own or takes the studio's today
+const DAYS_AFTER = (step: string) =>
+  `(case when ${step} = 'placed' then '{}'::jsonb else (select coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) from jsonb_each(coalesce(o.step_days, '{}'::jsonb)) e where ${RANK('e.key')} < ${RANK(step)}) || jsonb_build_object(${step}, coalesce(o.step_days ->> ${step}, to_char(now() at time zone 'America/Los_Angeles', 'YYYY-MM-DD'))) end)`
+// What ends a write that changes a line: while a paid order has not shipped, its lines to make decide the step
+const FOLLOW = `update orders o set step = said.step, step_days = ${DAYS_AFTER('said.step')} from (select (case when bool_and(it.state in ('ready', 'delivered')) then 'built' when bool_or(it.state <> 'to_build') then 'in_production' else 'placed' end)::text as step from order_items it where it.order_id = $1 and not it.from_stock having count(*) > 0) said where o.id = $2 and o.paid_day is not null and o.cancelled_at is null and ${RANK('o.step')} <= 2 and said.step <> coalesce(o.step, 'placed') returning o.step`
+
 /**
  * The one transaction an order write is, checked whole: the order `orderId` locked, the guard for the Stripe
  * session it closed (none unless said; 'unguarded' for a write that closes none), the write, the reconcile (its
- * tasks owned by `owner`), and nothing else handed to the database. Hands back the write.
+ * tasks owned by `owner`), then, for a write that changes a line (`followed`), the step following the lines, and
+ * nothing else handed to the database. Hands back the write.
  */
-function written(orderId = 'o1', owner: string | null = 'u-build', guard: { closed: string | null } | 'unguarded' = { closed: null }) {
+function written(orderId = 'o1', owner: string | null = 'u-build', guard: { closed: string | null } | 'unguarded' = { closed: null }, followed = false) {
   expect(transactions()).toBe(1)
   const [lock, ...after] = executed()
   const [write, remove, make, ...more] = guard === 'unguarded' ? after : guardedBy(after, orderId, guard.closed)
-  expect(more).toEqual([])
+  expect(more).toEqual(followed ? [{ text: FOLLOW, params: [orderId, orderId] }] : [])
   expect(lock).toEqual({ text: LOCK, params: [orderId] })
   expect(remove).toEqual({ text: REMOVE, params: [orderId] })
   expect(make).toEqual({ text: MAKE, params: [orderId, owner] })
@@ -181,6 +192,7 @@ test('a refused session returns ok: false and touches nothing, from every action
     setOrderDueDay({ id: 'o1', dueDay: '2027-01-04' }),
     cancelOrder({ id: 'o1' }),
     setItemState({ id: 'i1', state: 'ready' }),
+    setOrderStep({ id: 'o1', step: 'built' }),
   ])
   for (const result of results) expect(result).toEqual({ ok: false, message: 'You cannot do that.' })
   expect(fake.calls).toEqual([])
@@ -320,7 +332,7 @@ test('a new line goes last, in one statement that checks the total; too much or 
   fake.results = [closedAnswers([{ id: 'new' }])]
   const added = await addOrderItem({ orderId: 'o1', title: ' Chuck ', unitCents: 45_000 })
   expect(added.ok && added.data.id).toMatch(/^[0-9a-f-]{36}$/)
-  const insert = written()
+  const insert = written('o1', 'u-build', { closed: null }, true)
   expect(insert.text).toMatch(/^insert into order_items \(id, order_id, position, title, unit_cents\) select /)
   expect(insert.text).toContain('<= $')
   // nothing is read first: the order is whatever the transaction finds
@@ -337,7 +349,7 @@ describe('a line picked from the products', () => {
     fake.results = [closedAnswers([{ id: 'new' }])]
     const added = await addOrderItem({ orderId: 'o1', variantId: 'v1' })
     expect(added.ok && added.data.id).toMatch(/^[0-9a-f-]{36}$/)
-    const insert = written()
+    const insert = written('o1', 'u-build', { closed: null }, true)
     expect(insert.text).toBe(
       "insert into order_items (id, order_id, position, title, collection, unit_cents, product_id, variant_id) select $1, o.id, (select coalesce(max(i.position), -1) + 1 from order_items i where i.order_id = o.id), (p.title || coalesce(', ' || (select string_agg(e.value, ' / ' order by e.n) from jsonb_array_elements_text(v.option_values) with ordinality as e(value, n)), '')), coalesce(c.title, ''), v.price_cents, v.product_id, v.id from orders o, catalog_variants v join catalog_products p on p.id = v.product_id left join catalog_collections c on c.id = p.collection_id where o.id = $2 and v.id = $3 and o.shipping_cents::bigint + o.tax_cents + (select coalesce(sum(i.quantity::bigint * i.unit_cents), 0) from order_items i where i.order_id = o.id) + v.price_cents::bigint <= $4 for key share of p, v returning id",
     )
@@ -371,7 +383,7 @@ describe('a line picked from the products', () => {
   test('a typed title and price beside a variant are not used: the line is the variant\'s', async () => {
     fake.results = [closedAnswers([{ id: 'new' }])]
     expect((await addOrderItem({ orderId: 'o1', variantId: 'v1', title: 'Free', unitCents: 0 })).ok).toBe(true)
-    const insert = written()
+    const insert = written('o1', 'u-build', { closed: null }, true)
     expect(insert.params).not.toContain('Free')
     expect(insert.text).toContain('v.price_cents, v.product_id, v.id')
   })
@@ -477,7 +489,8 @@ describe('markOrderPaid', () => {
     expect(await markOrderPaid(pay)).toEqual({ ok: true, data: undefined })
     const statement = written()
     expect(statement.text).toBe(
-      "with paid as (update orders o set paid_day = $1, paid_via = $2, due_day = $3, payment_pending_at = null, updated_at = now() where o.id = $4 and o.paid_day is null and o.cancelled_at is null and exists (select 1 from order_items i where i.order_id = o.id) returning o.id), stocked as (update order_items it set state = 'ready', updated_at = now() from paid where it.order_id = paid.id and it.from_stock and it.state in ('to_build', 'building') returning it.id) select count(*)::int as paid from paid",
+      // A line from stock becomes ready, as before; and an order moved past placed while it was not paid has every line take the state its step means
+      `with paid as (update orders o set paid_day = $1, paid_via = $2, due_day = $3, payment_pending_at = null, updated_at = now() where o.id = $4 and o.paid_day is null and o.cancelled_at is null and exists (select 1 from order_items i where i.order_id = o.id) returning o.id, o.step::text as step), stocked as (update order_items it set state = ${LINE_TARGET('paid.step')}, updated_at = now() from paid where it.order_id = paid.id and it.state <> ${LINE_TARGET('paid.step')} and (${RANK('paid.step')} > 0 or (it.from_stock and it.state in ('to_build', 'building'))) returning it.id) select count(*)::int as paid from paid`,
     )
     expect(statement.params).toEqual(['2026-12-05', 'transfer', '2027-01-04', 'o1'])
     expect(revalidatePath).toHaveBeenCalled()
@@ -703,7 +716,7 @@ describe('lines', () => {
         again()
         fake.results = [closedAnswers([{ id: 'i1', gone: 1 }])]
         expect((await act()).ok).toBe(true)
-        written()
+        written('o1', 'u-build', { closed: null }, true)
         batches.push(executed())
       }
       sent.push(batches)
@@ -715,7 +728,7 @@ describe('lines', () => {
   test('a saved line: its state follows From stock from the stored row, and its open build task is retitled in the same statement when the stored title or quantity differs', async () => {
     fake.results = [closedAnswers([{ id: 'i1' }])]
     expect((await updateOrderItem({ ...item, quantity: 4, fromStock: true })).ok).toBe(true)
-    const save = written()
+    const save = written('o1', 'u-build', { closed: null }, true)
     expect(save.text).toMatch(/^with before as \(select b\.title, b\.quantity from order_items b where b\.id = \$1\), saved as \(update order_items it set title = \$2, collection = \$3, quantity = \$4, unit_cents = \$5, from_stock = \$6, state = case /)
     // on makes a line to build or building ready; off makes a ready line to build unless its task is finished
     expect(save.text).toContain(
@@ -738,7 +751,7 @@ describe('lines', () => {
     stored(paid({ items: [line({ taskId: 't1', taskOpen: true }), line({ id: 'i2', taskId: 't2', taskOpen: true })] }))
     fake.results = [closedAnswers([{ gone: 1 }])]
     expect(await removeOrderItem({ id: 'i1' })).toEqual({ ok: true, data: undefined })
-    expect(written()).toEqual({
+    expect(written('o1', 'u-build', { closed: null }, true)).toEqual({
       text: 'with gone as (delete from order_items it using orders o where it.id = $1 and o.id = it.order_id and (o.paid_day is null or (select count(*) from order_items x where x.order_id = o.id) > 1) returning it.task_id), dropped as (delete from tasks t using gone where t.id = gone.task_id and t.completed_at is null returning t.id) select count(*)::int as gone from gone',
       params: ['i1'],
     })
@@ -768,7 +781,7 @@ describe('setItemState', () => {
     stored(paid({ items: [line({ taskId: 't1', taskOpen: true })] }))
     fake.results = [answers([{ moved: 1 }])]
     expect(await setItemState({ id: 'i1', state })).toEqual({ ok: true, data: undefined })
-    expect(written('o1', 'u-build', 'unguarded')).toEqual({
+    expect(written('o1', 'u-build', 'unguarded', true)).toEqual({
       text: `${MOVE}, ticked as (update tasks t set completed_at = now(), updated_at = now() from moved where t.id = moved.task_id and t.completed_at is null returning t.id) ${COUNT}`,
       params: [state, 'i1', state],
     })
@@ -780,7 +793,7 @@ describe('setItemState', () => {
     stored(paid({ items: [line({ state: 'ready', taskId: 't1', taskOpen: false })] }))
     fake.results = [answers([{ moved: 1 }])]
     expect(await setItemState({ id: 'i1', state })).toEqual({ ok: true, data: undefined })
-    expect(written('o1', 'u-build', 'unguarded')).toEqual({
+    expect(written('o1', 'u-build', 'unguarded', true)).toEqual({
       text: `${MOVE}, ticked as (update tasks t set completed_at = null, title = moved.title, due_day = moved.due_day, updated_at = now() from moved where t.id = moved.task_id and t.completed_at is not null returning t.id) ${COUNT}`,
       params: [state, 'i1', state],
     })
@@ -793,7 +806,7 @@ describe('setItemState', () => {
       stored(paid({ items }))
       fake.results = [answers([{ moved: 1 }])]
       expect((await setItemState({ id: 'i1', state: 'building' })).ok).toBe(true)
-      written('o1', 'u-build', 'unguarded')
+      written('o1', 'u-build', 'unguarded', true)
       sent.push(executed())
     }
     expect(sent[1]).toEqual(sent[0])
@@ -817,7 +830,7 @@ describe('setItemState', () => {
     expect(fake.calls).toEqual([])
     fake.results = [answers([{ moved: 1 }])]
     expect(await setItemState({ id: 'i1', state: 'delivered' })).toEqual({ ok: true, data: undefined })
-    written('o1', 'u-build', 'unguarded')
+    written('o1', 'u-build', 'unguarded', true)
   })
 
   test.each([
@@ -829,7 +842,7 @@ describe('setItemState', () => {
     stored(paid(), now)
     fake.results = [answers([{ moved: 0 }])]
     expect(await setItemState({ id: 'i1', state: 'building' })).toEqual({ ok: false, message })
-    written('o1', 'u-build', 'unguarded')
+    written('o1', 'u-build', 'unguarded', true)
   })
 
   test('taken by nothing for no reason the second read can give: it says only that it did not save', async () => {
@@ -843,6 +856,91 @@ describe('setItemState', () => {
     expect(result).toEqual({ ok: false, message: CHECK, fields: { state: 'Pick a state.' } })
     expect(fake.calls).toEqual([])
     expect(getBuildOrder).not.toHaveBeenCalled()
+  })
+})
+
+describe('setOrderStep', () => {
+  /** The row the action reads to word a refusal. */
+  const row = (over: Record<string, unknown> = {}) => ({ delivery: 'shipping', step: null, cancelledAt: null, ...over })
+  // Only a step the order's delivery has, and never on a cancelled order
+  const TARGET = (first: string, second: string, third: string) =>
+    `with target as (select o.id, (${first})::text as step from orders o where o.id = $2 and o.cancelled_at is null and (case o.delivery when 'shipping' then ${second}::text in ('placed', 'in_production', 'built', 'shipped', 'delivered') when 'pickup' then ${third}::text in ('placed', 'in_production', 'built', 'ready_for_pickup', 'picked_up') else $5::text in ('placed', 'in_production', 'built', 'delivered') end))`
+  // The step and its days, only when it differs
+  const MOVED = `moved as (update orders o set step = target.step, step_days = ${DAYS_AFTER('target.step')} from target where o.id = target.id and target.step is not null and target.step <> coalesce(o.step, 'placed') returning o.id, o.step::text as step, o.due_day, o.paid_day is not null as paid)`
+  // On a paid order every line takes the state the step means, and its build task follows
+  const LINES = `lines as (update order_items it set state = ${LINE_TARGET('moved.step')}, updated_at = now() from moved where it.order_id = moved.id and moved.paid and it.state <> ${LINE_TARGET('moved.step')} returning it.task_id, it.state, case when it.quantity = 1 then 'Build ' || it.title else 'Build ' || it.quantity || ' × ' || it.title end as title, moved.due_day)`
+  const TICKED = "ticked as (update tasks t set completed_at = now(), updated_at = now() from lines where t.id = lines.task_id and lines.state in ('ready', 'delivered') and t.completed_at is null returning t.id)"
+  const REOPENED =
+    "reopened as (update tasks t set completed_at = null, title = lines.title, due_day = lines.due_day, updated_at = now() from lines where t.id = lines.task_id and lines.state in ('to_build', 'building') and t.completed_at is not null returning t.id)"
+
+  test('one transaction: the step and its days, the lines and their build tasks after it, the reconcile, then the step read off the lines', async () => {
+    fake.results = [[row()], answers([{ step: 'built' }])]
+    expect(await setOrderStep({ id: 'o1', step: 'built' })).toEqual({ ok: true, data: undefined })
+    expect(written('o1', 'u-build', 'unguarded', true)).toEqual({
+      text: `${TARGET('$1', '$3', '$4')}, ${MOVED}, ${LINES}, ${TICKED}, ${REOPENED} select moved.step from moved`,
+      params: ['built', 'o1', 'built', 'built', 'built'],
+    })
+    expect(revalidatePath).toHaveBeenCalled()
+    // it changes nothing a customer pays: Stripe is asked nothing and no session is closed
+    expect(storedSessionOf).not.toHaveBeenCalled()
+    expect(payments).not.toHaveBeenCalled()
+  })
+
+  test('the transaction is the same whatever the order read as: paid or not, at any step', async () => {
+    const sent: unknown[] = []
+    for (const read of [row(), row({ step: 'shipped' }), row({ step: 'in_production' })]) {
+      again()
+      fake.results = [[read], answers([{ step: 'built' }])]
+      expect((await setOrderStep({ id: 'o1', step: 'built' })).ok).toBe(true)
+      sent.push(executed())
+    }
+    expect(sent[1]).toEqual(sent[0])
+    expect(sent[2]).toEqual(sent[0])
+  })
+
+  test.each([
+    ['shipping', 'ready_for_pickup'],
+    ['shipping', 'picked_up'],
+    ['pickup', 'shipped'],
+    ['pickup', 'delivered'],
+    ['local_delivery', 'shipped'],
+    ['local_delivery', 'ready_for_pickup'],
+    ['local_delivery', 'picked_up'],
+  ])('a %s order has no step %s: refused, and nothing is written', async (delivery, step) => {
+    fake.results = [[row({ delivery })]]
+    expect(await setOrderStep({ id: 'o1', step })).toEqual({ ok: false, message: 'This order has no such step.' })
+    expect(transactions()).toBe(0)
+    expect(revalidatePath).toHaveBeenCalledTimes(1)
+  })
+
+  test('a cancelled order, or one that is gone: refused, and nothing is written', async () => {
+    fake.results = [[row({ cancelledAt: new Date() })]]
+    expect(await setOrderStep({ id: 'o1', step: 'built' })).toEqual({ ok: false, message: 'This order is cancelled.' })
+    fake.results = [[]]
+    expect(await setOrderStep({ id: 'o1', step: 'built' })).toEqual({ ok: false, message: 'That order is gone.' })
+    expect(transactions()).toBe(0)
+  })
+
+  test('already at the step: the write takes nothing, and that is fine', async () => {
+    fake.results = [[row({ step: 'built' })], answers([]), [row({ step: 'built' })]]
+    expect(await setOrderStep({ id: 'o1', step: 'built' })).toEqual({ ok: true, data: undefined })
+    written('o1', 'u-build', 'unguarded', true)
+  })
+
+  test.each([
+    ['cancelled', [{ delivery: 'shipping', step: null, cancelledAt: new Date() }], 'This order is cancelled.'],
+    ['changed to a pickup', [{ delivery: 'pickup', step: null, cancelledAt: null }], 'This order has no such step.'],
+    ['deleted', [], 'That order is gone.'],
+    ['left as it was for no reason the second read can give', [{ delivery: 'shipping', step: 'built', cancelledAt: null }], SAVE_FAILED],
+  ])('%s in the meantime: the write itself takes nothing, and the order is read again to say why', async (_, now, message) => {
+    fake.results = [[row({ step: 'built' })], answers([]), now]
+    expect(await setOrderStep({ id: 'o1', step: 'shipped' })).toEqual({ ok: false, message })
+    expect(transactions()).toBe(1)
+  })
+
+  test.each([['done'], [null], ['Built'], [undefined], ['to_build']])('%j is not a step: refused, and nothing is read or written', async (step) => {
+    expect(await setOrderStep({ id: 'o1', step })).toEqual({ ok: false, message: CHECK, fields: { step: 'Pick a step.' } })
+    expect(fake.calls).toEqual([])
   })
 })
 
