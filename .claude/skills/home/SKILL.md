@@ -5,7 +5,7 @@ description: Use when changing Home (its cards or layout), the quick links, or t
 
 # Home
 
-The first page everyone sees. The old admin's home was a wall of unrelated cards that each styled themselves; this one is a few calm cards assembled from tools that already exist, so a change on a tool's page shows here too. Everyone sees four (My to-do, This week, Quick links, Notes). Someone who can see orders sees two more, To build and Sales this month.
+The first page everyone sees. The old admin's home was a wall of unrelated cards that each styled themselves; this one is a few calm cards assembled from tools that already exist, so a change on a tool's page shows here too. Everyone sees four (My to-do, Quick links, This week, Notes). Someone who can see orders sees two more, To build and Sales this month.
 
 ## Files
 
@@ -30,7 +30,7 @@ tests/e2e/home.spec.ts
 
 ## Layout
 
-- One `PageHeader` ("Home"), then a three-column grid: My to-do spans two, and the third stacks This week, To build and Sales this month (both for someone who can see orders), Quick links, Notes.
+- One `PageHeader` ("Home"), then a three-column grid: My to-do spans two, and the third stacks Quick links, To build and Sales this month (both for someone who can see orders), This week, Notes. (Dylan, 2026-12-17: Quick links at the top, This week where Quick links was.)
 - My to-do is the same `TaskList` as `/tasks` with `dense`, `showProject`, `showOwner` on Everyone, grouped; its Add task button (`addDefaults`) opens the task dialog owned to you on Mine, to nobody on Everyone. Its title links to `/tasks` (`?who=everyone` kept) and reads "Everyone's to-do" on Everyone. `WhoSwitch` sits in the card's action and writes `/?who=everyone`.
 - **To build** is `listToBuild(5)`: the next five lines of paid orders still to build or being built, by due day, then order number (the Schedule's order). A row is the item ("4 × Mateo chair"), the customer and the due day, in the to-do list's overdue colour once that day is past (`isOverdue`), with a Refunded pill when Stripe refunded its order in full (the line stays: refunds are recorded, not acted on); it opens its order, and the card's title opens the Schedule. Read only: a state is set on the Schedule. Empty: "Nothing to build."
 - **Sales this month** is the studio's current month (`todayInStudio`): its revenue (the lines of orders paid this month and not cancelled, shipping and tax left out) as a `Stat` labelled with the month ("December 2026"), the orders as its note ("1 order", "3 orders"). The title opens Numbers. Read only.

@@ -17,7 +17,7 @@ async function cleanUp() {
 test.beforeAll(cleanUp)
 test.afterEach(cleanUp)
 
-const CARDS = ['This week', 'Quick links', 'Notes']
+const CARDS = ['Quick links', 'This week', 'Notes']
 
 /** A card on the page, by its title. */
 function card(page: Page, title: string | RegExp) {
@@ -68,6 +68,9 @@ for (const [who, user] of [
     await expect(card(page, 'This week').getByRole('link', { name: 'This week' })).toHaveAttribute('href', '/calendar')
     const widths = await Promise.all([todo, ...CARDS.map((title) => card(page, title))].map(async (c) => (await c.boundingBox())!.width))
     for (const width of widths.slice(1)) expect(widths[0]).toBeGreaterThan(width * 1.8)
+    // The side column: Quick links first, This week below where Quick links was, Notes last
+    const tops = await Promise.all(CARDS.map(async (title) => (await card(page, title).boundingBox())!.y))
+    expect(tops).toEqual([...tops].sort((a, b) => a - b))
     expect(errors).toEqual([])
   })
 }
