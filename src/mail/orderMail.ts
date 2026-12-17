@@ -1,5 +1,6 @@
-import { customerPaymentOf, paymentWords } from '@/orders/customer'
-import { answerLines, orderStateOf } from '@/store/orderStatus'
+import { customerPaymentOf, customerTotalOf, paymentWords, refundedAll } from '@/orders/customer'
+import { stepOf } from '@/orders/steps'
+import { answerLines } from '@/store/orderStatus'
 import type { MailMessage, MailResult } from './send'
 import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, receiptEmail, shippedEmail, type RenderedEmail } from './orderEmails.email'
 
@@ -37,6 +38,8 @@ export type OrderFacts = {
   number: number
   customerName: string
   delivery: 'shipping' | 'local_delivery' | 'pickup'
+  /** The stored step (orders.step), or null: placed. An email about a step is sent only while the order is at it */
+  step: string | null
   shippingCents: number
   taxCents: number
   discountCents: number
@@ -96,22 +99,37 @@ export const orderUrl = (siteUrl: string, token: string) => `${siteUrl}/order/${
 
 const short = (text: string) => text.slice(0, 200)
 
-/** The email for this order, or the reason it cannot be made. `textNumber` is the studio's number for texts as shown, or null. */
+export const NOT_AT_STEP = 'Not sent: the order is not at that step now.'
+
+/**
+ * The email for this order as it is NOW, or the reason it cannot be made. `textNumber` is the studio's number
+ * for texts as shown, or null. Every send comes through here (a row just queued, the tab's Send again, a retry),
+ * so what is checked here holds for all of them:
+ * - an order cancelled, or whose payment was refunded in full, is sent nothing;
+ * - an email about a step (in production, built, ready for pickup) is sent only while the order is at that step,
+ *   read as the office reads it (stepOf; the queue's statement checks the same, queueOfficeEmail): a row that
+ *   failed last week is never sent after the order moved on;
+ * - the money is the customer's (src/orders/customer.ts, the status answer's own rules): a Stripe payment on an
+ *   order paid another way is not its total and not its refund.
+ */
 export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteUrl: string | null, textNumber: string | null = null): { email: RenderedEmail } | { problem: string } {
   if (kind === null) return { problem: 'Not sent: this kind of email is not known here.' }
-  const state = orderStateOf({ cancelled: facts.cancelled, paidCents: facts.paidCents, refundedCents: facts.refundedCents, shipments: [] })
-  if (state === 'refunded') return { problem: 'Not sent: the order was refunded in full.' }
-  if (state === 'cancelled') return { problem: 'Not sent: the order was cancelled.' }
+  const money = { paidDay: facts.paidDay ?? null, paidVia: facts.paidVia ?? null, paidCents: facts.paidCents, refundedCents: facts.refundedCents }
+  // (facts read by older code say nothing of how the order was paid: Stripe's money then counts, as it always did)
+  if (refundedAll(money)) return { problem: 'Not sent: the order was refunded in full.' }
+  if (facts.cancelled) return { problem: 'Not sent: the order was cancelled.' }
   if (siteUrl === null) return { problem: 'Not sent: STORE_SITE_URL is not set, so the order link cannot be made.' }
   if (facts.statusToken === null) return { problem: 'Not sent: the order has no page to link to.' }
   const link = orderUrl(siteUrl, facts.statusToken)
   const lines = answerLines({ lines: facts.lines, frozen: facts.frozen })
   const whose = { number: facts.number, customerName: facts.customerName, orderUrl: link }
-  if (kind === 'in_production') return { email: inProductionEmail(whose) }
-  if (kind === 'built') return { email: builtEmail({ ...whose, delivery: facts.delivery }) }
-  if (kind === 'ready_for_pickup') {
+  if (kind === 'in_production' || kind === 'built' || kind === 'ready_for_pickup') {
     // The delivery changed after the press: a shipped order is never told to come and get it
-    if (facts.delivery !== 'pickup') return { problem: 'Not sent: the order is not a pickup.' }
+    if (kind === 'ready_for_pickup' && facts.delivery !== 'pickup') return { problem: 'Not sent: the order is not a pickup.' }
+    // The order moved on (or back) since the row was queued
+    if (stepOf(facts.delivery, facts.step) !== kind) return { problem: NOT_AT_STEP }
+    if (kind === 'in_production') return { email: inProductionEmail(whose) }
+    if (kind === 'built') return { email: builtEmail({ ...whose, delivery: facts.delivery }) }
     return { email: readyForPickupEmail({ ...whose, textNumber }) }
   }
   if (kind === 'shipped') {
@@ -122,8 +140,10 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
     return { email: shippedEmail({ number: facts.number, customerName: facts.customerName, carrier, trackingNumber, trackingUrl, lines, orderUrl: link }) }
   }
   const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
+  // What Stripe took when Stripe was paid for the order, else the lines, shipping and tax less the discount: the status answer's own total
+  const totalCents = customerTotalOf(money, subtotalCents + facts.shippingCents + facts.taxCents - facts.discountCents)
   if (kind === 'receipt') {
-    const payment = customerPaymentOf({ paidDay: facts.paidDay ?? null, paidVia: facts.paidVia ?? null, paidCents: facts.paidCents, refundedCents: facts.refundedCents })
+    const payment = customerPaymentOf(money)
     return {
       email: receiptEmail({
         ...whose,
@@ -133,8 +153,7 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
         shippingCents: facts.shippingCents,
         shippingLabel: facts.shippingService,
         taxCents: facts.taxCents,
-        // What Stripe took when it paid the order, else the lines, shipping and tax less the discount: the status answer's own total
-        totalCents: facts.paidCents ?? Math.max(0, subtotalCents + facts.shippingCents + facts.taxCents - facts.discountCents),
+        totalCents,
         delivery: facts.delivery,
         paidWords: paymentWords(payment),
         unpaid: payment.status === 'unpaid',
@@ -152,7 +171,7 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
       shippingCents: facts.shippingCents,
       shippingLabel: facts.shippingService,
       taxCents: facts.taxCents,
-      totalCents: facts.paidCents ?? Math.max(0, subtotalCents + facts.shippingCents + facts.taxCents - facts.discountCents),
+      totalCents,
       delivery: facts.delivery,
       shipTo: facts.delivery === 'pickup' || facts.address.trim() === '' ? null : { name: facts.shipToName ?? facts.customerName, address: facts.address },
       orderUrl: link,

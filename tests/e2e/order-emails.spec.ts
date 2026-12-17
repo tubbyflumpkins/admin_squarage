@@ -202,9 +202,11 @@ test('Ready for pickup asks whether to email the customer, on the order\'s page 
 })
 
 test('emailOrder refuses what it should, and writes nothing: a creator, a kind that is not the office\'s, an order not at the step, cancelled, with no email address, gone', async ({ page, context, baseURL }) => {
-  const before = async () => Number((await database()`select count(*)::int as n from order_emails`)[0].n)
+  // Only this test's own orders' rows: another spec running beside it queues emails of its own
+  const before = async () => Number((await database()`select count(e.id)::int as n from order_emails e join orders o on o.id = e.order_id where o.customer_name like ${`${PREFIX}Email refused%`}`)[0].n)
   const order = await orderAt('Email refused', { step: 'in_production' })
   const count = await before()
+  expect(count).toBe(0)
 
   await context.addCookies([await sessionCookie(creator, baseURL)])
   expect(await emailAct(page, baseURL, { id: order.id, kind: 'receipt' })).not.toContain('"ok":true')

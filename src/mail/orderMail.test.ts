@@ -7,6 +7,7 @@ const FACTS: OrderFacts = {
   number: 12,
   customerName: 'Buyer Test',
   delivery: 'shipping',
+  step: null,
   shippingCents: 4000,
   taxCents: 1000,
   discountCents: 0,

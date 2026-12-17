@@ -14,6 +14,7 @@ const facts = (over: Partial<OrderFacts> = {}): OrderFacts => ({
   number: 102,
   customerName: 'Buyer Test',
   delivery: 'shipping',
+  step: null,
   shippingCents: 4_000,
   taxCents: 1_000,
   discountCents: 0,
@@ -31,8 +32,9 @@ const facts = (over: Partial<OrderFacts> = {}): OrderFacts => ({
   shipment: null,
   ...over,
 })
+/** The email of a kind, for an order standing at the step the kind is about (unless `over` says otherwise). */
 const built = (kind: EmailRow['kind'], over: Partial<OrderFacts> = {}, textNumber: string | null = null) => {
-  const made = buildOrderEmail(kind, facts(over), SITE, textNumber)
+  const made = buildOrderEmail(kind, facts({ step: kind === 'in_production' || kind === 'built' || kind === 'ready_for_pickup' ? kind : null, ...over }), SITE, textNumber)
   if ('problem' in made) throw new Error(made.problem)
   return made.email
 }
@@ -97,6 +99,78 @@ test.each(['in_production', 'built', 'receipt'] as const)('%s is not built for a
   expect(buildOrderEmail(kind, facts(), null)).toEqual({ problem: expect.stringContaining('STORE_SITE_URL') })
 })
 
+// THE SENDER'S OWN CHECK OF THE STEP: the queue checks it when a row is made (queueOfficeEmail); a row that
+// failed and is sent again a week later comes through here, as every send does
+const STEP_KINDS = ['in_production', 'built', 'ready_for_pickup'] as const
+const NOT_NOW = { problem: 'Not sent: the order is not at that step now.' }
+
+test('an email about a step is built only while the order is at that step: one that has moved on, or back, is told nothing of it', () => {
+  const all = [null, 'in_production', 'built', 'shipped', 'ready_for_pickup', 'delivered', 'picked_up', 'not a step']
+  for (const step of all) {
+    // shipping: in production at in production, built at built, and nowhere else
+    expect('email' in buildOrderEmail('in_production', facts({ step }), SITE), `in_production at ${step}`).toBe(step === 'in_production')
+    expect('email' in buildOrderEmail('built', facts({ step }), SITE), `built at ${step}`).toBe(step === 'built')
+    // a pickup: ready for pickup at its own step, or at a leftover `shipped` from before the delivery was changed (the office reads that as ready for pickup)
+    expect('email' in buildOrderEmail('ready_for_pickup', facts({ delivery: 'pickup', step }), SITE), `ready at ${step}`).toBe(step === 'ready_for_pickup' || step === 'shipped')
+    // a local delivery has no step between built and delivered: a leftover one reads built
+    expect('email' in buildOrderEmail('built', facts({ delivery: 'local_delivery', step }), SITE), `local built at ${step}`).toBe(step === 'built' || step === 'shipped' || step === 'ready_for_pickup')
+  }
+  // the sequence: "is in production" failed, the order was delivered, someone presses Send again
+  expect(buildOrderEmail('in_production', facts({ step: 'delivered' }), SITE)).toEqual(NOT_NOW)
+  expect(buildOrderEmail('built', facts({ step: 'in_production' }), SITE)).toEqual(NOT_NOW)
+  expect(buildOrderEmail('ready_for_pickup', facts({ delivery: 'pickup', step: 'picked_up' }), SITE)).toEqual(NOT_NOW)
+  // the receipt and the confirmation are about no step
+  for (const step of all) for (const kind of ['receipt', 'confirmation'] as const) expect('email' in buildOrderEmail(kind, facts({ step }), SITE)).toBe(true)
+})
+
+test('the sender itself refuses: a failed step email sent again after the order moved on mails nothing, and the row says why', async () => {
+  const row: EmailRow = { id: 'row7', orderId: 'o1', shipmentId: null, kind: 'in_production', toEmail: 'buyer@squarage.test', mark: 'sending 2026-12-17T12:00:00.000Z' }
+  const messages: MailMessage[] = []
+  const recorded: unknown[] = []
+  const deps = (step: string | null): MailDeps => ({
+    store: { claim: async () => row, load: async () => facts({ step }), record: async (_id, _mark, outcome) => void recorded.push(outcome) },
+    sendMail: async (message) => {
+      messages.push(message)
+      return { kind: 'sent', id: 're_1' }
+    },
+    siteUrl: SITE,
+    configured: () => true,
+    now: () => new Date('2026-12-17T12:00:00Z'),
+  })
+  expect(await sendOrderEmail('row7', deps('delivered'))).toEqual({ kind: 'not_sent', reason: 'Not sent: the order is not at that step now.' })
+  expect(messages).toEqual([])
+  expect(recorded).toEqual([{ status: 'failed', error: 'Not sent: the order is not at that step now.' }])
+  // still at the step, the same row goes
+  expect(await sendOrderEmail('row7', deps('in_production'))).toEqual({ kind: 'sent' })
+  expect(messages).toHaveLength(1)
+})
+
+test('an order cancelled, or refunded in full, is mailed none of the four status emails, whatever its step', () => {
+  const shipment = { carrier: 'UPS', trackingNumber: '1Z', trackingUrl: null, status: 'label_bought' }
+  for (const kind of [...STEP_KINDS, 'shipped'] as const) {
+    const at = kind === 'shipped' ? 'shipped' : kind
+    const delivery = kind === 'ready_for_pickup' ? ('pickup' as const) : ('shipping' as const)
+    expect('email' in buildOrderEmail(kind, facts({ step: at, delivery, shipment }), SITE), kind).toBe(true)
+    expect(buildOrderEmail(kind, facts({ step: at, delivery, shipment, cancelled: true }), SITE)).toEqual({ problem: 'Not sent: the order was cancelled.' })
+    expect(buildOrderEmail(kind, facts({ step: at, delivery, shipment, paidVia: 'stripe', paidCents: 55_000, refundedCents: 55_000 }), SITE)).toEqual({ problem: 'Not sent: the order was refunded in full.' })
+  }
+})
+
+test('the money is the customer\'s: a Stripe payment on an order paid another way is not its total, and its refund does not stop the mail', () => {
+  // paid in cash, and a stray Stripe payment came too: the receipt's total is the order's, not the stray amount
+  const stray = built('receipt', { paidVia: 'cash', paidCents: 12_300 })
+  expect(stray.text).toContain('Total: $550.00')
+  expect(stray.text).toContain('Paid Dec 5, 2026 in cash.')
+  expect(stray.text).not.toContain('$123.00')
+  // the stray payment refunded in full: the order is still paid, in cash, and nothing says Refunded
+  const refunded = built('receipt', { paidVia: 'cash', paidCents: 12_300, refundedCents: 12_300 })
+  expect(refunded.text).toContain('Paid Dec 5, 2026 in cash.')
+  expect(refunded.text).not.toContain('Refunded')
+  expect('email' in buildOrderEmail('in_production', facts({ step: 'in_production', paidVia: 'cash', paidCents: 12_300, refundedCents: 12_300 }), SITE)).toBe(true)
+  // an order marked not paid after Stripe gave everything back is still refunded in full
+  expect(buildOrderEmail('receipt', facts({ paidDay: null, paidVia: null, paidCents: 55_000, refundedCents: 55_000 }), SITE)).toEqual({ problem: 'Not sent: the order was refunded in full.' })
+})
+
 test('a kind this code does not know is never sent: the row says so', async () => {
   expect(buildOrderEmail(null, facts(), SITE)).toEqual({ problem: 'Not sent: this kind of email is not known here.' })
 })
@@ -106,7 +180,7 @@ test('the sender hands the studio\'s number to the email, and sends a hand-queue
   const messages: MailMessage[] = []
   const recorded: unknown[] = []
   const deps: MailDeps = {
-    store: { claim: async () => row, load: async () => facts({ delivery: 'pickup' }), record: async (_id, _mark, outcome) => void recorded.push(outcome) },
+    store: { claim: async () => row, load: async () => facts({ delivery: 'pickup', step: 'ready_for_pickup' }), record: async (_id, _mark, outcome) => void recorded.push(outcome) },
     sendMail: async (message) => {
       messages.push(message)
       return { kind: 'sent', id: 're_1' }

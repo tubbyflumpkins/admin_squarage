@@ -10,7 +10,7 @@ const sheets = { variantId: null, productId: null, title: 'Baltic Birch Plywood 
 const SITE = 'https://site.test'
 
 const facts = (over: Partial<OrderFacts>): OrderFacts => ({
-  number: 77, customerName: 'Link Customer', delivery: 'shipping', shippingCents: 18_500, taxCents: 0, discountCents: 0, shippingService: 'Shipping', address: '12 Invented Street\nAustin, TX 78701', shipToName: 'Pat Invented',
+  number: 77, customerName: 'Link Customer', delivery: 'shipping', step: null, shippingCents: 18_500, taxCents: 0, discountCents: 0, shippingService: 'Shipping', address: '12 Invented Street\nAustin, TX 78701', shipToName: 'Pat Invented',
   statusToken: 'linkStatusTokenAbCdEfGhIjKlMnOp', cancelled: false, paidCents: 138_500, refundedCents: null,
   lines: [{ title: 'Tall Wave, Console / Walnut', quantity: 1, unitCents: 120_000 }], frozen: frozen([shelf]), shipment: null, ...over,
 })

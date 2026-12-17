@@ -28,7 +28,7 @@ export const liveStore: MailStore = {
     const store = database()
     const [order] = (
       await store.execute(sql`
-        select o.number, o.customer_name, o.delivery, o.shipping_cents, o.tax_cents, o.discount_cents, o.shipping_service, o.address, o.status_token,
+        select o.number, o.customer_name, o.delivery, o.step, o.shipping_cents, o.tax_cents, o.discount_cents, o.shipping_service, o.address, o.status_token,
           o.cancelled_at is not null as cancelled, o.stripe_paid_cents as paid_cents, o.refunded_cents, o.ship_to ->> 'name' as ship_to_name, o.checkout_id,
           o.paid_day::text as paid_day, o.paid_via
         from orders o where o.id = ${row.orderId} limit 1`)
@@ -44,6 +44,7 @@ export const liveStore: MailStore = {
       number: Number(order.number),
       customerName: String(order.customer_name),
       delivery: order.delivery as OrderFacts['delivery'],
+      step: text(order.step),
       shippingCents: Number(order.shipping_cents),
       taxCents: Number(order.tax_cents),
       discountCents: Number(order.discount_cents),
