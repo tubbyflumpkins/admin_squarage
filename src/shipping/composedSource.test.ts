@@ -77,7 +77,7 @@ describe('the composed source', () => {
   })
 
   test('production ignores the variable: the flat rate never answers', async () => {
-    const { source, logs } = build([null], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production' })
+    const { source, logs } = build([null], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production', NODE_ENV: 'production' })
     expect(await source.quote([line('p1')], FAR)).toBe('no_rates')
     expect(logs).toHaveLength(1)
   })

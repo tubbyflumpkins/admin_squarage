@@ -181,10 +181,12 @@ export function keyRule(args: readonly string[], facts: KeyFacts): string {
 /**
  * The environment the Stripe client is given, and nothing else of this process's. Production's run (keyRule has
  * held it to a live key from the command's environment) is production to src/payments/stripe.ts, which takes a live
- * key nowhere else. Any other run is never production there, so a live key throws by that file's own rule too, and
- * only such a run may be pointed at the tests' fake Stripe (STRIPE_API_BASE, honoured only with a test key).
+ * key nowhere else: it is handed BOTH names isProduction asks for (src/lib/production.ts), set here by the flag,
+ * so the command on the day names neither and no other laptop run can pass. Any other run is never production
+ * there (neither name is passed on), so a live key throws by that file's own rule too, and only such a run may be
+ * pointed at the tests' fake Stripe (STRIPE_API_BASE, honoured only with a test key).
  */
 export function stripeEnvFor(args: readonly string[], env: { [name: string]: string | undefined }): { [name: string]: string | undefined } {
-  if (args.includes('--production')) return { STRIPE_SECRET_KEY: env.STRIPE_SECRET_KEY, VERCEL_ENV: 'production' }
+  if (args.includes('--production')) return { STRIPE_SECRET_KEY: env.STRIPE_SECRET_KEY, VERCEL_ENV: 'production', NODE_ENV: 'production' }
   return { STRIPE_SECRET_KEY: env.STRIPE_SECRET_KEY, ...(env.STRIPE_API_BASE ? { STRIPE_API_BASE: env.STRIPE_API_BASE } : {}) }
 }

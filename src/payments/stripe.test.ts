@@ -66,7 +66,7 @@ describe('mode and key', () => {
     expect(paymentsMode({ STRIPE_SECRET_KEY: 'rk_live_x' })).toBe('live')
     for (const key of ['pk_test_x', 'pk_live_x', 'whatever', 'sk_x', 'SK_TEST_x', 'whsec_x']) {
       expect(paymentsMode({ STRIPE_SECRET_KEY: key })).toBe('invalid')
-      expect(paymentsMode({ STRIPE_SECRET_KEY: key, VERCEL_ENV: 'production' })).toBe('invalid')
+      expect(paymentsMode({ STRIPE_SECRET_KEY: key, VERCEL_ENV: 'production', NODE_ENV: 'production' })).toBe('invalid')
     }
   })
 
@@ -82,7 +82,7 @@ describe('mode and key', () => {
   test('a key that does not look like one is off everywhere: no client, in production too', () => {
     for (const key of ['pk_test_x', 'pk_live_x', 'whatever']) {
       expect(payments({ STRIPE_SECRET_KEY: key })).toBeNull()
-      expect(payments({ STRIPE_SECRET_KEY: key, VERCEL_ENV: 'production' })).toBeNull()
+      expect(payments({ STRIPE_SECRET_KEY: key, VERCEL_ENV: 'production', NODE_ENV: 'production' })).toBeNull()
     }
   })
 
@@ -98,8 +98,22 @@ describe('mode and key', () => {
     expect(seen).toEqual([])
   })
 
+  // The final review's I1: `vercel env pull` (or the `vercel link` trap) writes Production's file, live keys and all
+  test('production is VERCEL_ENV and NODE_ENV both: a settings file pulled from Production, run under `next dev` or by a script, is not production, so its live key throws before any call', async () => {
+    for (const key of ['sk_live_x', 'rk_live_x']) {
+      for (const NODE_ENV of [undefined, 'development', 'test']) {
+        expect(() => clientOptions({ STRIPE_SECRET_KEY: key, VERCEL_ENV: 'production', NODE_ENV })).toThrow('Only a Stripe test key is used outside production.')
+        await expect(payments({ STRIPE_SECRET_KEY: key, VERCEL_ENV: 'production', NODE_ENV, STRIPE_API_BASE: base })!.expireSession('cs_test_abc123')).rejects.toThrow('Only a Stripe test key')
+      }
+      expect(() => clientOptions({ STRIPE_SECRET_KEY: key, NODE_ENV: 'production' })).toThrow('Only a Stripe test key is used outside production.')
+    }
+    expect(seen).toEqual([])
+    // a test key there is a test key outside production, as on any laptop: the tests' fake is honoured
+    expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, VERCEL_ENV: 'production', NODE_ENV: 'development', STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toMatchObject({ host: '127.0.0.1', port: 4242 })
+  })
+
   test('in production any key is taken, and the API version is pinned', () => {
-    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production' })).toEqual({ key: 'sk_live_x', options: { apiVersion: STRIPE_API_VERSION, ...LIMITS } })
+    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production', NODE_ENV: 'production' })).toEqual({ key: 'sk_live_x', options: { apiVersion: STRIPE_API_VERSION, ...LIMITS } })
     expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY })).toEqual({ key: TEST_KEY, options: { apiVersion: STRIPE_API_VERSION, ...LIMITS } })
     expect(STRIPE_API_VERSION).toBe('2026-11-18.endive')
   })
@@ -119,8 +133,8 @@ describe('STRIPE_API_BASE, the browser tests’ stand-in', () => {
 
   test('ignored in production, with a live key, and for any other address', () => {
     const ignored = (more: Record<string, string>) => expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, ...more }).options).toEqual({ apiVersion: STRIPE_API_VERSION, ...LIMITS })
-    ignored({ STRIPE_API_BASE: 'http://127.0.0.1:4242', VERCEL_ENV: 'production' })
-    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production', STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toEqual({ apiVersion: STRIPE_API_VERSION, ...LIMITS })
+    ignored({ STRIPE_API_BASE: 'http://127.0.0.1:4242', VERCEL_ENV: 'production', NODE_ENV: 'production' })
+    expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production', NODE_ENV: 'production', STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toEqual({ apiVersion: STRIPE_API_VERSION, ...LIMITS })
     for (const STRIPE_API_BASE of ['', 'https://127.0.0.1:4242', 'http://localhost:4242', 'http://evil.example:80', 'http://127.0.0.1', 'http://127.0.0.1:4242/v1', 'http://127.0.0.1:99999', 'http://user@127.0.0.1:4242']) {
       ignored({ STRIPE_API_BASE })
     }
@@ -229,8 +243,14 @@ describe("the browser tests' stand-in", () => {
   test('never with a live key, and never on Vercel Production, whatever else is set', () => {
     expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_API_BASE: 'http://127.0.0.1:3102' })).toBe(false)
     expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'rk_live_x', STRIPE_API_BASE: 'http://127.0.0.1:3102' })).toBe(false)
-    expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'http://127.0.0.1:3102', VERCEL_ENV: 'production' })).toBe(false)
+    expect(embeddedStandIn({ STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'http://127.0.0.1:3102', VERCEL_ENV: 'production', NODE_ENV: 'production' })).toBe(false)
     expect(embeddedStandIn({ STRIPE_API_BASE: 'http://127.0.0.1:3102' })).toBe(false)
+  })
+
+  test('it follows clientOptions exactly: VERCEL_ENV alone is not production (isProduction), so there the fake is honoured and the stand-in is on', () => {
+    const laptop = { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'http://127.0.0.1:3102', VERCEL_ENV: 'production', NODE_ENV: 'development' }
+    expect(embeddedStandIn(laptop)).toBe(true)
+    expect(clientOptions(laptop).options).toMatchObject({ port: 3102 })
   })
 })
 

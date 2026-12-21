@@ -111,7 +111,7 @@ describe('calculated', () => {
     const got = quoted(await dev.address(dev.deps, await dev.begin()))
     expect(got.options).toEqual([expect.objectContaining({ kind: 'carrier', label: 'Standard shipping (test)', amountCents: 1_500 })])
     expect(dev.seen.shippo).toEqual([])
-    const live = setup([shelfRow({ shipsLikeVariantId: null })], { STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production' })
+    const live = setup([shelfRow({ shipsLikeVariantId: null })], { STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production', NODE_ENV: 'production' })
     expect(await live.address(live.deps, await live.begin())).toEqual({ status: 200, body: { options: [], problem: 'no_rates' } })
   })
 

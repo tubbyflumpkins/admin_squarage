@@ -487,7 +487,7 @@ describe('the test flat rate, behind the call', () => {
     ['unset', {}],
     ['empty', { STORE_TEST_FLAT_RATE_CENTS: '' }],
     ['not a number', { STORE_TEST_FLAT_RATE_CENTS: 'free' }],
-    ['in production, though set', { STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production' }],
+    ['in production, though set', { STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production', NODE_ENV: 'production' }],
   ])('%s: off, so no rates, and nothing is written to Stripe', async (_name, env) => {
     const { ask, deps } = await begun()
     deps.quote.rates = testFlatRateSource(env)

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { clientOptions } from '@/payments/stripe'
 import { fakePromotionCodes } from '@/store/checkoutFakes'
 import { importSummary, keyRule, planImport, planSummary, runImport, stripeEnvFor, type KeyFacts, type SubscriberRow } from './importWelcomeCodes'
 import { RunnerError } from './migrations'
@@ -261,9 +262,14 @@ describe('the key guard: a key is used only for the database of its own kind', (
 
   test('what the Stripe client is given: production\'s live key is used as production; anything else can only ever use a test key, and only it may be pointed at the fake', () => {
     const env = { STRIPE_SECRET_KEY: 'sk_live_invented', STRIPE_API_BASE: 'http://127.0.0.1:3104', VERCEL_ENV: 'preview', DATABASE_URL: 'never-passed-on' }
-    expect(stripeEnvFor(['--production'], env)).toEqual({ STRIPE_SECRET_KEY: 'sk_live_invented', VERCEL_ENV: 'production' })
+    // Both names, set by the flag itself: the command on the day names neither, and stripe.ts takes a live key only where both say production
+    expect(stripeEnvFor(['--production'], env)).toEqual({ STRIPE_SECRET_KEY: 'sk_live_invented', VERCEL_ENV: 'production', NODE_ENV: 'production' })
+    expect(clientOptions(stripeEnvFor(['--production'], env)).key).toBe('sk_live_invented')
+    expect(clientOptions(stripeEnvFor(['--production'], { ...env, NODE_ENV: 'development', VERCEL_ENV: undefined })).key).toBe('sk_live_invented')
     expect(stripeEnvFor([], { ...env, STRIPE_SECRET_KEY: 'sk_test_invented' })).toEqual({ STRIPE_SECRET_KEY: 'sk_test_invented', STRIPE_API_BASE: 'http://127.0.0.1:3104' })
     // Not production: VERCEL_ENV is never passed, so stripe.ts refuses a live key by its own rule as well
     expect(stripeEnvFor([], env)).not.toHaveProperty('VERCEL_ENV')
+    expect(stripeEnvFor([], { ...env, NODE_ENV: 'production', VERCEL_ENV: 'production' })).not.toHaveProperty('NODE_ENV')
+    expect(() => clientOptions(stripeEnvFor([], { ...env, NODE_ENV: 'production', VERCEL_ENV: 'production' }))).toThrow('Only a Stripe test key is used outside production.')
   })
 })

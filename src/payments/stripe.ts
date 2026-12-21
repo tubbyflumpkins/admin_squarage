@@ -1,4 +1,5 @@
 import 'server-only'
+import { isProduction } from '@/lib/production'
 import Stripe from 'stripe'
 import type { ElementsSessionRequest, ElementsUpdate } from './elementsSession'
 import { FINGERPRINT_KEY } from './fingerprint'
@@ -143,7 +144,7 @@ export interface CheckoutPayments {
   expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
 }
 
-/** The environment read here: STRIPE_SECRET_KEY, STRIPE_API_BASE, VERCEL_ENV (payments); STRIPE_WEBHOOK_SECRET (eventReader). */
+/** The environment read here: STRIPE_SECRET_KEY, STRIPE_API_BASE, and what isProduction reads (payments); STRIPE_WEBHOOK_SECRET (eventReader). */
 type Env = { [name: string]: string | undefined }
 
 const TEST_KEY = /^(?:sk|rk)_test_/
@@ -172,12 +173,13 @@ export function paymentsMode(env: Env = process.env): PaymentsMode {
 
 /**
  * The key and the SDK's options. Outside production only a test key is taken: anything else throws, before any
- * call. STRIPE_API_BASE (an http://127.0.0.1:<port> address) points the SDK at the browser tests' fake, but only
- * with a test key and never in production; otherwise it is ignored.
+ * call. Production is isProduction (VERCEL_ENV and NODE_ENV both): a laptop holding Production's settings file is
+ * outside it, so its live key throws here. STRIPE_API_BASE (an http://127.0.0.1:<port> address) points the SDK at
+ * the browser tests' fake, but only with a test key and never in production; otherwise it is ignored.
  */
 export function clientOptions(env: Env = process.env): { key: string; options: Stripe.StripeConfig } {
   const key = keyOf(env)
-  const production = env.VERCEL_ENV === 'production'
+  const production = isProduction(env)
   const test = TEST_KEY.test(key)
   if (!test && !production) throw new Error('Only a Stripe test key is used outside production.')
   const options: Stripe.StripeConfig = { apiVersion: STRIPE_API_VERSION, timeout: STRIPE_TIMEOUT_MS, maxNetworkRetries: STRIPE_RETRIES }
@@ -538,10 +540,10 @@ export function publishableKey(env: Env = process.env): string | null {
 /**
  * The browser tests' one seam: true only when STRIPE_API_BASE is honoured (clientOptions: a test key, outside
  * production, an http://127.0.0.1:<port> address), so the customer's page mounts a plain stand-in in place of
- * Stripe's form and never loads Stripe.js. A live key, or VERCEL_ENV production, can never switch it on.
+ * Stripe's form and never loads Stripe.js. A live key, or production (isProduction), can never switch it on.
  */
 export function embeddedStandIn(env: Env = process.env): boolean {
-  if (paymentsMode(env) !== 'test' || env.VERCEL_ENV === 'production') return false
+  if (paymentsMode(env) !== 'test' || isProduction(env)) return false
   const local = LOCAL_BASE.exec(env.STRIPE_API_BASE?.trim() ?? '')
   const port = local ? Number(local[1]) : 0
   return port >= 1 && port <= 65_535

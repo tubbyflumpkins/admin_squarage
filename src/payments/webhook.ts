@@ -1,4 +1,5 @@
 import 'server-only'
+import { isProduction } from '@/lib/production'
 import type { SQL } from 'drizzle-orm'
 import { dayOfInstant, todayInStudio } from '@/kit/days'
 import { postgresCodeOf } from '@/lib/action'
@@ -49,7 +50,7 @@ export type WebhookDeps = {
   now: () => Date
   /** Whether an order holds this payment, and the number of the order `orderId` names while it holds no payment id (chargeOrderRead). */
   chargeOrder: (paymentIntentId: string, orderId: string | null) => Promise<ChargeOrder>
-  /** VERCEL_ENV is production: only live events act there, and only test events elsewhere. */
+  /** This is production (isProduction, src/lib/production.ts): only live events act there, and only test events elsewhere. */
   production: boolean
   /** A website checkout's row, as the webhook reads it before a paid session is checked against it (liveReadCheckout when left out). */
   readCheckout?: CheckoutReader
@@ -63,7 +64,7 @@ export type WebhookDeps = {
   defer?: (work: () => Promise<void>) => void
 }
 
-/** The webhook's dependencies on this server: the database, the settings, the clock, VERCEL_ENV. */
+/** The webhook's dependencies on this server: the database, the settings, the clock, whether this is production. */
 export function liveWebhookDeps(env: { [name: string]: string | undefined } = process.env): WebhookDeps {
   return {
     async send(statements) {
@@ -91,7 +92,7 @@ export function liveWebhookDeps(env: { [name: string]: string | undefined } = pr
         checkoutPaying: row?.checkout_paying === true,
       }
     },
-    production: env.VERCEL_ENV === 'production',
+    production: isProduction(env),
     readCheckout: liveReadCheckout,
   }
 }

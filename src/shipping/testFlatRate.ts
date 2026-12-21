@@ -1,8 +1,9 @@
+import { isProduction } from '@/lib/production'
 import type { RateSource } from './rates'
 
 // The one rate source until carrier rates are built (task A3): a flat test rate, for development only. On only
-// when STORE_TEST_FLAT_RATE_CENTS holds a whole number AND the app is not running in production (VERCEL_ENV is
-// not `production`: the same test the Stripe test-key guard uses, src/payments/stripe.ts). Unset, not a whole
+// when STORE_TEST_FLAT_RATE_CENTS holds a whole number AND the app is not running in production (isProduction,
+// src/lib/production.ts: the same test the Stripe test-key guard uses, src/payments/stripe.ts). Unset, not a whole
 // number, or in production: no rates, so nothing can be paid for delivery.
 
 /** What the test offer is called: the word "test" is in it, so it is never taken for a real rate. */
@@ -13,7 +14,7 @@ const WHOLE = /^\d{1,7}$/
 
 /** The flat test rate in cents, or null when it is off (unset, not a whole number, or production). */
 export function testFlatRateCents(env: { [name: string]: string | undefined }): number | null {
-  if (env.VERCEL_ENV === 'production') return null
+  if (isProduction(env)) return null
   const value = env.STORE_TEST_FLAT_RATE_CENTS?.trim() ?? ''
   return WHOLE.test(value) ? Number(value) : null
 }

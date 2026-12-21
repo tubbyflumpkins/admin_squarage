@@ -4,7 +4,7 @@ import type { SQL } from 'drizzle-orm'
 import { apiVersionTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from './payment'
 import { apiVersionTask, chargeOrderRead } from './statements'
 import { STRIPE_API_VERSION, eventReader, testSignatureHeader, type EventReader } from './stripe'
-import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, otherApiVersion, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
+import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, liveWebhookDeps, otherApiVersion, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
 
 // The handler with every dependency stood in: a reader built on a signing secret this test owns (events signed by
 // the SDK's own test helper), and a `send` that records the batches and answers as the database would. The SQL
@@ -146,6 +146,14 @@ test('a batch that answers no outcome is a failure: 500', async () => {
   const { stand } = deps(() => [[], [{ outcome: null, number: null }]])
   const payload = body()
   expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 500 })
+})
+
+// The final review's I1: the webhook's "production" is the shared test, so a laptop holding Production's settings acts on test events only
+test("this server's own dependencies: production only when VERCEL_ENV and NODE_ENV both say so", () => {
+  expect(liveWebhookDeps({ VERCEL_ENV: 'production', NODE_ENV: 'production' }).production).toBe(true)
+  for (const env of [{ VERCEL_ENV: 'production' }, { VERCEL_ENV: 'production', NODE_ENV: 'development' }, { NODE_ENV: 'production' }, { VERCEL_ENV: 'preview', NODE_ENV: 'production' }, {}]) {
+    expect(liveWebhookDeps(env).production, JSON.stringify(env)).toBe(false)
+  }
 })
 
 test('a live event outside production, and a test event in production: recorded with their own outcome, no order touched', async () => {

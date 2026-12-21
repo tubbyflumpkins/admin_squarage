@@ -30,7 +30,7 @@ export type ComposedDeps = {
   quote: ShippoQuote
   /** One line per failure of the carrier (its class and status only) and per set-up gap. */
   log?: (line: string) => void
-  /** The environment the flat test rate reads (STORE_TEST_FLAT_RATE_CENTS, VERCEL_ENV). */
+  /** The environment the flat test rate reads (STORE_TEST_FLAT_RATE_CENTS, and what isProduction reads). */
   env?: { [name: string]: string | undefined }
 }
 

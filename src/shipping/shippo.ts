@@ -1,4 +1,5 @@
 import 'server-only'
+import { isProduction } from '@/lib/production'
 
 // The one file that talks to Shippo, and the only one that knows its address or its key (SHIPPO_API_KEY). Plain
 // fetch, no package. One operation: quote a shipment (rates only; nothing is bought here). Everything else takes
@@ -9,7 +10,7 @@ import 'server-only'
 // word `Customer`. Never logged or carried outward: a key, Shippo's message text, an address. A failure is a class
 // and, when Shippo answered, its HTTP status: nothing else.
 
-/** The environment read here: SHIPPO_API_KEY, SHIPPO_API_BASE (the fake, with a test key outside production), VERCEL_ENV. */
+/** The environment read here: SHIPPO_API_KEY, SHIPPO_API_BASE (the fake, with a test key outside production), and what isProduction reads. */
 type Env = { [name: string]: string | undefined }
 
 const SHIPPO_BASE = 'https://api.goshippo.com'
@@ -57,17 +58,18 @@ const keyOf = (env: Env) => env.SHIPPO_API_KEY?.trim() ?? ''
 /**
  * The key, if the guard lets a call be made: outside production only a test key (`shippo_test_`), in production
  * only a live one (`shippo_live_`). Anything else, no key included, throws `refused`, before any request.
+ * Production is isProduction (VERCEL_ENV and NODE_ENV both), so a laptop holding Production's settings file
+ * is outside it and its live key is refused.
  */
 export function guardedKey(env: Env = process.env): string {
   const key = keyOf(env)
-  const production = env.VERCEL_ENV === 'production'
-  if (!(production ? LIVE_KEY : TEST_KEY).test(key)) throw new ShippoError('refused')
+  if (!(isProduction(env) ? LIVE_KEY : TEST_KEY).test(key)) throw new ShippoError('refused')
   return key
 }
 
 /** Shippo's address, or the fake's (SHIPPO_API_BASE, an http://127.0.0.1:<port> address): only with a test key and never in production. */
 function baseOf(env: Env, key: string): string {
-  const local = TEST_KEY.test(key) && env.VERCEL_ENV !== 'production' ? LOCAL_BASE.exec(env.SHIPPO_API_BASE?.trim() ?? '') : null
+  const local = TEST_KEY.test(key) && !isProduction(env) ? LOCAL_BASE.exec(env.SHIPPO_API_BASE?.trim() ?? '') : null
   const port = local ? Number(local[1]) : 0
   return port >= 1 && port <= 65_535 ? `http://127.0.0.1:${port}` : SHIPPO_BASE
 }

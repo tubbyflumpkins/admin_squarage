@@ -22,14 +22,26 @@ describe('the guard', () => {
   })
 
   test('in production only a live key is taken', () => {
-    expect(guardedKey({ SHIPPO_API_KEY: LIVE, VERCEL_ENV: 'production' })).toBe(LIVE)
-    expect(() => guardedKey({ SHIPPO_API_KEY: TEST, VERCEL_ENV: 'production' })).toThrow(ShippoError)
-    expect(() => guardedKey({ VERCEL_ENV: 'production' })).toThrow(ShippoError)
+    expect(guardedKey({ SHIPPO_API_KEY: LIVE, VERCEL_ENV: 'production', NODE_ENV: 'production' })).toBe(LIVE)
+    expect(() => guardedKey({ SHIPPO_API_KEY: TEST, VERCEL_ENV: 'production', NODE_ENV: 'production' })).toThrow(ShippoError)
+    expect(() => guardedKey({ VERCEL_ENV: 'production', NODE_ENV: 'production' })).toThrow(ShippoError)
+  })
+
+  // The final review's I1: a settings file pulled from Production carries VERCEL_ENV=production and the live key
+  test('production is VERCEL_ENV and NODE_ENV both: under `next dev`, or with one of the two, a live key is refused and no request is made', async () => {
+    const spy = vi.fn()
+    for (const more of [{ VERCEL_ENV: 'production' }, { VERCEL_ENV: 'production', NODE_ENV: 'development' }, { NODE_ENV: 'production' }]) {
+      expect(() => guardedKey({ SHIPPO_API_KEY: LIVE, ...more })).toThrow(ShippoError)
+      await expect(quoteShipment(shipment, undefined, { env: { SHIPPO_API_KEY: LIVE, ...more }, fetch: spy })).rejects.toMatchObject({ kind: 'refused' })
+      // and a test key there is a test key outside production
+      expect(guardedKey({ SHIPPO_API_KEY: TEST, ...more })).toBe(TEST)
+    }
+    expect(spy).not.toHaveBeenCalled()
   })
 
   test('a refused key makes no request at all', async () => {
     const spy = vi.fn()
-    for (const env of [{ SHIPPO_API_KEY: LIVE }, { SHIPPO_API_KEY: TEST, VERCEL_ENV: 'production' }, {}]) {
+    for (const env of [{ SHIPPO_API_KEY: LIVE }, { SHIPPO_API_KEY: TEST, VERCEL_ENV: 'production', NODE_ENV: 'production' }, {}]) {
       await expect(quoteShipment(shipment, undefined, { env, fetch: spy })).rejects.toMatchObject({ kind: 'refused' })
     }
     expect(spy).not.toHaveBeenCalled()
@@ -144,7 +156,7 @@ describe('a quote, against the fake Shippo', () => {
 
   test('the fake is used only with a test key outside production: otherwise the call goes to Shippo itself', async () => {
     const spy = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ rates: [] }), { status: 200 }))
-    await quoteShipment(shipment, undefined, { env: { SHIPPO_API_KEY: LIVE, VERCEL_ENV: 'production', SHIPPO_API_BASE: env.SHIPPO_API_BASE }, fetch: spy })
+    await quoteShipment(shipment, undefined, { env: { SHIPPO_API_KEY: LIVE, VERCEL_ENV: 'production', NODE_ENV: 'production', SHIPPO_API_BASE: env.SHIPPO_API_BASE }, fetch: spy })
     await quoteShipment(shipment, undefined, { env: { SHIPPO_API_KEY: TEST, SHIPPO_API_BASE: 'https://evil.example/' }, fetch: spy })
     expect(spy.mock.calls.map((call) => call[0])).toEqual(['https://api.goshippo.com/shipments/', 'https://api.goshippo.com/shipments/'])
   })

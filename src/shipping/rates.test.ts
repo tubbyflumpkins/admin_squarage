@@ -49,7 +49,9 @@ test('the test flat rate is off when unset, when it is not a whole number, and a
   for (const value of [undefined, '', '  ', '12.5', '-5', '1e3', 'abc', '15 00', '12345678']) {
     expect(await testFlatRateSource({ STORE_TEST_FLAT_RATE_CENTS: value }).quote(lines, address), String(value)).toBe('no_rates')
   }
-  expect(await testFlatRateSource({ STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production' }).quote(lines, address)).toBe('no_rates')
+  expect(await testFlatRateSource({ STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production', NODE_ENV: 'production' }).quote(lines, address)).toBe('no_rates')
+  // production is both names (isProduction): VERCEL_ENV alone, a laptop with a pulled settings file, is not
+  expect(testFlatRateCents({ STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production', NODE_ENV: 'development' })).toBe(1_500)
   // a preview is not production: the switch works there
   expect(testFlatRateCents({ STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'preview' })).toBe(1_500)
 })

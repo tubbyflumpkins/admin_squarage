@@ -54,7 +54,7 @@ async function priced(shipment: LabelShipment = one) {
 }
 
 describe('the guard, on every label call', () => {
-  const refusedEnvs = [{ SHIPPO_API_KEY: 'shippo_live_fakekey123' }, { SHIPPO_API_KEY: TEST, VERCEL_ENV: 'production' }, {}]
+  const refusedEnvs = [{ SHIPPO_API_KEY: 'shippo_live_fakekey123' }, { SHIPPO_API_KEY: TEST, VERCEL_ENV: 'production', NODE_ENV: 'production' }, {}]
   const everyCall: [string, (o: QuoteOptions) => Promise<unknown>][] = [
     ['quoteLabel', (o) => quoteLabel(one, undefined, o)],
     ['getRate', (o) => getRate('rate_1', o)],
@@ -76,7 +76,7 @@ describe('the guard, on every label call', () => {
       return Response.json({ rates: [] })
     }) as unknown as typeof fetch
     await quoteLabel(one, undefined, { env: { SHIPPO_API_KEY: TEST }, fetch: fake })
-    await quoteLabel(one, undefined, { env: { SHIPPO_API_KEY: 'shippo_live_fakekey123', VERCEL_ENV: 'production' }, fetch: fake })
+    await quoteLabel(one, undefined, { env: { SHIPPO_API_KEY: 'shippo_live_fakekey123', VERCEL_ENV: 'production', NODE_ENV: 'production' }, fetch: fake })
     expect(seen).toEqual([`ShippoToken ${TEST}`, 'ShippoToken shippo_live_fakekey123'])
   })
 })

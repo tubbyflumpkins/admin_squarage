@@ -1070,7 +1070,7 @@ describe('Stripe failing', () => {
 test('the real test flat rate behind the start call: off, a stored address cannot be priced again, so the session is replaced', async () => {
   const { ask, address, deps, id, row } = await begun()
   await address(deps, id)
-  deps.quote.rates = testFlatRateSource({ STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production' })
+  deps.quote.rates = testFlatRateSource({ STORE_TEST_FLAT_RATE_CENTS: '1500', VERCEL_ENV: 'production', NODE_ENV: 'production' })
   deps.stripe.calls.length = 0
   const next = body(await ask(deps, cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id })))
   expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'expire', 'create'])
