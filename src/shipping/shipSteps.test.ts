@@ -2,9 +2,9 @@ import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { requireSectionForAction } from '@/auth/access'
 import { lockOrder, lockOrderOfShipment, orderOfShipment, stepAfterShipment, stepAfterUndelivered, stepAfterUnshipment } from '@/orders/statements'
-import { addTrackingByHand, markHandedOff, markShipmentDelivered, refreshTracking, removeShipment, undoShipmentDelivered, voidLabel } from './shipActions'
+import { addTrackingByHand, markShipmentDelivered, refreshTracking, removeShipment, undoShipmentDelivered, voidLabel } from './shipActions'
 import {
-  addByHand, addByHandBatch, completeBought, deliverShipment, handOff, handOffBatch, keepPending, keepReleased, recordFound, releaseBuying, rememberRefunded, rememberSettled,
+  addByHand, addByHandBatch, completeBought, deliverShipment, keepPending, keepReleased, recordFound, releaseBuying, rememberRefunded, rememberSettled,
   notSentYet, rememberLabels, removeHandShipment, trackShipment, undoDelivered, voidShipment, withOrderStep,
 } from './shipStatements'
 import { getTransaction, listLabelsOf, refundLabel, type Transaction } from './shippo'
@@ -210,28 +210,6 @@ describe('Mark delivered, on a shipment', () => {
     live.batchAnswers = [[{ rows: [{ id: 'o1' }] }, { rows: [] }, { rows: [{ step: 'delivered' }] }]]
     live.rows = [shipment({ status: 'voided' })]
     expect((await markShipmentDelivered({ shipmentId: 's1' })).ok).toBe(false)
-  })
-})
-
-describe('Mark delivered / Mark picked up, a local delivery or a pickup', () => {
-  const input = { id: 's1', orderId: 'o1', delivery: 'pickup' as const, service: 'Pickup' }
-
-  test('the batch: the order locked, the row (index 1), the step forward, last', () => {
-    const batch = handOffBatch(input)
-    expect(batch).toHaveLength(3)
-    same(batch[0], lockOrder('o1'))
-    same(batch[1], handOff(input))
-    same(batch[2], forward)
-  })
-
-  test.each(['pickup', 'local_delivery'])('the action (%s) reads the row\'s answer at index 1', async (delivery) => {
-    live.rows = [order({ delivery })]
-    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }, { rows: [] }]]
-    expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: true, data: undefined })
-    same(live.batches[0].at(-1), forward)
-    live.rows = [order({ delivery })]
-    live.batchAnswers = [[{ rows: [] }, { rows: [] }, { rows: [{ step: 'picked_up' }] }]]
-    expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: false, message: 'That is marked already.' })
   })
 })
 

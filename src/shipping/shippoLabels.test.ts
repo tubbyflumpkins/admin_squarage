@@ -263,7 +263,7 @@ describe('a rate tied to its order, and what Shippo holds for it (C1, I2)', () =
     expect(await listRateTransactions(rate.rateId, answering({ results: [], next: null }))).toEqual([])
     // the filter ignored: another rate's row is in the answer
     await expect(listRateTransactions(rate.rateId, answering({ results: [foreign, mine], next: null }))).rejects.toMatchObject({ kind: 'malformed' })
-    // the page size ignored: there is a next page
+    // the page size ignored and the pages never end (every answer names a next page): past the few pages followed it is refused, never a part taken as the whole
     await expect(listRateTransactions(rate.rateId, answering({ results: [mine], next: 'https://api.goshippo.com/transactions/?page=2' }))).rejects.toMatchObject({ kind: 'malformed' })
     // a row that does not say whose it is, and a row with no id
     await expect(listRateTransactions(rate.rateId, answering({ results: [mine, { object_id: 'tx-3', status: 'SUCCESS' }] }))).rejects.toMatchObject({ kind: 'malformed' })
@@ -289,7 +289,81 @@ describe('a rate tied to its order, and what Shippo holds for it (C1, I2)', () =
     expect(all.map((t) => t.id)).toEqual(['tx-first', 'tx-sibling', 'tx-mine-too'])
   })
 
-  test.each(['nofilter', 'smallpages'] as const)('the fake answering as a Shippo that ignored %s: the check before a buy, the void\'s read and the read after a purchase all refuse or keep what is in hand (re-review R1)', async (mode) => {
+  test('a list that comes in pages is followed, a few pages at most, by asking for each page itself: the address Shippo hands back is never fetched, and past the limit it is refused (re-review 2, S1)', async () => {
+    const rate = await priced()
+    const row = (n: number) => ({ object_id: `tx-${n}`, status: 'SUCCESS', rate: rate.rateId, metadata: '', tracking_number: `T${n}`, label_url: `https://l.test/${n}.pdf` })
+    const asked: URL[] = []
+    // a Shippo that pages at 5 whatever `results` says, over `rows` rows; its `next` names another host, which must never be asked
+    const paging = (rows: number, per = 5) =>
+      (async (url: string) => {
+        const at = new URL(String(url))
+        asked.push(at)
+        const page = Number(at.searchParams.get('page') ?? 1)
+        const all = Array.from({ length: rows }, (_, n) => row(n + 1))
+        return Response.json({ results: all.slice((page - 1) * per, page * per), next: page * per < rows ? `https://elsewhere.invalid/transactions/?page=${page + 1}` : null })
+      }) as unknown as typeof fetch
+    const through = (fetch: typeof globalThis.fetch) => ({ env: { SHIPPO_API_KEY: TEST }, fetch })
+    // 12 rows at 5 a page: three asks, every row, in order
+    expect((await listRateTransactions(rate.rateId, through(paging(12)))).map((t) => t.id)).toEqual(Array.from({ length: 12 }, (_, n) => `tx-${n + 1}`))
+    expect(asked.map((at) => at.searchParams.get('page'))).toEqual([null, '2', '3'])
+    // each ask is our own: Shippo's host, this rate, the page size asked again
+    for (const at of asked) {
+      expect(at.host).toBe('api.goshippo.com')
+      expect(at.pathname).toBe('/transactions/')
+      expect(at.searchParams.get('rate')).toBe(rate.rateId)
+      expect(Number(at.searchParams.get('results'))).toBeGreaterThanOrEqual(MAX_LABEL_BOXES)
+    }
+    // the most a shipment can hold (20 boxes) at Shippo's default page of 5 is inside the limit
+    expect(await listRateTransactions(rate.rateId, through(paging(MAX_LABEL_BOXES)))).toHaveLength(MAX_LABEL_BOXES)
+    // more pages than are followed: refused, and no more asks than the limit
+    asked.length = 0
+    await expect(listRateTransactions(rate.rateId, through(paging(40)))).rejects.toMatchObject({ kind: 'malformed' })
+    expect(asked).toHaveLength(5)
+    // a page that repeats a row already read means the list moved between two asks, and a row may have slipped between the pages unseen: the whole
+    // read is refused (the press is tried again), never counted once and carried on (re-review 3, T3)
+    const moved = (async (url: string) => {
+      const page = Number(new URL(String(url)).searchParams.get('page') ?? 1)
+      return Response.json(page === 1 ? { results: [row(1), row(2)], next: 'x' } : { results: [row(2), row(3)], next: null })
+    }) as unknown as typeof fetch
+    await expect(listRateTransactions(rate.rateId, through(moved))).rejects.toMatchObject({ kind: 'malformed' })
+    // a Shippo that ignores `page` hands back the same rows: refused at the second ask, not after the limit
+    asked.length = 0
+    const deaf = (async (url: string) => {
+      asked.push(new URL(String(url)))
+      return Response.json({ results: [row(1), row(2)], next: 'x' })
+    }) as unknown as typeof fetch
+    await expect(listRateTransactions(rate.rateId, through(deaf))).rejects.toMatchObject({ kind: 'malformed' })
+    expect(asked).toHaveLength(2)
+    // the same row twice on one page is no list of labels either
+    const twice = (async () => Response.json({ results: [row(1), row(1)], next: null })) as unknown as typeof fetch
+    await expect(listRateTransactions(rate.rateId, through(twice))).rejects.toMatchObject({ kind: 'malformed' })
+    // a later page that fails, or holds another rate's row, fails the whole read
+    const second = (answer: () => Response) => (async (url: string) => (new URL(String(url)).searchParams.get('page') === '2' ? answer() : Response.json({ results: [row(1)], next: 'x' }))) as unknown as typeof fetch
+    await expect(listRateTransactions(rate.rateId, through(second(() => new Response('{}', { status: 500 }))))).rejects.toMatchObject({ kind: 'server' })
+    await expect(listRateTransactions(rate.rateId, through(second(() => Response.json({ results: [{ ...row(2), rate: 'rate_of_another_order' }], next: null }))))).rejects.toMatchObject({ kind: 'malformed' })
+  })
+
+  test('the fake paging at 5 whatever page size is asked: six boxes are all read, at the purchase and by the void\'s read (re-review 2, S1)', async () => {
+    const six: LabelShipment = { from, to, parcels: [box, box, box, box, box, box], mark: 'squarage-order:o6' }
+    await control('list', { mode: 'pagesof5' })
+    const rate = await priced(six)
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's-six', parcelCount: 6 }, opts())
+    if (bought.kind !== 'bought') throw new Error('not bought')
+    expect(bought.transactions).toHaveLength(6)
+    expect(await listRateTransactions(rate.rateId, opts())).toHaveLength(6)
+    expect((await listLabelsOf(bought.transactions[0].id, opts())).map((t) => t.id).sort()).toEqual(bought.transactions.map((t) => t.id).sort())
+    // two asks for the list: the first page and page 2, both of this rate
+    const lists = (await calls()).filter((call) => call.method === 'GET' && call.path.startsWith('/transactions/?')).slice(-2)
+    expect(lists.map((call) => new URL(call.path, base).searchParams.get('page'))).toEqual([null, '2'])
+    // a row a page: two boxes are two pages and are read whole; six are more pages than are followed, and the read is refused
+    await control('list', { mode: 'smallpages' })
+    await expect(listRateTransactions(rate.rateId, opts())).rejects.toMatchObject({ kind: 'malformed' })
+    const pair = await priced(two)
+    const both = await purchaseLabel({ rateId: pair.rateId, shipmentId: 's-pair', parcelCount: 2 }, opts())
+    expect(both.kind === 'bought' && both.transactions.length).toBe(2)
+  })
+
+  test('the fake answering as a Shippo that ignored the rate filter: the check before a buy, the void\'s read and the read after a purchase all refuse or keep what is in hand (re-review R1)', async () => {
     // another order's label is in the account
     const other = await priced()
     await purchaseLabel({ rateId: other.rateId, shipmentId: 's-other', parcelCount: 1 }, opts())
@@ -297,12 +371,12 @@ describe('a rate tied to its order, and what Shippo holds for it (C1, I2)', () =
     const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's-two', parcelCount: 2 }, opts())
     if (bought.kind !== 'bought') throw new Error('not bought')
     expect(bought.transactions).toHaveLength(2)
-    await control('list', { mode })
+    await control('list', { mode: 'nofilter' })
     await expect(listRateTransactions(rate.rateId, opts())).rejects.toMatchObject({ kind: 'malformed' })
     await expect(listLabelsOf(bought.transactions[0].id, opts())).rejects.toMatchObject({ kind: 'malformed' })
     // a purchase made while the list answers this way keeps the one label in hand (the record is then short, and says so)
     const next = await priced(two)
-    if (mode === 'nofilter') await expect(listRateTransactions(next.rateId, opts()), 'a fresh rate looks used: the buy is refused, not made twice').rejects.toMatchObject({ kind: 'malformed' })
+    await expect(listRateTransactions(next.rateId, opts()), 'a fresh rate looks used: the buy is refused, not made twice').rejects.toMatchObject({ kind: 'malformed' })
     const again = await purchaseLabel({ rateId: next.rateId, shipmentId: 's-three', parcelCount: 2 }, opts())
     expect(again.kind === 'bought' && again.transactions.length).toBe(1)
   })

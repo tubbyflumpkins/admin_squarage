@@ -209,20 +209,6 @@ export function addByHand(input: { id: string; orderId: string; carrier: string;
 }
 
 /**
- * A local delivery or a pickup, done: one `delivered` row (no label, no carrier, the service named), only for a paid order of that delivery that has no
- * live shipment yet. No email in this version.
- */
-export function handOff(input: { id: string; orderId: string; delivery: 'local_delivery' | 'pickup'; service: string }): SQL {
-  return sql`
-    insert into shipments (id, order_id, service, status, shipped_at, delivered_at, created_at, updated_at)
-    select ${input.id}, o.id, ${input.service}, 'delivered', now(), now(), now(), now()
-    from orders o
-    where o.id = ${input.orderId} and o.paid_day is not null and o.cancelled_at is null and o.delivery = ${input.delivery}
-      and not exists (select 1 from shipments s where s.order_id = o.id and s.status not in ('voided', 'buying'))
-    returning id`
-}
-
-/**
  * The address as data and as text, together (`ship_to` and `address`). The phone stays; the name and address are replaced; a paid order's `ship_to`
  * carries `changedAt`, which the card shows as "Changed after payment". One statement, so the two can never disagree.
  */
@@ -303,12 +289,4 @@ export function addByHandBatch(input: Parameters<typeof addByHand>[0]): [SQL, SQ
  */
 export function withOrderStep(shipmentId: string, write: SQL): [SQL, SQL, SQL] {
   return [lockOrderOfShipment(shipmentId), write, stepAfterShipment(orderOfShipment(shipmentId))]
-}
-
-/**
- * The hand-off behind the order's row lock, as a buy and tracking by hand are: of two presses at once the second finds the first's row and writes
- * nothing. The row's answer is at index 1; then, last, the order's step follows (delivered, or picked up).
- */
-export function handOffBatch(input: Parameters<typeof handOff>[0]): [SQL, SQL, SQL] {
-  return [lockOrder(input.orderId), handOff(input), stepAfterShipment(input.orderId)]
 }

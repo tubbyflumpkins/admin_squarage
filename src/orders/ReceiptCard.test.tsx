@@ -7,6 +7,7 @@ import { createPayLink, stopWaitingForPayment } from '@/payments/actions'
 import { markOrderPaid, saveOrderReceipt } from './actions'
 import type { OrderItem } from './order'
 import ReceiptCard from './ReceiptCard'
+import { hydrationProblems } from '@/lib/hydrates'
 
 vi.mock('./actions', () => ({ saveOrderReceipt: vi.fn(), markOrderPaid: vi.fn() }))
 vi.mock('@/payments/actions', () => ({ stopWaitingForPayment: vi.fn(), createPayLink: vi.fn(), replacePayLink: vi.fn(), removePayLink: vi.fn() }))
@@ -373,4 +374,14 @@ test('with nothing changed, Cancel closes at once', async () => {
   const dialog = await openForm()
   await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('drawn by the server on one day and zone and by the browser on another: the same page, no hydration error, paid or not', async () => {
+  const unpaid = await hydrationProblems(() => card())
+  expect(unpaid.problems).toEqual([])
+  // Stripe took the money at an instant late in the studio's Dec 9 (Dec 10 in UTC and on the server's machine, Dec 9 on the browser's): the
+  // day said is the studio's on both
+  const took = await hydrationProblems(() => card({ order: paid({ stripePaidCents: 104_050, stripePaidAt: new Date('2026-12-10T06:30:00Z') }) }))
+  expect(took.problems).toEqual([])
+  expect(took.words).toContain('Stripe took $1,040.50 on Dec 9. Refund it in Stripe.')
 })

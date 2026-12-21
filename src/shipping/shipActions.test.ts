@@ -1,10 +1,11 @@
 import { requireSectionForAction, AccessError } from '@/auth/access'
 import { sendRow } from '@/mail/orderMailLive'
 import { database, ensureShippedEmail } from './shipLive'
-import { getTransaction, listLabelsOf, refundLabel, quoteLabel, ShippoError, type Transaction } from './shippo'
+import { getTransaction, listLabelsOf, refundLabel, quoteLabel, ShippoError, SHIPPO_TIMEOUT_MS, type Transaction } from './shippo'
 import { checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
+import { decodeLabels, refundViewOf } from './labels'
 import {
-  addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel,
+  addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel,
 } from './shipActions'
 
 vi.mock('@/auth/access', () => {
@@ -62,7 +63,6 @@ const everyAction: [string, (input: unknown) => Promise<unknown>, unknown][] = [
   ['markShipmentDelivered', markShipmentDelivered, { shipmentId: 's1' }],
   ['undoShipmentDelivered', undoShipmentDelivered, { shipmentId: 's1' }],
   ['addTrackingByHand', addTrackingByHand, { orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false }],
-  ['markHandedOff', markHandedOff, { orderId: 'o1' }],
   ['sendShippedNow', sendShippedNow, { shipmentId: 's1' }],
 ]
 
@@ -90,27 +90,6 @@ describe('by hand, and the deliveries with no label', () => {
     live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: null, checkout_id: null }]]
     expect(await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: 'https://x.test/1', emailCustomer: false })).toEqual({ ok: false, message: 'Tracking can be added to a paid order that ships by carrier.' })
     expect(live.executed).toHaveLength(1)
-  })
-
-  test('a carrier order has no hand-off button path: Mark delivered for a shipping order is refused, nothing written', async () => {
-    live.rows = [[{ delivery: 'shipping', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'UPS Ground', checkout_id: null }]]
-    expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: false, message: 'Only a local delivery or a pickup is marked this way.' })
-    expect(live.executed).toHaveLength(1)
-  })
-
-  test('a local delivery is marked with its own words, behind the order\'s lock (two presses at once make one row); marked again, it says so (review 2, m12)', async () => {
-    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }]]
-    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's9' }] }, { rows: [{ step: 'delivered' }] }]]
-    expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: true, data: undefined })
-    // one batch (one transaction): the order's row locked, the insert (its answer decides, at index 1), then the order's step, last; nothing written outside it
-    expect(live.batches).toHaveLength(1)
-    expect(live.batches[0]).toHaveLength(3)
-    expect(JSON.stringify((live.batches[0] as unknown[])[0])).toContain('for update')
-    expect(live.executed).toHaveLength(1)
-    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }]]
-    live.batchAnswers = [[{ rows: [] }, { rows: [] }, { rows: [] }]]
-    expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: false, message: 'That is marked already.' })
-    expect(live.batches.map((one) => (one as unknown[]).length)).toEqual([3, 3])
   })
 })
 
@@ -538,6 +517,10 @@ describe('several boxes saved with fewer labels than boxes: every act reads Ship
     vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, state: 'refunded', word: 'REFUNDED' }))
     expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'The refund is final. Shippo still lists 1 of 2 labels.' } })
     expect(listLabelsOf).toHaveBeenCalledWith('tx-1')
+    // three boxes, one failed at Shippo, one label not listed: the count is of the labels that can exist, so "1 of 2", never "1 of 3" (re-review 2, S5)
+    live.rows = [[{ ...row[0], label_url: JSON.stringify({ labels: [], transactions: ['tx-1'], boxes: 3, refunded: ['tx-1'], settled: true, failed: 1, askedAt: '2026-12-15T10:00:00.000Z' }) }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDED' }), tx({ id: 'tx-9', state: 'failed', word: 'ERROR' })])
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'The refund is final. Shippo still lists 1 of 2 labels.' } })
     // the second label is listed now, and stands: on record, no longer "final", and said
     live.rows = [row, [{ id: 's1' }], [{ id: 's1' }]]
     live.executed = []
@@ -630,7 +613,7 @@ describe('several boxes saved with fewer labels than boxes: every act reads Ship
     const failedList = [tx({ id: 'tx-1' }), tx({ id: 'tx-2', state: 'failed', word: 'ERROR' })]
     live.rows = [short(), [{ id: 's1' }]]
     vi.mocked(listLabelsOf).mockResolvedValue(failedList)
-    expect(await readShipmentLabels({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo made 1 of 2 labels. It lists the other as failed. Look at it in Shippo.' })
+    expect(await readShipmentLabels({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. To ship it, buy another label for that box alone.' })
     expect(text(live.executed[1])).toMatch(/failed[^,}]*1/)
     // Refresh tracking on a record that knows it: the tracking goes on, and the list is not asked for again
     const known = JSON.stringify({ labels: ['https://l.test/1.pdf'], transactions: ['tx-1'], boxes: 2, failed: 1 })
@@ -772,7 +755,8 @@ describe('a voided shipment whose label still stands at Shippo: the refund never
     live.rows = [voided(asked({ refundWord: 'SUCCESS' }))]
     vi.mocked(getTransaction).mockResolvedValue(tx())
     vi.mocked(refundLabel).mockResolvedValue({ kind: 'refused', messages: ['Used.'] })
-    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Used.' })
+    // a refusal is Shippo's answer: the next step is Shippo, not another press
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Used. Look at it in Shippo.' })
     expect(live.executed).toHaveLength(1)
     expect(live.batches).toEqual([])
   })
@@ -810,6 +794,138 @@ describe('a voided shipment whose label still stands at Shippo: the refund never
     expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'Refund asked. Shippo has not settled it yet.' } })
   })
 
+  test('Void label on a voided shipment with one label rejected and one still good: the good one is asked, the rejected one is refused again, and what the press learned is WRITTEN, so the card stops saying "still good" (re-review 2, S4)', async () => {
+    const kept = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2'], boxes: 2, refunded: ['tx-1', 'tx-2'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDREJECTED', 'SUCCESS'] })
+    const rejected = tx({ id: 'tx-1', state: 'refund_rejected', word: 'REFUNDREJECTED' })
+    live.rows = [voided(kept), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([rejected, tx({ id: 'tx-2' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => (id === 'tx-1' ? rejected : tx({ id })))
+    vi.mocked(refundLabel).mockImplementation(async (id) => (id === 'tx-1' ? { kind: 'refused', messages: ['Refund was rejected by the carrier.'] } : { kind: 'accepted' }))
+    const answer = await voidLabel({ shipmentId: 's1' })
+    // both were asked, each by its own state; the answer says what happened and does not promise that pressing Void again can finish it
+    expect(vi.mocked(refundLabel).mock.calls.map((call) => call[0])).toEqual(['tx-1', 'tx-2'])
+    expect(answer).toEqual({ ok: false, message: 'Refund asked for 1 of 2 labels. Label 1: Refund was rejected by the carrier. Look at it in Shippo.' })
+    // the record: label 2 is no longer "still good" (its refund was asked today), label 1 is not refunded, and the word that decides the card is the rejection
+    expect(live.executed).toHaveLength(2)
+    const saved = /\{\\"labels.*?\}(?=")/.exec(JSON.stringify(live.executed.at(-1)))?.[0].replace(/\\"/g, '"')
+    const record = JSON.parse(saved!) as { askedAt: string }
+    expect(record).toMatchObject({ transactions: ['tx-1', 'tx-2'], refunded: ['tx-1', 'tx-2'], refundWord: 'REFUNDREJECTED', refundWords: ['REFUNDREJECTED', 'REFUNDPENDING'] })
+    expect(record.askedAt).not.toBe('2026-12-15T10:00:00.000Z')
+    expect(JSON.stringify(live.executed.at(-1))).toContain("status = 'voided'")
+    // what the card then draws from it: the rejection, each label's state, and no label "still good" (so no Void label, which could never finish)
+    const view = refundViewOf(decodeLabels(saved!, 'tx-1'), new Date(record.askedAt))
+    expect(view).toMatchObject({ kind: 'rejected', each: 'Label 1: not refunded. Label 2: refund asked.' })
+    // a second press of a stale card finds nothing standing: voided already, Shippo is not asked
+    vi.mocked(refundLabel).mockClear()
+    vi.mocked(listLabelsOf).mockClear()
+    live.rows = [voided(saved!)]
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(listLabelsOf).not.toHaveBeenCalled()
+    expect(refundLabel).not.toHaveBeenCalled()
+  })
+
+  test('Void label on a voided shipment whose good label cannot be asked this press (Shippo down for it): what was learned is written, the label stays "still good", and Void again is the next step (re-review 2, S4)', async () => {
+    const kept = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2', 'tx-3'], boxes: 3, refunded: ['tx-1', 'tx-2', 'tx-3'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDED', 'SUCCESS', 'SUCCESS'] })
+    live.rows = [voided(kept), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDED' }), tx({ id: 'tx-2' }), tx({ id: 'tx-3' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => (id === 'tx-1' ? tx({ id, state: 'refunded', word: 'REFUNDED' }) : tx({ id })))
+    vi.mocked(refundLabel).mockImplementation(async (id) => {
+      if (id === 'tx-3') throw new ShippoError('timeout')
+      return { kind: 'accepted' }
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Refund asked for 1 of 2 labels. Void again to finish. Label 3: Shippo could not be reached. Nothing changed. Try again.' })
+    logged.mockRestore()
+    const saved = /\{\\"labels.*?\}(?=")/.exec(JSON.stringify(live.executed.at(-1)))?.[0].replace(/\\"/g, '"')
+    expect(JSON.parse(saved!)).toMatchObject({ refundWord: 'SUCCESS', refundWords: ['REFUNDED', 'REFUNDPENDING', 'SUCCESS'] })
+    expect(refundViewOf(decodeLabels(saved!, 'tx-1'), new Date())).toMatchObject({ kind: 'standing', each: 'Label 1: refunded. Label 2: refund asked. Label 3: still good.' })
+    // one label, still good, and Shippo refuses the ask: nothing was learned, nothing is written, the refusal is said
+    live.rows = [voided(JSON.stringify({ labels: [], transactions: ['tx-1'], refunded: ['tx-1'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS' }))]
+    live.executed = []
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id }))
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'refused', messages: [] })
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo refused the refund. The label may have been used. Look at it in Shippo.' })
+    expect(live.executed).toHaveLength(1)
+  })
+
+  test('Void label on a voided shipment while another label of it is still being made: the label on record is asked, the record KEEPS "still good" so Void label stays, nothing is called final, and the next press finishes it (re-review 3, T1)', async () => {
+    // no box count on record (a recovery whose rate could not be read): nothing but Void label would ever find the label being made
+    const kept = JSON.stringify({ labels: [], transactions: ['tx-1'], refunded: ['tx-1'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS' })
+    const making = tx({ id: 'tx-2', state: 'waiting', word: 'WAITING' })
+    live.rows = [voided(kept), [{ id: 's1' }], [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1' }), making])
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id }))
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'accepted' })
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Refund asked for 1 of 1 labels. Shippo has not finished making a label of this shipment. Void again in a minute.' })
+    const saved = /\{\\"labels.*?\}(?=")/.exec(JSON.stringify(live.executed.at(-1)))?.[0].replace(/\\"/g, '"')
+    const record = JSON.parse(saved!) as { askedAt: string; settled?: boolean }
+    expect(record).toMatchObject({ transactions: ['tx-1'], refunded: ['tx-1'], refundWord: 'SUCCESS' })
+    expect(record.settled).toBeUndefined()
+    expect(record.askedAt).not.toBe('2026-12-15T10:00:00.000Z')
+    // the card still offers Void label (it does for "standing" alone), which is what the answer told the owner to press
+    expect(refundViewOf(decodeLabels(saved!, 'tx-1'), new Date(record.askedAt))).toMatchObject({ kind: 'standing' })
+    // a minute on the label is made: Void label reads the list, finds it, asks for it alone, and the row is finished
+    live.rows = [voided(saved!), [{ id: 's1' }], [{ id: 's1' }]]
+    live.executed = []
+    vi.mocked(refundLabel).mockClear()
+    const pending = tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDPENDING' })
+    vi.mocked(listLabelsOf).mockResolvedValue([pending, tx({ id: 'tx-2' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => (id === 'tx-1' ? pending : tx({ id })))
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: true, data: undefined })
+    expect(vi.mocked(refundLabel).mock.calls.map((call) => call[0])).toEqual(['tx-2'])
+    expect(JSON.stringify(live.executed.at(-1))).toContain('tx-2')
+    expect(JSON.stringify(live.executed.at(-1))).not.toContain('refundWord')
+    // the label on record reads REFUNDED at Shippo while the other is still being made: never "final", and Void label stays
+    live.rows = [voided(kept), [{ id: 's1' }], [{ id: 's1' }]]
+    live.executed = []
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDED' }), making])
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, state: 'refunded', word: 'REFUNDED' }))
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo has not finished making a label of this shipment. Void again in a minute.' })
+    for (const one of live.executed) {
+      expect(JSON.stringify(one)).not.toContain('settled')
+    }
+    const after = /\{\\"labels.*?\}(?=")/.exec(JSON.stringify(live.executed.at(-1)))?.[0].replace(/\\"/g, '"') ?? kept
+    expect(refundViewOf(decodeLabels(after, 'tx-1'), new Date())).toMatchObject({ kind: 'standing' })
+  })
+
+  test('Void label on a voided shipment where a label gave no answer and its word on record is a rejection: the write leaves no label "still good", so the answer says Check refund, never "Void again" (re-review 3, T1)', async () => {
+    const kept = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2'], boxes: 2, refunded: ['tx-1', 'tx-2'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDREJECTED', 'SUCCESS'] })
+    live.rows = [voided(kept), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', state: 'refund_rejected', word: 'REFUNDREJECTED' }), tx({ id: 'tx-2' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => {
+      if (id === 'tx-1') throw new ShippoError('server', 500)
+      return tx({ id })
+    })
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'accepted' })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const answer = await voidLabel({ shipmentId: 's1' })
+    logged.mockRestore()
+    expect(answer).toEqual({ ok: false, message: 'Refund asked for 1 of 2 labels. Label 1: Shippo could not be reached. Nothing changed. Try again. Press Check refund to read it again.' })
+    const saved = /\{\\"labels.*?\}(?=")/.exec(JSON.stringify(live.executed.at(-1)))?.[0].replace(/\\"/g, '"')
+    expect(JSON.parse(saved!)).toMatchObject({ refundWord: 'REFUNDREJECTED', refundWords: ['REFUNDREJECTED', 'REFUNDPENDING'] })
+    // the card has Check refund for this, and no Void label
+    expect(refundViewOf(decodeLabels(saved!, 'tx-1'), new Date())).toMatchObject({ kind: 'rejected' })
+  })
+
+  test('"Refund asked for X of Y labels": Y is the labels that needed asking at this press, so a refund already under way before it is not counted (re-review 3, T2)', async () => {
+    // label 1's refund was asked before and is pending at Shippo; label 2 still stands and Shippo refuses it
+    const kept = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2'], boxes: 2, refunded: ['tx-1', 'tx-2'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDPENDING', 'SUCCESS'] })
+    const pending = tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDPENDING' })
+    live.rows = [voided(kept), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([pending, tx({ id: 'tx-2' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => (id === 'tx-1' ? pending : tx({ id })))
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'refused', messages: [] })
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Refund asked for 0 of 1 labels. Label 2: Shippo refused the refund. The label may have been used. Look at it in Shippo.' })
+    expect(vi.mocked(refundLabel).mock.calls.map((call) => call[0])).toEqual(['tx-2'])
+    // and one accepted beside one already pending is 1 of 2 only when both needed asking: here label 3 is accepted, label 2 refused, label 1 was pending
+    const three = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2', 'tx-3'], boxes: 3, refunded: ['tx-1', 'tx-2', 'tx-3'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDPENDING', 'SUCCESS', 'SUCCESS'] })
+    live.rows = [voided(three), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([pending, tx({ id: 'tx-2' }), tx({ id: 'tx-3' })])
+    vi.mocked(refundLabel).mockImplementation(async (id) => (id === 'tx-2' ? { kind: 'refused', messages: [] } : { kind: 'accepted' }))
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Refund asked for 1 of 2 labels. Label 2: Shippo refused the refund. The label may have been used. Look at it in Shippo.' })
+  })
+
   test('any other voided shipment is voided already: Shippo is not asked', async () => {
     for (const label of [null, asked(), asked({ refundWord: 'REFUNDREJECTED' })]) {
       live.rows = [voided(label)]
@@ -828,13 +944,48 @@ describe('a voided shipment whose label still stands at Shippo: the refund never
     const saved = JSON.stringify(live.executed.at(-1))
     expect(saved).toContain('tx-2')
     expect(saved).toContain('SUCCESS')
-    // the list unreadable: nothing is read on a guess, nothing changes
-    live.rows = [voided(short)]
-    live.executed = []
-    vi.mocked(listLabelsOf).mockRejectedValue(new ShippoError('server', 500))
+  })
+
+  test('Check refund on a short voided shipment when ONLY the list cannot be read: the answer comes from the labels on record, and says the list could not be read (re-review 2, S6)', async () => {
+    const UNREAD = "Shippo could not list this shipment's labels. Try again."
+    const short = (extra: Record<string, unknown> = {}) => JSON.stringify({ labels: [], transactions: ['tx-1'], boxes: 2, refunded: ['tx-1'], askedAt: '2026-12-15T10:00:00.000Z', ...extra })
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(listLabelsOf).mockRejectedValue(new ShippoError('server', 500))
+    // the record knows the refund is final: said from the record, with nothing read label by label and nothing written
+    live.rows = [voided(short({ settled: true }))]
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: `The refund is final. ${UNREAD}` } })
+    expect(getTransaction).not.toHaveBeenCalled()
+    expect(live.executed).toHaveLength(1)
+    // not final yet: the label on record is read by its own id, and what it says is said and kept
+    live.rows = [voided(short())]
+    live.executed = []
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, state: 'refunded', word: 'REFUNDPENDING' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: `Refund asked. Shippo has not settled it yet. ${UNREAD}` } })
+    live.rows = [voided(short()), [{ id: 's1' }]]
+    live.executed = []
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, state: 'refunded', word: 'REFUNDED' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: `The refund is final. ${UNREAD}` } })
+    expect(JSON.stringify(live.executed.at(-1))).toContain('settled')
+    live.rows = [voided(short()), [{ id: 's1' }]]
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, state: 'refund_rejected', word: 'REFUNDREJECTED' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: `Shippo did not refund this label. Look at it in Shippo. ${UNREAD}` } })
+    // the labels cannot be read either: nothing is known and nothing changed
+    live.rows = [voided(short())]
+    live.executed = []
+    vi.mocked(getTransaction).mockRejectedValue(new ShippoError('server', 500))
     expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo could not be reached. Nothing changed. Try again.' })
     expect(live.executed).toHaveLength(1)
+    // a machine with no usable key says that, once
+    live.rows = [voided(short({ settled: true }))]
+    vi.mocked(listLabelsOf).mockRejectedValue(new ShippoError('refused'))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo is not set up on this machine.' })
+    // the list was read and a label put on record, then Shippo dropped: "Nothing changed" would not be true, so it is not said
+    live.rows = [voided(short()), [{ id: 's1' }]]
+    live.executed = []
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDPENDING' }), tx({ id: 'tx-2' })])
+    vi.mocked(getTransaction).mockRejectedValue(new ShippoError('timeout'))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo listed another label, and it is on record now. Its refund could not be read. Press Check refund again.' })
+    expect(JSON.stringify(live.executed.at(-1))).toContain('tx-2')
     logged.mockRestore()
   })
 })
@@ -996,6 +1147,9 @@ describe('Undo delivered on a Shippo label (review 2, I3)', () => {
       expect(undone()).toContain('delivered_at = null')
     }
     expect(live.batches).toHaveLength(7)
+    // the read is best effort, so it takes the short limit (5 s), not a read's 15: a slow Shippo does not hold the press (re-review 2, S3)
+    expect(vi.mocked(getTransaction).mock.calls.every((call) => call[0] === 'tx-1' && call[1]?.timeoutMs === SHIPPO_TIMEOUT_MS)).toBe(true)
+    expect(SHIPPO_TIMEOUT_MS).toBe(5_000)
     // the carrier cannot be asked: shipped, as before (Refresh tracking puts it right), and the undo still goes through
     live.rows = [row()]
     live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }, { rows: [{ step: 'shipped' }] }]]

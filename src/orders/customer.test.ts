@@ -107,7 +107,7 @@ test('receiptDay always says the year, and is empty for what is no day', () => {
 
 test('paymentWords: how it was paid in a few words', () => {
   expect(paymentWords({ status: 'paid', day: '2026-12-05', how: 'cash', refundedCents: 0 })).toBe('Paid Dec 5, 2026 in cash')
-  expect(paymentWords({ status: 'paid', day: '2026-12-05', how: 'transfer', refundedCents: 0 })).toBe('Paid Dec 5, 2026 by transfer')
+  expect(paymentWords({ status: 'paid', day: '2026-12-05', how: 'transfer', refundedCents: 0 })).toBe('Paid Dec 5, 2026 by bank transfer')
   expect(paymentWords({ status: 'paid', day: '2026-12-05', how: 'online', refundedCents: 0 })).toBe('Paid Dec 5, 2026 online')
   expect(paymentWords({ status: 'paid', day: '2026-12-05', how: null, refundedCents: 0 })).toBe('Paid Dec 5, 2026')
   expect(paymentWords({ status: 'paid', day: null, how: null, refundedCents: 0 })).toBe('Paid')

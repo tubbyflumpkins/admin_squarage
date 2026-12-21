@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { saveOrderDetails } from './actions'
 import CustomerCard from './CustomerCard'
+import { hydrationProblems } from '@/lib/hydrates'
 
 vi.mock('./actions', () => ({ saveOrderDetails: vi.fn() }))
 afterEach(() => vi.clearAllMocks())
@@ -154,4 +155,9 @@ test('closing with a change asks first; Discard closes without saving', async ()
   await userEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(saveOrderDetails).not.toHaveBeenCalled()
+})
+
+test('drawn by the server on one day and zone and by the browser on another: the same page, no hydration error', async () => {
+  expect((await hydrationProblems(() => <CustomerCard customer={website} />)).problems).toEqual([])
+  expect((await hydrationProblems(() => <CustomerCard customer={customer()} />)).problems).toEqual([])
 })

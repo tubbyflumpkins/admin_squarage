@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
 import ConfirmButton from '@/kit/ConfirmButton'
@@ -18,8 +18,8 @@ import TextLink from '@/kit/TextLink'
 import Toggle from '@/kit/Toggle'
 import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
-import { dayOfInstant, formatDay, type Day } from '@/kit/days'
-import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, restFailedWords, statusWord } from './labels'
+import { dayOfInstant, formatDay, formatTime, timeOfInstant, type Day } from '@/kit/days'
+import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, failedBoxNext, listedWords, restFailedWords, statusWord } from './labels'
 import {
   addTrackingByHand,
   buyShippingLabel,
@@ -119,7 +119,7 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
 
         {view.labelBeforeChange && <Notice tone="danger">A label was bought for the old address. Void it and buy again.</Notice>}
         {!view.labelBeforeChange && view.trackingBeforeChange && <Notice tone="neutral">This tracking was added before the address changed.</Notice>}
-        {view.unsettled && <Unsettled shipment={view.unsettled} />}
+        {view.unsettled && <Unsettled key={view.unsettled.id} shipment={view.unsettled} />}
         {live.length > 0 && shipments}
         {buying}
         {!canShip && carrier && (
@@ -333,14 +333,24 @@ function Unsettled({ shipment }: { shipment: ShipmentView }) {
   const check = useAction(checkLabelPurchase, { onDone: (data) => toast.show(data.message) })
   const release = useAction(releaseLabelAttempt, { onDone: (data) => toast.show(data.message) })
   const releasableAt = shipment.createdMs + RELEASE_AFTER_MS
-  const old = Date.now() >= releasableAt
+  // The first draw is what the server read (`releasable`), on the server and in the browser alike: the browser's clock is never read while
+  // drawing, or the page the server sent and the one the browser makes of it could hold different elements (a hydration error). The clock is
+  // read after, by a timer that offers the release when its time comes without a reload
+  const [due, setDue] = useState(false)
+  useEffect(() => {
+    if (shipment.releasable) return
+    const timer = setTimeout(() => setDue(true), Math.max(0, releasableAt - Date.now()))
+    return () => clearTimeout(timer)
+  }, [shipment.releasable, releasableAt])
+  const old = shipment.releasable || due
   return (
     <Notice tone="danger">
       <span className="flex flex-col gap-2">
         <span>We could not confirm this label. Check again.</span>
         {!old && (
           <span>
-            It can be released from {new Date(releasableAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' })}.
+            {/* The studio's time in the kit's own words ("3:05pm"): the same on any machine, whatever its zone or locale */}
+            It can be released from {formatTime(timeOfInstant(new Date(releasableAt)))}.
           </span>
         )}
         <span className="flex flex-wrap items-center gap-3">
@@ -350,6 +360,9 @@ function Unsettled({ shipment }: { shipment: ShipmentView }) {
           {old && <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Release this attempt" confirmLabel="Release it for good?" busy={release.busy} onConfirm={() => void release.run({ shipmentId: shipment.id })} />}
         </span>
         {old && <span>Only do this if no label arrived. If one shows up later in Shippo, void it there.</span>}
+        {/* Nothing in the code can keep this rule (the row does not hold which Shippo key made the attempt), so it is said where the button is pressed:
+            the check before a release asks THIS machine's Shippo account, and a copy of the office on a test key would find nothing and release a real purchase */}
+        {old && <span>Release it only on the machine that tried to buy this label. Another machine may ask a different Shippo account and find nothing.</span>}
         {(check.message ?? release.message) && <span>{check.message ?? release.message}</span>}
       </span>
     </Notice>
@@ -443,7 +456,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           (which reads the list again) stays for as long as the record is short, also once the refund that was asked is final */}
       {isVoided && !shipment.released && shipment.short && shipment.short.missing > 0 && (
         <Notice tone="danger">
-          Shippo listed {shipment.short.read} of {shipment.short.boxes} labels for this shipment. No refund was asked for the rest. Check refund reads Shippo&apos;s list again.
+          {listedWords(shipment.short)} No refund was asked for the rest. Check refund reads Shippo&apos;s list again.
         </Notice>
       )}
       {/* The rest failed at Shippo: no label was made for them, so nothing is left to give back */}
@@ -467,7 +480,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           <span className="flex flex-col gap-2">
             <span>
               {shipment.short.missing === 0
-                ? `${restFailedWords(shipment.short)} ${shipment.short.boxes - shipment.short.read === 1 ? 'That box has' : 'Those boxes have'} no label. Look at it in Shippo.`
+                ? `${restFailedWords(shipment.short)} ${failedBoxNext(shipment.short)}`
                 : `${shipment.short.read} of ${shipment.short.boxes} labels read.${shipment.short.failed > 0 ? ` Shippo lists ${shipment.short.failed} as failed.` : ''} The rest were paid for too. Read them again.`}
             </span>
             <span>

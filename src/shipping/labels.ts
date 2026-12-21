@@ -250,6 +250,23 @@ export function pickRefundWord(words: readonly string[]): string | null {
   return null
 }
 
+/**
+ * The word kept for a label whose refund Shippo has just accepted, until Check refund reads Shippo's own word for it: a refund under way. Used where a
+ * press learned each label's state without a second read (a Void label on a voided shipment that did not finish).
+ */
+export const REFUND_ASKED_WORD = 'REFUNDPENDING'
+
+/**
+ * What the words of a voided shipment's labels make of its record: whether every refund is final, the one word that decides the card (pickRefundWord),
+ * and each label's own word while they differ (none when they agree, there is one label, or all is final).
+ */
+export function refundRecordOf(words: readonly string[]): { settled: boolean; refundWord: string | null; refundWords: string[]; differ: boolean } {
+  const meanings = words.map(refundMeaning)
+  const settled = meanings.every((one) => one === 'refunded')
+  const differ = words.length > 1 && new Set(meanings).size > 1
+  return { settled, refundWord: settled ? null : pickRefundWord(words), refundWords: settled || !differ ? [] : [...words], differ }
+}
+
 const REFUND_PHRASE = { refunded: 'refunded', asked: 'refund asked', rejected: 'not refunded', standing: 'still good' } as const
 
 /** Each label's refund in words, in the record's order: "Label 1: not refunded. Label 2: still good." */
@@ -287,11 +304,11 @@ export function refundViewOf(stored: StoredLabels, now: Date, since: string | nu
 
 /**
  * What a card says of a live shipment's labels when some were given back and not all, or null. Counted against the boxes when there are more boxes than
- * labels on record: a void while a label was still being made gives back every label on record, and that refund is said too. (Fewer labels than boxes
- * is `labelsShort`.)
+ * labels on record: a void while a label was still being made gives back every label on record, and that refund is said too. A box whose label failed
+ * at Shippo has no label to give back and is not counted, so the count is the one the void's own answer gave. (Fewer labels than boxes is `labelsShort`.)
  */
 export function labelNotice(stored: StoredLabels): string | null {
-  const all = Math.max(stored.transactionIds.length, stored.boxes ?? 0)
+  const all = Math.max(stored.transactionIds.length, (stored.boxes ?? 0) - stored.failed)
   if (stored.refunded.length > 0 && stored.refunded.length < all) return `${stored.refunded.length} of ${all} labels refunded. Void again to finish.`
   return null
 }
@@ -314,6 +331,20 @@ export function labelsShort(stored: StoredLabels): ShortLabels | null {
 
 /** Said when the rest of a shipment's labels failed at Shippo: on the card, the Shipping page and in what a read answers. */
 export const restFailedWords = (short: ShortLabels): string => `Shippo made ${short.read} of ${short.boxes} labels. It lists the ${short.boxes - short.read === 1 ? 'other' : 'others'} as failed.`
+
+/**
+ * What to do about a box whose label failed at Shippo, said with restFailedWords on a live shipment: it has no label, and the way to ship it is
+ * another label for that box alone (the card's Buy another label, with the boxes cut down to it). Not said of a voided shipment: nothing is shipping.
+ */
+export const failedBoxNext = (short: ShortLabels): string =>
+  short.boxes - short.read === 1 ? 'That box has no label. To ship it, buy another label for that box alone.' : 'Those boxes have no label. To ship them, buy another label for those boxes alone.'
+
+/**
+ * Said of a voided shipment whose list was short of its boxes, with a label not accounted for: how many labels Shippo listed, of the ones that can
+ * exist. A box Shippo lists as failed has no label, so it is said by itself and never counted as a label that was not listed.
+ */
+export const listedWords = (short: ShortLabels): string =>
+  `Shippo listed ${short.read} of ${short.boxes - short.failed} labels for this shipment.${short.failed > 0 ? ` It lists ${short.failed} more as failed.` : ''}`
 
 /** A label as Shippo's own list of a rate holds it (shippo.ts' Transaction, the parts the record needs). */
 export type ListedLabel = { id: string; state: string; labelUrl: string | null }
@@ -440,8 +471,3 @@ export function waitedWords(days: number): string {
 /** How many days the Delivered list reaches back. */
 export const DELIVERED_LATELY_DAYS = 30
 
-/** The service word a hand-over's shipment row holds (a local delivery or a pickup done, markHandedOff), and what its button said while the order page had one. */
-export const HANDOFF: Record<'local_delivery' | 'pickup', { button: string; service: string }> = {
-  local_delivery: { button: 'Mark delivered', service: LOCAL_DELIVERY_LABEL },
-  pickup: { button: 'Mark picked up', service: 'Pickup' },
-}

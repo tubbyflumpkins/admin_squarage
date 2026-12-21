@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
+import { hydrationProblems } from '@/lib/hydrates'
 import OrderShippingCard from './OrderShippingCard'
-import { addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel } from './shipActions'
+import { addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel } from './shipActions'
 import type { OrderShippingView, ShipmentView } from './shipView'
 
 vi.mock('./shipActions', () => ({
@@ -10,7 +11,6 @@ vi.mock('./shipActions', () => ({
   buyShippingLabel: vi.fn(),
   checkLabelPurchase: vi.fn(),
   getLabelPrices: vi.fn(),
-  markHandedOff: vi.fn(),
   markShipmentDelivered: vi.fn(),
   readShipmentLabels: vi.fn(),
   refreshTracking: vi.fn(),
@@ -34,7 +34,7 @@ const view = (over: Partial<OrderShippingView> = {}): OrderShippingView => ({
 })
 const shipment = (over: Partial<ShipmentView> = {}): ShipmentView => ({
   id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: '1ZTRACK', trackingUrl: 'https://carrier.test/1ZTRACK', labelUrls: ['https://shippo.test/l.pdf'], status: 'shipped', costCents: 1210,
-  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, short: null, createdMs: Date.now(), refund: null, released: null, releasedFound: false, removed: false, removable: null, undoDelivered: false, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
+  shippedDay: '2026-12-16', deliveredDay: null, throughShippo: true, labelNotice: null, short: null, createdMs: Date.now(), releasable: false, refund: null, released: null, releasedFound: false, removed: false, removable: null, undoDelivered: false, email: { state: 'none', words: 'Email not sent', action: 'Send now' }, ...over,
 })
 const rates = [
   { rateId: 'r-ground', carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 1210, estimatedDays: 5 },
@@ -263,7 +263,6 @@ describe('what an order may do', () => {
       const { unmount } = draw(view({ delivery, service: null }))
       expect(screen.queryAllByRole('button')).toEqual([])
       expect(screen.queryByText('Label to')).toBeNull()
-      expect(markHandedOff).not.toHaveBeenCalled()
       unmount()
     }
   })
@@ -358,12 +357,48 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
     expect(screen.getByText(/It can be released from /)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Release it/ })).toBeNull()
+    expect(screen.queryByText(/only on the machine/)).toBeNull()
+  })
+
+  test('the release time is the studio\'s, in the kit\'s words, whatever this machine\'s zone', () => {
+    // made at 12:00 in the studio (20:00 UTC): released from 12:30pm
+    draw(view({ unsettled: shipment({ id: 'b1', status: 'buying', throughShippo: false, labelUrls: [], createdMs: Date.parse(TODAY_MIDDAY) }) }))
+    expect(screen.getByText('It can be released from 12:30pm.')).toBeInTheDocument()
+  })
+
+  test('the first draw is the server\'s reading, never this machine\'s clock; the release is offered when its time comes, with no reload', () => {
+    vi.useFakeTimers()
+    try {
+      // The server read the row 29 minutes old. This machine's clock is 10 seconds short of the 30 minutes
+      draw(view({ unsettled: shipment({ id: 'b1', status: 'buying', throughShippo: false, labelUrls: [], createdMs: Date.now() - (30 * 60_000 - 10_000), releasable: false }) }))
+      expect(screen.getByText(/It can be released from /)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Release this attempt' })).toBeNull()
+      act(() => { vi.advanceTimersByTime(9_000) })
+      expect(screen.queryByRole('button', { name: 'Release this attempt' })).toBeNull()
+      act(() => { vi.advanceTimersByTime(1_500) })
+      expect(screen.getByRole('button', { name: 'Release this attempt' })).toBeInTheDocument()
+      expect(screen.queryByText(/It can be released from /)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('drawn by the server just before the 30 minutes and by the browser just after, in another zone: the same page, no hydration error', async () => {
+    // The row was made 30 minutes before the moment between the two machines' clocks: the server reads "not yet", the browser's clock says "now"
+    const made = Date.parse('2026-12-11T00:00:00Z') - 30 * 60_000
+    const unsettled = shipment({ id: 'b1', status: 'buying', throughShippo: false, labelUrls: [], createdMs: made, releasable: false })
+    const { words, problems } = await hydrationProblems(() => <ToastProvider><OrderShippingCard view={view({ unsettled, shipments: [shipment({ status: 'delivered', deliveredDay: '2026-12-09' })] })} today="2026-12-10" /></ToastProvider>)
+    expect(problems).toEqual([])
+    expect(words).toContain('It can be released from 4pm.')
+    expect(words).not.toContain('Release this attempt')
   })
 
   test('30 minutes on, the owner\'s Release is offered with its warning, and takes two presses', async () => {
     vi.mocked(releaseLabelAttempt).mockResolvedValue({ ok: true, data: { message: 'Released. You can get label prices again.' } })
-    draw(view({ unsettled: shipment({ id: 'b1', status: 'buying', throughShippo: false, labelUrls: [], createdMs: Date.now() - 31 * 60_000 }) }))
+    draw(view({ unsettled: shipment({ id: 'b1', status: 'buying', throughShippo: false, labelUrls: [], createdMs: Date.now() - 31 * 60_000, releasable: true }) }))
     expect(screen.getByText('Only do this if no label arrived. If one shows up later in Shippo, void it there.')).toBeInTheDocument()
+    // the rule nothing else keeps, said where the button is pressed: only where the label was bought (re-review 2, S8)
+    expect(screen.getByText('Release it only on the machine that tried to buy this label. Another machine may ask a different Shippo account and find nothing.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Release this attempt' }))
     expect(releaseLabelAttempt).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Release it for good?' }))
@@ -390,7 +425,7 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
 
   test('the other label failed at Shippo: the card says that box has no label, never that it was paid for; a voided one says it quietly and has no Check refund once refunded (re-review R5)', () => {
     const { unmount } = draw(view({ shipments: [shipment({ short: { read: 1, boxes: 2, failed: 1, missing: 0 } })] }))
-    expect(screen.getByText('Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. Look at it in Shippo.')).toBeInTheDocument()
+    expect(screen.getByText('Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. To ship it, buy another label for that box alone.')).toBeInTheDocument()
     expect(screen.queryByText(/were paid for/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Read labels again' })).toBeInTheDocument()
     unmount()
@@ -414,6 +449,12 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
     expect(screen.getByText(words)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Check refund' }))
     expect(refreshTracking).toHaveBeenCalledWith({ shipmentId: 's1' })
+  })
+
+  test('voided short with one box failed and one label not listed: the count is of the labels that can exist, and the failed box is said by itself (re-review 2, S5)', () => {
+    draw(view({ shipments: [shipment({ status: 'voided', short: { read: 1, boxes: 3, failed: 1, missing: 1 }, refund: { kind: 'asked', day: null, word: null } })] }))
+    expect(screen.getByText("Shippo listed 1 of 2 labels for this shipment. It lists 1 more as failed. No refund was asked for the rest. Check refund reads Shippo's list again.").closest('[role="alert"]')).not.toBeNull()
+    expect(screen.queryByText(/1 of 3/)).toBeNull()
   })
 
   test('a shipment with no Shippo label has Remove tracking or Undo delivered (two presses), never the word void', async () => {
@@ -523,6 +564,15 @@ describe('a voided label\'s refund, by Shippo\'s words (S-N1)', () => {
     voidedWith({ kind: 'standing', day: ago(2), word: 'SUCCESS', each: 'Label 1: not refunded. Label 2: still good.' })
     expect(screen.getByText('Label 1: not refunded. Label 2: still good.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Void label' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check refund' })).toBeInTheDocument()
+  })
+
+  test('after a Void label that asked the good label and was refused the rejected one: each label\'s state, the rejection, Check refund, and no Void label or "still good" (re-review 2, S4)', () => {
+    voidedWith({ kind: 'rejected', day: ago(0), word: 'REFUNDREJECTED', each: 'Label 1: not refunded. Label 2: refund asked.' })
+    expect(screen.getByText('Label 1: not refunded. Label 2: refund asked.')).toBeInTheDocument()
+    expect(screen.getByText('Shippo did not refund this label. Look at it in Shippo.')).toBeInTheDocument()
+    expect(screen.queryByText(/still good/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Void label' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Check refund' })).toBeInTheDocument()
   })
 

@@ -95,6 +95,13 @@ describe('a shipment as the card is given it', () => {
     expect(shipmentViewOf(row({ labelUrl: null, shippoTransactionId: null, carrier: 'Freight Co', trackingNumber: 'PRO123' }), null, true, NOW).undoDelivered).toBe(false)
   })
 
+  test('releasable is the server\'s reading of the 30 minutes, at the moment the row is read: the card draws from it, never from its own clock', () => {
+    const made = (minutesAgo: number) => row({ status: 'buying', labelUrl: null, shippoTransactionId: null, createdAt: new Date(NOW.getTime() - minutesAgo * 60_000) })
+    expect(shipmentViewOf(made(29.99), null, true, NOW).releasable).toBe(false)
+    expect(shipmentViewOf(made(30), null, true, NOW).releasable).toBe(true)
+    expect(shipmentViewOf(made(45), null, true, NOW).releasable).toBe(true)
+  })
+
   test('it never carries a Shippo id: the transaction is read for whether there is one, and no more', () => {
     expect(JSON.stringify(shipmentViewOf(row(), null, true, NOW))).not.toContain('tx1')
   })
