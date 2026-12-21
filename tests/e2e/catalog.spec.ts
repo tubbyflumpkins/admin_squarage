@@ -1372,7 +1372,11 @@ test("Undo after each kind of photo move puts every row back exactly: to another
   await expect(tilesIn('Oak / Small')).toHaveText(['E2E oak small'])
 
   // 6. The photos changed behind the page since the move: Undo is refused in plain words and writes nothing
+  // The move's answer carries the page's fresh photos behind it: wait for all of it, so the page holds what the move
+  // left and not what is about to be changed under it (it would rightly stop offering Undo if it saw that)
+  const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().includes(`/products/${id}`))
   await menu('E2E birch large', 'Move to Every option')
+  await (await saved).finished()
   await expect(photos.getByRole('button', { name: 'Undo', exact: true })).toBeVisible()
   await database()`update catalog_photos set position = position + 100 where id = ${drawing}`
   const behind = await rowsOf(id)
