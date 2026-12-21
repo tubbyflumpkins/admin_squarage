@@ -1,5 +1,5 @@
 import { fakePromotionCodes } from '@/store/checkoutFakes'
-import { createDiscountCode, discountCodesKind, discountDeps, makeCreateDiscountCode, makeCreateStripeCode, newWelcomeCode, shopHost } from './discount'
+import { createDiscountCode, discountCodesKind, discountDeps, makeCreateDiscountCode, makeCreateStripeCode, newWelcomeCode, shopHost, welcomeLinkOf } from './discount'
 
 const EMAIL = 'someone@squarage.test'
 const TOKEN = 'fake-admin-token'
@@ -148,6 +148,11 @@ describe('DISCOUNT_CODES: which kind of code a new subscriber gets', () => {
     for (const value of ['', '  ', 'shopify', 'Shopify', 'STRIPE', 'Stripe', 'stripe!', 'true', '1']) expect(discountCodesKind({ DISCOUNT_CODES: value })).toBe('shopify')
     expect(discountCodesKind({ DISCOUNT_CODES: 'stripe' })).toBe('stripe')
     expect(discountCodesKind({ DISCOUNT_CODES: ' stripe\n' })).toBe('stripe')
+    // The form of the welcome email's link a code made now would be mailed with: what the Emails tab's sample shows
+    expect(welcomeLinkOf({})).toBe('query')
+    expect(welcomeLinkOf({ DISCOUNT_CODES: 'shopify' })).toBe('query')
+    expect(welcomeLinkOf({ DISCOUNT_CODES: 'STRIPE' })).toBe('query')
+    expect(welcomeLinkOf({ DISCOUNT_CODES: ' stripe\n' })).toBe('fragment')
   })
 
   test('unset: the route is handed the Shopify maker alone, the very function it always had, and nothing that could ask Stripe', () => {

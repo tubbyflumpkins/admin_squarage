@@ -2,6 +2,7 @@
 
 import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
+import { welcomeLinkOf } from '@/email-capture/discount'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { textNumberOf } from '@/orders/customer'
@@ -38,7 +39,7 @@ export async function sendTestEmail(input: unknown): Promise<ActionResult<{ mess
   try {
     const user = await requireSectionForAction('emails')
     const { template } = testSchema.parse(input)
-    const sample = sampleEmail(template, await readSamplePhotos().catch(() => []), undefined, false, textNumberOf(process.env.STUDIO_TEXT_NUMBER))
+    const sample = sampleEmail(template, await readSamplePhotos().catch(() => []), undefined, false, textNumberOf(process.env.STUDIO_TEXT_NUMBER), welcomeLinkOf())
     const result = await sendMail({
       to: user.email,
       subject: `[Test] ${sample.subject}`,

@@ -234,6 +234,16 @@ test('sendAnswer: what a press is told', () => {
   expect(sendAnswer({ kind: 'failed', reason: 'The send failed.' })).toEqual({ ok: false, message: 'It did not send. The send failed.' })
 })
 
+test('the welcome sample shows the link a code made now is mailed with: the query for a Shopify code (and when no form is named), the fragment on www for a Stripe code', () => {
+  const sample = (...form: ['query' | 'fragment'] | []) => sampleEmail('welcome', [], undefined, false, null, ...form).html
+  expect(sample()).toContain('href="https://squarage.com/collections?discount=WELCOME10-SAMPLE"')
+  expect(sample('query')).toBe(sample())
+  expect(sample('fragment')).toContain('href="https://www.squarage.com/collections#discount=WELCOME10-SAMPLE"')
+  expect(sample('fragment')).not.toContain('?discount=')
+  // No other template has such a link: the form changes nothing of them
+  for (const name of TEMPLATES.filter((one) => one !== 'welcome')) expect(sampleEmail(name, [], undefined, false, null, 'fragment')).toEqual(sampleEmail(name, []))
+})
+
 test('the Emails tab shows every template: each has a name and renders with the invented order, and every kind an order can send is among them', () => {
   for (const name of TEMPLATES) {
     const mail = sampleEmail(name, [])

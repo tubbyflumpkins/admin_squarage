@@ -4,6 +4,7 @@ import { refusalOf } from '@/payments/refusal'
 import { promotionCodes, welcomeCoupon, type PromotionCodes } from '@/payments/stripe'
 import { DeadlineError, withDeadline } from './deadline'
 import type { SubscribeDeps } from './subscribe'
+import type { WelcomeLink } from './welcomeEmail'
 
 // The welcome discount a new subscriber gets: 10% off, valid 30 days. Two makers, chosen by DISCOUNT_CODES:
 // - `shopify` (and unset): a code in Shopify, exactly as the old admin made it (makeCreateDiscountCode). While the
@@ -160,6 +161,15 @@ type Env = { [name: string]: string | undefined }
  */
 export function discountCodesKind(env: Env = process.env): 'shopify' | 'stripe' {
   return env.DISCOUNT_CODES?.trim() === 'stripe' ? 'stripe' : 'shopify'
+}
+
+/**
+ * The form of the welcome email's link a code made now is mailed with (welcomeEmail.ts): the fragment for a Stripe
+ * code, the query for a Shopify one. For the Emails tab's sample and its test send, so the owner reads what a
+ * subscriber is sent; a real send goes by the code itself (handleSubscribe), not by this.
+ */
+export function welcomeLinkOf(env: Env = process.env): WelcomeLink {
+  return discountCodesKind(env) === 'stripe' ? 'fragment' : 'query'
 }
 
 export type StripeCodeOptions = {

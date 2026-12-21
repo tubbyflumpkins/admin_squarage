@@ -275,3 +275,13 @@ test('the popup\'s endpoint under DISCOUNT_CODES=stripe: a new subscriber\'s cod
   const [after] = await database()`select discount_code, stripe_promotion_code_id, consent_marketing from email_subscribers where id = ${row.id}`
   expect(after).toMatchObject({ discount_code: answer.discountCode, stripe_promotion_code_id: made.id, consent_marketing: false })
 })
+
+test('the Emails tab\'s welcome sample follows DISCOUNT_CODES: on the server that makes Stripe codes it shows the fragment link on www, as a subscriber would be sent', async ({ page, context }) => {
+  await context.addCookies([await sessionCookie(admin, CODES_SERVER)])
+  await page.goto(`${CODES_SERVER}/emails`)
+  await expect(page.getByRole('heading', { level: 1, name: 'Emails' })).toBeVisible()
+  const frame = page.locator('iframe')
+  await expect(frame).toHaveAttribute('srcdoc', /Welcome to Squarage/)
+  await expect(frame).toHaveAttribute('srcdoc', /href="https:\/\/www\.squarage\.com\/collections#discount=WELCOME10-SAMPLE"/)
+  await expect(frame).not.toHaveAttribute('srcdoc', /\?discount=/)
+})

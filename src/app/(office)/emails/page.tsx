@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { requireSection } from '@/auth/access'
+import { welcomeLinkOf } from '@/email-capture/discount'
 import { todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
 import { pageOf, readSamplePhotos, readSent, readSubscribers } from '@/mail/queries'
@@ -31,8 +32,10 @@ export default async function EmailsPage({ searchParams }: { searchParams: Promi
   const [photos, sent, subscribers] = await Promise.all([readSamplePhotos().catch(() => []), readSent(sentPage), readSubscribers(subscribersPage)])
   // The studio's number for texts is the server's setting: the ready-for-pickup sample shows it as it will be sent
   const textNumber = textNumberOf(process.env.STUDIO_TEXT_NUMBER)
+  // And the welcome sample's link is the one a code made now is mailed with (DISCOUNT_CODES)
+  const welcomeLink = welcomeLinkOf()
   const templates = TEMPLATES.map((name) => {
-    const email = sampleEmail(name, photos, LOCAL_WORDMARK, true, textNumber)
+    const email = sampleEmail(name, photos, LOCAL_WORDMARK, true, textNumber, welcomeLink)
     return { name, label: TEMPLATE_NAMES[name], subject: email.subject, html: email.html }
   })
   const today = todayInStudio()

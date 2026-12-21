@@ -1,4 +1,4 @@
-import { welcomeEmailHtml, WELCOME_SUBJECT } from '@/email-capture/welcomeEmail'
+import { welcomeEmailHtml, WELCOME_SUBJECT, type WelcomeLink } from '@/email-capture/welcomeEmail'
 import { photoAddress, type FeedSettings } from '@/store/feed'
 import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, receiptEmail, shippedEmail, type EmailLine, type RenderedEmail } from './orderEmails.email'
 
@@ -39,8 +39,10 @@ const LOCAL_PHOTO = '/images/email/wordmark.png'
  * line shows the wordmark file as its photo, so the photo column is seen. A test send passes neither.
  * `textNumber` is the studio's number for texts as the server has it set (shown as it will be sent), or null:
  * the ready-for-pickup sample then asks for a reply only, as the real one would.
+ * `welcomeLink` is the form the welcome email's link has for a code made now (welcomeLinkOf, by DISCOUNT_CODES):
+ * the sample shows what a subscriber is sent. No other template reads it.
  */
-export function sampleEmail(name: TemplateName, photos: readonly string[], wordmarkUrl?: string, preview = false, textNumber: string | null = null): RenderedEmail {
+export function sampleEmail(name: TemplateName, photos: readonly string[], wordmarkUrl?: string, preview = false, textNumber: string | null = null, welcomeLink: WelcomeLink = 'query'): RenderedEmail {
   const lines = sampleLines(preview && photos.length === 0 ? [LOCAL_PHOTO] : photos)
   const orderUrl = 'https://www.squarage.com/order/sample'
   const whose = { number: 1001, customerName: 'Sample Customer', orderUrl, wordmarkUrl, preview }
@@ -67,7 +69,7 @@ export function sampleEmail(name: TemplateName, photos: readonly string[], wordm
         refundedCents: 0,
       })
     case 'welcome':
-      return { subject: WELCOME_SUBJECT, html: welcomeEmailHtml('WELCOME10-SAMPLE'), text: '' }
+      return { subject: WELCOME_SUBJECT, html: welcomeEmailHtml('WELCOME10-SAMPLE', welcomeLink), text: '' }
     case 'confirmation':
       return confirmationEmail({
         number: 1001,
