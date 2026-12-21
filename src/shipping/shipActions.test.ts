@@ -889,6 +889,25 @@ describe('a voided shipment whose label still stands at Shippo: the refund never
     expect(refundViewOf(decodeLabels(after, 'tx-1'), new Date())).toMatchObject({ kind: 'standing' })
   })
 
+  test('Void label on a voided shipment where a label gave no answer but the record just written is settled: the card has no Check refund, so the answer never says to press it (U2)', async () => {
+    const kept = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2'], boxes: 2, refunded: ['tx-1', 'tx-2'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDED', 'SUCCESS'] })
+    live.rows = [voided(kept), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDED' }), tx({ id: 'tx-2', state: 'refunded', word: 'REFUNDED' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => {
+      if (id === 'tx-1') throw new ShippoError('server', 500)
+      return tx({ id, state: 'refunded', word: 'REFUNDED' })
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const answer = await voidLabel({ shipmentId: 's1' })
+    logged.mockRestore()
+    const saved = /\{\\"labels.*?\}(?=")/.exec(JSON.stringify(live.executed.at(-1)))?.[0].replace(/\\"/g, '"')
+    expect(JSON.parse(saved!)).toMatchObject({ settled: true })
+    expect(refundViewOf(decodeLabels(saved!, 'tx-1'), new Date())).not.toMatchObject({ kind: 'rejected' })
+    expect(answer.ok).toBe(false)
+    expect(answer).not.toMatchObject({ message: expect.stringContaining('Check refund') })
+    expect(answer).toMatchObject({ message: expect.stringContaining('Label 1: Shippo could not be reached.') })
+  })
+
   test('Void label on a voided shipment where a label gave no answer and its word on record is a rejection: the write leaves no label "still good", so the answer says Check refund, never "Void again" (re-review 3, T1)', async () => {
     const kept = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2'], boxes: 2, refunded: ['tx-1', 'tx-2'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDREJECTED', 'SUCCESS'] })
     live.rows = [voided(kept), [{ id: 's1' }]]

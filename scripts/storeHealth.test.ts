@@ -73,6 +73,14 @@ test('the money and day columns of a checkout are what Stripe shows: its total w
   expect(HEALTH_QUERIES.silent).toContain("at time zone 'America/Los_Angeles'")
 })
 
+test('a silent checkout is dated by the day its session ended (its expiry, set by admin), and the output says so', () => {
+  // A checkout row is reused for later sessions, so the day it was made can be days before the session that matters
+  expect(HEALTH_QUERIES.silent).toContain("to_char(c.expires_at at time zone 'America/Los_Angeles', 'YYYY-MM-DD') as day")
+  expect(HEALTH_QUERIES.silent).not.toContain('c.created_at')
+  const text = healthLines({ ...clear, silent: [{ checkoutEnd: 'aaa111', sessionEnd: 'bbb222', day: '2026-12-23', cents: 100, total: true }] }).join('\n')
+  expect(text).toContain('the day shown is the day its session ended')
+})
+
 test('every query only reads', () => {
   for (const text of Object.values(HEALTH_QUERIES)) {
     expect(text.trimStart().startsWith('select')).toBe(true)

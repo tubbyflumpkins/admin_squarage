@@ -385,7 +385,8 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
         const stillGood = refundWord !== null && refundMeaning(refundWord) === 'standing'
         const again = unanswered.size > 0 || unfinished > 0
         const next = unanswered.size === 0 ? '' : stillGood ? 'Void again to finish. ' : ''
-        const tail = refusedAny && !again ? ' Look at it in Shippo.' : unanswered.size > 0 && !stillGood ? ' Press Check refund to read it again.' : ''
+        // Check refund is on the card only while the record is not settled: a record just written settled has none, so it is not named (U2)
+        const tail = refusedAny && !again ? ' Look at it in Shippo.' : unanswered.size > 0 && !stillGood && !settled ? ' Press Check refund to read it again.' : ''
         // Of the labels that needed asking this press: every one Shippo did not already show as given back or as being given back (re-review 3, T2)
         const asked = ids.filter((id) => !done.has(id) || accepted.has(id)).length
         const said = total > 1 && asked > 0 ? `Refund asked for ${accepted.size} of ${asked} labels. ${next}` : ''
