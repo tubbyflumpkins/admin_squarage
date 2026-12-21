@@ -386,3 +386,47 @@ describe('13, 14. failures', () => {
     expect((await call({ email: EMAIL, consentMarketing: false })).status).toBe(500)
   })
 })
+
+// Stripe codes (DISCOUNT_CODES=stripe): the route hands in createStripeCode too, and it is used in place of the
+// Shopify maker. Every test above runs without it and is as it was: with the setting unset nothing changed.
+describe('a new subscriber with Stripe codes', () => {
+  const PROMOTION = 'promo_unit0001'
+  const stripeDeps = (createStripeCode: SubscribeDeps['createStripeCode'] = vi.fn(async () => ({ code: CODE, promotionCodeId: PROMOTION }))) => ({ ...deps(), createStripeCode })
+
+  test('consenting: one code made for the row about to be saved, by its id alone; the promotion code\'s id stored beside the code; then one welcome email', async () => {
+    const d = stripeDeps()
+    expect(await call({ email: EMAIL, consentMarketing: true }, d)).toEqual({ status: 200, body: { success: true, message: 'Successfully subscribed to newsletter', discountCode: CODE } })
+    const row = written()
+    expect(row.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    // The id, and nothing else: the email never goes to the maker
+    expect(d.createStripeCode).toHaveBeenCalledExactlyOnceWith(row.id)
+    expect(d.createDiscountCode).not.toHaveBeenCalled()
+    expect(row).toMatchObject({ email: EMAIL, discountCode: CODE, stripePromotionCodeId: PROMOTION, consentMarketing: true })
+    expect(d.sendWelcomeEmail).toHaveBeenCalledExactlyOnceWith(EMAIL, CODE)
+  })
+
+  test.each([
+    ['no code', async () => null],
+    ['Stripe throwing', async () => Promise.reject(new Error(`Stripe said no for ${EMAIL}`))],
+    ['a code with no text', async () => ({ code: '', promotionCodeId: PROMOTION })],
+  ])('consenting, %s: PENDING is stored with no promotion code id, no code answered, no email, and Shopify is not asked instead', async (_, createStripeCode) => {
+    const d = stripeDeps(vi.fn(createStripeCode))
+    const answer = await call({ email: EMAIL, consentMarketing: true, discountCode: 'mine' }, d)
+    expect(answer).toEqual({ status: 200, body: { success: true, message: 'Successfully subscribed to newsletter' } })
+    expect(written()).toMatchObject({ discountCode: 'PENDING', consentMarketing: true })
+    expect(written()).not.toHaveProperty('stripePromotionCodeId')
+    expect(d.createDiscountCode).not.toHaveBeenCalled()
+    expect(d.sendWelcomeEmail).not.toHaveBeenCalled()
+  })
+
+  test('not consenting, or already subscribed: no code is made at all', async () => {
+    const d = stripeDeps()
+    await call({ email: EMAIL, consentMarketing: false }, d)
+    expect(written()).not.toHaveProperty('stripePromotionCodeId')
+    fake.results = [[{ consentMarketing: true, discountCode: 'PENDING' }]]
+    // A PENDING subscriber is left alone: no code is made for them later
+    expect((await call({ email: EMAIL, consentMarketing: true }, d)).body).toMatchObject({ isExisting: true })
+    expect(d.createStripeCode).not.toHaveBeenCalled()
+    expect(d.createDiscountCode).not.toHaveBeenCalled()
+  })
+})

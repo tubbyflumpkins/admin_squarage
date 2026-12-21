@@ -6,9 +6,15 @@ import { emailSubscribers } from '@/db/schema'
 import { createRateLimit } from '@/lib/rateLimit'
 import { checkEmail } from './validate'
 
-/** The outside calls, handed in so tests never reach Shopify or Resend. */
+/** The outside calls, handed in so tests never reach Shopify, Stripe or Resend. */
 export type SubscribeDeps = {
   createDiscountCode(email: string): Promise<string | null>
+  /**
+   * Handed in only while new subscribers get Stripe codes (DISCOUNT_CODES=stripe, discount.ts): then it is asked in
+   * place of createDiscountCode, with the id of the row about to be saved and never the email, and the promotion
+   * code's id it answers is stored beside the code. Left out, everything here is as it was before Stripe codes.
+   */
+  createStripeCode?(subscriberId: string): Promise<{ code: string; promotionCodeId: string } | null>
   sendWelcomeEmail(to: string, code: string): Promise<void>
   now(): Date
 }
@@ -21,7 +27,7 @@ export type SubscribeInput = { body: unknown; apiKey: string | null; ip: string;
 
 export type SubscribeAnswer = { status: number; body: Record<string, unknown> }
 
-/** Stored instead of a code when Shopify made none, as the old route stores it. */
+/** Stored instead of a code when none was made (by Shopify, or by Stripe), as the old route stores it. */
 const PENDING = 'PENDING'
 const UNIQUE_VIOLATION = '23505'
 
@@ -121,12 +127,22 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
       })
     }
 
+    // The row's id, made before the code: a Stripe code names its subscriber by it
+    const id = randomUUID()
     let madeCode: string | null = null
+    let promotionCodeId: string | null = null
     if (consentMarketing) {
       try {
-        madeCode = (await deps.createDiscountCode(email)) || null
+        if (deps.createStripeCode) {
+          const made = await deps.createStripeCode(id)
+          madeCode = made?.code || null
+          promotionCodeId = madeCode && made?.promotionCodeId ? made.promotionCodeId : null
+        } else {
+          madeCode = (await deps.createDiscountCode(email)) || null
+        }
       } catch {
         madeCode = null
+        promotionCodeId = null
       }
       if (!madeCode) {
         console.warn('Email capture: no discount code was made; stored PENDING')
@@ -136,10 +152,12 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
     const discountCode = madeCode || bodyCode
 
     await db.insert(emailSubscribers).values({
-      id: randomUUID(),
+      id,
       email,
       source,
       discountCode,
+      // Only beside a Stripe code that was made: never with a Shopify code, PENDING or the body's own
+      ...(promotionCodeId === null ? {} : { stripePromotionCodeId: promotionCodeId }),
       consentMarketing,
       consentTimestamp: consentMarketing ? now : null,
       ipAddress: input.ip,
