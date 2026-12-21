@@ -38,8 +38,11 @@ export type LinkWebhook = {
  * once an order paid with it is recorded. A code the owner made in the Dashboard is never touched.
  */
 export type CodeWebhook = {
-  /** Whether a subscriber's row holds this promotion code id: admin made the code. */
-  isOurs: (promotionCodeId: string) => Promise<boolean>
+  /**
+   * The subscriber's row that holds this promotion code id (admin made the code), as its code's text, or null when
+   * no row holds it (a code made in Stripe's Dashboard). Throws when the table cannot be read.
+   */
+  ownCode: (promotionCodeId: string) => Promise<{ code: string | null } | null>
   /** Switches the code off at Stripe. Throws when it was not switched off. */
   switchOff: (promotionCodeId: string) => Promise<void>
 }
@@ -85,11 +88,24 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
   if (effect.kind === 'unreadable_paid') return run(unreadablePaymentBatch(record, checkoutId, effect.reference, at))
 
   const { facts } = effect
+  // The discount code's text, read once BEFORE the batch and never inside it: a paid event must not fail, or wait, on
+  // the subscribers' table. `unread`: the read failed, so the order keeps the promotion code's id and whose code it is
+  // is asked again after the answer. null: no promotion code, or one no subscriber holds.
+  let own: { code: string | null } | 'unread' | null = null
+  if (facts.promotionCodeId !== null && deps.codes) {
+    try {
+      own = await deps.codes.ownCode(facts.promotionCodeId)
+    } catch {
+      own = 'unread'
+    }
+  }
+  const codeText = own === null || own === 'unread' ? null : own.code
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     const found = await deps.readCheckout(checkoutId)
     let batch: EventBatch
     let others: string[] = []
-    // The promotion code a CART was paid with (a link takes no code: one paid with a discount raises its task, and its code is left alone)
+    // The promotion code a CART was paid with, when it is admin's own or could not be told (a link takes no code: one
+    // paid with a discount raises its task, and its code is left alone)
     let paidWith: string | null = null
     if (found === 'none') {
       batch = unknownCheckoutBatch(record, checkoutId, facts.paymentIntentId, at)
@@ -108,10 +124,10 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
         linkName = linkCustomerName(rows, row.shareOption!)
         others = await links.openSessions(row.shareToken!, row.id)
       }
-      if (row.kind === 'cart') paidWith = facts.promotionCodeId
+      if (row.kind === 'cart' && own !== null) paidWith = facts.promotionCodeId
       const flags = checkPaid(row, facts, linkChanged)
       const ids = { projectId: found.projectId ?? randomUUID(), lineIds: row.lines.map(() => randomUUID()), emailId: randomUUID() }
-      batch = paidCheckoutBatch(record, { row, marker: row.marker }, facts, flags, orderRecordOf(row, facts, flags, linkName), at, ids)
+      batch = paidCheckoutBatch(record, { row, marker: row.marker }, facts, flags, orderRecordOf(row, facts, flags, linkName, codeText), at, ids)
     }
     try {
       const ran = await run(batch)
@@ -126,7 +142,7 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
       // (never for an event recorded already: its first delivery did this)
       if (paidWith !== null && deps.codes && (ran.handled === 'paid' || ran.handled === 'paid_differs')) {
         const promotionCodeId = paidWith
-        const work = () => endOwnCode(promotionCodeId, deps)
+        const work = () => endOwnCode(promotionCodeId, own !== 'unread', deps)
         if (deps.defer) deps.defer(work)
         else await work()
       }
@@ -158,14 +174,15 @@ const CODE_ATTEMPTS = 2
 
 /**
  * Switches off the promotion code an order was paid with, when a subscriber's row holds its id (admin made it).
+ * `known`: the read before the batch said it is admin's own; otherwise that read failed and it is asked here.
  * Tried twice; then one line, naming the promotion code by its id and nothing else (the owner switches it off in
  * Stripe by that id). Never throws: the order is recorded, and nothing here can change what Stripe was told.
  */
-async function endOwnCode(promotionCodeId: string, deps: CheckoutWebhookDeps): Promise<void> {
+async function endOwnCode(promotionCodeId: string, known: boolean, deps: CheckoutWebhookDeps): Promise<void> {
   const log = deps.log ?? ((line: string) => console.error(line))
   for (let attempt = 1; attempt <= CODE_ATTEMPTS; attempt++) {
     try {
-      if (!(await deps.codes!.isOurs(promotionCodeId))) return
+      if (!known && (await deps.codes!.ownCode(promotionCodeId)) === null) return
       await deps.codes!.switchOff(promotionCodeId)
       return
     } catch {

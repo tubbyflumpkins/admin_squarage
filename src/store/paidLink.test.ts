@@ -86,6 +86,8 @@ function stand(found: CheckoutRead, options: { rows?: LinkRow[]; others?: string
       return found
     }),
     links,
+    // No subscriber holds any promotion code, unless a test hands in its own
+    codes: { ownCode: async () => null, switchOff: async () => {} },
   }
   return { sent, reads, expired, linkReads, asked, deps }
 }
@@ -387,16 +389,17 @@ describe('a link paid with a discount', () => {
     expect(logs.join(' ')).not.toContain('promo_unitLink1')
   })
 
-  test('a link\'s payment never switches a code off, though the promotion code is one of admin\'s own', async () => {
-    const { deps } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1'] })
+  test('a link\'s payment never switches a code off, though the promotion code is one of admin\'s own: the order holds its text, and that is all', async () => {
+    const { deps, sent } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1'] })
     const asked: string[] = []
     const off: string[] = []
-    const answer = await post({ ...deps, codes: { isOurs: async (id) => { asked.push(id); return true }, switchOff: async (id) => void off.push(id) } }, body('checkout.session.completed', discounted()))
+    const answer = await post({ ...deps, codes: { ownCode: async (id) => (asked.push(id), { code: 'WELCOME10-UNIT01' }), switchOff: async (id) => void off.push(id) } }, body('checkout.session.completed', discounted()))
     expect(answer.status).toBe(200)
+    expect(sent[0].map(textOf).find((one) => one.sql.includes('insert into orders'))!.params).toContain('WELCOME10-UNIT01')
     // The link's own after-work (its other sessions expired) and nothing for the code
     expect(answer.later).toHaveLength(1)
     for (const work of answer.later ?? []) await work()
-    expect([asked, off]).toEqual([[], []])
+    expect([asked, off]).toEqual([['promo_unitLink1'], []])
   })
 
   test('a link paid with none: the same statements in the same places, a discount of 0 and no code, and no email_subscribers read at all', async () => {

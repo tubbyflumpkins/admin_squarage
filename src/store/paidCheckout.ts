@@ -389,8 +389,12 @@ export type OrderRecord = {
   taxCents: number
   /** What Stripe took off for a discount code (`orders.discount_cents`): Stripe's figure, 0 with none. */
   discountCents: number
-  /** The Stripe promotion code it came by, or null: the order's `discount_code` is the code's text found by it, else this id (paidStatements.ts). */
-  promotionCodeId: string | null
+  /**
+   * The order's `discount_code`: the code's text when admin made the code (a subscriber's row holds its promotion
+   * code id; read before the batch, paidFulfil.ts), else the Stripe promotion code's id (a code made in Stripe's
+   * Dashboard, or a text that could not be read). Null with no promotion code.
+   */
+  discountCode: string | null
 }
 
 /** The name an order made from a website checkout has when no one gave one. */
@@ -401,8 +405,9 @@ export const FALLBACK_NAME = 'Website customer'
  * Stripe's, and the row keeps the phone and the name as typed); otherwise Stripe's own, since that is what was
  * paid for. The discount is Stripe's too, on any order (a link's that was discounted all the same adds up to the money that came, and its task says to look). The name is the shipping name, else the contact's, else a link's customer name (`linkName`: only for a
  * link's checkout), else "Website customer". The email is Stripe's, else the contact's when it is a valid one.
+ * `codeText` is the discount code's text as admin holds it, when it does (null otherwise: the promotion code's id is kept).
  */
-export function orderRecordOf(row: PaidRow, facts: PaidFacts, flags: readonly Flag[], linkName = ''): OrderRecord {
+export function orderRecordOf(row: PaidRow, facts: PaidFacts, flags: readonly Flag[], linkName = '', codeText: string | null = null): OrderRecord {
   const offer = matchedOffer(row, facts)
   const pickup = row.delivery === 'pickup'
   const verified = !flags.includes('delivery')
@@ -425,6 +430,6 @@ export function orderRecordOf(row: PaidRow, facts: PaidFacts, flags: readonly Fl
     shippingCents: facts.shippingCents,
     taxCents: facts.taxCents,
     discountCents: facts.discountCents,
-    promotionCodeId: facts.promotionCodeId,
+    discountCode: facts.promotionCodeId === null ? null : clean(codeText) || facts.promotionCodeId,
   }
 }

@@ -67,6 +67,8 @@ function stand(read: (id: string) => CheckoutRead | Promise<CheckoutRead>, answe
       reads.push(id)
       return read(id)
     }),
+    // No subscriber holds any promotion code, unless a test hands in its own
+    codes: { ownCode: async () => null, switchOff: async () => {} },
   }
   return { deps, sent, reads }
 }
@@ -316,7 +318,7 @@ describe('a cart paid with a discount code', () => {
     session({ amount_total: 46_500, total_details: { amount_discount: 5_000, amount_tax: 0, amount_shipping: 1500 }, discounts: [{ coupon: 'invented-coupon', promotion_code: 'promo_unitCart1' }], ...over })
   const flat = (statements: SQL[]) => statements.map(textOf).map((one) => ({ sql: one.sql.replace(/\s+/g, ' '), params: one.params }))
 
-  test('10% off the lines: paid, no task; the order insert writes Stripe\'s discount and looks the code up by the promotion code\'s id, keeping the id when admin has no text', async () => {
+  test('10% off the lines: paid, no task; the order insert writes Stripe\'s discount and, for a code no subscriber holds, the promotion code\'s id', async () => {
     const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
     expect(await post(deps, body('checkout.session.completed', discounted()))).toMatchObject({ status: 200, paidOrderNumber: 41 })
     const texts = flat(sent[0])
@@ -326,7 +328,8 @@ describe('a cart paid with a discount code', () => {
     expect(record.params).not.toContain(true)
     const order = texts.find((one) => one.sql.includes('insert into orders'))!
     expect(order.sql).toContain('discount_cents, discount_code')
-    expect(order.sql).toContain('coalesce((select s.discount_code from email_subscribers s where s.stripe_promotion_code_id = $')
+    // The code is a plain value: the batch never reads the subscribers' table
+    expect(texts.map((one) => one.sql).join(' ')).not.toContain('email_subscribers')
     expect(order.params).toEqual(expect.arrayContaining(['order-unit', 1500, 0, 5_000, 'promo_unitCart1', 46_500, 'pi_unitPaid']))
     // What Stripe took is the total after the discount
     expect(order.params).not.toContain(51_500)
@@ -370,23 +373,87 @@ describe('a cart paid with a discount code', () => {
   })
 })
 
+// The code's text is read BEFORE the batch and handed to it as a plain value: a paid event never fails, and never
+// waits, on the subscribers' table. Whatever that read does, the order is made.
+describe("the order's discount code: the text when a subscriber holds the promotion code, read before the batch", () => {
+  const PROMO = 'promo_unitCart1'
+  const discounted = () => session({ amount_total: 46_500, total_details: { amount_discount: 5_000, amount_tax: 0, amount_shipping: 1500 }, discounts: [{ coupon: null, promotion_code: PROMO }] })
+  const flat = (statements: SQL[]) => statements.map(textOf).map((one) => ({ sql: one.sql.replace(/\s+/g, ' '), params: one.params }))
+  const orderOf = (sent: SQL[][]) => flat(sent[0]).find((one) => one.sql.includes('insert into orders'))!
+  const run = async (ownCode: CodeWebhook['ownCode']) => {
+    const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    const answer = await post({ ...deps, codes: { ownCode, switchOff: async () => {} } }, body('checkout.session.completed', discounted()))
+    return { answer, sent }
+  }
+
+  test("admin's own code: the order holds its text, and no statement of the batch names the subscribers' table", async () => {
+    const asked: string[] = []
+    const { answer, sent } = await run(async (id) => (asked.push(id), { code: 'WELCOME10-UNIT01' }))
+    expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
+    expect(asked).toEqual([PROMO])
+    expect(orderOf(sent).params).toContain('WELCOME10-UNIT01')
+    expect(orderOf(sent).params).not.toContain(PROMO)
+    expect(flat(sent[0]).map((one) => one.sql).join(' ')).not.toContain('email_subscribers')
+    expect(logs.join(' ')).not.toContain('WELCOME10-UNIT01')
+  })
+
+  test('a code no subscriber holds, or a row whose code is empty: the promotion code\'s id', async () => {
+    for (const found of [null, { code: null }, { code: '' }, { code: '   ' }]) {
+      const { sent } = await run(async () => found)
+      expect(orderOf(sent).params).toContain(PROMO)
+    }
+  })
+
+  test("the read failing (the table missing a column, the database slow): the event is still answered 200 and the order is made, with the promotion code's id", async () => {
+    const { answer, sent } = await run(async () => {
+      throw Object.assign(new Error(`column s.stripe_promotion_code_id does not exist, ${EMAIL}`), { code: '42703' })
+    })
+    expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
+    expect(orderOf(sent).params).toContain(PROMO)
+    expect(orderOf(sent).params).toEqual(expect.arrayContaining(['order-unit', 5_000, 46_500]))
+    cleanLogs()
+  })
+
+  test('no promotion code on the session: nothing is read', async () => {
+    const asked: string[] = []
+    const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    await post({ ...deps, codes: { ownCode: async (id) => (asked.push(id), null), switchOff: async () => {} } })
+    expect(asked).toEqual([])
+    expect(orderOf(sent).params).not.toContain(PROMO)
+  })
+
+  test('the row changing while the payment is recorded reads the checkout again, and the code only once', async () => {
+    const asked: string[] = []
+    let sends = 0
+    const { deps, reads } = stand(() => ({ row: row(), projectId: 'project-unit' }), (statements) => {
+      sends += 1
+      if (sends === 1) throw Object.assign(new Error('x'), { code: CHANGED })
+      return paidAnswer(statements, 41)
+    })
+    const answer = await post({ ...deps, codes: { ownCode: async (id) => (asked.push(id), { code: 'WELCOME10-UNIT01' }), switchOff: async () => {} } }, body('checkout.session.completed', discounted()))
+    expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
+    expect(reads).toHaveLength(2)
+    expect(asked).toEqual([PROMO])
+  })
+})
+
 // A welcome code carries no limit on its uses at Stripe (Stripe counts a use when Pay is pressed, paid or not), so
 // admin switches its OWN code off once an order paid with it is recorded: after the answer, best effort, tried twice.
 describe('a code admin made is switched off after its order is recorded', () => {
   const PROMO = 'promo_unitCart1'
   const discounted = (over: Record<string, unknown> = {}) =>
     session({ amount_total: 46_500, total_details: { amount_discount: 5_000, amount_tax: 0, amount_shipping: 1500 }, discounts: [{ coupon: null, promotion_code: PROMO }], ...over })
-  /** The codes' world stood in: whether the id is a subscriber's, and a Stripe that fails the first `failures` switches. */
+  /** The codes' world stood in: the subscriber's row that holds the id (or none), and a Stripe that fails the first `failures` switches. */
   function codesOf(options: { ours?: boolean; failures?: number; readFailures?: number } = {}) {
     const asked: string[] = []
     const off: string[] = []
     let failures = options.failures ?? 0
     let readFailures = options.readFailures ?? 0
     const codes: CodeWebhook = {
-      isOurs: async (id) => {
+      ownCode: async (id) => {
         asked.push(id)
         if (readFailures-- > 0) throw new Error(`select … from email_subscribers where email = ${EMAIL}`)
-        return options.ours ?? true
+        return (options.ours ?? true) ? { code: 'WELCOME10-UNIT01' } : null
       },
       switchOff: async (id) => {
         off.push(id)
@@ -397,14 +464,14 @@ describe('a code admin made is switched off after its order is recorded', () => 
   }
   const PAID_LINE = 'Stripe event …654321 (checkout.session.completed): paid, order #41'
 
-  test('its own code: handed over to run after the answer, then asked for once and switched off once; nothing is logged', async () => {
+  test('its own code: handed over to run after the answer, then switched off once, with no second read of the row; nothing is logged', async () => {
     const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }))
     const { asked, off, codes } = codesOf()
     const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
     expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
     expect(answer.later).toHaveLength(1)
-    // Nothing before the answer
-    expect([asked, off]).toEqual([[], []])
+    // Before the answer: the one read, and no call to Stripe
+    expect([asked, off]).toEqual([[PROMO], []])
     await answer.later![0]()
     expect([asked, off]).toEqual([[PROMO], [PROMO]])
     expect(logs).toEqual([PAID_LINE])
@@ -418,13 +485,24 @@ describe('a code admin made is switched off after its order is recorded', () => 
     expect(off).toEqual([PROMO])
   })
 
-  test('a promotion code no subscriber holds (one the owner made in the Dashboard) is never switched off', async () => {
+  test('a promotion code no subscriber holds (one the owner made in the Dashboard) is never switched off: nothing is handed over', async () => {
     const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }))
     const { asked, off, codes } = codesOf({ ours: false })
     const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
-    for (const work of answer.later ?? []) await work()
+    expect(answer.later).toBeUndefined()
     expect([asked, off]).toEqual([[PROMO], []])
     expect(logs).toEqual([PAID_LINE])
+  })
+
+  test('the read before the batch failed, so it is not known whose the code is: the after-work reads again, and switches off only its own', async () => {
+    for (const ours of [true, false]) {
+      const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+      const { asked, off, codes } = codesOf({ ours, readFailures: 1 })
+      const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
+      await answer.later![0]()
+      expect(asked).toEqual([PROMO, PROMO])
+      expect(off).toEqual(ours ? [PROMO] : [])
+    }
   })
 
   test('Stripe failing once: tried once more, and nothing is logged', async () => {
@@ -436,15 +514,14 @@ describe('a code admin made is switched off after its order is recorded', () => 
     expect(logs).toEqual([PAID_LINE])
   })
 
-  test('failing twice (Stripe, or the read): the event is still answered 200 with its order, the work does not throw, and one line names the promotion code by its id and nothing else', async () => {
-    for (const options of [{ failures: 2 }, { readFailures: 2 }]) {
+  test('failing twice (Stripe, or every read): the event is still answered 200 with its order, the work does not throw, and one line names the promotion code by its id and nothing else', async () => {
+    for (const options of [{ failures: 2 }, { readFailures: 3 }]) {
       logs = []
       const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }))
-      const { asked, off, codes } = codesOf(options)
+      const { off, codes } = codesOf(options)
       const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
       expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
       await expect(answer.later![0]()).resolves.toBeUndefined()
-      expect(asked).toEqual([PROMO, PROMO])
       expect(off).toHaveLength(options.failures ?? 0)
       expect(logs).toEqual([PAID_LINE, `Stripe promotion code ${PROMO}: could not be switched off after its order was paid.`])
       cleanLogs()
@@ -459,7 +536,7 @@ describe('a code admin made is switched off after its order is recorded', () => 
     expect(off).toEqual([PROMO])
   })
 
-  test('no discount, a discount with no promotion code, or an event already recorded: nothing is handed over and nothing is asked', async () => {
+  test('no discount, a discount with no promotion code, or an event already recorded: nothing is handed over and nothing is switched off', async () => {
     const duplicate = (): unknown[][] => {
       throw Object.assign(new Error('x'), { code: '22012' })
     }
@@ -469,11 +546,11 @@ describe('a code admin made is switched off after its order is recorded', () => 
       [body('checkout.session.completed', discounted()), duplicate],
     ] as const) {
       const { deps } = answerOf ? stand(() => ({ row: row(), projectId: 'project-unit' }), answerOf) : stand(() => ({ row: row(), projectId: 'project-unit' }))
-      const { asked, off, codes } = codesOf()
+      const { off, codes } = codesOf()
       const answer = await post({ ...deps, codes }, payload)
       expect(answer.status).toBe(200)
       expect(answer.later).toBeUndefined()
-      expect([asked, off]).toEqual([[], []])
+      expect(off).toEqual([])
     }
   })
 })

@@ -549,16 +549,19 @@ describe('a discount', () => {
   })
 
   describe('the order made', () => {
-    test('the discount is Stripe\'s figure and the promotion code\'s id is kept for the code to be found by', () => {
-      expect(orderRecordOf(row(), off(), [])).toMatchObject({ discountCents: 5_000, promotionCodeId: 'promo_invented1', shippingCents: 1_500, taxCents: 0 })
+    test('the discount is Stripe\'s figure; the code is its text when admin made it (handed in, read before the batch), else the promotion code\'s id', () => {
+      expect(orderRecordOf(row(), off(), [])).toMatchObject({ discountCents: 5_000, discountCode: 'promo_invented1', shippingCents: 1_500, taxCents: 0 })
+      expect(orderRecordOf(row(), off(), [], '', 'INVENTED10-AAAAAA').discountCode).toBe('INVENTED10-AAAAAA')
+      for (const none of [null, '', '   ']) expect(orderRecordOf(row(), off(), [], '', none).discountCode).toBe('promo_invented1')
     })
 
-    test('no discount: 0 and no code', () => {
-      expect(orderRecordOf(row(), facts(), [])).toMatchObject({ discountCents: 0, promotionCodeId: null })
+    test('no discount: 0 and no code, whatever text is handed in', () => {
+      expect(orderRecordOf(row(), facts(), [])).toMatchObject({ discountCents: 0, discountCode: null })
+      expect(orderRecordOf(row(), facts(), [], '', 'INVENTED10-AAAAAA').discountCode).toBeNull()
     })
 
     test('a link\'s order that was discounted all the same holds what Stripe took off: the order then adds up to the money, and the task says to look', () => {
-      expect(orderRecordOf(linkRow(), off(), ['amount'])).toMatchObject({ discountCents: 5_000, promotionCodeId: 'promo_invented1' })
+      expect(orderRecordOf(linkRow(), off(), ['amount'])).toMatchObject({ discountCents: 5_000, discountCode: 'promo_invented1' })
     })
   })
 

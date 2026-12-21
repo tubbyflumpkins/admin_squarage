@@ -49,9 +49,11 @@ export function liveLinkWebhook(): LinkWebhook {
 /** The welcome codes on this server: a subscriber's row found by the promotion code's id, and Stripe's switch. */
 export function liveCodeWebhook(): CodeWebhook {
   return {
-    isOurs: async (promotionCodeId) => {
-      const answer = await database().execute(sql`select 1 as found from email_subscribers s where s.stripe_promotion_code_id = ${promotionCodeId} limit 1`)
-      return answer.rows.length > 0
+    // At most one row: the unique index of migration 0007
+    ownCode: async (promotionCodeId) => {
+      const answer = await database().execute(sql`select s.discount_code from email_subscribers s where s.stripe_promotion_code_id = ${promotionCodeId} limit 1`)
+      const [row] = answer.rows as { discount_code?: unknown }[]
+      return row === undefined ? null : { code: typeof row.discount_code === 'string' ? row.discount_code : null }
     },
     switchOff: async (promotionCodeId) => {
       const codes = promotionCodes()

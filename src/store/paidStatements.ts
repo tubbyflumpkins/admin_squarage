@@ -135,12 +135,9 @@ export function paidCheckoutBatch(
   const completes = link === null ? pays : recordedAs(event.id, [...PAYS, 'paid_twice'])
   // What was refunded of this payment before its order existed (a refund ahead of its order, payments/statements.ts): on the order from its first row, null when none waits
   const refundedAhead = refundAheadCents(facts.paymentIntentId)
-  // The discount code the order shows: the code's text when admin made it (a subscriber's welcome code, found by the promotion
-  // code's id: at most one row, by the unique index of migration 0007), else that id (a code made in Stripe's Dashboard). With no
-  // promotion code nothing is looked up, so an order with no discount never reads email_subscribers.
-  const discountCode = order.promotionCodeId === null
-    ? sql`null::text`
-    : sql`coalesce((select s.discount_code from email_subscribers s where s.stripe_promotion_code_id = ${order.promotionCodeId} limit 1), ${order.promotionCodeId})::text`
+  // The discount code the order shows, as a plain value (the code's text when admin made it, else the promotion code's id): it was
+  // read before this batch (paidFulfil.ts), so no statement here names email_subscribers and a paid event never fails on that table.
+  const discountCode = sql`${order.discountCode}::text`
   const orderInsert = link === null
     ? sql`
       insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, tax_cents, discount_cents, discount_code, placed_day, project_id,
