@@ -243,7 +243,8 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 - [ ] **GO (links).**
 - [ ] 2. **Set `LINKS_CHECKOUT=site` on labs' Production and redeploy.**
 - [ ] 3. **Checks:** `/orders` shows no "No checkout" chips; a test link (smallest amount, Dylan as customer) opens on `www.squarage.com/custom/<token>` and Pay Now goes to `/checkout?link=…&option=…`. Section 5's link order.
-- [ ] 4. **Old Shopify drafts:** in `site` mode labs no longer polls Shopify and never deletes a draft. A customer holding an old Shopify invoice address can still pay there unseen. Close or delete the open draft orders in Shopify by hand once the switch is on.
+- [ ] 4. **Old Shopify drafts, the same day, right after step 3's checks pass:** in `site` mode labs no longer polls Shopify and never deletes or changes a draft. A customer holding an old Shopify invoice address can still pay there unseen, at the old price. Close or delete **every** open draft order in Shopify by hand, and **write down which links had one** (in the operator's own notes, by the link's name in labs, never here). The note is what a rollback of this switch needs (section 6).
+- [ ] 5. **A rule for links from this day on.** A link whose order was cancelled cannot be paid again. Make a new link. Labs still shows such a link as open, and the website's checkout says it has been paid.
 
 ---
 
@@ -273,18 +274,23 @@ Dylan as the customer, a real card, the smallest product, delivery chosen so a l
 
 ## 6. Undo, per step
 
+**What Vercel's Instant Rollback gives on this plan** (https://vercel.com/docs/instant-rollback; confirm each project's plan when 1B step 16 is done). On Hobby it reaches **only the production deployment just before the current one**. So the first redeploy after a merge (new variables, a hotfix) puts the old code out of its reach, and the undo is then a revert, a push and a build. And **after any Instant Rollback, Vercel stops giving the production domain to new builds**: a fix that is pushed builds and does not go live until a deployment is promoted by hand. A rollback changes no variable: a switch that is a variable stays as it is set.
+
+**The order of an undo is the order of the switch backwards:** labs' switch, the site's switch (with the discount codes), the Stripe keys, admin's code.
+
 | Step | Undo | What stays, and why it is harmless |
 |---|---|---|
 | Migrations (3.5) | nothing to undo for the live code: additive, and the old code ignores the new columns and tables. A disaster only: restore from `before-storefront-<date>` on Dylan's word (rolls back every table, labs' and every order since) | the new tables and columns |
 | Shipping set-up copy (3.7) | per product, the Shipping card on Production (change, or Start over); Settings' Local delivery and Handling cards. It only filled what was empty, so nothing of the owner's was written over | none |
 | Photo option values (3.7, 3.8) | the Photos dialog shows them; a wrong one is changed there. Nothing old reads the column | none |
 | Steps backfill (3.9) | none needed: read by nobody old | steps, tokens, project names |
-| Admin deploy (4A.5) | Vercel Instant Rollback, then `git revert -m 1 <merge>` on `main` and push. **Only after the site's switch is unset** (the site in admin mode needs this admin) | website orders stay in `orders`; the new tables are read by nobody old |
+| Admin deploy (4A.5) | **Only after the site's switch and labs' switch are both unset** (the site in admin mode, and a link paid on the site, need this admin). **Before the first redeploy of admin:** Vercel Instant Rollback to the old admin; then `git revert -m 1 <merge>` on `main`, push, wait for the build, and **Promote that build by hand** (after a rollback Vercel stops giving the production domain to new builds). **After any redeploy** (4A step 10 with the Stripe keys, 4C step 1, 2D step 5, 4C step 6, a hotfix): Instant Rollback no longer reaches the old admin, so `git revert -m 1 <merge>` on `main`, push, and wait for the build | website orders stay in `orders`; the new tables are read by nobody old |
+| The site's address on admin (4C.1) | remove `STORE_SITE_URL` from admin's Production and redeploy: no order email is built and no receipt link shows, as before the step | emails already sent keep their link; it opens only while the site is in admin mode |
 | Stripe keys (4A.9) | remove `STRIPE_SECRET_KEY` (or all five) from Production, redeploy: payments off, the website's checkout answers `retry`. Disable the live endpoint | money taken: refund it in Stripe. An event that never reached admin can be resent from the Dashboard once the endpoint is back |
-| Site switch (4C.3) | **unset `NEXT_PUBLIC_CATALOG_SOURCE` and redeploy**, or Instant Rollback to the deployment before it (faster). Shopify still holds the products and checkout | carts in browsers hold admin's variant ids: their Shopify cart starts empty. Orders paid on the site stay in admin |
-| Site code (4C.2) | Vercel rollback, or revert on `main` | none |
-| Labs switch (4D.2) | unset `LINKS_CHECKOUT`, redeploy: links go back to their Shopify checkouts. **Links made in `site` mode have no Shopify draft**: they need Rebuild checkout | a link paid on the site stays paid |
-| Labs code (4B) | Vercel rollback / revert | `ships_like_variant_id` values stay, unread in Shopify mode |
+| Site switch (4C.3) | **Labs' switch first, or in the same minute** (the row below): a link that pays on the site lands on `/products` while the site is in Shopify mode. Then **unset `NEXT_PUBLIC_CATALOG_SOURCE` AND roll back**: Instant Rollback to the deployment before the switch is the fast part, and the variable must be unset as well, or the next build turns admin mode back on unannounced. After a rollback Vercel stops giving the production domain to new builds: **promote the next build by hand**. Without the rollback: unset the variable and redeploy. Shopify still holds the products and checkout. Undo the discount codes with it (the row below) | carts in browsers hold admin's variant ids: their Shopify cart starts empty. Orders paid on the site stay in admin |
+| Site code (4C.2) | Instant Rollback, or revert on `main`. After a rollback, promote the revert's build by hand | none |
+| Labs switch (4D.2) | unset `LINKS_CHECKOUT`, redeploy: links go back to their Shopify checkouts. **Before any customer is sent to a link again:** links made in `site` mode have no Shopify draft and need Rebuild checkout; and **every open link that was edited, re-priced or revoked while labs was in `site` mode is saved again in Shopify mode (an edit makes its draft match) or revoked and made again.** Its old draft still holds the old price, shipping and design, and labs shows nothing wrong on it. The note of 4D step 4 says which links had a draft | a link paid on the site stays paid |
+| Labs code (4B) | Instant Rollback, or revert. After a rollback, promote the revert's build by hand | `ships_like_variant_id` values stay, unread in Shopify mode |
 | Discount codes (2D step 5) | unset `DISCOUNT_CODES` on admin's Production and redeploy: new subscribers get Shopify codes again. **With the site's switch still on, those do not work in its checkout**: undo this only together with the site's switch (4C.3) | codes made in Stripe, the imported ones too, stay and work in Stripe's checkout until used or expired; `0007` stays (additive) |
 | `PHOTO_BACKUP` removal (section 7) | set it back to `on`, redeploy | none |
 
@@ -311,7 +317,7 @@ Most important first. Closed on `storefront-golive` (2026-12-20): the photo rout
 2. **Admin's branches are not joined** (1A steps 1 and 2).
 3. **Discount codes are joined (2D) and wait for the day**: the live coupon (2D step 2), the key's two permissions (1B step 10), then at the site's switch the setting, Resend's click tracking and the import (4C step 3a). A restricted key's two permissions are not run against Stripe anywhere (the sandbox's key is a plain secret key): the first welcome code on Production proves them (2D step 7). There is no $0 order path, by a written rule (1B step 20): such a payment is recorded `unreadable` with a to-do.
 4. **Apple Pay and Google Pay are unproven anywhere**; both domains must be registered (1B step 12).
-5. **Old open links cannot be paid after labs' switch** until "Ships like" is picked again (4D step 1); old Shopify drafts stay payable in Shopify unseen (4D step 4).
+5. **Old open links cannot be paid after labs' switch** until "Ships like" is picked again (4D step 1); old Shopify drafts stay payable in Shopify unseen until they are closed, the same day (4D step 4). A link whose order was cancelled cannot be paid again. Make a new link (4D step 5).
 6. **Labs' ship flow** is not written (1A step 8).
 7. **Rate limits are per server instance**; the firewall rules (4A step 12) are the only real limit.
 8. **Shippo's tracking webhook is not built** (Refresh tracking and Mark delivered by hand), and no address validation at checkout: a street that does not exist is priced, and USPS refuses its label only at purchase.
