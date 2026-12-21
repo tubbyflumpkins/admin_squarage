@@ -19,7 +19,7 @@ import Toggle from '@/kit/Toggle'
 import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
 import { dayOfInstant, formatDay, type Day } from '@/kit/days'
-import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, restFailedWords, statusWord } from './labels'
+import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, listedWords, restFailedWords, statusWord } from './labels'
 import {
   addTrackingByHand,
   buyShippingLabel,
@@ -443,7 +443,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           (which reads the list again) stays for as long as the record is short, also once the refund that was asked is final */}
       {isVoided && !shipment.released && shipment.short && shipment.short.missing > 0 && (
         <Notice tone="danger">
-          Shippo listed {shipment.short.read} of {shipment.short.boxes} labels for this shipment. No refund was asked for the rest. Check refund reads Shippo&apos;s list again.
+          {listedWords(shipment.short)} No refund was asked for the rest. Check refund reads Shippo&apos;s list again.
         </Notice>
       )}
       {/* The rest failed at Shippo: no label was made for them, so nothing is left to give back */}

@@ -448,7 +448,7 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       if (next !== null && changed) await database().execute(rememberSettled(shipment.id, next))
       revalidateOffice()
       const still = labelsShort(stored)
-      if (final) return ok({ message: still === null || still.missing === 0 ? 'The refund is final.' : `The refund is final. Shippo still lists ${still.read} of ${still.boxes} labels.` })
+      if (final) return ok({ message: still === null || still.missing === 0 ? 'The refund is final.' : `The refund is final. Shippo still lists ${still.read} of ${still.boxes - still.failed} labels.` })
       if (differ) return ok({ message: `${refundEach(words)}${problem === null ? '' : refundMeaning(problem) === 'standing' ? ' Void it again, or look at it in Shippo.' : ' Look at it in Shippo.'}` })
       if (problem !== null) return ok({ message: refundMeaning(problem) === 'rejected' ? 'Shippo did not refund this label. Look at it in Shippo.' : refundMeaning(problem) === 'standing' ? LABEL_STANDS : `Shippo's word for the refund: ${problem}.` })
       return ok({ message: 'Refund asked. Shippo has not settled it yet.' })

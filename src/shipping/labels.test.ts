@@ -18,6 +18,7 @@ import {
   refundViewOf,
   reencode,
   labelNotice,
+  listedWords,
   labelsShort,
   restFailedWords,
   withShippoList,
@@ -178,6 +179,9 @@ describe('a stored label', () => {
     // was asked is said all the same, counted against the boxes (re-review R4)
     expect(labelNotice(decodeLabels(JSON.stringify({ labels: [], transactions: ['t1'], boxes: 2, refunded: ['t1'] }), 't1'))).toBe('1 of 2 labels refunded. Void again to finish.')
     expect(labelNotice(decodeLabels(JSON.stringify({ labels: [], transactions: ['t1', 't2'], boxes: 3, refunded: ['t1'] }), 't1'))).toBe('1 of 3 labels refunded. Void again to finish.')
+    // a box whose label failed at Shippo has no label to give back: it is not counted, so the card agrees with the void's own answer ("1 of 2") (re-review 2, S5)
+    expect(labelNotice(decodeLabels(JSON.stringify({ labels: [], transactions: ['t1', 't2'], boxes: 3, refunded: ['t1'], failed: 1 }), 't1'))).toBe('1 of 2 labels refunded. Void again to finish.')
+    expect(labelNotice(decodeLabels(JSON.stringify({ labels: [], transactions: ['t1', 't2'], boxes: 3, refunded: ['t1', 't2'], failed: 1 }), 't1'))).toBeNull()
     // every label of every box given back is a void, not a notice
     expect(labelNotice(decodeLabels(JSON.stringify({ labels: [], transactions: ['t1', 't2'], boxes: 2, refunded: ['t1', 't2'] }), 't1'))).toBeNull()
   })
@@ -228,6 +232,10 @@ describe('fewer labels on record than boxes, and what Shippo\'s own list adds (r
     expect(labelsShort(three)).toEqual({ read: 1, boxes: 3, failed: 1, missing: 1 })
     // the one not listed turns up: two failed of three would read "the others"
     expect(restFailedWords({ read: 1, boxes: 3, failed: 2, missing: 0 })).toBe('Shippo made 1 of 3 labels. It lists the others as failed.')
+    // how many labels Shippo listed, of the ones that can exist: a failed box is said by itself, never counted as a label not listed (re-review 2, S5)
+    expect(listedWords({ read: 1, boxes: 2, failed: 0, missing: 1 })).toBe('Shippo listed 1 of 2 labels for this shipment.')
+    expect(listedWords({ read: 1, boxes: 3, failed: 1, missing: 1 })).toBe('Shippo listed 1 of 2 labels for this shipment. It lists 1 more as failed.')
+    expect(listedWords({ read: 2, boxes: 5, failed: 2, missing: 1 })).toBe('Shippo listed 2 of 3 labels for this shipment. It lists 2 more as failed.')
     // a failed one that was made after all (Shippo's list says so now) is no longer counted as failed
     const healed = withShippoList(failed, [listed('t1'), listed('t2')])
     expect(labelsShort(healed)).toBeNull()

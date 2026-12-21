@@ -304,11 +304,11 @@ export function refundViewOf(stored: StoredLabels, now: Date, since: string | nu
 
 /**
  * What a card says of a live shipment's labels when some were given back and not all, or null. Counted against the boxes when there are more boxes than
- * labels on record: a void while a label was still being made gives back every label on record, and that refund is said too. (Fewer labels than boxes
- * is `labelsShort`.)
+ * labels on record: a void while a label was still being made gives back every label on record, and that refund is said too. A box whose label failed
+ * at Shippo has no label to give back and is not counted, so the count is the one the void's own answer gave. (Fewer labels than boxes is `labelsShort`.)
  */
 export function labelNotice(stored: StoredLabels): string | null {
-  const all = Math.max(stored.transactionIds.length, stored.boxes ?? 0)
+  const all = Math.max(stored.transactionIds.length, (stored.boxes ?? 0) - stored.failed)
   if (stored.refunded.length > 0 && stored.refunded.length < all) return `${stored.refunded.length} of ${all} labels refunded. Void again to finish.`
   return null
 }
@@ -331,6 +331,13 @@ export function labelsShort(stored: StoredLabels): ShortLabels | null {
 
 /** Said when the rest of a shipment's labels failed at Shippo: on the card, the Shipping page and in what a read answers. */
 export const restFailedWords = (short: ShortLabels): string => `Shippo made ${short.read} of ${short.boxes} labels. It lists the ${short.boxes - short.read === 1 ? 'other' : 'others'} as failed.`
+
+/**
+ * Said of a voided shipment whose list was short of its boxes, with a label not accounted for: how many labels Shippo listed, of the ones that can
+ * exist. A box Shippo lists as failed has no label, so it is said by itself and never counted as a label that was not listed.
+ */
+export const listedWords = (short: ShortLabels): string =>
+  `Shippo listed ${short.read} of ${short.boxes - short.failed} labels for this shipment.${short.failed > 0 ? ` It lists ${short.failed} more as failed.` : ''}`
 
 /** A label as Shippo's own list of a rate holds it (shippo.ts' Transaction, the parts the record needs). */
 export type ListedLabel = { id: string; state: string; labelUrl: string | null }

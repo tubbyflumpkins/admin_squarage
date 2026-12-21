@@ -416,6 +416,12 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
     expect(refreshTracking).toHaveBeenCalledWith({ shipmentId: 's1' })
   })
 
+  test('voided short with one box failed and one label not listed: the count is of the labels that can exist, and the failed box is said by itself (re-review 2, S5)', () => {
+    draw(view({ shipments: [shipment({ status: 'voided', short: { read: 1, boxes: 3, failed: 1, missing: 1 }, refund: { kind: 'asked', day: null, word: null } })] }))
+    expect(screen.getByText("Shippo listed 1 of 2 labels for this shipment. It lists 1 more as failed. No refund was asked for the rest. Check refund reads Shippo's list again.").closest('[role="alert"]')).not.toBeNull()
+    expect(screen.queryByText(/1 of 3/)).toBeNull()
+  })
+
   test('a shipment with no Shippo label has Remove tracking or Undo delivered (two presses), never the word void', async () => {
     vi.mocked(removeShipment).mockResolvedValue({ ok: true, data: undefined })
     draw(view({ shipments: [shipment({ throughShippo: false, labelUrls: [], removable: 'Remove tracking' })] }))

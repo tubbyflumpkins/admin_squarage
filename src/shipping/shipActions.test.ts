@@ -539,6 +539,10 @@ describe('several boxes saved with fewer labels than boxes: every act reads Ship
     vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, state: 'refunded', word: 'REFUNDED' }))
     expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'The refund is final. Shippo still lists 1 of 2 labels.' } })
     expect(listLabelsOf).toHaveBeenCalledWith('tx-1')
+    // three boxes, one failed at Shippo, one label not listed: the count is of the labels that can exist, so "1 of 2", never "1 of 3" (re-review 2, S5)
+    live.rows = [[{ ...row[0], label_url: JSON.stringify({ labels: [], transactions: ['tx-1'], boxes: 3, refunded: ['tx-1'], settled: true, failed: 1, askedAt: '2026-12-15T10:00:00.000Z' }) }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDED' }), tx({ id: 'tx-9', state: 'failed', word: 'ERROR' })])
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: 'The refund is final. Shippo still lists 1 of 2 labels.' } })
     // the second label is listed now, and stands: on record, no longer "final", and said
     live.rows = [row, [{ id: 's1' }], [{ id: 's1' }]]
     live.executed = []
