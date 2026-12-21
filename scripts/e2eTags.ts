@@ -32,3 +32,32 @@ export function tagsOnly(html: string): string {
       .replaceAll(CLOSE, '>')
   )
 }
+
+/** The pages whose address carries a bearer token: every segment after one of these is the token or under it. */
+const TOKEN_PAGES = new Set(['pay', 'order', 'custom'])
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** A segment shaped like an id or a token: a uuid, or 16 or more url-safe characters with a digit and no dot (a script's file name has a dot). */
+const idLike = (segment: string) => UUID.test(segment) || (/^[A-Za-z0-9_-]{16,}$/.test(segment) && /\d/.test(segment))
+
+/**
+ * A stack line's page addresses (host already dropped) with nothing that is a bearer: after `/pay/`, `/order/` or
+ * `/custom/` every segment is `<token>`, any other id-shaped segment is `<id>`, and a query or hash is dropped. The
+ * route's words, a script's file name and the line and column stay, which is what a failing test needs to say where.
+ */
+export function safePaths(line: string): string {
+  return line.replace(/(\/[^\s()|?#:]*)(?:[?#][^\s()|:]*)?/g, (_all, path: string) => {
+    let under = false
+    return path
+      .split('/')
+      .map((segment, at) => {
+        if (at === 0 || segment === '') return segment
+        if (under) return '<token>'
+        if (TOKEN_PAGES.has(segment)) {
+          under = true
+          return segment
+        }
+        return idLike(segment) ? '<id>' : segment
+      })
+      .join('/')
+  })
+}

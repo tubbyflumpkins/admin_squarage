@@ -8,7 +8,7 @@ import { parseMoney } from '@/kit/money'
 import { buildTaskTitle, planBuildTasks, type BuildItem } from '@/orders/buildTasks'
 import { ITEM_STATES, orderLabel } from '@/orders/order'
 import { answerOf } from '../../scripts/e2eAnswer'
-import { tagsOnly } from '../../scripts/e2eTags'
+import { safePaths, tagsOnly } from '../../scripts/e2eTags'
 import { deleteEventsTitled, deleteOrdersNamed, deleteTasksTitled, e2eDatabase as database, e2eDatabaseAddress } from './database'
 
 // What the specs that make orders share (orders.spec.ts, schedule.spec.ts). Not a spec itself.
@@ -124,8 +124,9 @@ export function errorsOf(page: Page): string[] {
   })
   page.on('pageerror', (error) => {
     errors.push(error.message)
-    // Where it was thrown: a frame at the page's own address is a script written into the page (React's stream scripts)
-    if (HYDRATION.test(error.message)) errors.push(`[thrown at] ${(error.stack ?? '').split('\n').slice(1, 4).map((line) => line.trim().replace(/https?:\/\/[^/\s)]+/g, '')).join(' | ')}`)
+    // Where it was thrown: a frame at the page's own address is a script written into the page (React's stream scripts).
+    // The address keeps its route's words only: a token page's path is a bearer (safePaths)
+    if (HYDRATION.test(error.message)) errors.push(`[thrown at] ${(error.stack ?? '').split('\n').slice(1, 4).map((line) => safePaths(line.trim().replace(/https?:\/\/[^/\s)]+/g, ''))).join(' | ')}`)
     evidence(error.message)
   })
   return errors
