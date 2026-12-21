@@ -39,7 +39,9 @@ export const HEALTH_QUERIES = {
   stranded: `select ${CHECKOUT_ENDS}, ${dayOf('coalesce(c.completed_at, c.created_at)')} as day, ${CHECKOUT_MONEY} from checkouts c
     where c.status = 'completed' and (c.order_id is null or not exists (select 1 from orders o where o.id = c.order_id))
     order by c.completed_at, c.id`,
-  silent: `select ${CHECKOUT_ENDS}, ${dayOf('c.created_at')} as day, ${CHECKOUT_MONEY} from checkouts c
+  // Dated by the session's expiry (admin sets it on the session, src/store/start.ts), never the row's created_at: a
+  // checkout row is reused for a later visit's session, days after it was made
+  silent: `select ${CHECKOUT_ENDS}, ${dayOf('c.expires_at')} as day, ${CHECKOUT_MONEY} from checkouts c
     where c.status = 'open' and c.stripe_session_id is not null
       and c.expires_at < now() - interval '${SILENT_AFTER}' and c.expires_at > now() - interval '${SILENT_WITHIN}'
       and not exists (select 1 from stripe_events e where e.object_id = c.stripe_session_id)
@@ -98,7 +100,7 @@ export function healthLines(rows: HealthRows): string[] {
     'Money:',
     `  ${line('Completed checkouts whose order is gone', rows.stranded.map(checkoutWords), '; ')}`,
     `  ${line('Checkouts Stripe never reported on', rows.silent.map(checkoutWords), '; ')}`,
-    `    (ended more than ${SILENT_AFTER} ago, within ${SILENT_WITHIN}, with no Stripe event for their session: find each in Stripe's Dashboard, Payments, by its day and amount; a paid one needs its event resent)`,
+    `    (ended more than ${SILENT_AFTER} ago, within ${SILENT_WITHIN}, with no Stripe event for their session; the day shown is the day its session ended: find each in Stripe's Dashboard, Payments, by that day and its amount; a paid one needs its event resent)`,
     `  ${line('Stripe payments recorded with no order', rows.unmatched.map((r) => `session …${r.sessionEnd}, ${r.day}, ${r.outcome}`), '; ')}`,
     '    (no_order is counted on Settings, Payments; the others raised a to-do when they came)',
     'Mail:',
