@@ -110,7 +110,8 @@ function orderTask(event: EventRow, orderId: string, title: SQL, outcomes: reado
  * database's), its lines from the frozen ones (a line whose variant or product has been deleted since is
  * inserted with those ids null: the order is never lost to a missing catalog row), the order paid as `/pay`
  * pays one and its build tasks reconciled, the checkout completed, one queued confirmation email row (nothing is
- * sent here, ever), and a task per flag. The payment's lock is taken first (lockPayment), and a refund of this
+ * sent here, ever), and a task per flag. The order holds Stripe's discount (`discount_cents`) and the code it came by
+ * (`discount_code`: the text, else the promotion code's id), on the same insert: no statement was added for them. The payment's lock is taken first (lockPayment), and a refund of this
  * payment recorded before the order existed is on the order from its insert (`refunded_cents`: refundAheadCents,
  * refundAheadApplied), so an order is never made "paid in full" for money that went back. A payment of another intent than the order's: the existing refund task.
  * The answer's `number` is the order's, from the last statement.
@@ -134,19 +135,25 @@ export function paidCheckoutBatch(
   const completes = link === null ? pays : recordedAs(event.id, [...PAYS, 'paid_twice'])
   // What was refunded of this payment before its order existed (a refund ahead of its order, payments/statements.ts): on the order from its first row, null when none waits
   const refundedAhead = refundAheadCents(facts.paymentIntentId)
+  // The discount code the order shows: the code's text when admin made it (a subscriber's welcome code, found by the promotion
+  // code's id: at most one row, by the unique index of migration 0007), else that id (a code made in Stripe's Dashboard). With no
+  // promotion code nothing is looked up, so an order with no discount never reads email_subscribers.
+  const discountCode = order.promotionCodeId === null
+    ? sql`null::text`
+    : sql`coalesce((select s.discount_code from email_subscribers s where s.stripe_promotion_code_id = ${order.promotionCodeId} limit 1), ${order.promotionCodeId})::text`
   const orderInsert = link === null
     ? sql`
-      insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, tax_cents, placed_day, project_id,
+      insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, tax_cents, discount_cents, discount_code, placed_day, project_id,
         status_token, checkout_id, customer_phone, ship_to, shipping_service, stripe_payment_intent_id, stripe_paid_cents, stripe_paid_at, refunded_cents)
-      select ${orderId}, 'stripe', ${order.customerName}, ${order.customerEmail}, ${order.delivery}, ${order.address}, 'Website', ${order.shippingCents}::int, ${order.taxCents}::int,
+      select ${orderId}, 'stripe', ${order.customerName}, ${order.customerEmail}, ${order.delivery}, ${order.address}, 'Website', ${order.shippingCents}::int, ${order.taxCents}::int, ${order.discountCents}::int, ${discountCode},
         ${at.paidDay}::date, ${ids.projectId}, c.status_token, c.id, ${order.customerPhone}::text, ${order.shipTo === null ? null : JSON.stringify(order.shipTo)}::jsonb,
         ${order.shippingService}::text, ${facts.paymentIntentId}, ${facts.totalCents}::int, ${instant(at.created)}, ${refundedAhead}
       from checkouts c
       where c.id = ${row.id} and ${pays} and not exists (select 1 from orders o where o.id = ${orderId})`
     : sql`
-      insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, tax_cents, placed_day, project_id,
+      insert into orders (id, source, customer_name, customer_email, delivery, address, channel, shipping_cents, tax_cents, discount_cents, discount_code, placed_day, project_id,
         status_token, checkout_id, customer_phone, ship_to, shipping_service, stripe_payment_intent_id, stripe_paid_cents, stripe_paid_at, refunded_cents, share_token, share_option)
-      select ${orderId}, 'custom_link', ${order.customerName}, ${order.customerEmail}, ${order.delivery}, ${order.address}, 'Website', ${order.shippingCents}::int, ${order.taxCents}::int,
+      select ${orderId}, 'custom_link', ${order.customerName}, ${order.customerEmail}, ${order.delivery}, ${order.address}, 'Website', ${order.shippingCents}::int, ${order.taxCents}::int, ${order.discountCents}::int, ${discountCode},
         ${at.paidDay}::date, ${ids.projectId}, c.status_token, c.id, ${order.customerPhone}::text, ${order.shipTo === null ? null : JSON.stringify(order.shipTo)}::jsonb,
         ${order.shippingService}::text, ${facts.paymentIntentId}, ${facts.totalCents}::int, ${instant(at.created)}, ${refundedAhead}, c.share_token, c.share_option
       from checkouts c

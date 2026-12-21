@@ -21,6 +21,7 @@ const WALNUT = [line({ variantId: 'variant-walnut', variantTitle: 'Walnut' })]
 
 const row = (over: Partial<PaidRow> = {}): PaidRow => ({
   id: 'checkout-1',
+  kind: 'cart',
   status: 'open',
   orderId: 'order-1',
   sessionId: 'cs_test_current',
@@ -44,6 +45,9 @@ const facts = (over: Partial<PaidFacts> = {}): PaidFacts => ({
   linesHash: linesHash(OAK),
   taxCents: 0,
   amountsReadable: true,
+  discountCents: 0,
+  discounted: false,
+  promotionCodeId: null,
   shippingCents: 1500,
   hasShippingCost: true,
   rateId: STANDARD.id,
@@ -334,7 +338,7 @@ describe('reading an event', () => {
     expect(effect).toEqual({
       kind: 'paid',
       facts: {
-        sessionId: 'cs_test_current', checkoutId: 'checkout-1', orderId: 'order-1', paymentIntentId: 'pi_invented', currency: 'usd', totalCents: 51_700, subtotalCents: 50_000, linesHash: null, taxCents: 200, amountsReadable: true,
+        sessionId: 'cs_test_current', checkoutId: 'checkout-1', orderId: 'order-1', paymentIntentId: 'pi_invented', currency: 'usd', totalCents: 51_700, subtotalCents: 50_000, linesHash: null, taxCents: 200, amountsReadable: true, discountCents: 0, discounted: false, promotionCodeId: null,
         shippingCents: 1500, hasShippingCost: true, rateId: 'shr_standard', email: 'Buyer.Invented@Example.com',
         shipTo: { name: 'Pat Invented', address: { line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } },
       },
@@ -468,5 +472,157 @@ describe('reading an event', () => {
   test('an email that is not one is dropped, a rate given as an object is read', () => {
     const effect = checkoutEffectOf(event('checkout.session.completed', session({ customer_details: { email: 'nobody' }, shipping_cost: { amount_subtotal: 1500, shipping_rate: { id: 'shr_obj' } } })))
     expect(effect).toMatchObject({ kind: 'paid', facts: { email: '', rateId: 'shr_obj' } })
+  })
+})
+
+// Discount codes: a cart's session takes a promotion code on the page, a link's never. The discount is always
+// Stripe's own figure (`total_details.amount_discount`), never the browser's and never a sum of ours.
+describe('a discount', () => {
+  /** A cart paid with 10% off its lines: 50,000 of lines, 5,000 off, 1,500 of shipping. */
+  const off = (over: Partial<PaidFacts> = {}) => facts({ totalCents: 46_500, discountCents: 5_000, discounted: true, promotionCodeId: 'promo_invented1', ...over })
+  const linkRow = (over: Partial<PaidRow> = {}) => row({ kind: 'link', ...over })
+
+  describe('the pre-tax check: what was paid before tax is the subtotal, less Stripe\'s discount, plus the delivery offer', () => {
+    test('a cart with 10% off its lines matches; nothing comes off the shipping', () => {
+      expect(amountMatches(row(), off())).toBe(true)
+      expect(checkPaid(row(), off())).toEqual([])
+      // The same with tax on what is left
+      expect(amountMatches(row(), off({ totalCents: 46_500 + 3_720, taxCents: 3_720 }))).toBe(true)
+      // A pickup: no shipping
+      expect(amountMatches(pickupRow(), pickupFacts({ totalCents: 45_000, discountCents: 5_000, discounted: true }))).toBe(true)
+    })
+
+    test('one cent either way does not match: the discount Stripe names is the one that was taken', () => {
+      expect(amountMatches(row(), off({ totalCents: 46_501 }))).toBe(false)
+      expect(amountMatches(row(), off({ totalCents: 46_499 }))).toBe(false)
+      // A total lowered with no discount named is not a discount
+      expect(amountMatches(row(), facts({ totalCents: 46_500 }))).toBe(false)
+      // A discount named and the full total taken
+      expect(amountMatches(row(), off({ totalCents: 51_500 }))).toBe(false)
+    })
+
+    test('a discount of the whole subtotal matches, and one above it never does (it would have come off the shipping)', () => {
+      expect(amountMatches(row(), off({ totalCents: 1_500, discountCents: 50_000 }))).toBe(true)
+      expect(amountMatches(row(), off({ totalCents: 1_000, discountCents: 50_500 }))).toBe(false)
+      expect(checkPaid(row(), off({ totalCents: 1_000, discountCents: 50_500 }))).toEqual(['amount'])
+    })
+
+    test('with a discount the session\'s subtotal must be ours: a discount worked out on other lines is not this checkout\'s', () => {
+      // 10% of 60,000, taken off 50,000 of lines: the sum alone would pass
+      expect(amountMatches(row(), off({ subtotalCents: 60_000, discountCents: 6_000, totalCents: 45_500 }))).toBe(false)
+      expect(amountMatches(row(), off({ subtotalCents: null }))).toBe(false)
+      expect(checkPaid(row(), off({ subtotalCents: 60_000, discountCents: 6_000, totalCents: 45_500 }))).toEqual(['amount', 'lines'])
+    })
+
+    test('without a discount the check is exactly what it was: the subtotal is the lines check\'s to make, not this one\'s', () => {
+      expect(amountMatches(row(), facts({ subtotalCents: 60_000 }))).toBe(true)
+      expect(checkPaid(row(), facts({ subtotalCents: 60_000 }))).toEqual(['lines'])
+    })
+
+    test('a code that took nothing off a cart is no mismatch', () => {
+      expect(checkPaid(row(), facts({ discounted: true, promotionCodeId: 'promo_invented1' }))).toEqual([])
+    })
+
+    test('the discount never makes the delivery or the lines differ: only the amount is asked', () => {
+      expect(deliveryMatches(row(), off())).toBe(true)
+      expect(linesMatch(row(), off())).toBe(true)
+      expect(shippingAmountMatches(row(), off())).toBe(true)
+    })
+  })
+
+  describe('a link takes no code', () => {
+    test('any discount on a link\'s paid session is an amount mismatch, though the sum adds up: a task, and the order says paid_differs', () => {
+      expect(amountMatches(linkRow(), off())).toBe(false)
+      expect(checkPaid(linkRow(), off())).toEqual(['amount'])
+      expect(differs(checkPaid(linkRow(), off()))).toBe(true)
+      expect(amountMatches(linkRow({ delivery: 'pickup', shipTo: null, offers: null }), pickupFacts({ totalCents: 45_000, discountCents: 5_000, discounted: true }))).toBe(false)
+    })
+
+    test('a code that took nothing off, or a discount with no code named, the same', () => {
+      expect(checkPaid(linkRow(), facts({ discounted: true, promotionCodeId: 'promo_invented1' }))).toEqual(['amount'])
+      expect(checkPaid(linkRow(), off({ promotionCodeId: null }))).toEqual(['amount'])
+    })
+
+    test('a link paid with no discount is as it was', () => {
+      expect(checkPaid(linkRow(), facts())).toEqual([])
+    })
+  })
+
+  describe('the order made', () => {
+    test('the discount is Stripe\'s figure and the promotion code\'s id is kept for the code to be found by', () => {
+      expect(orderRecordOf(row(), off(), [])).toMatchObject({ discountCents: 5_000, promotionCodeId: 'promo_invented1', shippingCents: 1_500, taxCents: 0 })
+    })
+
+    test('no discount: 0 and no code', () => {
+      expect(orderRecordOf(row(), facts(), [])).toMatchObject({ discountCents: 0, promotionCodeId: null })
+    })
+
+    test('a link\'s order that was discounted all the same holds what Stripe took off: the order then adds up to the money, and the task says to look', () => {
+      expect(orderRecordOf(linkRow(), off(), ['amount'])).toMatchObject({ discountCents: 5_000, promotionCodeId: 'promo_invented1' })
+    })
+  })
+
+  describe('reading the event', () => {
+    const session = (over: Record<string, unknown> = {}) => ({
+      id: 'cs_test_current', mode: 'payment', payment_status: 'paid', currency: 'usd', metadata: { checkout_id: 'checkout-1', order_id: 'order-1' },
+      payment_intent: 'pi_invented', amount_total: 46_500, amount_subtotal: 50_000,
+      total_details: { amount_discount: 5_000, amount_tax: 0, amount_shipping: 1500 },
+      discounts: [{ coupon: 'invented-welcome-10', promotion_code: 'promo_invented1' }],
+      shipping_cost: { amount_subtotal: 1500, amount_tax: 0, amount_total: 1500, shipping_rate: 'shr_standard' },
+      customer_details: { email: 'buyer.invented@example.com' },
+      collected_information: { shipping_details: { name: 'Pat Invented', address: ADDRESS } },
+      ...over,
+    })
+    const read = (over: Record<string, unknown> = {}) => {
+      const found = checkoutEffectOf({ id: 'evt_1', type: 'checkout.session.completed', created: 1_800_000_000, livemode: false, data: { object: session(over) } })
+      if (found.kind !== 'paid') throw new Error(`not paid: ${found.kind}`)
+      return found.facts
+    }
+
+    test('Stripe\'s discount and the promotion code\'s id; the subtotal is before the discount and the total after it', () => {
+      expect(read()).toMatchObject({ discountCents: 5_000, discounted: true, promotionCodeId: 'promo_invented1', subtotalCents: 50_000, totalCents: 46_500, shippingCents: 1500 })
+      expect(checkPaid(row(), read())).toEqual([])
+    })
+
+    test('the promotion code as an id or as an object (an expanded one): the same', () => {
+      expect(read({ discounts: [{ coupon: { id: 'invented-welcome-10' }, promotion_code: { id: 'promo_invented1', code: 'INVENTED10-AAAAAA', active: true } }] }).promotionCodeId).toBe('promo_invented1')
+    })
+
+    test('a discount with no promotion code (a coupon alone), or one that cannot be read: the discount is still Stripe\'s, with no code', () => {
+      for (const discounts of [[{ coupon: 'invented-welcome-10', promotion_code: null }], [{ coupon: 'invented-welcome-10' }], [{ promotion_code: 7 }], [{ promotion_code: '' }], [{ promotion_code: {} }], ['text'], [null], 'text', null, undefined]) {
+        expect(read({ discounts }), JSON.stringify(discounts)).toMatchObject({ discountCents: 5_000, discounted: true, promotionCodeId: null })
+      }
+    })
+
+    test('the first promotion code that can be read is the one kept', () => {
+      expect(read({ discounts: [{ coupon: 'c', promotion_code: null }, { coupon: 'c', promotion_code: 'promo_second' }] }).promotionCodeId).toBe('promo_second')
+    })
+
+    test('no discount: 0, not discounted, no code; discounts empty or absent, amount_discount 0 or absent', () => {
+      for (const over of [{ discounts: [] }, { discounts: null }, { discounts: undefined }]) {
+        for (const amount of [0, null, undefined]) {
+          const facts = read({ ...over, amount_total: 51_500, total_details: { amount_discount: amount, amount_tax: 0, amount_shipping: 1500 } })
+          expect(facts).toMatchObject({ discountCents: 0, discounted: false, promotionCodeId: null, amountsReadable: true })
+          expect(checkPaid(row(), facts)).toEqual([])
+        }
+      }
+    })
+
+    test('a discount entry with nothing taken off is still a discount (a link\'s check asks)', () => {
+      expect(read({ amount_total: 51_500, total_details: { amount_discount: 0, amount_tax: 0, amount_shipping: 1500 } })).toMatchObject({ discountCents: 0, discounted: true, promotionCodeId: 'promo_invented1' })
+    })
+
+    test('a discount amount that cannot be read is taken as 0, and the lowered total then fails the amount check: closed', () => {
+      for (const amount of ['a lot', -5, 12.5]) {
+        const facts = read({ total_details: { amount_discount: amount, amount_tax: 0, amount_shipping: 1500 } })
+        expect(facts).toMatchObject({ discountCents: 0, discounted: true, amountsReadable: true })
+        expect(checkPaid(row(), facts)).toEqual(['amount'])
+      }
+    })
+
+    test('the discount as money with no discounts list is still a discount', () => {
+      expect(read({ discounts: null })).toMatchObject({ discountCents: 5_000, discounted: true })
+      expect(checkPaid(row({ kind: 'link' }), read({ discounts: null }))).toEqual(['amount'])
+    })
   })
 })

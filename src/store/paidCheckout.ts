@@ -14,12 +14,17 @@ import { holdsLines, linesHashOf } from './linesHash'
 //
 // The session's fields are read with zod and only the ones named here. Field names are the Checkout Session's
 // at the pinned API version (the same ones events.ts reads): `amount_total`, `amount_subtotal`,
-// `total_details.amount_tax`, `shipping_cost.{amount_subtotal, shipping_rate}`, `customer_details.{email,name}`,
-// and the address at `collected_information.shipping_details`.
+// `total_details.{amount_tax, amount_discount}`, `discounts[].promotion_code`, `shipping_cost.{amount_subtotal,
+// shipping_rate}`, `customer_details.{email,name}`, and the address at `collected_information.shipping_details`.
 //
 // The checks fail closed. Each takes the row (the truth) and the paid session and answers whether the two
 // agree. A disagreement never stops the order: the money came, so the order is made from what STRIPE says was
 // paid, and a task for the owner says what to look at. Tax is never compared: it is stored as what Stripe took.
+//
+// A discount (a promotion code the customer applied on the page, which only a cart's session takes) is always
+// Stripe's own figure, `total_details.amount_discount`: never the browser's, never a sum of ours. `amount_subtotal`
+// is before it and `amount_total` after it. The pre-tax check takes it off (amountMatches); on a link's session,
+// which is made to take no code, any discount at all is an amount mismatch.
 
 const id = z.string().min(1).max(255)
 const cents = z.number().int().min(0)
@@ -34,7 +39,9 @@ const named = z.object({ mode: z.string(), metadata: z.object({ checkout_id: id 
 const core = z.object({ id, payment_status: z.string(), payment_intent: id, amount_total: cents })
 const head = z.object({ id, payment_status: z.string() })
 const orderNamed = z.object({ metadata: z.object({ order_id: z.string().min(1).max(255) }) })
-const details = z.object({ amount_tax: cents, amount_shipping: cents.nullish().catch(null) })
+const details = z.object({ amount_tax: cents, amount_shipping: cents.nullish().catch(null), amount_discount: cents.nullish().catch(null) })
+// One entry of `discounts`: the promotion code as its id, or as the object when the session was read expanded
+const discount = z.object({ promotion_code: z.union([id, z.object({ id })]) })
 const shippingCost = z.object({ amount_subtotal: cents.nullish().catch(null), shipping_rate: z.union([id, z.object({ id })]).nullish() })
 const customer = z.object({ email: text })
 const collected = z.object({ shipping_details: z.object({ name: text, address: address.nullish() }).nullish() })
@@ -67,6 +74,12 @@ export type PaidFacts = {
   taxCents: number
   /** Whether `total_details` could be read: when not, the tax is taken as 0 and the amount check fails (the order says so). */
   amountsReadable: boolean
+  /** total_details.amount_discount: what Stripe took off for a discount code (0 when none, or when it cannot be read: the lowered total then fails the amount check). */
+  discountCents: number
+  /** Whether the session carries a discount at all: an entry in `discounts`, or an amount taken off. A link's session never may. */
+  discounted: boolean
+  /** The Stripe promotion code the discount came by (`promo_…`), or null: no discount, a coupon with no code, or an entry that cannot be read. */
+  promotionCodeId: string | null
   /** What Stripe took for shipping, before tax: the chosen rate's amount, else total_details.amount_shipping, else 0. */
   shippingCents: number
   /** Whether the session carries a chosen shipping rate at all. */
@@ -110,6 +123,16 @@ function emailOf(value: string | null | undefined): string {
 function rateIdOf(value: string | { id: string } | null | undefined): string | null {
   if (value === null || value === undefined) return null
   return typeof value === 'string' ? value : value.id
+}
+
+/** The session's `discounts` as a list (anything else is none), and the first promotion code id that can be read among them. */
+function discountsOf(value: unknown): { entries: number; promotionCodeId: string | null } {
+  const list = Array.isArray(value) ? value : []
+  for (const entry of list) {
+    const found = part(discount, entry)
+    if (found !== null) return { entries: list.length, promotionCodeId: rateIdOf(found.promotion_code) }
+  }
+  return { entries: list.length, promotionCodeId: null }
 }
 
 /** A shipping address as Stripe holds one, as the order keeps it, or null when it has no street, city or state. */
@@ -172,6 +195,8 @@ export function checkoutEffectOf(event: StripeEvent): CheckoutEffect {
   const sent = part(collected, raw.collected_information)?.shipping_details
   const currency = typeof raw.currency === 'string' && raw.currency !== '' ? raw.currency.toLowerCase() : null
   const subtotal = cents.safeParse(raw.amount_subtotal)
+  const discounts = discountsOf(raw.discounts)
+  const discountCents = totals?.amount_discount ?? 0
   return {
     kind: 'paid',
     facts: {
@@ -185,6 +210,9 @@ export function checkoutEffectOf(event: StripeEvent): CheckoutEffect {
       linesHash: linesHashOf(raw.metadata),
       taxCents: totals?.amount_tax ?? 0,
       amountsReadable: totals !== null,
+      discountCents,
+      discounted: discounts.entries > 0 || discountCents > 0,
+      promotionCodeId: discounts.promotionCodeId,
       shippingCents: shipping,
       hasShippingCost: cost !== null,
       rateId: rate,
@@ -197,7 +225,7 @@ export function checkoutEffectOf(event: StripeEvent): CheckoutEffect {
 // The row a paid session is checked against
 
 /** What the checks read of the checkout's row. */
-export type PaidRow = Pick<CheckoutRow, 'id' | 'status' | 'orderId' | 'sessionId' | 'lines' | 'subtotalCents' | 'delivery' | 'shipTo' | 'offers' | 'contact'>
+export type PaidRow = Pick<CheckoutRow, 'id' | 'kind' | 'status' | 'orderId' | 'sessionId' | 'lines' | 'subtotalCents' | 'delivery' | 'shipTo' | 'offers' | 'contact'>
 
 /**
  * The tasks a paid checkout can raise, each at most once per order. Each is the order's title text after
@@ -258,15 +286,25 @@ export function matchedOffer(row: PaidRow, facts: PaidFacts): Offer | null {
 }
 
 /**
- * The pre-tax check, as settled: `amount_total` minus the tax Stripe took must equal the frozen subtotal plus the
- * stored offer's amount (0 for a pickup). A delivery whose offer cannot be found cannot be compared, so it does not
- * match (the delivery check says why). Not in US dollars: it does not match either.
+ * The pre-tax check, as settled: `amount_total` minus the tax Stripe took must equal the frozen subtotal, less
+ * Stripe's discount, plus the stored offer's amount (0 for a pickup). A delivery whose offer cannot be found cannot
+ * be compared, so it does not match (the delivery check says why). Not in US dollars: it does not match either.
+ *
+ * A discount is Stripe's figure and comes off the lines only: it is never more than the subtotal (more would have
+ * come off the shipping), and the session's own subtotal must then be ours (a discount worked out on other lines
+ * is not this checkout's). Only a cart takes one: a link's session is made to take no code, so any discount on it,
+ * even one that took nothing off, does not match. With no discount the check is exactly what it was before
+ * discount codes (the subtotal is then the lines check's to compare).
  */
 export function amountMatches(row: PaidRow, facts: PaidFacts): boolean {
   if (facts.currency !== 'usd' || !facts.amountsReadable) return false
   const shipping = row.delivery === 'pickup' ? 0 : matchedOffer(row, facts)?.amountCents
   if (shipping === undefined) return false
-  return facts.totalCents - facts.taxCents === row.subtotalCents + shipping
+  if (facts.discounted) {
+    if (row.kind !== 'cart') return false
+    if (facts.discountCents > row.subtotalCents || facts.subtotalCents !== row.subtotalCents) return false
+  }
+  return facts.totalCents - facts.taxCents === row.subtotalCents - facts.discountCents + shipping
 }
 
 /**
@@ -349,6 +387,10 @@ export type OrderRecord = {
   shippingService: string | null
   shippingCents: number
   taxCents: number
+  /** What Stripe took off for a discount code (`orders.discount_cents`): Stripe's figure, 0 with none. */
+  discountCents: number
+  /** The Stripe promotion code it came by, or null: the order's `discount_code` is the code's text found by it, else this id (paidStatements.ts). */
+  promotionCodeId: string | null
 }
 
 /** The name an order made from a website checkout has when no one gave one. */
@@ -357,7 +399,7 @@ export const FALLBACK_NAME = 'Website customer'
 /**
  * The order's own fields. Amounts are Stripe's. The address is the row's when the delivery check passed (it equals
  * Stripe's, and the row keeps the phone and the name as typed); otherwise Stripe's own, since that is what was
- * paid for. The name is the shipping name, else the contact's, else a link's customer name (`linkName`: only for a
+ * paid for. The discount is Stripe's too, on any order (a link's that was discounted all the same adds up to the money that came, and its task says to look). The name is the shipping name, else the contact's, else a link's customer name (`linkName`: only for a
  * link's checkout), else "Website customer". The email is Stripe's, else the contact's when it is a valid one.
  */
 export function orderRecordOf(row: PaidRow, facts: PaidFacts, flags: readonly Flag[], linkName = ''): OrderRecord {
@@ -382,5 +424,7 @@ export function orderRecordOf(row: PaidRow, facts: PaidFacts, flags: readonly Fl
     shippingService: pickup ? null : (offer?.label ?? null),
     shippingCents: facts.shippingCents,
     taxCents: facts.taxCents,
+    discountCents: facts.discountCents,
+    promotionCodeId: facts.promotionCodeId,
   }
 }

@@ -308,3 +308,64 @@ test('an unpaid completion and an async failure are recorded ignored, and nothin
     expect(textOf(sent[0][0]).params).toContain('ignored')
   }
 })
+
+// Discount codes: a cart's session takes a promotion code on the page. The order holds what Stripe took off and the
+// code: its text when admin made the code (found by the promotion code's id beside a subscriber), else that id.
+describe('a cart paid with a discount code', () => {
+  const discounted = (over: Record<string, unknown> = {}) =>
+    session({ amount_total: 46_500, total_details: { amount_discount: 5_000, amount_tax: 0, amount_shipping: 1500 }, discounts: [{ coupon: 'invented-coupon', promotion_code: 'promo_unitCart1' }], ...over })
+  const flat = (statements: SQL[]) => statements.map(textOf).map((one) => ({ sql: one.sql.replace(/\s+/g, ' '), params: one.params }))
+
+  test('10% off the lines: paid, no task; the order insert writes Stripe\'s discount and looks the code up by the promotion code\'s id, keeping the id when admin has no text', async () => {
+    const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    expect(await post(deps, body('checkout.session.completed', discounted()))).toEqual({ status: 200, paidOrderNumber: 41 })
+    const texts = flat(sent[0])
+    const record = texts.find((one) => one.sql.includes('insert into stripe_events'))!
+    // "differs" false: the outcome is paid, not paid_differs
+    expect(record.params).toContain(false)
+    expect(record.params).not.toContain(true)
+    const order = texts.find((one) => one.sql.includes('insert into orders'))!
+    expect(order.sql).toContain('discount_cents, discount_code')
+    expect(order.sql).toContain('coalesce((select s.discount_code from email_subscribers s where s.stripe_promotion_code_id = $')
+    expect(order.params).toEqual(expect.arrayContaining(['order-unit', 1500, 0, 5_000, 'promo_unitCart1', 46_500, 'pi_unitPaid']))
+    // What Stripe took is the total after the discount
+    expect(order.params).not.toContain(51_500)
+    // No flag's task
+    expect(texts.filter((one) => one.sql.includes('insert into tasks') && one.params.some((p) => typeof p === 'string' && p.includes('Check')))).toEqual([])
+    expect(logs).toEqual(['Stripe event …654321 (checkout.session.completed): paid, order #41'])
+    cleanLogs()
+    expect(logs.join(' ')).not.toContain('promo_unitCart1')
+  })
+
+  test('the batch is the one it was: the same statements in the same order, the event recorded at 3 and the number read last', async () => {
+    const plain = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    await post(plain.deps)
+    const off = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    await post(off.deps, body('checkout.session.completed', discounted()))
+    const shape = (statements: SQL[]) => flat(statements).map((one) => one.sql.split(' ').slice(0, 4).join(' '))
+    expect(shape(off.sent[0])).toEqual(shape(plain.sent[0]))
+    expect(recordAtOf(off.sent[0])).toBe(3)
+    expect(flat(off.sent[0]).at(-1)!.sql).toContain('select o.number from orders o')
+  })
+
+  test('no discount: 0 and null are written, and email_subscribers is not read at all (a paid order never waits on that table)', async () => {
+    const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    await post(deps)
+    const texts = flat(sent[0])
+    const order = texts.find((one) => one.sql.includes('insert into orders'))!
+    expect(order.sql).toContain('discount_cents, discount_code')
+    expect(texts.map((one) => one.sql).join(' ')).not.toContain('email_subscribers')
+    expect(order.params).not.toContain('promo_unitCart1')
+  })
+
+  test('a discount that is not what the checkout allows (above the lines, or with another subtotal) still makes the order from what Stripe took, with the amount task', async () => {
+    for (const over of [{ amount_total: 1_000, total_details: { amount_discount: 50_500, amount_tax: 0, amount_shipping: 1500 } }, { amount_subtotal: 60_000, amount_total: 45_500, total_details: { amount_discount: 6_000, amount_tax: 0, amount_shipping: 1500 } }]) {
+      const { deps, sent } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+      expect((await post(deps, body('checkout.session.completed', discounted(over)))).status).toBe(200)
+      const texts = flat(sent[0])
+      expect(texts.find((one) => one.sql.includes('insert into stripe_events'))!.params).toContain(true)
+      expect(texts.find((one) => one.sql.includes('insert into orders'))!.params).toContain(over.total_details.amount_discount)
+      expect(texts.some((one) => one.params.includes(' was paid an amount that does not match its checkout. Check it before building.'))).toBe(true)
+    }
+  })
+})

@@ -321,7 +321,7 @@ describe('the glue', () => {
 describe('the checks, for a link', () => {
   const facts = (over: Partial<PaidFacts> = {}): PaidFacts => ({
     sessionId: 'cs_test_linkPaid', checkoutId: 'checkout-link', orderId: 'order-link', paymentIntentId: 'pi_linkPaid', currency: 'usd', totalCents: 138_500, subtotalCents: 120_000, linesHash: null, taxCents: 0,
-    amountsReadable: true, shippingCents: 18_500, hasShippingCost: true, rateId: FIXED.id, email: EMAIL,
+    amountsReadable: true, discountCents: 0, discounted: false, promotionCodeId: null, shippingCents: 18_500, hasShippingCost: true, rateId: FIXED.id, email: EMAIL,
     shipTo: { name: 'Pat Invented', address: { line1: STREET, city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }, ...over,
   })
 
@@ -362,5 +362,39 @@ describe('the checks, for a link', () => {
     expect(orderRecordOf(noContact, unnamed, [], 'Labs Person').customerName).toBe('Labs Person')
     expect(orderRecordOf(noContact, unnamed, [], '').customerName).toBe('Website customer')
     expect(orderRecordOf(noContact, unnamed, []).customerName).toBe('Website customer')
+  })
+})
+
+// A link's session is made to take no discount code. One paid with a discount all the same (a session changed in
+// Stripe's Dashboard, or a mistake of ours) still makes the order, from what Stripe says, and the owner is told.
+describe('a link paid with a discount', () => {
+  const discounted = () => session({ amount_total: 126_500, total_details: { amount_discount: 12_000, amount_tax: 0, amount_shipping: 18_500 }, discounts: [{ coupon: 'invented-coupon', promotion_code: 'promo_unitLink1' }] })
+
+  test('the amount task and paid_differs, though the sum adds up; the order holds what Stripe took off and the code it came by', async () => {
+    const { deps, sent } = stand({ row: row(), projectId: 'project-link' })
+    expect((await post(deps, body('checkout.session.completed', discounted()))).status).toBe(200)
+    const texts = sent[0].map(textOf).map((one) => ({ sql: one.sql.replace(/\s+/g, ' '), params: one.params }))
+    // The outcome is decided with "differs" true
+    const record = texts.find((one) => one.sql.includes('insert into stripe_events'))!
+    expect(record.params).toContain(true)
+    const order = texts.find((one) => one.sql.includes('insert into orders'))!
+    expect(order.sql).toContain("'custom_link'")
+    expect(order.sql).toContain('discount_cents, discount_code')
+    expect(order.params).toEqual(expect.arrayContaining([12_000, 'promo_unitLink1', 126_500]))
+    const tasks = texts.filter((one) => one.sql.includes('insert into tasks'))
+    expect(tasks.some((task) => task.params.includes(' was paid an amount that does not match its checkout. Check it before building.'))).toBe(true)
+    cleanLogs()
+    expect(logs.join(' ')).not.toContain('promo_unitLink1')
+  })
+
+  test('a link paid with none: the same statements in the same places, a discount of 0 and no code, and no email_subscribers read at all', async () => {
+    const { deps, sent } = stand({ row: row(), projectId: 'project-link' })
+    await post(deps)
+    const texts = sent[0].map(textOf)
+    const order = texts.find((one) => one.sql.includes('insert into orders'))!
+    expect(order.sql).toContain('discount_cents, discount_code')
+    expect(texts.map((one) => one.sql).join(' ')).not.toContain('email_subscribers')
+    expect(texts.find((one) => one.sql.includes('insert into stripe_events'))!.params).toContain(false)
+    expect(texts.some((one) => one.params.includes(' was paid an amount that does not match its checkout. Check it before building.'))).toBe(false)
   })
 })
