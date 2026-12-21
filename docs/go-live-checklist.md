@@ -226,7 +226,7 @@ Dylan as the customer, a real card, the smallest product, delivery chosen so a l
 - [ ] 5. **A custom link** (after 4D): Dylan's test link, Pay Now, pay. Admin: an order from the custom link; labs' `/orders` shows the option paid with the order's number. Confirmation email as above.
 - [ ] 6. **A pickup** (if pickups are sold): the tax is the studio's rate.
 - [ ] 7. **Refund each payment** in full in the Stripe Dashboard. Admin: the Money card says Refunded; `/order/<token>` says refunded. Finish or delete the build tasks. Mark the test orders cancelled (or leave them refunded) with a note that they were the go-live proof.
-- [ ] 8. **The first days:** run `check-store-health.ts --production` each morning for a week. Exit 2 names what to look at, by ids and order numbers. A "Checkout Stripe never reported on" is looked up in the Dashboard by the checkout's session (a paid one: resend its event from Workbench, Events). A waiting or failed email is sent from the Emails tab.
+- [ ] 8. **The first days:** run `check-store-health.ts --production` each morning for a week. Exit 2 names what to look at: an order by its number, a checkout or a Stripe session by the last six characters of its id, with its day and amount (never a whole id: a checkout's id is its holder's bearer). A "Checkout Stripe never reported on" is found in the Dashboard's Payments list by that day and amount (an amount "before shipping and tax" is the cart's subtotal: the customer never reached a price); a paid one: resend its event from Workbench, Events. A waiting or failed email is sent from the Emails tab.
 
 ---
 
@@ -255,7 +255,7 @@ Dylan as the customer, a real card, the smallest product, delivery chosen so a l
 - [ ] 2. **Meta, Purchase in Test Events.** Set `META_TEST_EVENT_CODE` on the site's Production, pay one order (or replay the proof's purchase), read Events Manager's Test Events: one Purchase, browser and server deduplicated, value right. Remove the variable and redeploy. Decide automatic advanced matching.
 - [ ] 3. **Rotate the Meta CAPI token** (it was printed once into a local terminal): new token, set on the site, redeploy, revoke the old. Best before the day (1B step 17).
 - [ ] 4. **The old Shippo key** revoked (1B step 13); the local key file outside the repos updated.
-- [ ] 5. **Test and proof rows.** On Production: the go-live proof orders, their projects and build tasks; any test link in labs (revoke). On the copy: the old `no_order` events, paid checkouts with no order, checkouts still `open` (`check-store-health.ts` on the copy lists them by id). Never deleted by name: by order number or id, reviewed by Dylan.
+- [ ] 5. **Test and proof rows.** On Production: the go-live proof orders, their projects and build tasks; any test link in labs (revoke). On the copy: the old `no_order` events, paid checkouts with no order, checkouts still `open` (`check-store-health.ts` on the copy lists them by the ends of their ids, day and amount). Never deleted by name: by order number or id, reviewed by Dylan.
 - [ ] 6. **Photo store back** (about 2027-01-13): products skill, "Going back": remove `PHOTO_BACKUP` from admin's Production and Preview, set the site's `ADMIN_PHOTO_ORIGIN` to the store's origin and redeploy the site, check the feed's photos load on the site and uploads work in admin.
 - [ ] 7. **The Neon snapshot** `before-storefront-<date>` is deleted only on Dylan's word.
 - [ ] 8. **Policies wording:** the site's `public/policies/*.md` still name Shopify; a pass with Dylan and Thomas.
