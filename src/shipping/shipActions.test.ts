@@ -1,7 +1,7 @@
 import { requireSectionForAction, AccessError } from '@/auth/access'
 import { sendRow } from '@/mail/orderMailLive'
 import { database, ensureShippedEmail } from './shipLive'
-import { getTransaction, listLabelsOf, refundLabel, quoteLabel, ShippoError, type Transaction } from './shippo'
+import { getTransaction, listLabelsOf, refundLabel, quoteLabel, ShippoError, SHIPPO_TIMEOUT_MS, type Transaction } from './shippo'
 import { checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
 import {
   addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel,
@@ -996,6 +996,9 @@ describe('Undo delivered on a Shippo label (review 2, I3)', () => {
       expect(undone()).toContain('delivered_at = null')
     }
     expect(live.batches).toHaveLength(7)
+    // the read is best effort, so it takes the short limit (5 s), not a read's 15: a slow Shippo does not hold the press (re-review 2, S3)
+    expect(vi.mocked(getTransaction).mock.calls.every((call) => call[0] === 'tx-1' && call[1]?.timeoutMs === SHIPPO_TIMEOUT_MS)).toBe(true)
+    expect(SHIPPO_TIMEOUT_MS).toBe(5_000)
     // the carrier cannot be asked: shipped, as before (Refresh tracking puts it right), and the undo still goes through
     live.rows = [row()]
     live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's1' }] }, { rows: [{ step: 'shipped' }] }]]

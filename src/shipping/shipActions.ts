@@ -15,7 +15,7 @@ import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
 import { addByHandBatch, deliverShipment, handOffBatch, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, undoDelivered, voidShipment, withOrderStep } from './shipStatements'
-import { PURCHASE_MARK_PREFIX, ShippoError, failureClass, getTransaction, listLabelsOf, purchaseMark, quoteLabel, refundLabel, type Transaction } from './shippo'
+import { PURCHASE_MARK_PREFIX, SHIPPO_TIMEOUT_MS, ShippoError, failureClass, getTransaction, listLabelsOf, purchaseMark, quoteLabel, refundLabel, type Transaction } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
 // the rule is buy.ts (read its table), and these only hand it the real store and Shippo. Never a customer's name, address or email in a log:
@@ -534,7 +534,8 @@ export async function undoShipmentDelivered(input: unknown): Promise<ActionResul
     let to: 'shipped' | 'in_transit' | 'returned' | 'failure' = 'shipped'
     if (shipment.transactionId !== null) {
       try {
-        const said = trackedStatus((await getTransaction(shipment.transactionId)).trackingStatus)
+        // Best effort, so the short limit: a slow Shippo holds the press 5 s at most, then the row goes back to shipped
+        const said = trackedStatus((await getTransaction(shipment.transactionId, { timeoutMs: SHIPPO_TIMEOUT_MS })).trackingStatus)
         if (said === 'in_transit' || said === 'returned' || said === 'failure') to = said
       } catch (error) {
         // The undo does not wait on the carrier: back to shipped, and Refresh tracking puts it right
