@@ -53,7 +53,7 @@ Nothing live changes in this section. Do it in any order, days ahead.
 
 ### 1C. Admin's Settings and products on Production
 
-Step 21's choice comes first: if it is "on the copy", the copy's set-up is entered and checked **before section 3 step 7** (inside 4A step 4), which carries it. The rest (and step 21 if it is "by hand") comes after admin's deploy, at 4A step 8. (Steps 18 to 20, in 1B, are new before-the-day steps; 1C starts at 21.)
+Step 21's choice comes first: if it is "on the copy", the copy's set-up is entered and checked **before section 3 step 7** (inside 4A step 4), which carries it. The rest (and step 21 if it is "by hand") comes after admin's deploy, at 4A step 8.
 
 - [ ] 21. **The shipping set-up: decide where it is typed.** On 2026-12-20 **the copy has none either**: `scripts/copy-shipping-setup.ts --e2e` read every one of its 14 products as "Shipping not set" and found no local delivery or handling row. Two ways, Dylan's choice:
   - **On the copy, then carried** (section 3 step 7): set each product's Shipping card (Boxes, with "Boxes differ by" where the size changes them, or Freight), Settings' Local delivery and Handling on the copy at `127.0.0.1:3100`; the script copies them to Production by id. Checked first on the copy with the Products grid (no orange "Shipping not set" on a product On the website).
