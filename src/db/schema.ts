@@ -188,13 +188,18 @@ export const emailSubscribers = pgTable('email_subscribers', {
   email: varchar('email', { length: 255 }).notNull().unique(),
   source: varchar('source', { length: 50 }).default('popup').notNull(),
   discountCode: varchar('discount_code', { length: 50 }),
+  // The Stripe promotion code behind discount_code (migration 0007), or null: a Shopify code, PENDING, or none.
+  // A paid checkout's event names the code only by this id (src/store/paidStatements.ts finds the text by it)
+  stripePromotionCodeId: varchar('stripe_promotion_code_id', { length: 255 }),
   consentMarketing: boolean('consent_marketing').default(false).notNull(),
   consentTimestamp: timestamp('consent_timestamp'),
   ipAddress: varchar('ip_address', { length: 45 }), // Support IPv4 and IPv6
   userAgent: text('user_agent'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-})
+}, (table) => [
+  uniqueIndex('email_subscribers_stripe_promotion_code_id_unique').on(table.stripePromotionCodeId).where(sql`${table.stripePromotionCodeId} is not null`),
+])
 
 // Role Permissions table
 export const rolePermissions = pgTable('role_permissions', {
@@ -664,7 +669,8 @@ export const orders = pgTable('orders', {
   shareToken: varchar('share_token', { length: 64 }).unique(),
   // Storefront (migrations/0005_storefront.sql): the page a customer reads their order on, the website checkout
   // it came from (no foreign key), the option of the link it paid, the contact phone, the address as data, the
-  // shipping option picked, and a discount (reserved: nothing reads it until discount codes are built)
+  // shipping option picked, and a discount: what Stripe took off for a discount code on the website's checkout, and
+  // the code (its text when admin made it, else the Stripe promotion code's id: src/store/paidStatements.ts)
   statusToken: varchar('status_token', { length: 64 }).unique(),
   checkoutId: varchar('checkout_id', { length: 255 }).unique(),
   shareOption: integer('share_option'),
