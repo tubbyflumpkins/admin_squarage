@@ -1,4 +1,4 @@
-import { HELD_BY_WEBSITE, WHERE_SHOWN, slideshowPerColour, websiteAddress, websitePage, websitePath } from './website'
+import { HELD_BY_WEBSITE, ON_WEBSITE_EXPLAINED, WHERE_SHOWN, slideshowPerColour, websiteAddress, websitePage, websitePath } from './website'
 
 test('websitePage: the three chairs by their handles, a shelf by the warped collection, every other product the page the tiled pieces get', () => {
   expect(websitePage({ handle: 'mateo-pose', collectionHandle: 'pose' })).toBe('chair')
@@ -37,4 +37,13 @@ test('every page says where each field shows and what the website keeps, in shor
       expect(line.trim().endsWith('.')).toBe(true)
     }
   }
+})
+
+// The sentence under a product's title. It ships before the website reads admin and stays after, so it must be true
+// in both states: no code change on the day of the switch (ruled, 2026-12-21).
+describe('what the On the website switch is said to do', () => {
+  test('is true before and after the website reads admin: no "today", no "yet", no Shopify', () => {
+    expect(ON_WEBSITE_EXPLAINED).toBe("On the website means squarage.com may show this product. The website shows admin's products once it reads them from admin.")
+    expect(ON_WEBSITE_EXPLAINED).not.toMatch(/today|yet|still|Shopify|no change/i)
+  })
 })

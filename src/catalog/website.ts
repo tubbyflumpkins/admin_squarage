@@ -112,12 +112,12 @@ export const COLOUR_PHOTO_USE: Readonly<Record<WebsitePage, string>> = {
 }
 
 /**
- * What the On the website switch does, as of 2026-12-17: the switch decides what is in the feed the website will
- * read (src/store/read.ts) and what its checkout will sell, but the live website still reads Shopify, so nothing a
- * customer sees changes yet. Reword this the day the website reads admin.
+ * What the On the website switch does: it decides what is in the feed the website reads (src/store/read.ts) and what
+ * its checkout sells. The sentence is true in both states, before the website reads admin and after (ruled in the
+ * final review, 2026-12-21): it names no day and no other shop, so nothing here is reworded on the day of the switch.
  */
 export const ON_WEBSITE_EXPLAINED =
-  'On the website: the product is in the list the website reads, with its photos and prices, and can be bought there. Off, it is left out. The live website still reads Shopify until it moves to admin, so today customers see no change.'
+  "On the website means squarage.com may show this product. The website shows admin's products once it reads them from admin."
 
 /** What choosing a labs design does: nothing but the Design card reads it (not the feed, not orders, not labs). */
 export const LABS_DESIGN_EXPLAINED =

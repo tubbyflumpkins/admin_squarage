@@ -109,10 +109,10 @@ test('an admin: collections, a product added, its details edited, switched on an
   await expect(details).toContainText(lamps)
   const onWebsite = page.getByRole('switch', { name: 'On the website' })
   await expect(onWebsite).toHaveAttribute('aria-checked', 'false')
-  // Off the website there is no page to view. What the switch does today is said under the title, what a labs design does under the design
+  // Off the website there is no page to view. What the switch does is said under the title (true before and after the website reads admin), what a labs design does under the design
   const viewOnWebsite = page.getByRole('link', { name: /^View on the website/ })
   await expect(viewOnWebsite).toHaveCount(0)
-  await expect(page.getByText(/^On the website: the product is in the list the website reads.*today customers see no change\.$/)).toBeVisible()
+  await expect(page.getByText("On the website means squarage.com may show this product. The website shows admin's products once it reads them from admin.", { exact: true })).toBeVisible()
   await expect(page.locator('section').filter({ has: page.getByRole('heading', { level: 3, name: 'Design' }) }).getByText(/It changes nothing on the website\.$/)).toBeVisible()
   // Every text the website shows is in Details, each with where it appears; and what the website keeps itself
   await expect(details.getByText("The page's title. Also on the Products page, in the cart and in search results.")).toBeVisible()
