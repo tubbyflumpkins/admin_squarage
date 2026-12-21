@@ -889,13 +889,48 @@ describe('a voided shipment whose label still stands at Shippo: the refund never
     const saved = JSON.stringify(live.executed.at(-1))
     expect(saved).toContain('tx-2')
     expect(saved).toContain('SUCCESS')
-    // the list unreadable: nothing is read on a guess, nothing changes
-    live.rows = [voided(short)]
-    live.executed = []
-    vi.mocked(listLabelsOf).mockRejectedValue(new ShippoError('server', 500))
+  })
+
+  test('Check refund on a short voided shipment when ONLY the list cannot be read: the answer comes from the labels on record, and says the list could not be read (re-review 2, S6)', async () => {
+    const UNREAD = "Shippo could not list this shipment's labels. Try again."
+    const short = (extra: Record<string, unknown> = {}) => JSON.stringify({ labels: [], transactions: ['tx-1'], boxes: 2, refunded: ['tx-1'], askedAt: '2026-12-15T10:00:00.000Z', ...extra })
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(listLabelsOf).mockRejectedValue(new ShippoError('server', 500))
+    // the record knows the refund is final: said from the record, with nothing read label by label and nothing written
+    live.rows = [voided(short({ settled: true }))]
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: `The refund is final. ${UNREAD}` } })
+    expect(getTransaction).not.toHaveBeenCalled()
+    expect(live.executed).toHaveLength(1)
+    // not final yet: the label on record is read by its own id, and what it says is said and kept
+    live.rows = [voided(short())]
+    live.executed = []
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, state: 'refunded', word: 'REFUNDPENDING' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: `Refund asked. Shippo has not settled it yet. ${UNREAD}` } })
+    live.rows = [voided(short()), [{ id: 's1' }]]
+    live.executed = []
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, state: 'refunded', word: 'REFUNDED' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: `The refund is final. ${UNREAD}` } })
+    expect(JSON.stringify(live.executed.at(-1))).toContain('settled')
+    live.rows = [voided(short()), [{ id: 's1' }]]
+    vi.mocked(getTransaction).mockImplementation(async (id) => tx({ id, state: 'refund_rejected', word: 'REFUNDREJECTED' }))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: true, data: { message: `Shippo did not refund this label. Look at it in Shippo. ${UNREAD}` } })
+    // the labels cannot be read either: nothing is known and nothing changed
+    live.rows = [voided(short())]
+    live.executed = []
+    vi.mocked(getTransaction).mockRejectedValue(new ShippoError('server', 500))
     expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo could not be reached. Nothing changed. Try again.' })
     expect(live.executed).toHaveLength(1)
+    // a machine with no usable key says that, once
+    live.rows = [voided(short({ settled: true }))]
+    vi.mocked(listLabelsOf).mockRejectedValue(new ShippoError('refused'))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo is not set up on this machine.' })
+    // the list was read and a label put on record, then Shippo dropped: "Nothing changed" would not be true, so it is not said
+    live.rows = [voided(short()), [{ id: 's1' }]]
+    live.executed = []
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDPENDING' }), tx({ id: 'tx-2' })])
+    vi.mocked(getTransaction).mockRejectedValue(new ShippoError('timeout'))
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo listed another label, and it is on record now. Its refund could not be read. Press Check refund again.' })
+    expect(JSON.stringify(live.executed.at(-1))).toContain('tx-2')
     logged.mockRestore()
   })
 })

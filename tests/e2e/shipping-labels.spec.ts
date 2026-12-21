@@ -1033,6 +1033,11 @@ test.describe('giving a label back, tracking, by hand', () => {
     await expect(shipping.getByText(/Label \$24\.20, refunded/)).toBeVisible()
     await expect(loud).toBeVisible()
     await expect(shipping.getByRole('button', { name: 'Check refund' })).toBeVisible()
+    // the list cannot be read at all: the record still knows the refund is final and says so, with the list named as unread (re-review 2, S6)
+    await fakeShippo.list('siblingserror')
+    await shipping.getByRole('button', { name: 'Check refund' }).click()
+    await expect(page.getByText("The refund is final. Shippo could not list this shipment's labels. Try again.").first()).toBeVisible()
+    await expect(shipping.getByText(/Label \$24\.20, refunded/)).toBeVisible()
     // Shippo lists the second label at last: it is found, said as still good, and Void label gives it back
     await fakeShippo.list('ok')
     await shipping.getByRole('button', { name: 'Check refund' }).click()

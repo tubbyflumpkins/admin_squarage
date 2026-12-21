@@ -431,14 +431,34 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       // A shipment voided with fewer labels on record than boxes is never done being checked: its refund being final says nothing of a label Shippo listed late
       const wasShort = (labelsShort(stored)?.missing ?? 0) > 0
       if (stored.settled && !wasShort) return ok({ message: 'The refund is final.' })
+      // Shippo's list is read first, so a label nobody asked a refund for is found and said. When ONLY the list cannot be read (re-review 2, S6) the
+      // press still answers, from the labels on record, and says the list could not be read: the record may know the refund is final
+      let unread = ''
+      const before = stored.transactionIds.length
+      if (wasShort) {
+        try {
+          stored = (await readLabels(shipment, stored)).stored
+        } catch (error) {
+          if (!(error instanceof ShippoError)) throw error
+          logFailure('refund list', error)
+          if (error.kind === 'refused') return fail('Shippo is not set up on this machine.')
+          unread = ` ${LIST_UNREAD} Try again.`
+        }
+      }
+      // "Final", with what is known of the list this press: unread, still short of the boxes, or whole
+      const finalWords = () => {
+        const still = labelsShort(stored)
+        return unread !== '' ? `The refund is final.${unread}` : still === null || still.missing === 0 ? 'The refund is final.' : `The refund is final. Shippo still lists ${still.read} of ${still.boxes - still.failed} labels.`
+      }
+      // The record knows the refund is final (a label the list added clears that, so nothing was added): said from the record
+      if (stored.settled) return ok({ message: finalWords() })
       let words: string[]
       try {
-        // Shippo's list is read first, so a label nobody asked a refund for is found and said
-        if (wasShort) stored = (await readLabels(shipment, stored)).stored
         words = (await Promise.all(stored.transactionIds.map((one) => getTransaction(one)))).map((one) => one.word)
       } catch (error) {
         logFailure('refund', error)
-        return fail(SHIPPO_DOWN)
+        // A label the list just added is on record already: "Nothing changed" would not be true of this press
+        return fail(stored.transactionIds.length > before ? 'Shippo listed another label, and it is on record now. Its refund could not be read. Press Check refund again.' : SHIPPO_DOWN)
       }
       // Shippo's own words, read for what they mean: only REFUNDED on every label is final; a rejection, a label still good or a word we do not know is never shown as success
       // Among several labels the word kept is the one the owner can act on (pickRefundWord), and each label's own word is kept beside it while they differ
@@ -447,11 +467,10 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
       const changed = final ? !stored.settled : problem !== stored.refundWord || each.join('|') !== stored.refundWords.join('|')
       if (next !== null && changed) await database().execute(rememberSettled(shipment.id, next))
       revalidateOffice()
-      const still = labelsShort(stored)
-      if (final) return ok({ message: still === null || still.missing === 0 ? 'The refund is final.' : `The refund is final. Shippo still lists ${still.read} of ${still.boxes - still.failed} labels.` })
-      if (differ) return ok({ message: `${refundEach(words)}${problem === null ? '' : refundMeaning(problem) === 'standing' ? ' Void it again, or look at it in Shippo.' : ' Look at it in Shippo.'}` })
-      if (problem !== null) return ok({ message: refundMeaning(problem) === 'rejected' ? 'Shippo did not refund this label. Look at it in Shippo.' : refundMeaning(problem) === 'standing' ? LABEL_STANDS : `Shippo's word for the refund: ${problem}.` })
-      return ok({ message: 'Refund asked. Shippo has not settled it yet.' })
+      if (final) return ok({ message: finalWords() })
+      if (differ) return ok({ message: `${refundEach(words)}${problem === null ? '' : refundMeaning(problem) === 'standing' ? ' Void it again, or look at it in Shippo.' : ' Look at it in Shippo.'}${unread}` })
+      if (problem !== null) return ok({ message: `${refundMeaning(problem) === 'rejected' ? 'Shippo did not refund this label. Look at it in Shippo.' : refundMeaning(problem) === 'standing' ? LABEL_STANDS : `Shippo's word for the refund: ${problem}.`}${unread}` })
+      return ok({ message: `Refund asked. Shippo has not settled it yet.${unread}` })
     }
     if (shipment.status === 'buying') return fail('This shipment has no tracking to refresh.')
     if (shipment.transactionId === null) return fail('This one was added by hand. Mark it delivered when it arrives.')
