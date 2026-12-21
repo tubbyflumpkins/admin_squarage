@@ -72,7 +72,7 @@ Names only. "Prod" is Vercel's Production, "Prev" Preview, "Local" a developer's
 |---|---|---|---|---|
 | `DATABASE_URL` | Neon, the app and every script | yes | Prod (production), Prev and Local (the copy) | the app cannot start |
 | `NEXTAUTH_SECRET` | sign-in sessions | yes | all | sign-in fails |
-| `NEXTAUTH_URL` | the base of `/pay` links and Stripe's return to `/pay` | no | **missing on Prod today**; Prev, Local | an order holding a pay link fails to render. **Set on Prod with the Stripe keys** |
+| `NEXTAUTH_URL` | the base of `/pay` links and Stripe's return to `/pay` | no | **missing on Prod today**; Prev, Local | an order holding a pay link fails to render. **Set on Prod with the other variables that are not Stripe (4A step 3)**, before the first order page is checked |
 | `STRIPE_SECRET_KEY` | Stripe | yes | Prod: live restricted key, **not before GO**. Prev and Local: sandbox only | unset: payments off, pay pages closed, the website's start call answers `retry`. In production nothing refuses a test key: a test key there pays nothing |
 | `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Stripe.js on `/pay`; sent to the site in the start call's answer | no | Prod `pk_live_`, **not before GO**; Prev, Local `pk_test_` | pay pages closed, Settings says so |
 | `STRIPE_WEBHOOK_SECRET` | the webhook's signature check | yes | Prod: the live endpoint's, **not before GO**; Prev: the preview endpoint's | every delivery answers 500, Stripe retries |
@@ -172,7 +172,7 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 
 - [ ] 1. **Code ready:** 1A steps 1 to 4 done.
 - [ ] 2. **Tag the live admin:** `admin-v2-pre-storefront-<YYYY-MM-DD>` on `origin/main`, pushed.
-- [ ] 3. **Variables on Production that are not Stripe** (nothing reads them until the code is there): `STORE_API_SECRET`, `STORE_SITE_URL`, `STORE_PHOTO_ORIGIN`, `SHIPPO_API_KEY` (live, regenerated), `STUDIO_TEXT_NUMBER`. Leave `PHOTO_BACKUP=on`.
+- [ ] 3. **Variables on Production that are not Stripe** (nothing reads them until the code is there): `STORE_API_SECRET`, `STORE_SITE_URL`, `STORE_PHOTO_ORIGIN`, `SHIPPO_API_KEY` (live, regenerated), `STUDIO_TEXT_NUMBER`, `NEXTAUTH_URL` (`https://admin.squarage.com`: an order holding a pay link does not draw without it, and step 7 draws order pages). Leave `PHOTO_BACKUP=on`.
 - [ ] 4. **The database:** section 3, steps 1 to 9.
 - [ ] **GO (admin's deploy).**
 - [ ] 5. **Merge `storefront` into `main` and push**, as at the swap: in a throwaway worktree of `origin/main`, `git merge --no-ff storefront` (first parent the old `main`, so the undo is one `git revert -m 1`), push, remove the worktree. Never in `~/code/admin_squarage`. Vercel builds Production (webpack; do not change the build command).
@@ -180,7 +180,7 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 - [ ] 7. **Checks, signed out and signed in, no Stripe yet:** Orders and an order page draw; the Shipping page draws; Settings, Payments says "Payments are not connected yet."; the Emails tab shows the templates and the wordmark (load `/images/email/wordmark.png` signed out). The feed: `GET /api/store/catalog` with the bearer answers 200 with the products On the website (from the operator's machine, the secret in the environment, never printed). **One photo:** `GET /api/store/photo/<a photo id from the feed>` answers 200 `image/jpeg`, signed out. The route reads the backup from the function's own disk. The build traces all 134 backup files into that function, and `next.config.ts` names them (`outputFileTracingIncludes`, checked by a test). This is the first run on Vercel, so look once.
 - [ ] 8. **Settings and products on Production:** 1C step 21 if it is "by hand", and steps 22 to 24 (Ships from typed by Dylan; shipping on every product, by step 3.7 or by hand; local delivery, handling, prices).
 - [ ] **GO (Stripe).**
-- [ ] 9. **Stripe variables on Production only:** `STRIPE_SECRET_KEY` (live restricted), `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_live_`), `STRIPE_WEBHOOK_SECRET` (the live endpoint's), `STRIPE_TAX_PICKUP_LOCATION` (live), `NEXTAUTH_URL` (`https://admin.squarage.com`). `PAY_LINK_BASE` stays unset. No other environment gets a live key, and no server on the production database that is not Production ever gets any Stripe key.
+- [ ] 9. **Stripe variables on Production only:** `STRIPE_SECRET_KEY` (live restricted), `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_live_`), `STRIPE_WEBHOOK_SECRET` (the live endpoint's), `STRIPE_TAX_PICKUP_LOCATION` (live). `NEXTAUTH_URL` is already set (step 3). `PAY_LINK_BASE` stays unset. No other environment gets a live key, and no server on the production database that is not Production ever gets any Stripe key.
 - [ ] 10. **Enable the live endpoint** (if made disabled) and **redeploy Production.**
 - [ ] 11. **Read Settings, Payments:** Live mode; no line about a missing signing secret or publishable key; nothing under the tax switch; the tax switch as decided.
 - [ ] 12. **Firewall rate limits** (Dylan, Vercel dashboard): `/pay/*`, `POST /api/store/checkout` and its shipping route, the subscribe endpoint, sign-in. **None on `/api/stripe/webhook`.** The app's own limits are per server instance.
