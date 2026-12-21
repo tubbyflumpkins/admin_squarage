@@ -1,3 +1,5 @@
+import { type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { UNREADABLE_BODY } from './request'
 import { handleSubscribe, keyMatches, type SubscribeDeps } from './subscribe'
 
@@ -257,6 +259,22 @@ describe('7, 8, 9. an existing subscriber', () => {
     })
     expect(d.createDiscountCode).not.toHaveBeenCalled()
     expect(d.sendWelcomeEmail).not.toHaveBeenCalled()
+  })
+
+  test('a row stored with capitals or spaces (the old admin) is found and updated, never a second subscriber', async () => {
+    fake.results = [[{ consentMarketing: false, discountCode: 'WELCOME10-OLD111' }]]
+    await call({ email: EMAIL, consentMarketing: true })
+    const dialect = new PgDialect()
+    const wheres = fake.calls
+      .filter((c) => c.chain.includes('where'))
+      .map((c) => dialect.sqlToQuery(c.args[c.chain.indexOf('where')][0] as SQL))
+    // The lookup and the update: both compare the stored address trimmed and lower-cased with the typed one, made the same way
+    expect(wheres).toHaveLength(2)
+    for (const where of wheres) {
+      expect(where.sql).toBe('lower(btrim("email_subscribers"."email")) = $1')
+      expect(where.params).toEqual([EMAIL])
+    }
+    expect(writes().map((w) => w.chain[0])).toEqual(['update'])
   })
 
   test("consent turned off: unsubscribed, the timestamp cleared, the body's code and source kept", async () => {
