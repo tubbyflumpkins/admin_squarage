@@ -99,7 +99,9 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
     if (typeof consentMarketing !== 'boolean') return refused(400, 'Marketing consent is required')
 
     const source = cleaned(body.source, 'lower') ?? 'popup'
-    const bodyCode = cleaned(body.discountCode, 'upper')
+    // The body's own code is the old route's field (the website sends none). While codes are made at Stripe it is not
+    // read at all: a code is Stripe's or there is none. With Shopify codes it is read as it always was
+    const bodyCode = deps.createStripeCode ? null : cleaned(body.discountCode, 'upper')
 
     if (!db) return refused(500, 'Database connection error')
 
@@ -119,7 +121,7 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
             consentTimestamp: consentMarketing ? now : null,
             source,
             // A code made at Stripe stays: its promotion code's id is beside it, and a paid order finds the text by that id.
-            // The body's own code (the old route's field; the website sends none) may replace only a row that holds no such id
+            // The body's own code (read only with Shopify codes, above) may replace only a row that holds no such id
             discountCode: existing.stripePromotionCodeId ? existing.discountCode : bodyCode || existing.discountCode,
             ipAddress: input.ip,
             userAgent: input.userAgent,

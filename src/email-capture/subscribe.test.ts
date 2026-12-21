@@ -476,6 +476,26 @@ describe('a new subscriber with Stripe codes', () => {
     expect(d.sendWelcomeEmail).not.toHaveBeenCalled()
   })
 
+  // The body's own `discountCode` is the old route's field (the website sends none). With Stripe codes it is not read at all
+  test('the body\'s code is not read: a new subscriber who does not consent is stored with no code, and none is answered', async () => {
+    const d = stripeDeps()
+    expect(await call({ email: EMAIL, consentMarketing: false, discountCode: ' mine ' }, d)).toEqual({
+      status: 200,
+      body: { success: true, message: 'Successfully subscribed to newsletter', discountCode: null },
+    })
+    expect(written()).toMatchObject({ discountCode: null, consentMarketing: false })
+    expect(JSON.stringify(written())).not.toContain('MINE')
+  })
+
+  test('the body\'s code is not read: a consent change keeps the stored code, on a row with no promotion code id too (an old Shopify code, PENDING)', async () => {
+    for (const stored of ['WELCOME10-OLD111', 'PENDING', null]) {
+      fake.calls = []
+      fake.results = [[{ id: 'subscriber-old-1', consentMarketing: true, discountCode: stored, stripePromotionCodeId: null }]]
+      await call({ email: EMAIL, consentMarketing: false, discountCode: ' mine ' }, stripeDeps())
+      expect(written()).toMatchObject({ consentMarketing: false, discountCode: stored })
+    }
+  })
+
   test('not consenting, or already subscribed: no code is made at all', async () => {
     const d = stripeDeps()
     await call({ email: EMAIL, consentMarketing: false }, d)
