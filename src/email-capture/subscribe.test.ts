@@ -286,6 +286,25 @@ describe('7, 8, 9. an existing subscriber', () => {
     expect(written()).toMatchObject({ consentMarketing: false, consentTimestamp: null, source: 'footer', discountCode: 'MINE' })
   })
 
+  test('a row that holds a Stripe promotion code keeps its code: the body\'s code never takes its place, either way the consent turns', async () => {
+    for (const consentMarketing of [true, false]) {
+      fake.calls = []
+      fake.results = [[{ consentMarketing: !consentMarketing, discountCode: 'WELCOME10-STRIPE', stripePromotionCodeId: 'promo_unitHeld1' }]]
+      const answer = await call({ email: EMAIL, consentMarketing, discountCode: ' mine ' })
+      expect(answer.body).toMatchObject({ success: true, isExisting: true })
+      expect(written()).toMatchObject({ consentMarketing, discountCode: 'WELCOME10-STRIPE' })
+      // The promotion code's id is never written here: it stays beside the code it names
+      expect(written()).not.toHaveProperty('stripePromotionCodeId')
+    }
+  })
+
+  test('the lookup reads whether the row holds a promotion code; a row that holds none takes the body\'s code as before', async () => {
+    fake.results = [[{ consentMarketing: true, discountCode: 'WELCOME10-OLD111', stripePromotionCodeId: null }]]
+    await call({ email: EMAIL, consentMarketing: false, discountCode: ' mine ' })
+    expect(Object.keys(fake.calls[0].args[0][0] as object)).toContain('stripePromotionCodeId')
+    expect(written()).toMatchObject({ discountCode: 'MINE' })
+  })
+
   test('consent unchanged: the stored code is answered, nothing is written', async () => {
     fake.results = [[{ consentMarketing: true, discountCode: 'WELCOME10-OLD111' }]]
     expect(await call({ email: EMAIL, consentMarketing: true })).toEqual({

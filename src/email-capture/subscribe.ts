@@ -100,7 +100,7 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
     if (!db) return refused(500, 'Database connection error')
 
     const [existing] = await db
-      .select({ consentMarketing: emailSubscribers.consentMarketing, discountCode: emailSubscribers.discountCode })
+      .select({ consentMarketing: emailSubscribers.consentMarketing, discountCode: emailSubscribers.discountCode, stripePromotionCodeId: emailSubscribers.stripePromotionCodeId })
       .from(emailSubscribers)
       .where(sameAddress(email))
       .limit(1)
@@ -113,7 +113,9 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
             consentMarketing,
             consentTimestamp: consentMarketing ? now : null,
             source,
-            discountCode: bodyCode || existing.discountCode,
+            // A code made at Stripe stays: its promotion code's id is beside it, and a paid order finds the text by that id.
+            // The body's own code (the old route's field; the website sends none) may replace only a row that holds no such id
+            discountCode: existing.stripePromotionCodeId ? existing.discountCode : bodyCode || existing.discountCode,
             ipAddress: input.ip,
             userAgent: input.userAgent,
             updatedAt: now,
