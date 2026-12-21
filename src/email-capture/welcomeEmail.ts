@@ -11,31 +11,37 @@ export function escapeHtml(text: string): string {
 }
 
 /**
- * How the Shop Now link carries the code. `query`: `https://squarage.com/collections?discount=<code>`, as the old
- * admin's email has it, for a code made in Shopify. `fragment`: `https://www.squarage.com/collections#discount=<code>`,
- * for a code made at Stripe (DISCOUNT_CODES=stripe): a fragment never reaches a server, a Referer or the page's
- * data, the website reads either form, and the host is the site's canonical one (every absolute address uses www;
- * the bare host only redirects to it). The footer's Website link takes www with it.
+ * How the Shop Now link carries the code, both to the website's products page, a page that exists (ruled in the
+ * final fix wave: the old admin's link, `https://squarage.com/collections?discount=<code>`, went to a page the
+ * website does not have). `query`: `https://www.squarage.com/products?discount=<code>`, for a code made in
+ * Shopify. `fragment`: `https://www.squarage.com/products#discount=<code>`, for a code made at Stripe
+ * (DISCOUNT_CODES=stripe): a fragment never reaches a server, a Referer or the page's data, the website reads
+ * either form, and the host is the site's canonical one (every absolute address uses www; the bare host only
+ * redirects to it). With `fragment` the footer's Website link takes www too; with `query` it stays as the old
+ * admin's email has it.
  */
 export type WelcomeLink = 'query' | 'fragment'
 
-// The two places of the generated template (welcomeEmail.email.ts) a Stripe code's email differs: the end of the
-// part before the link's code, and the footer's link to the site
-const QUERY_LINK = 'href="https://squarage.com/collections?discount='
-const FRAGMENT_LINK = 'href="https://www.squarage.com/collections#discount='
+// The places of the generated template (welcomeEmail.email.ts, the old admin's rendering, never edited) an email
+// sent now differs: the end of the part before the link's code (both forms), and the footer's link to the site
+// (a Stripe code's only)
+const OLD_LINK = 'href="https://squarage.com/collections?discount='
+const QUERY_LINK = 'href="https://www.squarage.com/products?discount='
+const FRAGMENT_LINK = 'href="https://www.squarage.com/products#discount='
 const BARE_SITE = 'href="https://squarage.com"'
 const CANONICAL_SITE = 'href="https://www.squarage.com"'
 
 /**
  * The welcome email's HTML for one code: escaped in the text, encoded and escaped in the link. Pure. With `query`
- * (or no form named) it is the old admin's rendering, byte for byte; `fragment` changes the two links to the site
- * and nothing else. Throws if the template no longer holds them as expected, sooner than send the wrong link.
+ * (or no form named) it is the old admin's rendering, byte for byte, but for the host and path of the Shop Now
+ * link; `fragment` changes that link and the footer's and nothing else. Throws if the template no longer holds
+ * them as expected, sooner than send the wrong link.
  */
 export function welcomeEmailHtml(code: string, link: WelcomeLink = 'query'): string {
-  if (link === 'query') return BEFORE_CODE + escapeHtml(code) + BETWEEN + escapeHtml(encodeURIComponent(code)) + AFTER_LINK
-  if (!BETWEEN.endsWith(QUERY_LINK) || AFTER_LINK.split(BARE_SITE).length !== 2) throw new Error('The welcome email template no longer holds its two links to the site as expected.')
-  const between = BETWEEN.slice(0, -QUERY_LINK.length) + FRAGMENT_LINK
-  return BEFORE_CODE + escapeHtml(code) + between + escapeHtml(encodeURIComponent(code)) + AFTER_LINK.replace(BARE_SITE, CANONICAL_SITE)
+  if (!BETWEEN.endsWith(OLD_LINK) || AFTER_LINK.split(BARE_SITE).length !== 2) throw new Error('The welcome email template no longer holds its two links to the site as expected.')
+  const before = BETWEEN.slice(0, -OLD_LINK.length)
+  if (link === 'query') return BEFORE_CODE + escapeHtml(code) + before + QUERY_LINK + escapeHtml(encodeURIComponent(code)) + AFTER_LINK
+  return BEFORE_CODE + escapeHtml(code) + before + FRAGMENT_LINK + escapeHtml(encodeURIComponent(code)) + AFTER_LINK.replace(BARE_SITE, CANONICAL_SITE)
 }
 
 export type WelcomeEmailOptions = SendMailOptions

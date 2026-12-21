@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { escapeHtml, makeSendWelcomeEmail, WELCOME_SUBJECT, welcomeEmailHtml } from './welcomeEmail'
+import { AFTER_LINK, BEFORE_CODE, BETWEEN } from './welcomeEmail.email'
 
 const TO = 'someone@squarage.test'
 const CODE = 'WELCOME10-ABC123'
@@ -7,16 +8,29 @@ const KEY = 'fake-resend-key'
 /** In production the guard lets every address through, as the welcome email always has. */
 const PRODUCTION = { VERCEL_ENV: 'production', NODE_ENV: 'production' }
 
-test("the HTML is the old admin's rendering, byte for byte", () => {
-  // sha256 of the old WelcomeEmail template rendered by @react-email/render with this code
-  const digest = createHash('sha256').update(welcomeEmailHtml('WELCOME10-QQQQQQ')).digest('hex')
-  expect(digest).toBe('726efacb2b9c9b37604489ad4c7d9677633ff3f6debbb0aa8ba56ed8501a30f2')
+const OLD_DIGEST = '726efacb2b9c9b37604489ad4c7d9677633ff3f6debbb0aa8ba56ed8501a30f2'
+/** sha256 of the same rendering with the Shop Now link's host and path changed, and nothing else (the first test below proves that). */
+const NEW_DIGEST = 'fe28f5bf0de2ceca28b053962181e1d4ef53dc3c0368e1bd2fc408c0b7739fe5'
+const digestOf = (html: string) => createHash('sha256').update(html).digest('hex')
+/** The old admin's rendering for a code, from the generated template alone. */
+const oldRendering = (code: string) => BEFORE_CODE + code + BETWEEN + code + AFTER_LINK
+
+// Ruled in the final fix wave (contracts I3): the old link, https://squarage.com/collections?discount=<code>, went to
+// a page the website does not have. Its host and path change; every other byte of a Shopify code's email stays.
+test("the HTML is the old admin's rendering, byte for byte, but for the host and path of the Shop Now link, which now go to a page that exists", () => {
+  // sha256 of the old WelcomeEmail template rendered by @react-email/render with this code: the generated template is still that
+  expect(digestOf(oldRendering('WELCOME10-QQQQQQ'))).toBe(OLD_DIGEST)
+  const html = welcomeEmailHtml('WELCOME10-QQQQQQ')
+  expect(html).toBe(oldRendering('WELCOME10-QQQQQQ').replace('href="https://squarage.com/collections?discount=WELCOME10-QQQQQQ"', 'href="https://www.squarage.com/products?discount=WELCOME10-QQQQQQ"'))
+  expect(html).not.toBe(oldRendering('WELCOME10-QQQQQQ'))
+  expect(digestOf(html)).toBe(NEW_DIGEST)
 })
 
 test('the code shows in the box and in the Shop Now link', () => {
   const html = welcomeEmailHtml(CODE)
   expect(html).toContain(`font-family:monospace">${CODE}</h1>`)
-  expect(html).toContain(`href="https://squarage.com/collections?discount=${CODE}"`)
+  expect(html).toContain(`href="https://www.squarage.com/products?discount=${CODE}"`)
+  expect(html).not.toContain('/collections')
   expect(html.split(CODE)).toHaveLength(3)
 })
 
@@ -34,14 +48,15 @@ test('whatever is put in is escaped: no markup, no way out of the link', () => {
 describe('the link of a Stripe code: the code in the fragment', () => {
   test('`#discount=<code>` in place of `?discount=<code>`, on the site\'s canonical host (www), and nothing else of the email differs but the footer\'s Website link, on www too', () => {
     const html = welcomeEmailHtml(CODE, 'fragment')
-    expect(html).toContain(`href="https://www.squarage.com/collections#discount=${CODE}"`)
+    expect(html).toContain(`href="https://www.squarage.com/products#discount=${CODE}"`)
     expect(html).not.toContain('?discount=')
+    expect(html).not.toContain('/collections')
     expect(html.split(CODE)).toHaveLength(3)
     // No link to the bare host is left: it only redirects to www, and the site's rule is that every absolute address uses www
     expect(html).not.toContain('href="https://squarage.com')
     expect(html).toBe(
       welcomeEmailHtml(CODE)
-        .replace(`href="https://squarage.com/collections?discount=${CODE}"`, `href="https://www.squarage.com/collections#discount=${CODE}"`)
+        .replace(`href="https://www.squarage.com/products?discount=${CODE}"`, `href="https://www.squarage.com/products#discount=${CODE}"`)
         .replace('href="https://squarage.com"', 'href="https://www.squarage.com"'),
     )
     // The logo and Instagram are where they were
@@ -49,14 +64,14 @@ describe('the link of a Stripe code: the code in the fragment', () => {
     expect(html).toContain('href="https://instagram.com/squarage"')
   })
 
-  test('with no form named, or `query`, the email is the old one: the query, and the old digest', () => {
+  test('with no form named, or `query`, the email is a Shopify code\'s: the query, on the page that exists, and its one digest', () => {
     expect(welcomeEmailHtml(CODE, 'query')).toBe(welcomeEmailHtml(CODE))
-    expect(welcomeEmailHtml(CODE)).toContain(`href="https://squarage.com/collections?discount=${CODE}"`)
+    expect(welcomeEmailHtml(CODE)).toContain(`href="https://www.squarage.com/products?discount=${CODE}"`)
     expect(welcomeEmailHtml(CODE)).not.toContain('#discount=')
-    // A Shopify code's email keeps the old template's host, in both of its links
-    expect(welcomeEmailHtml(CODE)).not.toContain('www.squarage.com')
+    // Only the Shop Now link moved: the footer's Website link keeps the old template's bare host (every other byte stays)
+    expect(welcomeEmailHtml(CODE).split('www.squarage.com')).toHaveLength(2)
     expect(welcomeEmailHtml(CODE)).toContain('href="https://squarage.com"')
-    expect(createHash('sha256').update(welcomeEmailHtml('WELCOME10-QQQQQQ', 'query')).digest('hex')).toBe('726efacb2b9c9b37604489ad4c7d9677633ff3f6debbb0aa8ba56ed8501a30f2')
+    expect(digestOf(welcomeEmailHtml('WELCOME10-QQQQQQ', 'query'))).toBe(NEW_DIGEST)
   })
 
   test('whatever is put in is escaped there too', () => {

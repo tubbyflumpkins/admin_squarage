@@ -294,6 +294,6 @@ test('the Emails tab\'s welcome sample follows DISCOUNT_CODES: on the server tha
   await expect(page.getByRole('heading', { level: 1, name: 'Emails' })).toBeVisible()
   const frame = page.locator('iframe')
   await expect(frame).toHaveAttribute('srcdoc', /Welcome to Squarage/)
-  await expect(frame).toHaveAttribute('srcdoc', /href="https:\/\/www\.squarage\.com\/collections#discount=WELCOME10-SAMPLE"/)
+  await expect(frame).toHaveAttribute('srcdoc', /href="https:\/\/www\.squarage\.com\/products#discount=WELCOME10-SAMPLE"/)
   await expect(frame).not.toHaveAttribute('srcdoc', /\?discount=/)
 })
