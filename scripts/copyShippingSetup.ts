@@ -55,7 +55,14 @@ export type ShippingCopyPlan = {
   targetOnly: number
 }
 
-export type Statement = { text: string; params: unknown[] }
+export type Statement = { text: string; params: unknown[]; kind: 'product' | 'variant' | 'guard' | 'photo' | 'setting' }
+
+/**
+ * The text a product's guard fails with, then the product's id: the run reads that id out of the database's error
+ * (and nothing else of it). The guard fails by casting this text to an integer, the one way plain SQL can stop a
+ * non-interactive batch with words of its own.
+ */
+export const GUARD_MARK = 'copy-shipping-setup: changed during the run:'
 
 const isSet = (value: unknown) => value !== null && value !== undefined
 
@@ -221,30 +228,69 @@ export function summaryLines(plan: ShippingCopyPlan): string[] {
   lines.push('Settings:')
   for (const s of plan.settings) lines.push(`  ${s.key}: ${SETTING_WORDS[s.outcome]}${s.outcome === 'never' ? (s.setOnTarget ? '; set on the target' : '; NOT set on the target yet') : ''}`)
   const copied = plan.products.filter((p) => p.outcome === 'copy').length
+  lines.push('updated_at set to now on each row written, as the Shipping card\'s own save does.')
   lines.push(`To write: ${some(copied, 'product')} (${plan.productWrites.length} product values, ${some(plan.variantWrites.length, 'variant override')}), ${some(plan.photoWrites.length, 'photo')}, ${some(plan.settingWrites.length, 'setting')}.`)
   return lines
 }
 
-/** One statement per row, each filling only what is still empty, so a run twice (or a change in between) writes nothing over. */
+/**
+ * One statement per row, each filling only what is still empty, so a run twice (or a change in between) writes
+ * nothing over. `updated_at = now()` on each row written, as the Shipping card's own save does to the same rows
+ * (`writeSetup`, src/shipping/setupStatements.ts) and as the photo backfill does to a photo.
+ *
+ * A product is the owner's or the copy's, never half of each: after a product's statements comes its guard, which
+ * fails the whole batch (one transaction, so nothing at all is written) unless the product and every one of its
+ * variants now hold exactly what the plan wrote (a variant with no override: null). A Shipping card saved on the
+ * target between this run's read and its write is the only way to fail it.
+ */
 export function statementsFor(plan: ShippingCopyPlan): Statement[] {
+  const copied = plan.products.filter((p) => p.outcome === 'copy')
+  const perProduct = copied.flatMap((p): Statement[] => {
+    const value = plan.productWrites.find((w) => w.id === p.id)
+    const overrides = plan.variantWrites.filter((w) => w.productId === p.id)
+    return [
+      ...(value
+        ? [{ kind: 'product' as const, text: 'update catalog_products set shipping = $1::jsonb, updated_at = now() where id = $2 and shipping is null returning id', params: [JSON.stringify(value.shipping), p.id] }]
+        : []),
+      ...overrides.map((w) => ({
+        kind: 'variant' as const,
+        text: 'update catalog_variants set shipping = $1::jsonb, updated_at = now() where id = $2 and product_id = $3 and shipping is null returning id',
+        params: [JSON.stringify(w.shipping), w.id, w.productId],
+      })),
+      {
+        kind: 'guard' as const,
+        // clock_timestamp() is volatile: without it Postgres folds the constant cast while planning, and the
+        // guard would fail every batch, met or not (seen on a real database). It adds an empty string.
+        text: `select ('${GUARD_MARK} ' || $1::text || substr(clock_timestamp()::text, 1, 0))::int
+          where (select shipping from catalog_products where id = $1) is distinct from $2::jsonb
+             or exists (select 1 from catalog_variants v where v.product_id = $1
+               and v.shipping is distinct from (select x.shipping from jsonb_to_recordset($3::jsonb) as x(id text, shipping jsonb) where x.id = v.id))`,
+        params: [p.id, value ? JSON.stringify(value.shipping) : null, JSON.stringify(overrides.map((w) => ({ id: w.id, shipping: w.shipping })))],
+      },
+    ]
+  })
   return [
-    ...plan.productWrites.map((w) => ({
-      text: 'update catalog_products set shipping = $1::jsonb, updated_at = now() where id = $2 and shipping is null returning id',
-      params: [JSON.stringify(w.shipping), w.id],
-    })),
-    ...plan.variantWrites.map((w) => ({
-      text: 'update catalog_variants set shipping = $1::jsonb, updated_at = now() where id = $2 and product_id = $3 and shipping is null returning id',
-      params: [JSON.stringify(w.shipping), w.id, w.productId],
-    })),
+    ...perProduct,
     ...plan.photoWrites.map((w) => ({
+      kind: 'photo' as const,
       text: "update catalog_photos set option_values = $1::jsonb, updated_at = now() where id = $2 and product_id = $3 and option_values = '[]'::jsonb returning id",
       params: [JSON.stringify(w.optionValues), w.id, w.productId],
     })),
     ...plan.settingWrites.map((w) => ({
+      kind: 'setting' as const,
       text: 'insert into settings (key, value) values ($1, $2) on conflict (key) do nothing returning key',
       params: [w.key, w.value],
     })),
   ]
+}
+
+/** The product id a guard's failure names, read from the error's own message with nothing else of it; null when it is not a guard's. */
+export function guardedProductOf(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : ''
+  const at = message.indexOf(GUARD_MARK)
+  if (at < 0) return null
+  const id = /^ ([A-Za-z0-9_:.-]{1,255})"/.exec(message.slice(at + GUARD_MARK.length))
+  return id ? id[1] : null
 }
 
 export type SetupDatabase = { read: () => Promise<SetupRows> }
@@ -308,17 +354,21 @@ export async function runShippingCopy(
   try {
     counts = await deps.write(statements)
   } catch (error) {
+    const changed = guardedProductOf(error)
+    if (changed !== null) {
+      log(`Product ${changed} changed on the target while this ran. Nothing was written: the batch rolled back.`)
+      log('Next: run the same command without --apply. It shows that product as set on the target, left alone, and what is still to copy.')
+      return 1
+    }
     log(safeErrorLine(error, 'The batch failed'))
     log('The batch is one transaction, so most likely nothing was written. But if the database committed and its answer was lost, all of it was.')
     log('Next: run the same command without --apply. It shows what is already the same. Then --apply again writes only what is still empty.')
     return 1
   }
-  const sum = (from: number, n: number) => counts.slice(from, from + n).reduce((a, b) => a + b, 0)
-  const p = plan.productWrites.length
-  const v = plan.variantWrites.length
-  const ph = plan.photoWrites.length
-  const s = plan.settingWrites.length
-  log(`Wrote ${some(sum(0, p), 'product')}, ${some(sum(p, v), 'variant')}, ${some(sum(p + v, ph), 'photo')}, ${some(sum(p + v + ph, s), 'setting')}.`)
-  if (counts.reduce((a, b) => a + b, 0) < statements.length) log('Some rows were already filled when the batch ran (changed since the plan) and were left as they were. Run the dry run again to see.')
+  const landed = (kind: Statement['kind']) => statements.reduce((n, st, i) => (st.kind === kind ? n + (counts[i] ?? 0) : n), 0)
+  const planned = statements.filter((st) => st.kind !== 'guard').length
+  const wrote = landed('product') + landed('variant') + landed('photo') + landed('setting')
+  log(`Wrote ${some(landed('product'), 'product')}, ${some(landed('variant'), 'variant')}, ${some(landed('photo'), 'photo')}, ${some(landed('setting'), 'setting')}.`)
+  if (wrote < planned) log('Some photos or settings were already filled when the batch ran (changed since the plan) and were left as they were. Run the dry run again to see.')
   return 0
 }

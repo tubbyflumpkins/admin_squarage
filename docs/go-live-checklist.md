@@ -19,7 +19,7 @@ Nothing live changes in this section. Do it in any order, days ahead.
 ### 1A. The code
 
 - [ ] 1. **Admin: every storefront branch joined into `storefront`**, each with its review: the orders work, the labels fixes, the discount codes (section 2D), this go-live work (`storefront-golive`).
-- [ ] 2. **Admin: take `origin/main` into `storefront`** by a merge (not a rebase). `main` holds the swap's merge and commits made on it since (the Add task commits, one on the order page). On a conflict in the order page (`src/app/(office)/orders/...`) or `src/kit/List*`, keep `storefront`'s side. Then `git log storefront..origin/main` is empty.
+- [ ] 2. **Admin: `main` is in `storefront`.** Done once on 2026-12-21 (merge `8791874` on `storefront`; a review found nothing live from `main` lost but the order page's own to-do list, which the orders redesign removes on purpose). This step is now a check: `git fetch` and `git merge-base --is-ancestor origin/main storefront` exits 0. If it does not, `main` has moved since: merge `origin/main` into `storefront` by hand, resolving each conflict so both sides' changes stay (never by taking one side), then for each of `main`'s new commits `git show <commit>` and confirm its change is in the merged files. Then the checks of step 3 again.
 - [ ] 3. **Admin: the checks on the joined `storefront`**, each exit code read (never through `| tail`): `npm run check`, `npm run e2e`, `npm run build:check`. All 0.
 - [ ] 4. **Admin: one more local walk against the sandbox** (payments skill, part B, steps 5 to 17, on the copy): a card order on `/pay`, a website cart and a custom link through the site's `/checkout` on `127.0.0.1:3000`. The payments skill's "Still owed against real Stripe" stays open until section 5.
 - [ ] 5. **The site: checks on `storefront`.** `npm run build`, `npm run lint`, and every verify script, each exit code read: `npx tsx scripts/verifyCheckoutContract.ts`, `verifyCheckoutPage.ts`, `verifyLinkCheckout.ts`, `verifyAnalyticsAddress.ts`, `verifyOrderReceipt.ts`, `verifyPurchaseEvent.ts`, `verifyWording.ts`, `verifySharedContract.ts`, `verifyQuoteEmails.ts`, and the shelf geometry checks in the site's CLAUDE.md. `git log storefront..origin/main` is empty.
@@ -47,16 +47,21 @@ Nothing live changes in this section. Do it in any order, days ahead.
 - [ ] 15. **The store feed's bearer secret:** one long random secret, admin's `STORE_API_SECRET` and the site's `ADMIN_STORE_SECRET`, the same value, Production only. A different one on Preview if a preview ever reads admin.
 - [ ] 16. **Vercel: confirm admin's project runs on Fluid compute** (project Settings, Functions) **and read the plan's ceiling for `maxDuration`.** The code sets its own limits of 30 and 60 seconds on every page and route that calls Stripe, Shippo or Resend (`src/store/functionLimits.test.ts`), never above 60, the most a project not on Fluid may set. On Fluid the Hobby ceiling is 300: then the order page may rise to 120, so a label's whole buy (up to about 90 s at Shippo's limits) fits in one press. Without Fluid, a page or route with no limit of its own stops at 10 s.
 - [ ] 17. **Meta:** rotate the CAPI token before the day (section 7), so the new one goes on the site with the switch.
+- [ ] 18. **Subscribers that differ only in case or spaces, counted on Production** (read only; counts, never an address): `npx neonctl@9.15.5 psql <production branch> --project-id <project id> -- -c "select count(*) as groups, coalesce(sum(n), 0) as rows from (select count(*) as n from email_subscribers group by lower(btrim(email)) having count(*) > 1) d"`. Since the subscribe endpoint matches an address trimmed and without case, such a group is one person: a sign-up finds one of its rows. 0 groups: nothing to do. More: Dylan decides, before the day, which row of each stays (by id, never by printing the address).
+- [ ] 19. **Stripe, the live account's active promotion codes.** List them in the live Dashboard (Product catalog, Coupons, Promotion codes). **Any active code works on a website cart's checkout**: switch off every one that should not.
+- [ ] 20. **A rule for the owner, from the day on: never make a code that can bring an order to $0** (100% off, or a fixed amount as large as an order). Such a payment makes no order in admin, only the "payment could not be read" to-do (a $0 checkout has no order path yet, section 8).
 
-### 1C. Admin's Settings and products on Production (after section 3 and admin's deploy, 4A; listed here so they are ready)
+### 1C. Admin's Settings and products on Production
 
-- [ ] 18. **The shipping set-up: decide where it is typed.** On 2026-12-20 **the copy has none either**: `scripts/copy-shipping-setup.ts --e2e` read every one of its 14 products as "Shipping not set" and found no local delivery or handling row. Two ways, Dylan's choice:
+Step 21's choice comes first: if it is "on the copy", the copy's set-up is entered and checked **before section 3 step 7** (inside 4A step 4), which carries it. The rest (and step 21 if it is "by hand") comes after admin's deploy, at 4A step 8.
+
+- [ ] 21. **The shipping set-up: decide where it is typed.** On 2026-12-20 **the copy has none either**: `scripts/copy-shipping-setup.ts --e2e` read every one of its 14 products as "Shipping not set" and found no local delivery or handling row. Two ways, Dylan's choice:
   - **On the copy, then carried** (section 3 step 7): set each product's Shipping card (Boxes, with "Boxes differ by" where the size changes them, or Freight), Settings' Local delivery and Handling on the copy at `127.0.0.1:3100`; the script copies them to Production by id. Checked first on the copy with the Products grid (no orange "Shipping not set" on a product On the website).
   - **On Production by hand**, product by product, after admin's deploy. The script is then not run.
-  Either way **Settings, Ships from is typed on Production by Dylan**: the studio's name, address, phone and the studio's email (USPS needs it). The script never copies it. Unset Ships from makes every cart `no_rates`.
-- [ ] 19. **Settings, Payments:** the tax switch (Dylan decides); after the Stripe keys the card says Live mode and nothing under the switch.
-- [ ] 20. **Settings: lead time and who build tasks go to** are as Dylan wants.
-- [ ] 21. **Products, a last look at each one On the website:** title, price per variant, options, photos in the right boxes (the finish slideshows read `option_values`, section 3 steps 7 and 8), "On the website" only for what should sell, each price compared with Shopify's today. The Products grid shows no "Shipping not set".
+  Set up on the copy after section 3 step 7 has run? Run 3.7 again: it fills only what is still empty. Either way **Settings, Ships from is typed on Production by Dylan**: the studio's name, address, phone and the studio's email (USPS needs it). The script never copies it. Unset Ships from makes every cart `no_rates`.
+- [ ] 22. **Settings, Payments:** the tax switch (Dylan decides); after the Stripe keys the card says Live mode and nothing under the switch.
+- [ ] 23. **Settings: lead time and who build tasks go to** are as Dylan wants.
+- [ ] 24. **Products, a last look at each one On the website:** title, price per variant, options, photos in the right boxes (the finish slideshows read `option_values`, section 3 steps 7 and 8), "On the website" only for what should sell, each price compared with Shopify's today. The Products grid shows no "Shipping not set".
 
 ---
 
@@ -70,7 +75,7 @@ Names only. "Prod" is Vercel's Production, "Prev" Preview, "Local" a developer's
 |---|---|---|---|---|
 | `DATABASE_URL` | Neon, the app and every script | yes | Prod (production), Prev and Local (the copy) | the app cannot start |
 | `NEXTAUTH_SECRET` | sign-in sessions | yes | all | sign-in fails |
-| `NEXTAUTH_URL` | the base of `/pay` links and Stripe's return to `/pay` | no | **missing on Prod today**; Prev, Local | an order holding a pay link fails to render. **Set on Prod with the Stripe keys** |
+| `NEXTAUTH_URL` | the base of `/pay` links and Stripe's return to `/pay` | no | **missing on Prod today**; Prev, Local | an order holding a pay link fails to render. **Set on Prod with the other variables that are not Stripe (4A step 3)**, before the first order page is checked |
 | `STRIPE_SECRET_KEY` | Stripe | yes | Prod: live restricted key, **not before GO**. Prev and Local: sandbox only | unset: payments off, pay pages closed, the website's start call answers `retry`. In production nothing refuses a test key: a test key there pays nothing |
 | `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Stripe.js on `/pay`; sent to the site in the start call's answer | no | Prod `pk_live_`, **not before GO**; Prev, Local `pk_test_` | pay pages closed, Settings says so |
 | `STRIPE_WEBHOOK_SECRET` | the webhook's signature check | yes | Prod: the live endpoint's, **not before GO**; Prev: the preview endpoint's | every delivery answers 500, Stripe retries |
@@ -124,7 +129,9 @@ No Stripe key lives on the site: the publishable key comes from admin's start ca
 
 ### 2D. Discount codes (steps to be filled at the join)
 
-Another builder is adding discount codes on its own branch. What is known now: a migration **`0007_discount_codes.sql`** and two settings, **`DISCOUNT_CODES`** and **`STRIPE_WELCOME_COUPON`**. When that branch joins `storefront`, this section gets: what each setting holds and where it is set (Prod, Prev, Local), what the migration adds and why it is safe for the live code, any Stripe Dashboard object to make (the coupon) and with which key, the order against the steps below (the migration rides in section 3 step 5 with the others), the checks, and its undo row in section 6. Until then the welcome popup keeps minting Shopify codes that the new `/checkout` cannot take.
+Another builder is adding discount codes on its own branch. What is known now: a migration **`0007_discount_codes.sql`** and two settings, **`DISCOUNT_CODES`** and **`STRIPE_WELCOME_COUPON`**. When that branch joins `storefront`, this section gets: what each setting holds and where it is set (Prod, Prev, Local), what the migration adds and why it is safe for the live code, any Stripe Dashboard object to make (the coupon) and with which key, the order against the steps below (the migration rides in section 3 step 5 with the others, before the code reaches `main`, whatever `DISCOUNT_CODES` says: section 3), the checks, and its undo row in section 6. Until then the welcome popup keeps minting Shopify codes that the new `/checkout` cannot take.
+
+Known already: any active promotion code on the live Stripe account works on a cart's checkout (1B step 19), and a code that brings an order to $0 makes no order (1B step 20).
 
 ---
 
@@ -132,7 +139,7 @@ Another builder is adding discount codes on its own branch. What is known now: a
 
 Production has the swap's four migrations and the product copy of 2026-12-16 (3 collections, 14 products, 84 variants, 134 photos). It lacks `0005_storefront.sql`, `0006_order_steps.sql` (and `0007_discount_codes.sql` once 2D joins). **Never `drizzle-kit`, never `npm run db:push`**, in any folder, also after a rollback. Every command runs from a working copy of admin on the joined `storefront` (never from `~/code/admin_squarage`). Read each script's first lines before each step: the database label it names and whether it writes.
 
-**Why the migrations are safe for the live code.** `0005`: three new tables (`checkouts`, `shipments`, `order_emails`) and nullable or defaulted columns (on `orders`, `catalog_products.shipping`, `catalog_variants.shipping`, `catalog_photos.option_values` default `[]`, `shared_designs.ships_like_variant_id`); only `create ... if not exists` and `add column if not exists`. `0006`: two nullable columns on `orders`. Live admin and live labs never name them. **The new admin code does not run without `0006`**, so both come before admin's deploy.
+**Why the migrations are safe for the live code.** `0005`: three new tables (`checkouts`, `shipments`, `order_emails`) and nullable or defaulted columns (on `orders`, `catalog_products.shipping`, `catalog_variants.shipping`, `catalog_photos.option_values` default `[]`, `shared_designs.ships_like_variant_id`); only `create ... if not exists` and `add column if not exists`. `0006`: two nullable columns on `orders`. Live admin and live labs never name them. **The new admin code does not run without `0006`**, so both come before admin's deploy. **Every migration the joined `storefront` holds (`0005`, `0006`, `0007`) is applied before that code reaches `main`, whatever `DISCOUNT_CODES` says**: drizzle names every declared column in an insert, so on a database without `0007`'s column the public subscribe endpoint answers 500, even on the Shopify path. The migrations are tied to the merge (4A step 4 before step 5), never to the Stripe switch.
 
 - [ ] 1. **Labels.** Record the copy's label and production's expected label (carry-over skill, step 1). Stop if they are equal.
 - [ ] 2. **Snapshot.** `npx neonctl@9.15.5 branches create --project-id <project id> --parent <production branch> --name before-storefront-<YYYY-MM-DD> --no-compute --no-secrets`. Restoring from it rolls back every table, labs' included: a disaster only.
@@ -143,7 +150,7 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 - [ ] **GO (database).**
 - [ ] 5. **Migrate, apply:** the same with `-- --apply --host <label>`. One `Applied:` line per file, each one transaction. Then the dry run again: `Pending: none`.
 - [ ] 6. **Store health, first read** (read only, pooled): `DATABASE_URL="$(npx neonctl@9.15.5 connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/check-store-health.ts --production`. Its first line names production's label. On a database with no website order yet every count is 0 (exit 0). This proves the reads work before they matter.
-- [ ] 7. **Shipping set-up from the copy** (only if 1C step 18 chose "on the copy"). Both connections pooled, in the one command:
+- [ ] 7. **Shipping set-up from the copy** (only if 1C step 21 chose "on the copy"). Both connections pooled, in the one command:
   `SOURCE_DATABASE_URL="$(npx neonctl@9.15.5 connection-string <copy branch> --project-id <project id> --pooled)" DATABASE_URL="$(npx neonctl@9.15.5 connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/copy-shipping-setup.ts --production`
   Its first lines: `Source:` the copy's label, `Target:` production's label, `Dry run`. Then one line per product (its handle, Boxes or Freight, copy or why not), the photos' option values, the settings (`local_delivery`, `shipping_handling` copied; `ship_from` never, with whether it is set on the target), and the totals. A product listed "not in the target" or with variants that do not match is skipped by id: decide it by hand. Read it to Dylan; on his word, the same command with `--apply --host <label>` (production's label). It fills only what is still empty, in one transaction; then the dry run again: "nothing left to copy".
 - [ ] 8. **Photo option values** (pooled), dry run, then apply on Dylan's word:
@@ -170,15 +177,15 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 
 - [ ] 1. **Code ready:** 1A steps 1 to 4 done.
 - [ ] 2. **Tag the live admin:** `admin-v2-pre-storefront-<YYYY-MM-DD>` on `origin/main`, pushed.
-- [ ] 3. **Variables on Production that are not Stripe** (nothing reads them until the code is there): `STORE_API_SECRET`, `STORE_SITE_URL`, `STORE_PHOTO_ORIGIN`, `SHIPPO_API_KEY` (live, regenerated), `STUDIO_TEXT_NUMBER`. Leave `PHOTO_BACKUP=on`.
-- [ ] 4. **The database:** section 3, steps 1 to 9.
+- [ ] 3. **Variables on Production that are not Stripe** (nothing reads them until the code is there): `STORE_API_SECRET`, `STORE_SITE_URL`, `STORE_PHOTO_ORIGIN`, `SHIPPO_API_KEY` (live, regenerated), `STUDIO_TEXT_NUMBER`, `NEXTAUTH_URL` (`https://admin.squarage.com`: an order holding a pay link does not draw without it, and step 7 draws order pages). Leave `PHOTO_BACKUP=on`.
+- [ ] 4. **The database:** section 3, steps 1 to 9. Every migration applied before step 5: the new code's subscribe endpoint answers 500 on a database that lacks one.
 - [ ] **GO (admin's deploy).**
 - [ ] 5. **Merge `storefront` into `main` and push**, as at the swap: in a throwaway worktree of `origin/main`, `git merge --no-ff storefront` (first parent the old `main`, so the undo is one `git revert -m 1`), push, remove the worktree. Never in `~/code/admin_squarage`. Vercel builds Production (webpack; do not change the build command).
 - [ ] 6. **Section 3, step 10.**
 - [ ] 7. **Checks, signed out and signed in, no Stripe yet:** Orders and an order page draw; the Shipping page draws; Settings, Payments says "Payments are not connected yet."; the Emails tab shows the templates and the wordmark (load `/images/email/wordmark.png` signed out). The feed: `GET /api/store/catalog` with the bearer answers 200 with the products On the website (from the operator's machine, the secret in the environment, never printed). **One photo:** `GET /api/store/photo/<a photo id from the feed>` answers 200 `image/jpeg`, signed out. The route reads the backup from the function's own disk. The build traces all 134 backup files into that function, and `next.config.ts` names them (`outputFileTracingIncludes`, checked by a test). This is the first run on Vercel, so look once.
-- [ ] 8. **Settings and products on Production:** 1C steps 18 to 21 (Ships from typed by Dylan; shipping on every product, by step 3.7 or by hand; local delivery, handling, prices).
+- [ ] 8. **Settings and products on Production:** 1C step 21 if it is "by hand", and steps 22 to 24 (Ships from typed by Dylan; shipping on every product, by step 3.7 or by hand; local delivery, handling, prices).
 - [ ] **GO (Stripe).**
-- [ ] 9. **Stripe variables on Production only:** `STRIPE_SECRET_KEY` (live restricted), `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_live_`), `STRIPE_WEBHOOK_SECRET` (the live endpoint's), `STRIPE_TAX_PICKUP_LOCATION` (live), `NEXTAUTH_URL` (`https://admin.squarage.com`). `PAY_LINK_BASE` stays unset. No other environment gets a live key, and no server on the production database that is not Production ever gets any Stripe key.
+- [ ] 9. **Stripe variables on Production only:** `STRIPE_SECRET_KEY` (live restricted), `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_live_`), `STRIPE_WEBHOOK_SECRET` (the live endpoint's), `STRIPE_TAX_PICKUP_LOCATION` (live). `NEXTAUTH_URL` is already set (step 3). `PAY_LINK_BASE` stays unset. No other environment gets a live key, and no server on the production database that is not Production ever gets any Stripe key.
 - [ ] 10. **Enable the live endpoint** (if made disabled) and **redeploy Production.**
 - [ ] 11. **Read Settings, Payments:** Live mode; no line about a missing signing secret or publishable key; nothing under the tax switch; the tax switch as decided.
 - [ ] 12. **Firewall rate limits** (Dylan, Vercel dashboard): `/pay/*`, `POST /api/store/checkout` and its shipping route, the subscribe endpoint, sign-in. **None on `/api/stripe/webhook`.** The app's own limits are per server instance.
@@ -226,7 +233,7 @@ Dylan as the customer, a real card, the smallest product, delivery chosen so a l
 - [ ] 5. **A custom link** (after 4D): Dylan's test link, Pay Now, pay. Admin: an order from the custom link; labs' `/orders` shows the option paid with the order's number. Confirmation email as above.
 - [ ] 6. **A pickup** (if pickups are sold): the tax is the studio's rate.
 - [ ] 7. **Refund each payment** in full in the Stripe Dashboard. Admin: the Money card says Refunded; `/order/<token>` says refunded. Finish or delete the build tasks. Mark the test orders cancelled (or leave them refunded) with a note that they were the go-live proof.
-- [ ] 8. **The first days:** run `check-store-health.ts --production` each morning for a week. Exit 2 names what to look at, by ids and order numbers. A "Checkout Stripe never reported on" is looked up in the Dashboard by the checkout's session (a paid one: resend its event from Workbench, Events). A waiting or failed email is sent from the Emails tab.
+- [ ] 8. **The first days:** run `check-store-health.ts --production` each morning for a week. Exit 2 names what to look at: an order by its number, a checkout or a Stripe session by the last six characters of its id, with its day and amount (never a whole id: a checkout's id is its holder's bearer). A "Checkout Stripe never reported on" is found in the Dashboard's Payments list by that day and amount (an amount "before shipping and tax" is the cart's subtotal: the customer never reached a price); a paid one: resend its event from Workbench, Events. A waiting or failed email is sent from the Emails tab.
 
 ---
 
@@ -255,7 +262,7 @@ Dylan as the customer, a real card, the smallest product, delivery chosen so a l
 - [ ] 2. **Meta, Purchase in Test Events.** Set `META_TEST_EVENT_CODE` on the site's Production, pay one order (or replay the proof's purchase), read Events Manager's Test Events: one Purchase, browser and server deduplicated, value right. Remove the variable and redeploy. Decide automatic advanced matching.
 - [ ] 3. **Rotate the Meta CAPI token** (it was printed once into a local terminal): new token, set on the site, redeploy, revoke the old. Best before the day (1B step 17).
 - [ ] 4. **The old Shippo key** revoked (1B step 13); the local key file outside the repos updated.
-- [ ] 5. **Test and proof rows.** On Production: the go-live proof orders, their projects and build tasks; any test link in labs (revoke). On the copy: the old `no_order` events, paid checkouts with no order, checkouts still `open` (`check-store-health.ts` on the copy lists them by id). Never deleted by name: by order number or id, reviewed by Dylan.
+- [ ] 5. **Test and proof rows.** On Production: the go-live proof orders, their projects and build tasks; any test link in labs (revoke). On the copy: the old `no_order` events, paid checkouts with no order, checkouts still `open` (`check-store-health.ts` on the copy lists them by the ends of their ids, day and amount). Never deleted by name: by order number or id, reviewed by Dylan.
 - [ ] 6. **Photo store back** (about 2027-01-13): products skill, "Going back": remove `PHOTO_BACKUP` from admin's Production and Preview, set the site's `ADMIN_PHOTO_ORIGIN` to the store's origin and redeploy the site, check the feed's photos load on the site and uploads work in admin.
 - [ ] 7. **The Neon snapshot** `before-storefront-<date>` is deleted only on Dylan's word.
 - [ ] 8. **Policies wording:** the site's `public/policies/*.md` still name Shopify; a pass with Dylan and Thomas.
@@ -266,7 +273,7 @@ Dylan as the customer, a real card, the smallest product, delivery chosen so a l
 
 Most important first. Closed on `storefront-golive` (2026-12-20): the photo route's tracing (traced and named, 4A step 7 looks once), a way to carry the shipping set-up (3.7), an on-demand check for money with no order and mail never sent (3.6, 5.8), the function limits of the routes that call Stripe, Shippo or Resend, a subscriber matched without case, the mail variable's name in the design.
 
-1. **No product has shipping, on Production or on the copy.** Every cart is `no_rates` until 1C step 18 is done one way or the other, and Ships from is typed on Production.
+1. **No product has shipping, on Production or on the copy.** Every cart is `no_rates` until 1C step 21 is done one way or the other, and Ships from is typed on Production.
 2. **Admin's branches are not joined** (1A steps 1 and 2).
 3. **Discount codes are not joined** (2D), and the design lists them as required before go-live. A $0 checkout has no order path yet (recorded `unreadable` with a task).
 4. **Apple Pay and Google Pay are unproven anywhere**; both domains must be registered (1B step 12).

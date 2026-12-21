@@ -4,9 +4,11 @@ import { STRIPE_RETRIES, STRIPE_TIMEOUT_MS } from '@/payments/stripe'
 
 // Every page and route that can reach Stripe, Shippo or Resend names its own function limit (maxDuration, seconds).
 // A server action takes the limit of the page segment it is called from (Next 15.5's route segment config), so a
-// page counts when any file it imports, however deep, imports one of the outside callers. Found by reading the
-// import statements (type-only imports left out), the same way for a new page: one that reaches out and is not in
-// the table below fails here until its limit is set and argued in its file.
+// page counts when any file it imports, however deep, imports one of the outside callers. Found by reading every
+// import: `from '…'`, `import('…')`, a side-effect `import '…'`, `require('…')`, single or double quotes, with only
+// type-only statements left out. A new page that reaches out and is not in the table fails here until its limit is
+// set and argued in its file. A layout, template or default file runs under whatever page is open, so none of them
+// may reach out at all (an action there would take each page's limit, unseen).
 const src = join(__dirname, '..')
 const app = join(src, 'app')
 const OUTSIDE = ['payments/stripe.ts', 'shipping/shippo.ts', 'mail/send.ts', 'email-capture/discount.ts'].map((f) => join(src, f))
@@ -38,11 +40,17 @@ function resolveImport(from: string, spec: string): string | null {
   return null
 }
 
+/** A whole type-only statement (`import type …` or `export type … from`), which brings no code. */
+const TYPE_ONLY = /^\s*(?:import|export)\s+type\s[^;]*?from\s+(['"])[^'"]+\1;?/gm
+/** Every way a file names another: `from`, `import(…)`, a bare `import`, `require(…)`. */
+const SPECIFIER = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)(['"])([^'"]+)\1/g
+
 const imports = new Map<string, string[]>()
 function importsOf(file: string): string[] {
   if (!imports.has(file)) {
     const text = readFileSync(file, 'utf8')
-    const specs = [...text.matchAll(/^\s*(?:import|export)\s+(?!type\b)[^'"]*?from\s+'([^']+)'/gm)].map((m) => m[1])
+    const code = text.replace(TYPE_ONLY, '')
+    const specs = [...code.matchAll(SPECIFIER)].map((m) => m[2])
     imports.set(file, specs.map((s) => resolveImport(file, s)).filter((f): f is string => f !== null))
   }
   return imports.get(file)!
@@ -68,7 +76,9 @@ const limitOf = (file: string) => {
   return found ? Number(found[1]) : null
 }
 
-const entries = walk(app).filter((f) => /\/(page|route)\.tsx?$/.test(f))
+const files = walk(app)
+const entries = files.filter((f) => /\/(page|route)\.tsx?$/.test(f))
+const shells = files.filter((f) => /\/(layout|template|default)\.tsx?$/.test(f))
 const reaching = entries.filter(reachesOutside).map((f) => relative(app, f)).sort()
 const oneStripeCall = (STRIPE_TIMEOUT_MS / 1000) * (1 + STRIPE_RETRIES)
 
@@ -76,6 +86,25 @@ test('the scan finds the outside callers through deep imports', () => {
   expect(OUTSIDE.every((f) => existsSync(f))).toBe(true)
   expect(reaching).toContain('(office)/orders/[id]/page.tsx')
   expect(reaching).toContain('api/stripe/webhook/route.ts')
+})
+
+test('the scan reads every way of importing, and skips type-only statements', () => {
+  const sample = [
+    "import type { A } from './typeOnly'",
+    "export type { B } from \"./typeOnlyToo\"",
+    "import { c } from './named'",
+    'import "./sideEffect"',
+    "const lazy = await import('./lazy')",
+    "const old = require(\"./required\")",
+    "export { d } from './reexport'",
+  ].join('\n')
+  const found = [...sample.replace(TYPE_ONLY, '').matchAll(SPECIFIER)].map((m) => m[2])
+  expect(found).toEqual(['./named', './sideEffect', './lazy', './required', './reexport'])
+})
+
+test('no layout, template or default file reaches Stripe, Shippo or Resend', () => {
+  expect(shells.length).toBeGreaterThan(0)
+  expect(shells.filter(reachesOutside).map((f) => relative(app, f))).toEqual([])
 })
 
 test('every page and route that reaches Stripe, Shippo or Resend is in the table, and only those', () => {

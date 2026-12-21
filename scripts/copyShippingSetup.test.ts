@@ -4,6 +4,7 @@ import {
   planShippingCopy,
   runShippingCopy,
   statementsFor,
+  GUARD_MARK,
   summaryLines,
   type SetupRows,
   type Statement,
@@ -218,8 +219,30 @@ describe('statementsFor', () => {
     expect(texts.filter((t) => t.startsWith('update catalog_variants')).every((t) => t.includes('shipping is null') && t.includes('product_id ='))).toBe(true)
     expect(texts.filter((t) => t.startsWith('update catalog_photos')).every((t) => t.includes("option_values = '[]'::jsonb"))).toBe(true)
     expect(texts.filter((t) => t.startsWith('insert into settings')).every((t) => t.includes('on conflict (key) do nothing'))).toBe(true)
-    expect(statements).toHaveLength(3 + 1 + 1 + 2)
-    expect(statements.every((s) => s.text.includes('returning'))).toBe(true)
+    // 3 products and 1 variant override, a guard after each product, 1 photo, 2 settings
+    expect(statements).toHaveLength(3 + 1 + 3 + 1 + 2)
+    expect(statements.filter((s) => s.kind !== 'guard').every((s) => s.text.includes('returning'))).toBe(true)
+  })
+
+  test('each product is followed by its guard: the batch fails unless the product and all its variants now hold exactly the planned values', () => {
+    const statements = statementsFor(planShippingCopy(source(), target()))
+    expect(statements.map((s) => `${s.kind} ${String(s.params.at(s.kind === 'product' ? 1 : s.kind === 'variant' ? 2 : 0))}`).slice(0, 7)).toEqual([
+      'product p-rack', 'guard p-rack',
+      'product p-shelf', 'variant p-shelf', 'guard p-shelf',
+      'product p-table', 'guard p-table',
+    ])
+    const guard = statements.find((s) => s.kind === 'guard' && s.params[0] === 'p-shelf')!
+    // A volatile empty piece, so Postgres cannot fold the cast while planning (it would fail every guard, met or not)
+    expect(guard.text).toContain(`('${GUARD_MARK} ' || $1::text || substr(clock_timestamp()::text, 1, 0))::int`)
+    expect(guard.text).toContain('shipping from catalog_products where id = $1) is distinct from $2::jsonb')
+    expect(guard.text).toContain('v.shipping is distinct from')
+    expect(guard.params).toEqual(['p-shelf', JSON.stringify(small), JSON.stringify([{ id: 'v-shelf-l', shipping: box }])])
+  })
+
+  test('the time each row changed is set as the Shipping card sets it (updated_at = now())', () => {
+    const statements = statementsFor(planShippingCopy(source(), target()))
+    for (const s of statements.filter((x) => x.kind === 'product' || x.kind === 'variant' || x.kind === 'photo')) expect(s.text).toContain('updated_at = now()')
+    expect(summaryLines(planShippingCopy(source(), target())).join('\n')).toContain('updated_at set to now on each row written, as the Shipping card')
   })
 })
 
@@ -277,7 +300,7 @@ describe('runShippingCopy', () => {
     const code = await runShippingCopy(['--production', '--apply', '--host', 'ep-prod-123'], { source: COPY, target: PROD }, h.log, h.build)
     expect(code).toBe(0)
     expect(h.writes).toHaveLength(1)
-    expect(h.writes[0]).toHaveLength(7)
+    expect(h.writes[0]).toHaveLength(10)
     expect(h.lines.join('\n')).toContain('Wrote 3 products, 1 variant, 1 photo, 2 settings.')
   })
 
@@ -287,6 +310,16 @@ describe('runShippingCopy', () => {
     expect(await runShippingCopy(['--production', '--apply', '--host', 'ep-prod-123'], { source: COPY, target: PROD }, h.log, h.build)).toBe(0)
     expect(h.writes).toEqual([])
     expect(h.lines.at(-1)).toBe('Nothing to write.')
+  })
+
+  test('a product changed on the target during the run: the whole batch rolled back, and its id said', async () => {
+    const h = harness({ write: async () => { throw Object.assign(new Error(`invalid input syntax for type integer: "${GUARD_MARK} p-shelf" on host ep-prod-123.example.neon.tech`), { code: '22P02' }) } })
+    const code = await runShippingCopy(['--production', '--apply', '--host', 'ep-prod-123'], { source: COPY, target: PROD }, h.log, h.build)
+    expect(code).toBe(1)
+    const text = h.lines.join('\n')
+    expect(text).toContain('Product p-shelf changed on the target while this ran. Nothing was written: the batch rolled back.')
+    expect(text).not.toContain('example.neon.tech')
+    expect(text).not.toContain('invalid input')
   })
 
   test('a failed batch says so without the error\'s text', async () => {
