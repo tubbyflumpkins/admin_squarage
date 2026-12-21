@@ -2,7 +2,7 @@ import { dayOfInstant, type Day } from '@/kit/days'
 import type { Delivery } from '@/orders/order'
 import { HELD_PREFIX } from '@/mail/marks'
 import { stateOf } from '@/mail/states'
-import { RELEASE_AFTER_MS, decodeLabels, isLive, labelNotice, labelsShort, refundViewOf, shipStateOf, type RefundView, type ShortLabels, type ChosenService, type ShipState, type StoredShipTo } from './labels'
+import { RELEASE_AFTER_MS, decodeLabels, isLive, labelNotice, labelsShort, refundViewOf, shipStateOf, throughShippoOf, type RefundView, type ShortLabels, type ChosenService, type ShipState, type StoredShipTo } from './labels'
 
 // What the order page's Shipping card and the Shipping page are given: plain data, built from rows here (pure, so a
 // test builds it from invented rows). Never a status token, a payment, a Shippo id or a key.
@@ -137,7 +137,7 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     costCents: row.costCents,
     shippedDay: row.shippedDay,
     deliveredDay: row.deliveredDay,
-    throughShippo: stored.transactionIds.length > 0 && stored.released === null || (stored.released !== null && stored.found),
+    throughShippo: throughShippoOf(stored),
     labelNotice: labelNotice(stored),
     short: labelsShort(stored),
     createdMs: row.createdAt.getTime(),

@@ -19,7 +19,7 @@ import Toggle from '@/kit/Toggle'
 import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
 import { dayOfInstant, formatDay, formatTime, timeOfInstant, type Day } from '@/kit/days'
-import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, failedBoxNext, listedWords, restFailedWords, statusWord } from './labels'
+import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, failedBoxNext, listedWords, offersCheckRefund, restFailedWords, statusWord } from './labels'
 import {
   addTrackingByHand,
   buyShippingLabel,
@@ -465,12 +465,12 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           {restFailedWords(shipment.short)}
         </Text>
       )}
-      {isVoided && !shipment.released && shipment.throughShippo && shipment.refund !== null && (shipment.refund.kind !== 'refunded' || (shipment.short !== null && shipment.short.missing > 0)) && (
+      {offersCheckRefund(shipment) && (
         <div className="flex flex-wrap items-center gap-3">
           <Button size="sm" busy={refresh.busy} onClick={() => void refresh.run({ shipmentId: shipment.id })}>
             Check refund
           </Button>
-          {shipment.refund.kind === 'standing' && <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />}
+          {shipment.refund?.kind === 'standing' && <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Void label" confirmLabel="Void this label?" busy={voided.busy} onConfirm={() => void voided.run({ shipmentId: shipment.id })} />}
         </div>
       )}
       {!isVoided && shipment.labelNotice && <Notice tone="neutral">{shipment.labelNotice}</Notice>}

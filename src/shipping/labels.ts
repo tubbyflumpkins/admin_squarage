@@ -329,6 +329,19 @@ export function labelsShort(stored: StoredLabels): ShortLabels | null {
   return { read, boxes: stored.boxes, failed, missing: stored.boxes - read - failed }
 }
 
+/** Whether a stored record is a label of Shippo's that the card acts on: one or more labels on record and never released, or a released attempt whose label turned up. */
+export const throughShippoOf = (stored: StoredLabels): boolean => (stored.transactionIds.length > 0 && stored.released === null) || (stored.released !== null && stored.found)
+
+/**
+ * WHETHER A SHIPMENT'S CARD OFFERS "Check refund": a voided shipment of Shippo's that was not released, whose refund does not read final yet, or whose
+ * record holds fewer labels than boxes with some not accounted for (one may be paid for and not on record). The card draws the button by this, and
+ * whatever tells a person to press it asks this of the record it just wrote (voidLabel), so a sentence never names a button that is not there.
+ */
+export function offersCheckRefund(shipment: { status: string; released: unknown; throughShippo: boolean; refund: RefundView | null; short: ShortLabels | null }): boolean {
+  if (shipment.status !== VOIDED || shipment.released !== null || !shipment.throughShippo || shipment.refund === null) return false
+  return shipment.refund.kind !== 'refunded' || (shipment.short !== null && shipment.short.missing > 0)
+}
+
 /** Said when the rest of a shipment's labels failed at Shippo: on the card, the Shipping page and in what a read answers. */
 export const restFailedWords = (short: ShortLabels): string => `Shippo made ${short.read} of ${short.boxes} labels. It lists the ${short.boxes - short.read === 1 ? 'other' : 'others'} as failed.`
 

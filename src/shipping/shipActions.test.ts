@@ -3,7 +3,7 @@ import { sendRow } from '@/mail/orderMailLive'
 import { database, ensureShippedEmail } from './shipLive'
 import { getTransaction, listLabelsOf, refundLabel, quoteLabel, ShippoError, SHIPPO_TIMEOUT_MS, type Transaction } from './shippo'
 import { checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { decodeLabels, refundViewOf } from './labels'
+import { decodeLabels, labelsShort, offersCheckRefund, refundViewOf } from './labels'
 import {
   addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel,
 } from './shipActions'
@@ -906,6 +906,28 @@ describe('a voided shipment whose label still stands at Shippo: the refund never
     expect(answer.ok).toBe(false)
     expect(answer).not.toMatchObject({ message: expect.stringContaining('Check refund') })
     expect(answer).toMatchObject({ message: expect.stringContaining('Label 1: Shippo could not be reached.') })
+  })
+
+  // The sentence follows the card's own rule for the button (offersCheckRefund), not a rule of its own: a settled record
+  // that holds fewer labels than boxes still has Check refund on its card (a label may be paid for and not on record)
+  test('Void label on a voided shipment where a label gave no answer, the record just written is settled but short of its boxes: the card HAS Check refund, so the answer says to press it', async () => {
+    const kept = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2'], boxes: 3, refunded: ['tx-1', 'tx-2'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDED', 'SUCCESS'] })
+    live.rows = [voided(kept), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDED' }), tx({ id: 'tx-2', state: 'refunded', word: 'REFUNDED' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => {
+      if (id === 'tx-1') throw new ShippoError('server', 500)
+      return tx({ id, state: 'refunded', word: 'REFUNDED' })
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const answer = await voidLabel({ shipmentId: 's1' })
+    logged.mockRestore()
+    const saved = /\{\\"labels.*?\}(?=")/.exec(JSON.stringify(live.executed.at(-1)))?.[0].replace(/\\"/g, '"')
+    const record = decodeLabels(saved!, 'tx-1')
+    expect(record).toMatchObject({ settled: true, boxes: 3 })
+    // what the card is drawn from: the refund reads final, and a label is missing from the record, so the button is there
+    expect(offersCheckRefund({ status: 'voided', released: null, throughShippo: true, refund: refundViewOf(record, new Date()), short: labelsShort(record) })).toBe(true)
+    expect(answer).toMatchObject({ ok: false, message: expect.stringContaining('Label 1: Shippo could not be reached.') })
+    expect(answer).toMatchObject({ message: expect.stringMatching(/ Press Check refund to read it again\.$/) })
   })
 
   test('Void label on a voided shipment where a label gave no answer and its word on record is a rejection: the write leaves no label "still good", so the answer says Check refund, never "Void again" (re-review 3, T1)', async () => {

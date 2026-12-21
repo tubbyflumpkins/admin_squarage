@@ -9,7 +9,7 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { LABEL_STANDS, MAX_LABEL_BOXES, REFUND_ASKED_WORD, failedBoxNext, reencode, refundEach, refundMeaning, refundRecordOf, restFailedWords, orderMark, plainName, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
+import { LABEL_STANDS, offersCheckRefund, refundViewOf, throughShippoOf, MAX_LABEL_BOXES, REFUND_ASKED_WORD, failedBoxNext, reencode, refundEach, refundMeaning, refundRecordOf, restFailedWords, orderMark, plainName, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
@@ -385,8 +385,11 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
         const stillGood = refundWord !== null && refundMeaning(refundWord) === 'standing'
         const again = unanswered.size > 0 || unfinished > 0
         const next = unanswered.size === 0 ? '' : stillGood ? 'Void again to finish. ' : ''
-        // Check refund is on the card only while the record is not settled: a record just written settled has none, so it is not named (U2)
-        const tail = refusedAny && !again ? ' Look at it in Shippo.' : unanswered.size > 0 && !stillGood && !settled ? ' Press Check refund to read it again.' : ''
+        // Check refund is named only when the card of the record just written offers it, by the card's own rule (offersCheckRefund): a record written
+        // settled has none (U2), unless it holds fewer labels than boxes, where the card keeps the button
+        const now = decodeLabels(remembered ?? shipment.labelUrl, shipment.transactionId)
+        const offered = offersCheckRefund({ status: 'voided', released: now.released, throughShippo: throughShippoOf(now), refund: refundViewOf(now, new Date()), short: labelsShort(now) })
+        const tail = refusedAny && !again ? ' Look at it in Shippo.' : unanswered.size > 0 && !stillGood && offered ? ' Press Check refund to read it again.' : ''
         // Of the labels that needed asking this press: every one Shippo did not already show as given back or as being given back (re-review 3, T2)
         const asked = ids.filter((id) => !done.has(id) || accepted.has(id)).length
         const said = total > 1 && asked > 0 ? `Refund asked for ${accepted.size} of ${asked} labels. ${next}` : ''
