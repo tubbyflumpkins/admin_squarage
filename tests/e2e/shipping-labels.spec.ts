@@ -486,7 +486,8 @@ test.describe('buying a label', () => {
     await pricesAndBuy(page)
     const rate = await priceOf()
     const at = (id: string) => `/orders/${id}`
-    const buy = (orderId: string, boxes = [E2E_BOX]) => callAction(page, baseURL, at(orderId), 'shipping/shipActions.ts', 'buyShippingLabel', { orderId, rateId: rate!.rateId, expectedCents: 1210, boxes, known: 0, emailCustomer: false })
+    // a bought label's answer says so in its data, which is that one sentence and nothing else: kept
+    const buy = (orderId: string, boxes = [E2E_BOX]) => callAction(page, baseURL, at(orderId), 'shipping/shipActions.ts', 'buyShippingLabel', { orderId, rateId: rate!.rateId, expectedCents: 1210, boxes, known: 0, emailCustomer: false }, { data: true })
     // another order presses with this order's rate
     expect(await buy(other.id)).toContain('These prices were asked for another order. Get label prices again.')
     // other boxes than the rate was quoted for
@@ -591,8 +592,8 @@ test.describe('buying a label', () => {
     await fakeShippo.purchase('ok', 800)
     const input = { orderId: order.id, rateId: rate!.rateId, expectedCents: 1210, boxes: [E2E_BOX], known: 0, emailCustomer: true }
     const both = await Promise.all([
-      callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'buyShippingLabel', input),
-      callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'buyShippingLabel', input),
+      callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'buyShippingLabel', input, { data: true }),
+      callAction(page, baseURL, `/orders/${order.id}`, 'shipping/shipActions.ts', 'buyShippingLabel', input, { data: true }),
     ])
     expect(both.filter((text) => text.includes('Label bought.'))).toHaveLength(1)
     expect(both.filter((text) => REFUSED_AT_ONCE.test(text))).toHaveLength(1)
