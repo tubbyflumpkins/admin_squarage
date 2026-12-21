@@ -1425,6 +1425,8 @@ test("Undo writes what a photo showed only when it could have been there: a valu
   expect(await send({ id: a, rows: [rows[0], rows[0]], left, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
   expect(await send({ id: a, rows: [{ id: a, left: 3, was: 0 }, rows[1]], left, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
   expect(await send({ id: a, rows, left: { variantId: null, optionValues: ['Birch', 'Small'] }, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
+  // two photos put back at one place: refused, though everything else is as the move left it (gaps are fine: the last call below)
+  expect(await send({ id: a, rows: [{ id: a, left: 0, was: 4 }, { id: b, left: 1, was: 4 }], left, was: left })).toContain('That photo has moved since.')
   expect(await stored()).toEqual(start)
   // and what could have been there is written: a value of the product's own alone, in the spelling sent, at the positions sent
   expect(await send({ id: a, rows: [{ id: a, left: 0, was: 6 }, { id: b, left: 1, was: 2 }], left, was: { variantId: null, optionValues: [' oak'] } })).toContain(OK)
