@@ -31,7 +31,7 @@ Nothing live changes in this section. Do it in any order, days ahead.
 ### 1B. Accounts and keys (names only; each set by Dylan)
 
 - [ ] 10. **Stripe, live account.** Make, in the live Dashboard:
-  - a **restricted live key** (`rk_live_`) with Checkout Sessions write and read (create, update, expire, retrieve), Tax settings read and Tax registrations read (without the two tax reads Settings says "Could not check Stripe Tax." and the tax switch cannot go on);
+  - a **restricted live key** (`rk_live_`) with Checkout Sessions write and read (create, update, expire, retrieve), Tax settings read and Tax registrations read (without the two tax reads Settings says "Could not check Stripe Tax." and the tax switch cannot go on), **Promotion codes: Write** and **Coupons: Read** (discount codes, section 2D step 3: admin makes a welcome code and switches it off), so the key is made once;
   - the **live publishable key** (`pk_live_`), same account;
   - the **live webhook endpoint**: `https://admin.squarage.com/api/stripe/webhook`, payload **Snapshot**, API version **`2026-11-18.endive`**, exactly seven events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed`. Create it **disabled** (or on the day): until its signing secret is on Production every delivery answers 500;
   - the **live tax location** for pickups: `POST /v1/tax/locations`, `type=performance`, the studio's pickup address, with the live key (no Dashboard page). Its `taxloc_` id is `STRIPE_TAX_PICKUP_LOCATION`. Never the sandbox's.
@@ -49,7 +49,7 @@ Nothing live changes in this section. Do it in any order, days ahead.
 - [ ] 17. **Meta:** rotate the CAPI token before the day (section 7), so the new one goes on the site with the switch.
 - [ ] 18. **Subscribers that differ only in case or spaces, counted on Production** (read only; counts, never an address): `npx neonctl@9.15.5 psql <production branch> --project-id <project id> -- -c "select count(*) as groups, coalesce(sum(n), 0) as rows from (select count(*) as n from email_subscribers group by lower(btrim(email)) having count(*) > 1) d"`. Since the subscribe endpoint matches an address trimmed and without case, such a group is one person: a sign-up finds one of its rows. 0 groups: nothing to do. More: **leaving them is harmless** (a sign-up finds and updates the group's rows; nothing else reads them). Nothing here deletes. If Dylan wants one row each, any removal is a write: one `delete from email_subscribers where id = '<id>'` per row, each id read to Dylan first and the statement read back to him before it runs, by id, never by address.
 - [ ] 19. **Stripe, the live account's active promotion codes.** List them in the live Dashboard (Product catalog, Coupons, Promotion codes). **Any active code works on a website cart's checkout**: switch off every one that should not.
-- [ ] 20. **A rule for the owner, from the day on: never make a code that can bring an order to $0** (100% off, or a fixed amount as large as an order). Such a payment makes no order in admin, only the "payment could not be read" to-do (a $0 checkout has no order path yet, section 8).
+- [ ] 20. **A rule for the owner, from the day on: never make a code that can bring an order to $0** (100% off, or a fixed amount as large as an order). Such a payment makes no order in admin, only the "payment could not be read" to-do: there is no $0 order path, by a written rule (section 2D, "Rules from the day on").
 
 ### 1C. Admin's Settings and products on Production
 
@@ -94,8 +94,8 @@ Names only. "Prod" is Vercel's Production, "Prev" Preview, "Local" a developer's
 | `STUDIO_TEXT_NUMBER` | the number in the Ready for pickup email | no (never written in the repo) | Prod | unset: "Reply to this email to pick a time." |
 | `LABS_URL` | Open labs link on Orders | no | Prod (set) | the link is not shown |
 | `EMAIL_CAPTURE_API_KEY`, `ALLOWED_ORIGINS` | the welcome popup's endpoint | key yes | Prod (set) | 401; without the www origin the popup fails |
-| `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN` | the popup's Shopify code, until discount codes move (2D) | token yes | Prod (set) | no code minted |
-| `DISCOUNT_CODES`, `STRIPE_WELCOME_COUPON` | discount codes (section 2D) | | **to be filled at the join** | |
+| `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN` | the popup's Shopify code, until `DISCOUNT_CODES=stripe` (2D step 5); not read after | token yes | Prod (set) | no code minted |
+| `DISCOUNT_CODES`, `STRIPE_WELCOME_COUPON` | which code a new subscriber is mailed, and the coupon a Stripe code is made under (section 2D has their table) | no | Prod: the coupon's id before the day, `DISCOUNT_CODES=stripe` only at the site's switch (2D step 5). Prev, Local: `stripe` and the sandbox's coupon | 2D's table |
 | `VERCEL_ENV`, `NODE_ENV` | set by Vercel; the Stripe and Shippo guards read `VERCEL_ENV`; mail needs both `production` | no | Vercel's | |
 | `E2E_DATABASE_URL`, `E2E_ALLOWED_DB_HOST`, `NEXT_DIST_DIR`, `TURBOPACK` | tests and the build | | Local only | `TURBOPACK` set stops the build on purpose |
 
@@ -138,14 +138,14 @@ A welcome code is a Stripe promotion code, 10% off the items (nothing off shippi
 
 **The migration.** `0007_discount_codes.sql` adds one nullable column to `email_subscribers` and one index over the rows that hold it. It writes no row and changes nothing for the code running before it. **It goes on Production before the discount-codes code reaches `main`, whatever `DISCOUNT_CODES` says**: with the code and without the column, every new sign-up from the popup answers an error, also in Shopify mode. It rides in section 3 step 5 with the others.
 
-**The steps**, in this order. Steps 1 to 3 can be done any day before; 4 to 7 belong to the site's switch (section 4C).
+**The steps**, in this order. Steps 1 to 3 can be done any day before (1 rides in section 3, 3 is part of 1B step 10). Steps 4 to 6 belong to the site's switch and are called from **4C step 3a**; step 7 is **section 5 step 2**.
 
 - [ ] 1. **Migration `0007` is on Production** (section 3 step 5), before admin's deploy (4A).
-- [ ] 2. **The coupon on the live Stripe account.** In the live Dashboard make a coupon with the id `squarage-welcome-10`: 10% off, duration once, not limited to first-time customers. It exists in the sandbox only. Put its id in `STRIPE_WELCOME_COUPON` on Production.
-- [ ] 3. **The live key's permissions.** If Production's Stripe key is a restricted key, it also needs **Promotion codes: Write** (making a code and switching one off) and **Coupons: Read**. A plain secret key needs nothing more. Without them every subscriber is stored `PENDING` and no code is switched off.
+- [ ] 2. **The coupon on the live Stripe account.** In the live Dashboard make a coupon with the id `squarage-welcome-10`: 10% off, duration once, not limited to first-time customers, **no redemption limit and no end date on the coupon** (a limit of uses on it would stop every welcome code once it is reached, and an end date would stop them all that day; each code carries its own 30 days). It exists in the sandbox only. Put its id in `STRIPE_WELCOME_COUPON` on Production.
+- [ ] 3. **The live key's permissions.** Production's restricted key holds **Promotion codes: Write** (making a code and switching one off) and **Coupons: Read**: 1B step 10 lists them, so the key is made once. If the key was made without them, add them to it now. A plain secret key needs nothing more. Without them every subscriber is stored `PENDING` and no code is switched off.
 - [ ] 4. **Resend: click tracking is off for the sending domain** (in Resend, the sending domain's own settings). The welcome email's link carries the code after a `#`, which never reaches a server. With click tracking on, Resend rewrites the link and the whole of it passes through Resend.
-- [ ] 5. **At the site's switch (4C step 3), not before:** set `DISCOUNT_CODES=stripe` on admin's Production and redeploy. From then a new subscriber is mailed a Stripe code, and the Emails tab's Welcome sample shows the link as it is sent (`https://www.squarage.com/collections#discount=…`). Check it there.
-- [ ] 6. **The codes already mailed, once.** Welcome codes mailed in the last 30 days were made in Shopify and do not work in Stripe's checkout. `scripts/import-welcome-codes.ts` gives each a Stripe code of the same text for the days it has left. First the dry run, which prints counts only and writes nothing: read its counts to Dylan. **Then, on his go only,** the same command with `--apply --host <label>` and `--production`, with the database's address, the live key and the live coupon's id given in the command's own environment (the script's first lines say how; it refuses a test key on production and a live key anywhere else). If a run stops part way, run it again: it keeps what the first run made. It cannot tell a code that was already used in Shopify: that code works once more.
+- [ ] 5. **At the site's switch (4C step 3a), not before:** set `DISCOUNT_CODES=stripe` on admin's Production and redeploy. From then a new subscriber is mailed a Stripe code, and the Emails tab's Welcome sample shows the link as it is sent (`https://www.squarage.com/collections#discount=…`). Check it there.
+- [ ] 6. **The codes already mailed, once.** Welcome codes mailed in the last 30 days were made in Shopify and do not work in Stripe's checkout. `scripts/import-welcome-codes.ts` gives each a Stripe code of the same text for the days it has left. **The bare command counts the copy, not Production.** So the dry run is already Production's: `npx tsx --conditions=react-server scripts/import-welcome-codes.ts --production`, with `DATABASE_URL` (the connection, pooled, as in section 3 step 6), `STRIPE_SECRET_KEY` (the live key) and `STRIPE_WELCOME_COUPON` (the live coupon's id) all three given in the command's own environment, never typed where they are kept or printed (the script's first lines say how; it refuses a test key on production and a live key anywhere else). Its first lines name production's label and the key's kind (live); it prints counts only and writes nothing. Stop if the label is not production's. Read its counts to Dylan. **Then, on his go only,** the same command, the same three values, with `--apply --host <label>` added: the label is the one that dry run printed. If a run stops part way, run it again: it keeps what the first run made. It cannot tell a code that was already used in Shopify: that code works once more.
 - [ ] 7. **One real code, as part of section 5's website order:** subscribe in the popup with an address of Dylan's own, open the welcome email, follow its link, and see the code on the checkout with 10% off the items. After the order is paid the code reads inactive in the live Dashboard (admin switches its own code off; allow a minute).
 
 **Rules from the day on.**
@@ -154,13 +154,13 @@ A welcome code is a Stripe promotion code, 10% off the items (nothing off shippi
 - **An order paid with a code gets no payment link.** The order page says why: a link would charge the full price.
 - **A to-do "A discount code could not be switched off after a payment used it…"** names a promotion code by its id: switch that code off in the Dashboard. A welcome code has no use limit of its own.
 
-**Undo.** Unset `DISCOUNT_CODES` on Production and redeploy: new subscribers get Shopify codes again. Codes already made in Stripe stay there and keep working in Stripe's checkout until they expire or are used. The migration stays; it is additive.
+**Undo.** Unset `DISCOUNT_CODES` on Production and redeploy: new subscribers get Shopify codes again, which only Shopify's checkout takes, so this is undone together with the site's switch (section 6). Codes already made in Stripe stay there and keep working in Stripe's checkout until they expire or are used. The migration stays; it is additive.
 
 ---
 
 ## 3. The database
 
-Production has the swap's four migrations and the product copy of 2026-12-16 (3 collections, 14 products, 84 variants, 134 photos). It lacks `0005_storefront.sql`, `0006_order_steps.sql` (and `0007_discount_codes.sql` once 2D joins). **Never `drizzle-kit`, never `npm run db:push`**, in any folder, also after a rollback. Every command runs from a working copy of admin on the joined `storefront` (never from `~/code/admin_squarage`). Read each script's first lines before each step: the database label it names and whether it writes.
+Production has the swap's four migrations and the product copy of 2026-12-16 (3 collections, 14 products, 84 variants, 134 photos). It lacks `0005_storefront.sql`, `0006_order_steps.sql` and `0007_discount_codes.sql` (section 2D). **Never `drizzle-kit`, never `npm run db:push`**, in any folder, also after a rollback. Every command runs from a working copy of admin on the joined `storefront` (never from `~/code/admin_squarage`). Read each script's first lines before each step: the database label it names and whether it writes.
 
 **Why the migrations are safe for the live code.** `0005`: three new tables (`checkouts`, `shipments`, `order_emails`) and nullable or defaulted columns (on `orders`, `catalog_products.shipping`, `catalog_variants.shipping`, `catalog_photos.option_values` default `[]`, `shared_designs.ships_like_variant_id`); only `create ... if not exists` and `add column if not exists`. `0006`: two nullable columns on `orders`. Live admin and live labs never name them. **The new admin code does not run without `0006`**, so both come before admin's deploy. **Every migration the joined `storefront` holds (`0005`, `0006`, `0007`) is applied before that code reaches `main`, whatever `DISCOUNT_CODES` says**: drizzle names every declared column in an insert, so on a database without `0007`'s column the public subscribe endpoint answers 500, even on the Shopify path. The migrations are tied to the merge (4A step 4 before step 5), never to the Stripe switch.
 
@@ -224,8 +224,9 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 - [ ] 2. **The code by the site's ship flow:** `storefront` to `staging`, push, the green preview build, fast-forward `main`, push. With the switch unset this deploys today's site.
 - [ ] **GO (website).**
 - [ ] 3. **Set `NEXT_PUBLIC_CATALOG_SOURCE=admin` on Production and redeploy** without the build cache (the switch is inlined).
+- [ ] 3a. **Discount codes, now (section 2D steps 4 to 6), before any customer is sent a code that does not work:** Resend's click tracking off for the sending domain (2D step 4); `DISCOUNT_CODES=stripe` on admin's Production and a redeploy of admin, then the Emails tab's Welcome sample read (2D step 5); the import of the codes already mailed, its dry run on Production first, the apply on Dylan's go (2D step 6). Until step 5 is done a new subscriber is mailed a Shopify code, which the site's checkout no longer takes.
 - [ ] 4. **Checks, from a phone and a laptop:** `/products` lists admin's products with photos (from admin's `/api/store/photo/…`); a product page's finish switching shows the right slideshow; add to cart; `/checkout` loads Stripe's fields; an address gives carrier prices (and Local delivery for one in range); a Texas address shows no tax; a pickup shows the studio's tax. Pay nothing yet.
-- [ ] 5. **Section 5's website order.**
+- [ ] 5. **Section 5's website order**, paid with a real welcome code (2D step 7).
 
 ### D. Labs' switch
 
@@ -242,10 +243,11 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 Dylan as the customer, a real card, the smallest product, delivery chosen so a label can be bought. Stop at the first step that is wrong.
 
 - [ ] 1. **`/pay` first** (an order typed by hand for the smallest real amount): Get payment link, open it on a phone, pay by card. The page returns and says paid (or "We are confirming your payment", then paid by itself). Stripe's Dashboard: the endpoint's deliveries show 2xx. Admin: paid by Stripe today; build tasks on the Schedule. If Apple Pay shows, try it on a second small order.
-- [ ] 2. **A website cart:** the smallest product, Deliver, Dylan's address. At `/checkout`: carrier prices, Stripe's tax, Pay. Then:
-  - **Session:** complete in the Dashboard; amount = subtotal + chosen shipping + tax.
+- [ ] 2. **A website cart, paid with a welcome code** (2D step 7: first subscribe in the popup with an address of Dylan's own, open the welcome email and follow its link): the smallest product, Deliver, Dylan's address. At `/checkout`: the code and 10% off the items, carrier prices, Stripe's tax, Pay. Then:
+  - **Session:** complete in the Dashboard; amount = subtotal - discount + chosen shipping + tax. The discount is 10% of the items and nothing off shipping (without a code it is 0, and the amount is subtotal + chosen shipping + tax).
+  - **The code:** inactive in the Dashboard within a minute (admin switches its own code off); no to-do "A discount code could not be switched off…".
   - **Webhook:** deliveries 2xx; Settings, Payments: "Stripe last wrote" just now, no wrong-mode count.
-  - **Order in admin:** a new number, Came from: Website, its lines, shipping with the offer's label, Stripe's shipping and tax on the Money card, no task from the checks. Any such task: stop.
+  - **Order in admin:** a new number, Came from: Website, its lines, shipping with the offer's label, Stripe's shipping and tax on the Money card, the Receipt card's "Discount (CODE)" row with the total after it, no task from the checks. Any such task: stop.
   - **The done page:** the order number; the cart emptied.
   - **Confirmation email:** arrives once, the wordmark shows, the link opens `/order/<token>`. The Emails tab: Sent, not "Held". It is sent from `after()` in the webhook's function, whose limit is now 60 s: this is its first run on Vercel.
   - **Order page** (`/order/<token>`): lines, totals, the tracker at Order placed; no address, no name.
@@ -274,7 +276,7 @@ Dylan as the customer, a real card, the smallest product, delivery chosen so a l
 | Site code (4C.2) | Vercel rollback, or revert on `main` | none |
 | Labs switch (4D.2) | unset `LINKS_CHECKOUT`, redeploy: links go back to their Shopify checkouts. **Links made in `site` mode have no Shopify draft**: they need Rebuild checkout | a link paid on the site stays paid |
 | Labs code (4B) | Vercel rollback / revert | `ships_like_variant_id` values stay, unread in Shopify mode |
-| Discount codes (2D) | to be filled at the join | |
+| Discount codes (2D step 5) | unset `DISCOUNT_CODES` on admin's Production and redeploy: new subscribers get Shopify codes again. **With the site's switch still on, those do not work in its checkout**: undo this only together with the site's switch (4C.3) | codes made in Stripe, the imported ones too, stay and work in Stripe's checkout until used or expired; `0007` stays (additive) |
 | `PHOTO_BACKUP` removal (section 7) | set it back to `on`, redeploy | none |
 
 ---
@@ -298,7 +300,7 @@ Most important first. Closed on `storefront-golive` (2026-12-20): the photo rout
 
 1. **No product has shipping, on Production or on the copy.** Every cart is `no_rates` until 1C step 21 is done one way or the other, and Ships from is typed on Production.
 2. **Admin's branches are not joined** (1A steps 1 and 2).
-3. **Discount codes are not joined** (2D), and the design lists them as required before go-live. A $0 checkout has no order path yet (recorded `unreadable` with a task).
+3. **Discount codes are joined (2D) and wait for the day**: the live coupon (2D step 2), the key's two permissions (1B step 10), then at the site's switch the setting, Resend's click tracking and the import (4C step 3a). A restricted key's two permissions are not run against Stripe anywhere (the sandbox's key is a plain secret key): the first welcome code on Production proves them (2D step 7). There is no $0 order path, by a written rule (1B step 20): such a payment is recorded `unreadable` with a to-do.
 4. **Apple Pay and Google Pay are unproven anywhere**; both domains must be registered (1B step 12).
 5. **Old open links cannot be paid after labs' switch** until "Ships like" is picked again (4D step 1); old Shopify drafts stay payable in Shopify unseen (4D step 4).
 6. **Labs' ship flow** is not written (1A step 8).
