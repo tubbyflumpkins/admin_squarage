@@ -192,10 +192,21 @@ describe('a Stripe welcome code', () => {
     expect(await ok.create(ROW)).toEqual({ code: 'WELCOME10-BBBBBB', promotionCodeId: 'promo_fake2' })
     expect(ok.stripe.calls.map((call) => call.code)).toEqual(['WELCOME10-AAAAAA', 'WELCOME10-BBBBBB'])
     const never = stripeSetup()
-    never.stripe.next.push({ kind: 'taken' }, { kind: 'taken' }, { kind: 'taken' }, { kind: 'taken' })
+    const taken = { kind: 'taken' as const, why: 'StripeInvalidRequestError (type invalid_request_error, HTTP 400)' }
+    never.stripe.next.push(taken, taken, taken, taken)
     expect(await never.create(ROW)).toBeNull()
     expect(never.stripe.calls).toHaveLength(3)
     expect(never.stripe.made).toEqual([])
+    // Each try says the refusal's kind, so a run of them can be told from a taken text
+    expect(logs).toContain('Stripe discount: refused (the text may be taken: StripeInvalidRequestError (type invalid_request_error, HTTP 400))')
+  })
+
+  test('a refusal that names what is wrong (a 400 with a code or a param) is one try, and its kind is logged', async () => {
+    const { stripe, create } = stripeSetup()
+    stripe.next.push({ kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code coupon_expired, HTTP 400)' })
+    expect(await create(ROW)).toBeNull()
+    expect(stripe.calls).toHaveLength(1)
+    expect(logs).toContain('Stripe discount: refused (StripeInvalidRequestError (type invalid_request_error, code coupon_expired, HTTP 400))')
   })
 
   test('a refusal is null after one try, never a throw; so is Stripe failing (its message quoting what was sent is never logged)', async () => {
@@ -260,7 +271,7 @@ describe('a Stripe welcome code', () => {
     test('taken codes that each answer slowly end at 15 s in all, and no try is begun after it', async () => {
       let calls = 0
       const create = makeCreateStripeCode({
-        codes: () => ({ createPromotionCode: async () => (calls++, await new Promise((resolve) => setTimeout(resolve, 8_000)), { kind: 'taken' as const }) }),
+        codes: () => ({ createPromotionCode: async () => (calls++, await new Promise((resolve) => setTimeout(resolve, 8_000)), { kind: 'taken' as const, why: 'invented' }) }),
         coupon: () => COUPON,
         now: () => NOW,
       })

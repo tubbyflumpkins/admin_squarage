@@ -180,8 +180,8 @@ export type StripeCodeOptions = {
  * row's id and nothing else, so nothing of a person can reach Stripe: the id is the code's only metadata.
  * Resolves to the code and the promotion code's id (stored beside it: the paid webhook finds the code by it), or
  * null when none was made: no coupon set, no key, a refusal, Stripe not answering, an answer that is another
- * code, or no code within 15 seconds for all tries together. A 400 from Stripe (what it answers a text already
- * taken, with nothing but words to tell it by) is tried again with a new text, three tries in all. Never throws. Logs short reasons only: never a code, an id or Stripe's message.
+ * code, or no code within 15 seconds for all tries together. A 400 with no code and no param (the shape Stripe
+ * answers a text already taken) is tried again with a new text, three tries in all; any other refusal is one try. Never throws. Logs short reasons only: never a code, an id or Stripe's message.
  */
 export function makeCreateStripeCode({ codes, coupon, now, newCode = newWelcomeCode }: StripeCodeOptions) {
   return async function createStripeCode(subscriberId: string): Promise<{ code: string; promotionCodeId: string } | null> {
@@ -202,7 +202,7 @@ export function makeCreateStripeCode({ codes, coupon, now, newCode = newWelcomeC
           const code = newCode()
           const answer = await stripe.createPromotionCode({ code, coupon: under, expiresAt: new Date(now().getTime() + VALID_DAYS * DAY_MS), subscriberId })
           if (answer.kind === 'taken') {
-            console.error('Stripe discount: refused (a 400: the text may be taken)')
+            console.error(`Stripe discount: refused (the text may be taken: ${answer.why})`)
             continue
           }
           if (answer.kind === 'refused') {

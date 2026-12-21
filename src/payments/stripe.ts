@@ -196,7 +196,7 @@ function client(env: Env): Stripe {
   return made.stripe
 }
 
-function isStripeError(error: unknown): error is { type: string; statusCode?: number; code?: string } {
+function isStripeError(error: unknown): error is { type: string; statusCode?: number; code?: string; param?: string } {
   return error instanceof Stripe.errors.StripeError
 }
 
@@ -406,13 +406,14 @@ export type PromotionCodeRequest = { code: string; coupon: string; expiresAt: Da
 
 /**
  * What Stripe answered. `made`: the code exists and is active, with its id and its text as Stripe keeps it.
- * `taken`: Stripe answered 400, as it does when an active code of that text exists already: that refusal carries no
- * code and no param, only words, and the words are never read, so every 400 that names nothing missing is this one
- * (try another text, a few times at most). `refused`: Stripe would not make it and another text would not help (no
- * such coupon, an answer that is not the code asked for); `why` is for a log line and holds the kind of the
- * refusal, never Stripe's message, the code or anything of a customer's.
+ * `taken`: Stripe answered a 400 with no code and no param, the shape it gives when an active code of that text
+ * exists already (seen on the sandbox, 2026-12-20). Only that shape is this answer: the words are never read (try
+ * another text, a few times at most). `refused`: Stripe would not make it and another text would not help (no such
+ * coupon, a 400 that names a code or a param, an answer that is not the code asked for). `why` is for a log line
+ * and holds the kind of the refusal (type, code, param, status), never Stripe's message, the code or anything of a
+ * customer's.
  */
-export type PromotionCodeAnswer = { kind: 'made'; id: string; code: string } | { kind: 'taken' } | { kind: 'refused'; why: string }
+export type PromotionCodeAnswer = { kind: 'made'; id: string; code: string } | { kind: 'taken'; why: string } | { kind: 'refused'; why: string }
 
 export interface PromotionCodes {
   /**
@@ -456,11 +457,12 @@ export function promotionCodes(env: Env = process.env): PromotionCodes | null {
         made = await stripe.promotionCodes.create(params, quick)
       } catch (error) {
         if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
-        // Something the request names is missing (the coupon): another text would not help
-        if (isMissing(error) || error.statusCode !== 400) return { kind: 'refused', why: refusalOf(error) }
-        // A 400: what Stripe answers a text that is already an active code, with no code and no param to tell it by.
-        // Its message is never read: the caller tries another text, a few times at most
-        return { kind: 'taken' }
+        const why = refusalOf(error)
+        // A 400 with no code and no param: the shape Stripe answers a text that is already an active code (seen on
+        // the sandbox). Its message is never read: the caller tries another text, a few times at most. Any other
+        // refusal names what is wrong (a missing coupon, a parameter), and another text would not help
+        const bare = error.statusCode === 400 && (error.code ?? null) === null && (error.param ?? null) === null
+        return bare ? { kind: 'taken', why } : { kind: 'refused', why }
       }
       // Only the code asked for, active, is one to mail (Stripe matches a code's text without regard to case)
       const same = typeof made.code === 'string' && made.code.toLowerCase() === request.code.toLowerCase()

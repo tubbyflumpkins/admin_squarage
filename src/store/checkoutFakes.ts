@@ -278,6 +278,9 @@ export type PromotionCall = PromotionCodeRequest
  * A code is switched off by its id (`off` lists every id asked for, in order): it stays held, no longer active, and
  * its text can then be made anew.
  */
+/** What the real maker says of a taken text: the bare 400. */
+const TAKEN_WHY = 'StripeInvalidRequestError (type invalid_request_error, HTTP 400)'
+
 export function fakePromotionCodes(coupons: readonly string[] = ['fake-welcome-10']) {
   const made: { id: string; code: string; active: boolean; request: PromotionCodeRequest }[] = []
   const off: string[] = []
@@ -299,7 +302,7 @@ export function fakePromotionCodes(coupons: readonly string[] = ['fake-welcome-1
       if (queued instanceof Error) throw queued
       if (queued) return queued
       if (!coupons.includes(request.coupon)) return { kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code resource_missing, param promotion[coupon], HTTP 404)' }
-      if (made.some((one) => one.active && one.code.toLowerCase() === request.code.toLowerCase())) return { kind: 'taken' }
+      if (made.some((one) => one.active && one.code.toLowerCase() === request.code.toLowerCase())) return { kind: 'taken', why: TAKEN_WHY }
       const id = `promo_fake${made.length + 1}`
       made.push({ id, code: request.code, active: true, request })
       return { kind: 'made', id, code: request.code }

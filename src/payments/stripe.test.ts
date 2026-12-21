@@ -632,15 +632,29 @@ describe('promotion codes (the welcome discount)', () => {
     })
   })
 
-  test('a 400 at creation is `taken` (try another text): Stripe gives a taken text no code, only words, and the words are never read; nothing more is asked', async () => {
+  test('a 400 with no code and no param is `taken` (try another text): the shape Stripe gives a text that is already active, told by that shape and never by its words; nothing more is asked', async () => {
+    const why = 'StripeInvalidRequestError (type invalid_request_error, HTTP 400)'
     answer = () => invalid()
-    expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'taken' })
+    expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'taken', why })
     expect(seen.map((one) => one.method)).toEqual(['POST'])
-    // Whatever the words say, and whatever param is named: the same answer
-    for (const over of [{ message: 'Something else entirely.' }, { message: undefined }, { param: 'expires_at' }, { code: 'parameter_invalid_integer', param: 'expires_at' }]) {
+    // Whatever the words say, and with the two keys absent as well as null
+    for (const over of [{ message: 'Something else entirely.' }, { message: undefined }, { code: undefined, param: undefined }]) {
       seen = []
       answer = () => invalid(over)
-      expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'taken' })
+      expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'taken', why })
+      expect(seen).toHaveLength(1)
+    }
+  })
+
+  test('a 400 that names a code or a param is `refused` at once, with both in the reason: another text would not help, and the log says why', async () => {
+    for (const [over, why] of [
+      [{ param: 'expires_at' }, 'StripeInvalidRequestError (type invalid_request_error, param expires_at, HTTP 400)'],
+      [{ code: 'parameter_invalid_integer', param: 'expires_at' }, 'StripeInvalidRequestError (type invalid_request_error, code parameter_invalid_integer, param expires_at, HTTP 400)'],
+      [{ code: 'coupon_expired' }, 'StripeInvalidRequestError (type invalid_request_error, code coupon_expired, HTTP 400)'],
+    ] as const) {
+      seen = []
+      answer = () => invalid(over)
+      expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'refused', why })
       expect(seen).toHaveLength(1)
     }
   })

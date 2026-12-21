@@ -364,7 +364,7 @@ describe('promotion codes', () => {
   test('the same text again, in any case, is refused as Stripe refuses it (a 400 with no code and no param), which the app reads as taken; nothing more is asked', async () => {
     const codes = promotionCodes(env())!
     await codes.createPromotionCode(asked())
-    expect(await codes.createPromotionCode(asked({ code: 'welcome10-aaaaaa', subscriberId: 'subscriber-row-2' }))).toEqual({ kind: 'taken' })
+    expect(await codes.createPromotionCode(asked({ code: 'welcome10-aaaaaa', subscriberId: 'subscriber-row-2' }))).toMatchObject({ kind: 'taken' })
     const calls = (await control('requests')) as FakeCall[]
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(['POST /v1/promotion_codes', 'POST /v1/promotion_codes'])
     expect((await control('promotions')) as FakePromotion[]).toHaveLength(1)
@@ -399,7 +399,7 @@ describe('promotion codes', () => {
   test('a code held from before (one a spec gives the fake, with its own id) is a code like any other: its text is taken, and it can be switched off', async () => {
     await control('hold', { id: 'promo_e2eHeld1', code: 'WELCOME10-HELD01' })
     const codes = promotionCodes(env())!
-    expect(await codes.createPromotionCode(asked({ code: 'WELCOME10-HELD01' }))).toEqual({ kind: 'taken' })
+    expect(await codes.createPromotionCode(asked({ code: 'WELCOME10-HELD01' }))).toMatchObject({ kind: 'taken' })
     expect(await codes.deactivatePromotionCode('promo_e2eHeld1')).toEqual({ kind: 'off' })
     expect((await control('promotions')) as FakePromotion[]).toEqual([{ id: 'promo_e2eHeld1', code: 'WELCOME10-HELD01', coupon: FAKE_COUPON, expiresAt: null, maxRedemptions: null, active: false, metadata: {} }])
   })
