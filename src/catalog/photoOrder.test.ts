@@ -300,6 +300,14 @@ describe('undoOf: a move said so it can be put back exactly', () => {
     expect(undoOf(dense, [dense[0], photo('new', 1)], 'g1')).toBeNull()
   })
 
+  test('null when two photos shared a stored position before: the database puts back only positions that are all different, and after this move they are', () => {
+    const tied = [photo('g1', 0), photo('b1', 3, 'birch'), photo('b2', 3, 'birch'), photo('o1', 9, 'oak')]
+    const after = placePhotoIn(tied, 'o1', { before: 'g1' }, variants)!
+    expect(undoOf(tied, after, 'o1')).toBeNull()
+    // numbered apart by the move: the next one can be undone
+    expect(undoOf(after, placePhotoIn(after, 'g1', { before: null }, variants)!, 'g1')).not.toBeNull()
+  })
+
   test('leftAsMoved: only while every photo is where the move left it and the moved one is tied to and shows what the move gave it', () => {
     const after = placePhotoIn(stored, 'o1', { before: 'b1', box: { variantId: 'birch' } }, variants)!
     const undo = undoOf(stored, after, 'o1')!

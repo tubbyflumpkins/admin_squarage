@@ -993,7 +993,7 @@ test("a photo for each colour: the options list shows the photo the website swit
   // Choose photo: the product's photos but the drawing, each with what it belongs to now
   await list.getByRole('button', { name: 'Choose photo for Blue' }).click()
   const chooser = page.getByRole('dialog', { name: 'Photo for Blue' })
-  await expect(chooser.getByText('The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none.')).toBeVisible()
+  await expect(chooser.getByText('The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none. There is no Undo here. To go back, choose the old photo again for each colour that changed.')).toBeVisible()
   await expect(chooser.getByRole('group', { name: 'Photos' }).getByRole('button')).toHaveText(['E2E main viewEvery colour', 'E2E in blackBlack'])
   await expect(chooser.getByRole('button', { name: 'No photo' })).toHaveCount(0)
   await chooser.getByRole('button', { name: 'E2E main view' }).click()
@@ -1372,7 +1372,11 @@ test("Undo after each kind of photo move puts every row back exactly: to another
   await expect(tilesIn('Oak / Small')).toHaveText(['E2E oak small'])
 
   // 6. The photos changed behind the page since the move: Undo is refused in plain words and writes nothing
+  // The move's answer carries the page's fresh photos behind it: wait for all of it, so the page holds what the move
+  // left and not what is about to be changed under it (it would rightly stop offering Undo if it saw that)
+  const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().includes(`/products/${id}`))
   await menu('E2E birch large', 'Move to Every option')
+  await (await saved).finished()
   await expect(photos.getByRole('button', { name: 'Undo', exact: true })).toBeVisible()
   await database()`update catalog_photos set position = position + 100 where id = ${drawing}`
   const behind = await rowsOf(id)
@@ -1425,6 +1429,8 @@ test("Undo writes what a photo showed only when it could have been there: a valu
   expect(await send({ id: a, rows: [rows[0], rows[0]], left, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
   expect(await send({ id: a, rows: [{ id: a, left: 3, was: 0 }, rows[1]], left, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
   expect(await send({ id: a, rows, left: { variantId: null, optionValues: ['Birch', 'Small'] }, was: { variantId: null, optionValues: [] } })).toContain('That photo has moved since.')
+  // two photos put back at one place: refused, though everything else is as the move left it (gaps are fine: the last call below)
+  expect(await send({ id: a, rows: [{ id: a, left: 0, was: 4 }, { id: b, left: 1, was: 4 }], left, was: left })).toContain('That photo has moved since.')
   expect(await stored()).toEqual(start)
   // and what could have been there is written: a value of the product's own alone, in the spelling sent, at the positions sent
   expect(await send({ id: a, rows: [{ id: a, left: 0, was: 6 }, { id: b, left: 1, was: 2 }], left, was: { variantId: null, optionValues: [' oak'] } })).toContain(OK)

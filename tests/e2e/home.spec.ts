@@ -198,6 +198,21 @@ async function addSpecLink(name: string) {
   `
 }
 
+test('a quick link whose icon is on an outside host never holds the page: load fires at once, and the test browser never reaches an outside host', async ({ page, baseURL }) => {
+  await signIn(page, admin, baseURL)
+  const name = `${PREFIX}outside icon`
+  await database()`
+    insert into quick_links (id, name, url, favicon_url, order_index, created_at, updated_at)
+    values (${randomUUID()}, ${name}, 'https://example.com/e2e', 'https://icons.example.com/e2e.png', (select coalesce(max(order_index), -1) + 1 from quick_links), now(), now())
+  `
+  // load fires within a few seconds, whatever the outside host does
+  await page.goto('/', { waitUntil: 'load', timeout: 8_000 })
+  const tile = card(page, 'Quick links').getByRole('link', { name, exact: true })
+  await expect(tile.locator('img, [aria-hidden="true"]').first()).toBeVisible()
+  // The config's proxy: a request to any host but this machine fails (no-cors, so a reached host would answer, opaque)
+  expect(await page.evaluate(() => fetch('https://example.com/', { mode: 'no-cors' }).then(() => 'reached', () => 'blocked'))).toBe('blocked')
+})
+
 for (const width of [1440, 1024]) {
   test(`at ${width} wide, a long name's tooltip on the last tile of a row never widens the page, on hover or focus`, async ({ page, baseURL }) => {
     await signIn(page, admin, baseURL)

@@ -249,7 +249,8 @@ describe('one grid (a product the website gives one slideshow)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Move Its sizes' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Move to the front' }))
     expect(placePhoto).toHaveBeenLastCalledWith({ id: 'ph3', before: 'ph1' })
-    await userEvent.click(screen.getByRole('button', { name: 'Move Photo 2' }))
+    // once that save is back the photos are the stored ones again, and the untitled one is Photo 2 as before
+    await userEvent.click(await screen.findByRole('button', { name: 'Move Photo 2' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Move later' }))
     expect(placePhoto).toHaveBeenLastCalledWith({ id: 'ph2', before: null })
   })

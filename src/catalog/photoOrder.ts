@@ -145,7 +145,9 @@ const sameTie = (a: PhotoTie, b: PhotoTie) => a.variantId === b.variantId && a.o
 
 /**
  * How to undo the move of photo `id` that turned `before` into `after` (`placePhotoIn`'s answer). Null when the
- * move changed nothing, or the two are not the same photos.
+ * move changed nothing, or the two are not the same photos, or two photos shared a stored position before (old
+ * rows may): the database puts back only positions that are all different, and the move has numbered them apart,
+ * so the next move can be undone.
  */
 export function undoOf(before: readonly ProductPhoto[], after: readonly ProductPhoto[], id: string): PhotoUndo | null {
   const was = new Map(before.map((photo) => [photo.id, photo]))
@@ -153,6 +155,7 @@ export function undoOf(before: readonly ProductPhoto[], after: readonly ProductP
   const moved = after.find((photo) => photo.id === id)
   if (!mine || !moved || was.size !== before.length || after.length !== before.length || after.some((photo) => !was.has(photo.id))) return null
   const rows = after.map((photo) => ({ id: photo.id, left: photo.position, was: was.get(photo.id)!.position }))
+  if (new Set(rows.map((row) => row.was)).size !== rows.length) return null
   const undo = { id, rows, left: tieOf(moved), was: tieOf(mine) }
   return rows.some((row) => row.left !== row.was) || !sameTie(undo.left, undo.was) ? undo : null
 }

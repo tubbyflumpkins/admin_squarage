@@ -909,9 +909,10 @@ describe('undoPhotoMove', () => {
     expect(await undoPhotoMove(undo)).toEqual({ ok: true, data: undefined })
     const [lock, restore] = batchSql()
     expect(lock).toBe(LOCK_OF_PHOTO)
-    // the compare: the moved photo's tie and values as left, the same photos (none more, none fewer, none twice), each at the position left
+    // the compare: the moved photo's tie and values as left, the same photos (none more, none fewer, none twice), each at the position left;
+    // and no two photos put back at one place (gaps are fine): the order would fall to their ids
     expect(restore).toMatch(/asleft as \( select me\.id, me\.product_id, me\.is_dimensions from me where me\.variant_id is not distinct from \$\d+::text and me\.option_values = \$\d+::jsonb /)
-    expect(restore).toMatch(/\(select count\(\*\) from sent\) = \(select count\(distinct s\.id\) from sent s\) and \(select count\(\*\) from sent\) = \(select count\(\*\) from catalog_photos p where p\.product_id = me\.product_id\)/)
+    expect(restore).toMatch(/\(select count\(\*\) from sent\) = \(select count\(distinct s\.id\) from sent s\) and \(select count\(\*\) from sent\) = \(select count\(distinct s\.was\) from sent s\) and \(select count\(\*\) from sent\) = \(select count\(\*\) from catalog_photos p where p\.product_id = me\.product_id\)/)
     expect(restore).toMatch(/not exists \( select 1 from catalog_photos p left join sent s on s\.id = p\.id where p\.product_id = me\.product_id and \(s\.id is null or p\.position <> s\."left"\) \)/)
     // the set: from what was allowed only, the positions sent as was, and the tie and values on the moved photo alone
     expect(restore).toMatch(/update catalog_photos p set position = s\.was, variant_id = case when p\.id = a\.id then \$\d+::text else p\.variant_id end, option_values = case when p\.id = a\.id then \$\d+::jsonb else p\.option_values end, updated_at = now\(\) from allowed a, sent s where p\.id = s\.id and p\.product_id = a\.product_id/)

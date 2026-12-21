@@ -378,7 +378,9 @@ export type PhotoRestoring = { id: string; rows: readonly { id: string; left: nu
  * Puts the photos back as they were before one move (Undo), in one statement behind the product's lock. A compare
  * and set: it writes only while the product's photos are EXACTLY as the move left them (the same photos, each at
  * the position sent as `left`, the moved one tied to and showing what the move gave it), so whatever happened
- * since, it puts everything back or changes nothing. Then every photo takes the position it had (`was`, the
+ * since, it puts everything back or changes nothing. The positions to put back (`was`) must be all different (gaps
+ * are fine): two photos at one place would leave the website's order to their ids, and no page sends that
+ * (`undoOf` offers no Undo from stored positions with a tie). Then every photo takes the position it had (`was`, the
  * stored numbers, gaps and all) and the moved one what it was tied to and showed.
  *
  * What it showed comes from the browser, so it is written only when it could have been there: the drawing is
@@ -403,6 +405,7 @@ export function restorePhotoRows(undo: PhotoRestoring): SQL {
       where me.variant_id is not distinct from ${undo.left.variantId}::text
         and me.option_values = ${asJson(undo.left.optionValues)}
         and (select count(*) from sent) = (select count(distinct s.id) from sent s)
+        and (select count(*) from sent) = (select count(distinct s.was) from sent s)
         and (select count(*) from sent) = (select count(*) from catalog_photos p where p.product_id = me.product_id)
         and not exists (
           select 1 from catalog_photos p left join sent s on s.id = p.id
