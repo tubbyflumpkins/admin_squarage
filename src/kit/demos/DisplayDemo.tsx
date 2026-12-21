@@ -22,6 +22,7 @@ import Pager from '../Pager'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
 import Stat from '../Stat'
+import Swatch from '../Swatch'
 import Text from '../Text'
 import TextLink from '../TextLink'
 
@@ -279,6 +280,53 @@ export default function DisplayDemo() {
             <Pill tone="red">Overdue</Pill>
             <Pill tone="blue">Shipped</Pill>
           </Row>
+        </Card>
+      </Part>
+
+      <Part name="Swatch">
+        {/* A colour's name with a splotch of the colour: a flat colour, a wood from a small picture, and none on file */}
+        <Card>
+          <div className="flex flex-col gap-3">
+            <Row>
+              <span className="flex items-center gap-2">
+                <Swatch colour="#01BAD5" />
+                <Text size="sm">Blue</Text>
+              </span>
+              <span className="flex items-center gap-2">
+                <Swatch colour="#FFFFFF" />
+                <Text size="sm">White</Text>
+              </span>
+              <span className="flex items-center gap-2">
+                <Swatch colour="#7B3542" />
+                <Text size="sm">Merlot</Text>
+              </span>
+              <span className="flex items-center gap-2">
+                <Swatch image="/swatches/walnut.webp" />
+                <Text size="sm">Walnut</Text>
+              </span>
+              <span className="flex items-center gap-2">
+                <Swatch />
+                <Text size="sm">Teal</Text>
+                <Text size="sm" tone="muted">
+                  No colour on file
+                </Text>
+              </span>
+            </Row>
+            <Row>
+              <span className="flex items-center gap-1.5">
+                <Swatch colour="#4A9B4E" size="sm" />
+                <Text size="sm" tone="muted">
+                  Green, small
+                </Text>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <Swatch image="/swatches/oak.webp" size="sm" />
+                <Text size="sm" tone="muted">
+                  Oak, small
+                </Text>
+              </span>
+            </Row>
+          </div>
         </Card>
       </Part>
 

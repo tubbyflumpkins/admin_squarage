@@ -12,6 +12,8 @@ import PersonChip from '../PersonChip'
 import PickGrid from '../PickGrid'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
+import SortGrid, { type SortBox, type SortDrop } from '../SortGrid'
+import Swatch from '../Swatch'
 import Text from '../Text'
 import TextLink from '../TextLink'
 
@@ -209,6 +211,104 @@ function PhotoCards() {
   )
 }
 
+type Shot = { id: string; name: string; file: string }
+type Shelf = Record<string, Shot[]>
+const shot = (id: string, name: string, file: string): Shot => ({ id, name, file: `/images/kit/${file}.svg` })
+const SHELF_BOXES = [
+  { key: 'birch', label: 'Birch', image: '/swatches/birch.webp' },
+  { key: 'oak', label: 'Oak', image: '/swatches/oak.webp' },
+  { key: 'walnut', label: 'Walnut', image: '/swatches/walnut.webp' },
+  { key: 'every', label: 'Every colour', image: null },
+]
+
+/** Takes the shot out of wherever it is and puts it in `to.box`, just before `to.before` (or last). */
+function moved(shelf: Shelf, key: string, to: SortDrop): Shelf {
+  const taken = Object.values(shelf).flat().find((s) => s.id === key)
+  if (!taken || !(to.box in shelf)) return shelf
+  const next: Shelf = Object.fromEntries(Object.entries(shelf).map(([box, shots]) => [box, shots.filter((s) => s.id !== key)]))
+  const at = to.before === null ? -1 : next[to.box].findIndex((s) => s.id === to.before)
+  next[to.box].splice(at === -1 ? next[to.box].length : at, 0, taken)
+  return next
+}
+
+/** A shelf's photos as its Photos card shows them: a box a finish, dragged within a box and between boxes, the same moves in each tile's menu. */
+function SortBoxes() {
+  const [shelf, setShelf] = useState<Shelf>({
+    birch: [shot('s1', 'From the front', 'shelf'), shot('s2', 'In a room', 'chair'), shot('s3', 'Close up', 'table')],
+    oak: [shot('s4', 'From the front', 'shelf'), shot('s5', 'From the side', 'stool')],
+    walnut: [],
+    every: [shot('s6', 'Being made', 'table')],
+  })
+  const [opened, setOpened] = useState<string | null>(null)
+  const move = (key: string, to: SortDrop) => setShelf((now) => moved(now, key, to))
+  const boxes: SortBox<Shot>[] = SHELF_BOXES.map((box) => ({
+    key: box.key,
+    label: box.label,
+    mark: box.image ? <Swatch image={box.image} /> : undefined,
+    items: shelf[box.key],
+    empty: `No photos for ${box.label} yet. Drag one here.`,
+  }))
+  return (
+    <div className="flex flex-col gap-4">
+      <SortGrid
+        label="Photos"
+        boxes={boxes}
+        itemKey={(s) => s.id}
+        photoOf={(s) => s.file}
+        titleOf={(s) => s.name}
+        menuOf={(s) => {
+          const home = Object.keys(shelf).find((box) => shelf[box].some((x) => x.id === s.id)) ?? 'every'
+          const at = shelf[home].findIndex((x) => x.id === s.id)
+          return {
+            label: `Move ${s.name}`,
+            items: [
+              ...(at > 0 ? [{ label: 'Move earlier', onSelect: () => move(s.id, { box: home, before: shelf[home][at - 1].id }) }] : []),
+              ...(at < shelf[home].length - 1 ? [{ label: 'Move later', onSelect: () => move(s.id, { box: home, before: shelf[home][at + 2]?.id ?? null }) }] : []),
+              ...SHELF_BOXES.filter((box) => box.key !== home).map((box) => ({ label: `Move to ${box.label}`, onSelect: () => move(s.id, { box: box.key, before: null }) })),
+            ],
+          }
+        }}
+        onSelect={(s) => setOpened(s.name)}
+        onMove={move}
+      />
+      <Text size="sm" tone="muted">
+        {opened ? `Opened: ${opened}` : 'Nothing opened yet.'}
+      </Text>
+    </div>
+  )
+}
+
+/** One grid, no boxes: a chair's photos in the order the website shows them. The last box is fixed: nothing drags in or out. */
+function SortOne() {
+  const [shots, setShots] = useState<Shot[]>([shot('c1', 'Green', 'chair'), shot('c2', 'Orange', 'stool'), shot('c3', 'Cream', 'chair'), shot('c4', 'Midnight', 'stool')])
+  const colours: Record<string, string> = { Green: '#4A9B4E', Orange: '#E2692E', Cream: '#F4E8D0', Midnight: '#2B4570' }
+  const move = (key: string, to: SortDrop) => setShots((now) => moved({ all: now }, key, to).all)
+  return (
+    <SortGrid
+      label="Chair photos"
+      boxes={[{ key: 'all', items: shots }]}
+      itemKey={(s) => s.id}
+      photoOf={(s) => s.file}
+      titleOf={(s) => `The chair in ${s.name.toLowerCase()}`}
+      metaOf={(s) => s.name}
+      markOf={(s) => <Swatch colour={colours[s.name]} size="sm" />}
+      pillOf={(s) => (s.id === shots[0].id ? <Pill>First</Pill> : null)}
+      menuOf={(s) => {
+        const at = shots.findIndex((x) => x.id === s.id)
+        return {
+          label: `Move ${s.name}`,
+          items: [
+            ...(at > 0 ? [{ label: 'Move earlier', onSelect: () => move(s.id, { box: 'all', before: shots[at - 1].id }) }] : []),
+            ...(at < shots.length - 1 ? [{ label: 'Move later', onSelect: () => move(s.id, { box: 'all', before: shots[at + 2]?.id ?? null }) }] : []),
+          ],
+        }
+      }}
+      onSelect={() => {}}
+      onMove={move}
+    />
+  )
+}
+
 const demoTiles: LinkTile[] = [
   ['Squarage.com', 'squarage.com'],
   ['Labs', 'labs.squarage.com'],
@@ -379,6 +479,16 @@ export default function ListDemo() {
         {/* A product's Photos card: each card a button that opens the photo's dialog */}
         <Card>
           <PhotoCards />
+        </Card>
+      </Part>
+
+      <Part name="Sort grid">
+        {/* Photos in the order the website shows them: dragged to a new place, or into another box. Each tile's menu does the same by keyboard and touch */}
+        <Card>
+          <SortBoxes />
+        </Card>
+        <Card>
+          <SortOne />
         </Card>
       </Part>
 
