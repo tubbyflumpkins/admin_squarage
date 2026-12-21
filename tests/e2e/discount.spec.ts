@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { E2E_STORE_API_SECRET } from '../../scripts/e2eEnv'
+import { E2E_CAPTURE_KEY, E2E_NO_PUBLISHABLE_PORT, E2E_STORE_API_SECRET } from '../../scripts/e2eEnv'
+import { FAKE_COUPON } from '../../scripts/fakeStripe'
 import { orderNumber } from '@/orders/order'
 import { taskTitle } from '@/store/paidCheckout'
 import { deleteCollectionsNamed, deleteOrdersNamed, deleteProductsNamed, e2eDatabase as database } from './database'
@@ -17,9 +18,12 @@ import { admin } from './users'
 // after the webhook's answer; a code admin did not make, and any code on a link, is left as it is.
 // The code is applied at the fake as the customer applies one on the page (Stripe.js): no call of the app carries it.
 //
+// The welcome code itself is made through the popup's own endpoint on the run's second server, the only one told
+// DISCOUNT_CODES=stripe (scripts/e2eEnv.ts): the route, the SDK's call to the fake, and the row with its promotion id.
+//
 // Everything is "E2E discount: …" and deleted after each test: the products and the collection by title, the orders
 // by their customer's name, the checkouts by their lines' titles, the links by their tokens and customer, and the
-// one subscriber row by its `source`. Event ids are "evt_e2eDiscount…". Names, emails, addresses, codes and ids
+// subscriber rows by their `source` or their invented address. Event ids are "evt_e2eDiscount…". Names, emails, addresses, codes and ids
 // are invented. No assertion here is on a whole answer: only on the numbers and words the test itself set.
 
 const PREFIX = 'E2E discount: '
@@ -31,6 +35,11 @@ const PHONE = '512-555-0144'
 const TEXAS = { name: NAME, phone: PHONE, address: { line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }
 const AMOUNT_TASK = ' was paid an amount that does not match its checkout. Check it before building.'
 
+/** The second server, the one that makes welcome codes at Stripe, and the addresses this spec subscribes (never a real domain: `.test` resolves nowhere). */
+const CODES_SERVER = `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`
+const SUBSCRIBE = `${CODES_SERVER}/api/email-capture/public/subscribe`
+const SUBSCRIBER_PREFIX = 'e2e-discount-popup-'
+
 const tokens: string[] = []
 
 async function cleanUp() {
@@ -39,7 +48,7 @@ async function cleanUp() {
   await deleteOrdersNamed(PREFIX)
   await sql`delete from checkouts c where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(c.lines) = 'array' then c.lines else '[]'::jsonb end) line where left(line->>'title', length(${PREFIX})) = ${PREFIX})`
   await sql`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
-  await sql`delete from email_subscribers where left(source, length(${PREFIX})) = ${PREFIX}`
+  await sql`delete from email_subscribers where left(source, length(${PREFIX})) = ${PREFIX} or left(email, length(${SUBSCRIBER_PREFIX})) = ${SUBSCRIBER_PREFIX}`
   await deleteProductsNamed(PREFIX)
   await deleteCollectionsNamed(PREFIX, HANDLE_PREFIX)
 }
@@ -222,4 +231,47 @@ test('a link paid with no discount is as it was: paid, no task', async ({ reques
   const order = await orderOf(made.checkoutId)
   expect(order).toMatchObject({ source: 'custom_link', paid: true, discount_cents: 0, discount_code: null, stripe_paid_cents: 121_850, outcome: 'paid' })
   expect(await flagTasks(order.project_id)).toEqual([])
+})
+
+test('the popup\'s endpoint under DISCOUNT_CODES=stripe: a new subscriber\'s code is made at Stripe under the welcome coupon, named by the row\'s id alone, and stored beside its promotion code\'s id', async ({ request }) => {
+  const email = `${SUBSCRIBER_PREFIX}${unique()}@squarage.test`
+  const before = Math.floor(Date.now() / 1000)
+  const subscribe = (consentMarketing: boolean) => request.post(SUBSCRIBE, { headers: { 'X-API-Key': E2E_CAPTURE_KEY }, data: { email, consentMarketing } })
+
+  const response = await subscribe(true)
+  expect(response.status()).toBe(200)
+  const answer = (await response.json()) as { success: boolean; message: string; discountCode?: string }
+  expect(answer).toMatchObject({ success: true, message: 'Successfully subscribed to newsletter' })
+  expect(answer.discountCode).toMatch(/^WELCOME10-[A-Z0-9]{6}$/)
+
+  // The row, written by the route's own insert: the code as answered, beside the id Stripe gave it
+  const rows = await database()`select id, discount_code, stripe_promotion_code_id, consent_marketing from email_subscribers where email = ${email}`
+  expect(rows).toHaveLength(1)
+  const [row] = rows
+  const [made] = await fakeStripe.promotions()
+  expect(await fakeStripe.promotions()).toHaveLength(1)
+  expect(made).toMatchObject({ code: answer.discountCode, coupon: FAKE_COUPON, active: true, maxRedemptions: null })
+  expect(row).toMatchObject({ discount_code: answer.discountCode, stripe_promotion_code_id: made.id, consent_marketing: true })
+
+  // What Stripe was told: the coupon, the text, 30 days, and the subscriber by the row's id alone. No address, no limit on its uses
+  expect(made.metadata).toEqual({ subscriber_id: row.id })
+  const thirtyDays = 30 * 24 * 60 * 60
+  expect(made.expiresAt).toBeGreaterThanOrEqual(before + thirtyDays - 5)
+  expect(made.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + thirtyDays + 5)
+  const creates = (await fakeStripe.calls()).filter((call) => call.method === 'POST' && call.path === '/v1/promotion_codes')
+  expect(creates).toHaveLength(1)
+  const form = formOf(creates[0])
+  expect(Object.keys(form).sort()).toEqual(['code', 'expires_at', 'metadata[subscriber_id]', 'promotion[coupon]', 'promotion[type]'])
+  expect(JSON.stringify(form)).not.toContain(email)
+
+  // The same address again: the stored code is answered, and no second code is made
+  const again = await subscribe(true)
+  expect(await again.json()).toMatchObject({ success: true, isExisting: true, discountCode: answer.discountCode })
+  expect(await fakeStripe.promotions()).toHaveLength(1)
+
+  // Unsubscribed with a code of the caller's own in the body: the row keeps the code Stripe holds for it
+  const off = await request.post(SUBSCRIBE, { headers: { 'X-API-Key': E2E_CAPTURE_KEY }, data: { email, consentMarketing: false, discountCode: 'mine' } })
+  expect(await off.json()).toMatchObject({ success: true, isExisting: true })
+  const [after] = await database()`select discount_code, stripe_promotion_code_id, consent_marketing from email_subscribers where id = ${row.id}`
+  expect(after).toMatchObject({ discount_code: answer.discountCode, stripe_promotion_code_id: made.id, consent_marketing: false })
 })

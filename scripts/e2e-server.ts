@@ -10,7 +10,8 @@
  * .env.local never replaces a variable already set, so nothing in the run reads the copy. The same way the run has no
  * photo store and an invented photo host (e2eEnv.ts), whatever .env.local holds, and a fake Stripe (fakeStripe.ts)
  * and a fake Shippo (fakeShippo.ts), started here on 127.0.0.1 before the server and stopped with it. A second `next start` of the same build, on
- * E2E_NO_PUBLISHABLE_PORT with the publishable key blank, serves the one spec that needs it missing; it is up
+ * E2E_NO_PUBLISHABLE_PORT with the publishable key blank, serves the specs that need another setting than the main
+ * server's (no publishable key, the repo backup, no rate source, welcome codes made at Stripe: e2eEnv.ts); it is up
  * before the main server starts, and stopped with it.
  */
 import { spawn, spawnSync } from 'node:child_process'

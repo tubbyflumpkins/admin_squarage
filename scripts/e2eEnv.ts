@@ -68,6 +68,14 @@ export const E2E_FAKE_SHIPPO = `http://127.0.0.1:${E2E_FAKE_SHIPPO_PORT}`
 export const E2E_SHIPPO_KEY = 'shippo_test_' + 'e2eInventedNotARealKey'
 export const E2E_SHIPPO_ENV = { SHIPPO_API_KEY: E2E_SHIPPO_KEY, SHIPPO_API_BASE: E2E_FAKE_SHIPPO }
 
+// Welcome codes made at Stripe (DISCOUNT_CODES=stripe) are checked on the second server alone, so the main server's
+// settings, and every spec of it, stay as they were: an invented key for the popup's endpoint (the main server's is
+// the machine's, which no spec knows, so nothing is ever written through it), `stripe`, and the one coupon the fake
+// Stripe knows (FAKE_COUPON, scripts/fakeStripe.ts; e2eEnvJoin.test.ts holds the two equal). Its mail is off like
+// the main server's, so the welcome email of a spec's subscriber goes nowhere (tests/e2e/discount.spec.ts).
+export const E2E_CAPTURE_KEY = 'e2e-capture-' + 'invented-not-a-real-key'
+export const E2E_CODES_ENV = { DISCOUNT_CODES: 'stripe', STRIPE_WELCOME_COUPON: 'fake-welcome-10', EMAIL_CAPTURE_API_KEY: E2E_CAPTURE_KEY }
+
 /** The second server's own: the repo backup on, photo addresses on its own origin (the store spec's), and no rate source (the checkout spec's). */
 export const E2E_BACKUP_ENV = { PHOTO_BACKUP: 'on', STORE_PHOTO_ORIGIN: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`, STORE_TEST_FLAT_RATE_CENTS: '' }
 
@@ -79,7 +87,7 @@ export function mainServerEnv(base: NodeJS.ProcessEnv, databaseUrl: string, dist
   return { ...base, ...E2E_STORE_ENV, ...E2E_STRIPE_ENV, ...E2E_SHIPPO_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: distDir, NEXTAUTH_URL: `http://127.0.0.1:${port}` }
 }
 
-/** The second server's: the main one's, with the repo backup on, no flat rate and no publishable key, at its own port. */
+/** The second server's: the main one's, with the repo backup on, no flat rate, no publishable key and welcome codes made at Stripe, at its own port. */
 export function keylessServerEnv(main: NodeJS.ProcessEnv, port: number): NodeJS.ProcessEnv {
-  return { ...main, ...E2E_BACKUP_ENV, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${port}` }
+  return { ...main, ...E2E_BACKUP_ENV, ...E2E_CODES_ENV, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${port}` }
 }
