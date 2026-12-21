@@ -22,13 +22,24 @@ export type CheckoutReader = (checkoutId: string) => Promise<CheckoutRead>
 /** How many times a paid session is checked again against a row that changed under it. */
 const ATTEMPTS = 3
 
-/** What the webhook needs of a link's world: the link as it is now, the sessions of its other open checkouts, and a way to expire one. */
+/** What the webhook needs of a link's world: the link as it is now, the sessions of its other checkouts, and a way to expire one. */
 export type LinkWebhook = {
   /** The rows of the link with this token (labs' table, read only). Throws when the database cannot be asked. */
   rows: (token: string) => Promise<LinkRow[]>
   /** The Stripe sessions of the link's open checkouts other than `exceptId`, read before the batch ends those checkouts. */
   openSessions: (token: string, exceptId: string) => Promise<string[]>
-  /** Expires one session. Throws when Stripe cannot be asked. */
+  /**
+   * The same question asked AFTER the batch, when those checkouts are ended: the sessions of the link's checkouts other
+   * than `exceptId` (the one paid) that the payment's batch ended, or that are open still (leftOfLinkStatement). It
+   * finds a checkout whose session was stored between the first read and the batch (ended by the batch, in nobody's
+   * list), and, for an event recorded already, the ones its first delivery ended. Throws when the database cannot be
+   * asked. Left out (a stand-in): only what was read before the batch is expired.
+   */
+  leftSessions?: (token: string, exceptId: string) => Promise<string[]>
+  /**
+   * Expires one session. Throws when Stripe cannot be asked. Also what ends a row's OWN current session when the
+   * payment came through an older one (a cart's too: the session is Stripe's, whatever made it).
+   */
   expireSession: (sessionId: string) => Promise<void>
 }
 
@@ -56,7 +67,13 @@ export type CheckoutWebhookDeps = {
   leadTimeDays: () => Promise<number>
   now: () => Date
   readCheckout: CheckoutReader
-  /** A link's world; needed only when a paid checkout is a link's (a cart's payment never reads it). */
+  /**
+   * The number of the order with this id, or null when there is none: asked only for a paid event recorded already,
+   * so the route can send its confirmation if that is still waiting. Throws when the database cannot be asked.
+   * Left out: no such event sends a confirmation.
+   */
+  orderNumber?: (orderId: string) => Promise<number | null>
+  /** A link's world; needed when a paid checkout is a link's. A cart's payment never reads it, and uses only its `expireSession`, for the row's own session when that is not the one paid. */
   links?: LinkWebhook
   /** The welcome codes; needed only when a paid cart's session names a promotion code (without it no code is switched off). */
   codes?: CodeWebhook
@@ -72,6 +89,7 @@ export type CheckoutWebhookDeps = {
   isChanged: (error: unknown) => boolean
 }
 
+/** What an event came to. `number`: the order's, for a payment that made one, and for a paid event recorded already whose checkout has one. */
 type Ran = { handled: Outcome | 'duplicate'; number: number | null }
 
 /**
@@ -84,6 +102,12 @@ type Ran = { handled: Outcome | 'duplicate'; number: number | null }
  * All three answer 200: a retry would find the same thing. Only what a retry can fix (the database or the batch
  * failing) throws. Expired: the row ends if it is the current session's and its time is up. Unpaid or async-failed
  * (a website cart excludes bank debit): recorded `ignored`, nothing else.
+ *
+ * After the batch, the work that follows a payment (never part of it, and never able to fail the event): the
+ * confirmation's send (the route's, from the order's number), the sessions that must not stay payable expired
+ * (expireLeft), a cart's own discount code switched off (endOwnCode). Each is safe to do twice, so a paid event
+ * recorded ALREADY does all three again: its first delivery may have committed and lost its answer, or died before
+ * its after-work ran, and Stripe's second delivery is then the only thing that will ever do them.
  */
 export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string, deps: CheckoutWebhookDeps, run: (batch: EventBatch) => Promise<Ran>, record: EventRow): Promise<Ran> {
   const effect = checkoutEffectOf(event)
@@ -141,22 +165,43 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
     }
     try {
       const ran = await run(batch)
-      // The link's first payment ended its other open checkouts in the batch; their sessions are expired after the answer, best effort
-      // (a failure is logged and goes no further: the start call's "already paid" refusal is the real gate)
-      if (others.length > 0 && (ran.handled === 'paid' || ran.handled === 'paid_differs')) {
-        const work = () => expireAll(others, checkoutId, deps)
-        if (deps.defer) deps.defer(work)
-        else await work()
+      const again = ran.handled === 'duplicate'
+      const made = ran.handled === 'paid' || ran.handled === 'paid_differs'
+      const usable = typeof found === 'object' && found.row.orderId !== null && batchIsPaid(found.row) ? found.row : null
+      // Sessions that must not stay payable now, expired after the answer, best effort (a failure is logged and goes no
+      // further: the start call's "already paid" refusal is the real gate). For a first payment, and again for an event
+      // recorded already. A link: the sessions of its other checkouts, read before the batch (it ended those checkouts)
+      // and read AGAIN after it. Any row: its own current session when the payment came through an older one. The
+      // row was read behind the batch's guard, and a completed row's session is never written again, so what was
+      // read is the session the row holds for good
+      if (usable !== null && (made || again)) {
+        const own = usable.sessionId !== null && usable.sessionId !== facts.sessionId ? usable.sessionId : null
+        const link = usable.kind === 'link' && deps.links?.leftSessions ? { token: usable.shareToken!, exceptId: usable.id } : null
+        if (others.length > 0 || own !== null || link !== null) {
+          const work = () => expireLeft({ others, own, link, paid: facts.sessionId }, checkoutId, deps)
+          if (deps.defer) deps.defer(work)
+          else await work()
+        }
       }
       // The payment is recorded: the code a cart was paid with is switched off if it is one admin made (or the read could
       // not tell), after the answer, best effort. Whatever the event came to: an order, a second payment of one
-      // (paid_twice), a payment with no checkout or no usable row; each used the code. Never for an event recorded
-      // already (its first delivery did this), which is what keeps a retry from doing anything twice
-      if (cart && own !== null && facts.promotionCodeId !== null && deps.codes && ran.handled !== 'duplicate') {
+      // (paid_twice), a payment with no checkout or no usable row; each used the code. Also for an event recorded
+      // already: switching a code off twice is harmless (Stripe answers 200), and the task is written once while one is open
+      if (cart && own !== null && facts.promotionCodeId !== null && deps.codes) {
         const promotionCodeId = facts.promotionCodeId
         const work = () => endOwnCode(promotionCodeId, own !== 'unread', { ownerId: at.ownerId, today: at.today }, deps)
         if (deps.defer) deps.defer(work)
         else await work()
+      }
+      // An event recorded already made no order now, but its first delivery may have: that order's number goes back
+      // to the route, which sends its confirmation only if the row is still waiting (the send claims it in one statement)
+      if (again && usable !== null && deps.orderNumber) {
+        try {
+          return { handled: 'duplicate', number: await deps.orderNumber(usable.orderId!) }
+        } catch {
+          const log = deps.log ?? ((line: string) => console.error(line))
+          log(`Stripe checkout …${checkoutId.slice(-6)}: its order could not be read for an event recorded already, so no confirmation is sent from here.`)
+        }
       }
       return ran
     } catch (error) {
@@ -166,16 +211,40 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
   throw new Error('The checkout kept changing while its payment was recorded.')
 }
 
-/** Expires each session, one failure at a time (logged by the checkout's last six characters and the session's, never more). */
-async function expireAll(sessions: readonly string[], checkoutId: string, deps: CheckoutWebhookDeps): Promise<void> {
+/** A row the paid batch was built for (not the unusable one's): it has lines, and a link's has its token and option. */
+const batchIsPaid = (row: CheckoutRow): boolean => row.lines.length > 0 && (row.kind !== 'link' || (row.shareToken !== null && row.shareOption !== null))
+
+/**
+ * Expires the sessions a recorded payment must not leave payable: the link's other checkouts' (`others`, read before
+ * the batch, and the read after it when `link` is given) and the row's own current session when it is not the one
+ * paid (`own`). Each once, the paid session never. Never throws: the read after the batch failing costs one line and
+ * what was read before is still expired; a session Stripe will not expire costs one line (the checkout's last six
+ * characters and the session's, never more). Together, not one after another; this runs after the webhook's answer
+ * when the route handed in `defer`.
+ */
+async function expireLeft(what: { others: readonly string[]; own: string | null; link: { token: string; exceptId: string } | null; paid: string }, checkoutId: string, deps: CheckoutWebhookDeps): Promise<void> {
   const log = deps.log ?? ((line: string) => console.error(line))
-  // Together, not one after another; this runs after the webhook's answer when the route handed in `defer`
+  const links = deps.links
+  if (!links) return
+  let left: string[] = []
+  if (what.link !== null && links.leftSessions) {
+    try {
+      left = await links.leftSessions(what.link.token, what.link.exceptId)
+    } catch {
+      log(`Stripe checkout …${checkoutId.slice(-6)}: its link's other sessions could not be read again after the payment`)
+    }
+  }
+  const sessions = [...new Set([...what.others, ...left, ...(what.own === null ? [] : [what.own])])].filter((sessionId) => sessionId !== what.paid)
   await Promise.allSettled(
     sessions.map(async (sessionId) => {
       try {
-        await deps.links!.expireSession(sessionId)
+        await links.expireSession(sessionId)
       } catch {
-        log(`Stripe checkout …${checkoutId.slice(-6)}: another checkout's session …${sessionId.slice(-6)} of its link could not be expired`)
+        log(
+          sessionId === what.own
+            ? `Stripe checkout …${checkoutId.slice(-6)}: its own session …${sessionId.slice(-6)}, not the one paid, could not be expired`
+            : `Stripe checkout …${checkoutId.slice(-6)}: another checkout's session …${sessionId.slice(-6)} of its link could not be expired`,
+        )
       }
     }),
   )

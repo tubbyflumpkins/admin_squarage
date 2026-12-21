@@ -57,6 +57,8 @@ export type WebhookDeps = {
   links?: LinkWebhook
   /** The welcome codes for a paid cart: whether a promotion code is admin's own, and Stripe's switch (liveCodeWebhook when left out). */
   codes?: CodeWebhook
+  /** The number of the order with this id, for a paid checkout event recorded already (liveOrderNumber when left out). */
+  orderNumber?: (orderId: string) => Promise<number | null>
   /** Work to run after the answer (the route schedules it): handleWebhook sets it, collecting what a payment defers. */
   defer?: (work: () => Promise<void>) => void
 }
@@ -286,8 +288,10 @@ async function sayOtherVersion(event: StripeEvent, deps: WebhookDeps): Promise<v
  * tolerance): 400, nothing written. A verified event: 200, whatever it did (ignored, a duplicate, no order).
  * A write that failed: 500, so Stripe sends it again. A refund or dispute that came before its payment
  * (waitsForItsPayment): 503, nothing written, one fixed line, so Stripe sends it again. `paidOrderNumber` is set
- * when the event made an order: the route sends that order's confirmation after the answer (src/mail/orderMail.ts).
- * `later` is other work a payment hands over to run after the answer too (a link's other sessions expired), best effort.
+ * when the event made an order, and when a website checkout's paid event was recorded already and its checkout has
+ * an order (the first delivery may never have reached its after-work): the route sends that order's confirmation
+ * after the answer, only if it is still waiting (src/mail/orderMail.ts).
+ * `later` is other work a payment hands over to run after the answer too (sessions expired, a code switched off), best effort.
  * An event at another API version than the pinned one is handled as any other, with a log line and a task (sayOtherVersion).
  */
 export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 | 503; paidOrderNumber?: number; later?: (() => Promise<void>)[] }> {
@@ -320,8 +324,9 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
       return { status: 503 }
     }
     console.log(`${what}: ${handled}${number === null ? '' : `, order #${number}`}`)
-    // A payment made an order: its confirmation email is waiting, and the route sends it once Stripe has its answer
-    const made = (handled === 'paid' || handled === 'paid_differs') && number !== null ? { paidOrderNumber: number } : {}
+    // A payment made an order: its confirmation email is waiting, and the route sends it once Stripe has its answer.
+    // The same for a checkout's paid event recorded already (only that path answers `duplicate` with a number)
+    const made = (handled === 'paid' || handled === 'paid_differs' || handled === 'duplicate') && number !== null ? { paidOrderNumber: number } : {}
     return { status: 200, ...made, ...(later.length > 0 ? { later } : {}) }
   } catch (error) {
     if (error instanceof ChargeOrderReadFailed) {

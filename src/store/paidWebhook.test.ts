@@ -69,6 +69,8 @@ function stand(read: (id: string) => CheckoutRead | Promise<CheckoutRead>, answe
     }),
     // No subscriber holds any promotion code, unless a test hands in its own
     codes: { ownCode: async () => null, switchOff: async () => {}, raiseTask: async () => {}, pause: async () => {} },
+    // An event recorded already finds no order, unless a test hands in its own reader
+    orderNumber: async () => null,
   }
   return { deps, sent, reads }
 }
@@ -200,12 +202,59 @@ test('any other failed write: 500 after one try', async () => {
   expect(reads).toHaveLength(1)
 })
 
-test('the event recorded already (division by zero): 200, said, and nothing else', async () => {
-  const { deps } = stand(() => ({ row: row(), projectId: null }), () => {
-    throw Object.assign(new Error('x'), { code: '22012' })
-  })
+const DUPLICATE = () => {
+  throw Object.assign(new Error('x'), { code: '22012' })
+}
+
+test('the event recorded already (division by zero): 200, said, and nothing is written again', async () => {
+  const { deps, sent } = stand(() => ({ row: row(), projectId: null }), DUPLICATE)
   expect(await post(deps)).toEqual({ status: 200 })
+  expect(sent).toHaveLength(1)
   expect(logs).toEqual(['Stripe event …654321 (checkout.session.completed): duplicate'])
+})
+
+// The first delivery may have committed and lost its answer (or died before its after-work ran): Stripe sends the event
+// again, and the work that is safe to do twice is done again
+describe('a paid event recorded already still runs the after-work that is safe to run twice', () => {
+  test('its order\'s number is read by the row\'s order id and handed to the route, which sends the confirmation only if it is still waiting', async () => {
+    const asked: string[] = []
+    const { deps } = stand(() => ({ row: row({ status: 'completed' }), projectId: 'project-unit' }), DUPLICATE)
+    const answer = await post({ ...deps, orderNumber: async (orderId) => (asked.push(orderId), 41) })
+    expect(answer).toEqual({ status: 200, paidOrderNumber: 41 })
+    expect(asked).toEqual(['order-unit'])
+    expect(logs).toEqual(['Stripe event …654321 (checkout.session.completed): duplicate, order #41'])
+  })
+
+  test('no order holds the row\'s order id (the first delivery made none): nothing is handed over', async () => {
+    const { deps } = stand(() => ({ row: row(), projectId: null }), DUPLICATE)
+    expect(await post({ ...deps, orderNumber: async () => null })).toEqual({ status: 200 })
+  })
+
+  test('the read of the number failing never fails the event: 200, one line, and nothing of the error', async () => {
+    const { deps } = stand(() => ({ row: row(), projectId: null }), DUPLICATE)
+    const answer = await post({ ...deps, orderNumber: async () => { throw new Error(`select … from orders where email = ${EMAIL}`) } })
+    expect(answer).toEqual({ status: 200 })
+    expect(logs).toEqual(['Stripe checkout …t-unit: its order could not be read for an event recorded already, so no confirmation is sent from here.', 'Stripe event …654321 (checkout.session.completed): duplicate'])
+    cleanLogs()
+  })
+
+  test('a row that cannot be used, or none: no order is looked for', async () => {
+    for (const found of ['none', 'unreadable', { row: row({ lines: [] }), projectId: null }] as CheckoutRead[]) {
+      const orderNumber = vi.fn(async () => 41)
+      const { deps } = stand(() => found, DUPLICATE)
+      expect(await post({ ...deps, orderNumber })).toEqual({ status: 200 })
+      expect(orderNumber).not.toHaveBeenCalled()
+    }
+  })
+
+  test('an event that is not a payment (an expiry, an unpaid completion) recorded already: nothing', async () => {
+    const orderNumber = vi.fn(async () => 41)
+    for (const payload of [body('checkout.session.expired'), body('checkout.session.completed', session({ payment_status: 'unpaid' }))]) {
+      const { deps } = stand(() => ({ row: row(), projectId: null }), DUPLICATE)
+      expect(await post({ ...deps, orderNumber }, payload)).toEqual({ status: 200 })
+    }
+    expect(orderNumber).not.toHaveBeenCalled()
+  })
 })
 
 test('a row the webhook cannot use (unreadable, a link\'s, no order id, no lines): recorded unreadable_checkout with a task, and 200: a retry would find the same row', async () => {
@@ -669,32 +718,82 @@ describe('a code admin made is switched off after its order is recorded', () => 
       }
     })
 
-    test('such an event delivered again (recorded already) does nothing', async () => {
-      const { deps } = stand(() => 'none' as const, () => {
-        throw Object.assign(new Error('x'), { code: '22012' })
-      })
+    test('such an event delivered again (recorded already) switches the code off again: its first delivery may never have got to it, and twice is harmless', async () => {
+      const { deps } = stand(() => 'none' as const, DUPLICATE)
       const { off, codes } = codesOf()
       const answer = await post({ ...deps, codes }, flagged())
-      expect(answer.later).toBeUndefined()
-      expect(off).toEqual([])
+      expect(answer.later).toHaveLength(1)
+      for (const work of answer.later ?? []) await work()
+      expect(off).toEqual([PROMO])
     })
   })
 
-  test('no discount, a discount with no promotion code, or an event already recorded: nothing is handed over and nothing is switched off', async () => {
-    const duplicate = (): unknown[][] => {
-      throw Object.assign(new Error('x'), { code: '22012' })
+  test('no discount, or a discount with no promotion code: nothing is handed over and nothing is switched off, on a first delivery and on a second', async () => {
+    for (const payload of [body(), body('checkout.session.completed', discounted({ discounts: [{ coupon: 'invented-coupon', promotion_code: null }] }))]) {
+      for (const answerOf of [undefined, DUPLICATE]) {
+        const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }), answerOf)
+        const { off, codes } = codesOf()
+        const answer = await post({ ...deps, codes }, payload)
+        expect(answer.status).toBe(200)
+        expect(answer.later).toBeUndefined()
+        expect(off).toEqual([])
+      }
     }
-    for (const [payload, answerOf] of [
-      [body(), undefined],
-      [body('checkout.session.completed', discounted({ discounts: [{ coupon: 'invented-coupon', promotion_code: null }] })), undefined],
-      [body('checkout.session.completed', discounted()), duplicate],
-    ] as const) {
-      const { deps } = answerOf ? stand(() => ({ row: row(), projectId: 'project-unit' }), answerOf) : stand(() => ({ row: row(), projectId: 'project-unit' }))
-      const { off, codes } = codesOf()
-      const answer = await post({ ...deps, codes }, payload)
+  })
+
+  test('an event recorded already, paid with admin\'s own code: switched off again after the answer (the first delivery may have died before it did), and a code no subscriber holds is left alone as ever', async () => {
+    for (const ours of [true, false]) {
+      const { deps } = stand(() => ({ row: row({ status: 'completed' }), projectId: 'project-unit' }), DUPLICATE)
+      const { off, codes } = codesOf({ ours })
+      const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
       expect(answer.status).toBe(200)
-      expect(answer.later).toBeUndefined()
       expect(off).toEqual([])
+      for (const work of answer.later ?? []) await work()
+      expect(off).toEqual(ours ? [PROMO] : [])
     }
+  })
+
+  // A cart paid through an OLD session of its row (the flag old_session): the row's current session is not the one
+  // paid, and stays payable for its four hours unless it is expired
+  describe('the row\'s own current session, when it is not the one paid', () => {
+    const expiring = (fail = false) => {
+      const expired: string[] = []
+      const links = { rows: async () => [], openSessions: async () => [], expireSession: async (id: string) => { if (fail) throw new Error(`Stripe said no about ${id} for ${EMAIL}`); expired.push(id) } }
+      return { expired, links }
+    }
+
+    test('expired after the answer, on a first delivery and on one recorded already; the paid session is never asked about', async () => {
+      for (const answerOf of [undefined, DUPLICATE]) {
+        const { deps } = stand(() => ({ row: row({ sessionId: 'cs_test_unitNewer' }), projectId: 'project-unit' }), answerOf)
+        const { expired, links } = expiring()
+        const answer = await post({ ...deps, links })
+        expect(answer.status).toBe(200)
+        expect(expired).toEqual([])
+        expect(answer.later).toHaveLength(1)
+        await answer.later![0]()
+        expect(expired).toEqual(['cs_test_unitNewer'])
+      }
+    })
+
+    test('paid through its current session, or a row with no session: nothing is handed over', async () => {
+      for (const sessionId of ['cs_test_unitPaid', null]) {
+        const { deps } = stand(() => ({ row: row({ sessionId }), projectId: 'project-unit' }))
+        const { expired, links } = expiring()
+        const answer = await post({ ...deps, links })
+        expect(answer.later).toBeUndefined()
+        expect(expired).toEqual([])
+      }
+    })
+
+    test('Stripe failing: one line by the last six characters, never thrown, and the event stands', async () => {
+      const { deps } = stand(() => ({ row: row({ sessionId: 'cs_test_unitNewer' }), projectId: 'project-unit' }))
+      const { links } = expiring(true)
+      const answer = await post({ ...deps, links })
+      expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
+      await expect(answer.later![0]()).resolves.toBeUndefined()
+      expect(logs.filter((line) => line.includes('could not be expired'))).toEqual(['Stripe checkout …t-unit: its own session …tNewer, not the one paid, could not be expired'])
+      cleanLogs()
+      expect(logs.join('\n')).not.toContain('Stripe said no')
+    })
   })
 })

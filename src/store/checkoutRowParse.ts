@@ -143,6 +143,27 @@ export function openOfLinkStatement(token: string): SQL {
     order by c.created_at, c.id`
 }
 
+/** How many sessions of a link the read after a payment answers (a link has one open checkout at a time; a race makes two or three). */
+export const LEFT_SESSIONS_MOST = 10
+
+/**
+ * After a link's payment is recorded: the sessions of the link's other checkouts (not `paidId`, the one paid) that
+ * the payment's batch ended, or that are open still. The batch ends them in SQL without touching Stripe, so their
+ * sessions stay payable until someone expires them. "Ended by the batch" is read from the rows themselves: the paid
+ * row's `completed_at` is the batch's own time, and a row the batch ended was written at or after it; a row ended
+ * before (by the start call, which expires the session first, or by Stripe's own expiry) was written earlier and is
+ * never written again, so it is not asked about. Never a completed row: it is paid. Newest first.
+ */
+export function leftOfLinkStatement(token: string, paidId: string): SQL {
+  return sql`
+    select c.stripe_session_id
+    from checkouts c
+    where c.share_token = ${token} and c.kind = 'link' and c.id <> ${paidId} and c.status <> 'completed' and c.stripe_session_id is not null
+      and (c.status = 'open' or c.updated_at >= (select p.completed_at from checkouts p where p.id = ${paidId}))
+    order by c.updated_at desc, c.id
+    limit ${LEFT_SESSIONS_MOST}`
+}
+
 const openRow = z.object({ id: z.string(), stripe_session_id: z.string().nullish(), status_token: z.string().nullish(), share_option: z.number().int().nullish(), marker: z.string() })
 
 /** A row of openOfLinkStatement, or null when not even that can be read. */

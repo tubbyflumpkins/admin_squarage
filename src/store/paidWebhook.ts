@@ -6,7 +6,7 @@ import type { EventBatch, EventRow } from '@/payments/statements'
 import type { StripeEvent } from '@/payments/stripe'
 import type { Outcome } from '@/payments/payment'
 import { checkoutPayments, promotionCodes } from '@/payments/stripe'
-import { checkoutRowOf, openCheckoutOf, openOfLinkStatement, readStatement } from './checkoutRowParse'
+import { checkoutRowOf, leftOfLinkStatement, openCheckoutOf, openOfLinkStatement, readStatement } from './checkoutRowParse'
 import { liveLinkStore } from './linkRead'
 import { fulfilCheckoutEvent as fulfil, type CheckoutRead, type CheckoutReader, type CheckoutWebhookDeps, type CodeWebhook, type LinkWebhook } from './paidFulfil'
 import { CHANGED, looseOwnerTask } from './paidStatements'
@@ -39,12 +39,23 @@ export function liveLinkWebhook(): LinkWebhook {
         return row !== null && row.id !== exceptId && row.sessionId !== null ? [row.sessionId] : []
       })
     },
+    leftSessions: async (token, exceptId) => {
+      const answer = await database().execute(leftOfLinkStatement(token, exceptId))
+      return answer.rows.flatMap((found) => (typeof found.stripe_session_id === 'string' && found.stripe_session_id !== '' ? [found.stripe_session_id] : []))
+    },
     expireSession: async (sessionId) => {
       const payments = checkoutPayments()
       if (payments === null) throw new Error('Stripe is not connected.')
       await payments.expireSession(sessionId)
     },
   }
+}
+
+/** The number of the order with this id, or null (a paid event recorded already asks, to send a confirmation still waiting). */
+export async function liveOrderNumber(orderId: string): Promise<number | null> {
+  const answer = await database().execute(sql`select o.number from orders o where o.id = ${orderId} limit 1`)
+  const number = (answer.rows[0] as { number?: unknown } | undefined)?.number
+  return number === null || number === undefined ? null : Number(number)
 }
 
 /** Statements as one batch, which the driver sends as one transaction. */
@@ -88,5 +99,5 @@ export function liveCodeWebhook(): CodeWebhook {
 
 /** The event's glue with the real error test: the guard's code (CHANGED) as Postgres answers it. */
 export function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string, deps: Omit<CheckoutWebhookDeps, 'isChanged' | 'readCheckout'> & { readCheckout?: CheckoutReader }, run: (batch: EventBatch) => Promise<{ handled: Outcome | 'duplicate'; number: number | null }>, record: EventRow) {
-  return fulfil(event, checkoutId, { ...deps, readCheckout: deps.readCheckout ?? liveReadCheckout, links: deps.links ?? liveLinkWebhook(), codes: deps.codes ?? liveCodeWebhook(), isChanged: (error) => postgresCodeOf(error) === CHANGED }, run, record)
+  return fulfil(event, checkoutId, { ...deps, readCheckout: deps.readCheckout ?? liveReadCheckout, orderNumber: deps.orderNumber ?? liveOrderNumber, links: deps.links ?? liveLinkWebhook(), codes: deps.codes ?? liveCodeWebhook(), isChanged: (error) => postgresCodeOf(error) === CHANGED }, run, record)
 }

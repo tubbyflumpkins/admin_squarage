@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { changeStatement, checkoutRowOf, insertStatement, readStatement } from './checkoutRows'
-import { openCheckoutOf, openOfLinkStatement } from './checkoutRowParse'
+import { LEFT_SESSIONS_MOST, leftOfLinkStatement, openCheckoutOf, openOfLinkStatement } from './checkoutRowParse'
 
 const query = (statement: Parameters<PgDialect['sqlToQuery']>[0]) => {
   const { sql, params } = new PgDialect().sqlToQuery(statement)
@@ -113,6 +113,14 @@ describe('a link\'s checkout row', () => {
     expect(found.params).toEqual(['tok'])
     // only what ending one needs: never the lines, address or offers, so a row this code cannot parse is still found
     expect(found.sql).not.toMatch(/c\.lines|c\.ship_to|c\.offers/)
+  })
+
+  test('after a payment: the sessions of the link\'s OTHER checkouts that the paid batch ended (written at or after the paid row was completed) or that are open still; never a completed row, never the paid one, never one ended before', () => {
+    const found = query(leftOfLinkStatement('tok', 'paid-1'))
+    expect(found.sql.replace(/\s+/g, ' ')).toContain("where c.share_token = $1 and c.kind = 'link' and c.id <> $2 and c.status <> 'completed' and c.stripe_session_id is not null and (c.status = 'open' or c.updated_at >= (select p.completed_at from checkouts p where p.id = $3))")
+    expect(found.params).toEqual(['tok', 'paid-1', 'paid-1', LEFT_SESSIONS_MOST])
+    // only the session ids: no line, address, offer or token comes back
+    expect(found.sql).toMatch(/select c\.stripe_session_id\s+from checkouts c/)
   })
 
   test('a row whose lines are garbage is still an open checkout to end', () => {

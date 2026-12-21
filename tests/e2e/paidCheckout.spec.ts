@@ -12,6 +12,7 @@ import { unreadablePaymentTitle, unusableCheckoutTitle } from '@/store/paidCheck
 import { REFUND_AHEAD_PREFIX, orphanDisputeTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from '@/payments/payment'
 import { taskTitle, unknownCheckoutTitle, type Flag } from '@/store/paidCheckout'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
+import { fakeStripe } from './fakeStripe'
 import { deliver, eventBody as eventBodyOf, unique } from './stripeEvents'
 
 // A website checkout's paid session becomes an order (src/store/paidStatements.ts), on the tests' own database
@@ -230,6 +231,24 @@ for (const found of FLAG_CASES) {
     expect((await tasksOf(made)).length).toBe(found.flag.length + 2)
   })
 }
+
+test('a cart paid through an OLD session of its row: the row\'s current session is expired after the payment (it would stay payable for its four hours), and again when the event is delivered again', async ({ request }) => {
+  await fakeStripe.reset()
+  const made = await checkout()
+  await fakeStripe.session(made.session, 'open')
+  const expireCalls = async () => (await fakeStripe.calls()).filter((call) => call.path.endsWith('/expire')).map((call) => call.path)
+  const paid = completed(made, {}, { sessionId: `cs_test_e2eOlder${unique()}` })
+  expect(await deliver(request, paid.body)).toBe(200)
+  await expect.poll(expireCalls).toEqual([`/v1/checkout/sessions/${made.session}/expire`])
+  expect((await fakeStripe.sessions()).find((one) => one.id === made.session)?.status).toBe('expired')
+  // The first delivery's after-work may never have run: a second delivery does it again
+  await fakeStripe.reset()
+  await fakeStripe.session(made.session, 'open')
+  expect(await deliver(request, paid.body)).toBe(200)
+  await expect.poll(expireCalls).toEqual([`/v1/checkout/sessions/${made.session}/expire`])
+  expect(await rowOf(made.id)).toMatchObject({ status: 'completed', done: true })
+  await fakeStripe.reset()
+})
 
 test('what the order shows from Stripe when the delivery does not match: its address, its shipping amount, its totals; the lines stay the row\'s', async ({ request }) => {
   const made = await checkout()

@@ -49,14 +49,26 @@ const body = (type = 'checkout.session.completed', object: unknown = session()) 
 const reader = () => eventReader({ STRIPE_WEBHOOK_SECRET: SECRET })!
 const post = (deps: WebhookDeps, payload = body()) => handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), deps)
 
-type Stood = { sent: SQL[][]; reads: string[]; expired: string[]; linkReads: string[]; asked: [string, string][]; deps: WebhookDeps }
-function stand(found: CheckoutRead, options: { rows?: LinkRow[]; others?: string[]; outcome?: string; failExpire?: boolean; failLinkRead?: boolean } = {}): Stood {
+type Stood = { sent: SQL[][]; reads: string[]; expired: string[]; linkReads: string[]; asked: [string, string][]; askedAfter: [string, string][]; deps: WebhookDeps }
+function stand(found: CheckoutRead, options: { rows?: LinkRow[]; others?: string[]; left?: string[] | 'fails'; outcome?: string; failExpire?: boolean; failLinkRead?: boolean } = {}): Stood {
   const sent: SQL[][] = []
   const reads: string[] = []
   const expired: string[] = []
   const linkReads: string[] = []
   const asked: [string, string][] = []
+  const askedAfter: [string, string][] = []
+  const { left } = options
   const links: LinkWebhook = {
+    // The read after the batch, only where a test hands one in (the live reader always has it)
+    ...(left === undefined
+      ? {}
+      : {
+          leftSessions: async (token: string, exceptId: string) => {
+            askedAfter.push([token, exceptId])
+            if (left === 'fails') throw new Error(`select … from checkouts where share_token = ${token}`)
+            return left
+          },
+        }),
     rows: async (token) => {
       linkReads.push(token)
       if (options.failLinkRead) throw new Error(`select … where token = ${token}`)
@@ -74,6 +86,7 @@ function stand(found: CheckoutRead, options: { rows?: LinkRow[]; others?: string
   const deps: WebhookDeps = {
     send: vi.fn(async (statements: SQL[]) => {
       sent.push(statements)
+      if (options.outcome === 'duplicate') throw Object.assign(new Error('x'), { code: '22012' })
       return statements.map((one, i) => (textOf(one).sql.includes('insert into stripe_events') ? [{ outcome: options.outcome ?? 'paid' }] : i === statements.length - 1 ? [{ number: 52 }] : [])) as never
     }),
     buildOwnerId: vi.fn(async () => 'user-builder'),
@@ -88,8 +101,9 @@ function stand(found: CheckoutRead, options: { rows?: LinkRow[]; others?: string
     links,
     // No subscriber holds any promotion code, unless a test hands in its own
     codes: { ownCode: async () => null, switchOff: async () => {}, raiseTask: async () => {}, pause: async () => {} },
+    orderNumber: async () => null,
   }
-  return { sent, reads, expired, linkReads, asked, deps }
+  return { sent, reads, expired, linkReads, asked, askedAfter, deps }
 }
 
 let logs: string[]
@@ -263,7 +277,7 @@ describe('the glue', () => {
     expect(answer.paidOrderNumber).toBe(52)
   })
 
-  test('a second payment expires nothing (the first one already did), and a payment recorded as a duplicate expires nothing', async () => {
+  test('a second payment expires nothing (the first one already did)', async () => {
     for (const outcome of ['paid_twice', 'already_paid']) {
       const { deps, expired } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1'], outcome })
       const answer = await post(deps)
@@ -273,6 +287,54 @@ describe('the glue', () => {
       expect(answer.paidOrderNumber, outcome).toBeUndefined()
       expect(expired, outcome).toEqual([])
     }
+  })
+
+  // A checkout of the link whose session was stored between the read before the batch and the batch is ended by the batch,
+  // and its session was in nobody's list: so the link's sessions are read again once the batch has run
+  describe('the link\'s sessions read again AFTER the batch', () => {
+    test('what the second read finds is expired with what the first found, each once, after the answer; the paid session never', async () => {
+      const { deps, expired, asked, askedAfter } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1'], left: ['cs_test_other1', 'cs_test_late22', 'cs_test_linkPaid'] })
+      const answer = await post(deps)
+      expect(answer).toMatchObject({ status: 200, paidOrderNumber: 52 })
+      // Before the answer: the first read only
+      expect([asked, askedAfter, expired]).toEqual([[[LINK_TOKEN, 'checkout-link']], [], []])
+      expect(answer.later).toHaveLength(1)
+      await answer.later![0]()
+      expect(askedAfter).toEqual([[LINK_TOKEN, 'checkout-link']])
+      expect(expired).toEqual(['cs_test_other1', 'cs_test_late22'])
+    })
+
+    test('none was open before the batch: the read after it still runs, and expires what it finds', async () => {
+      const { deps, expired } = stand({ row: row(), projectId: 'project-link' }, { left: ['cs_test_late22'] })
+      const answer = await post(deps)
+      for (const work of answer.later ?? []) await work()
+      expect(expired).toEqual(['cs_test_late22'])
+    })
+
+    test('the second read failing never fails the event: what the first read found is still expired, and one line says so', async () => {
+      const { deps, expired } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1'], left: 'fails' })
+      const answer = await post(deps)
+      expect(answer).toMatchObject({ status: 200, paidOrderNumber: 52 })
+      await expect(answer.later![0]()).resolves.toBeUndefined()
+      expect(expired).toEqual(['cs_test_other1'])
+      expect(logs.filter((line) => line.includes('could not be read again'))).toEqual(["Stripe checkout …t-link: its link's other sessions could not be read again after the payment"])
+      cleanLogs()
+    })
+
+    test('a payment recorded already: the first read finds nothing open (the first delivery\'s batch ended them), the second finds their sessions, and they are expired', async () => {
+      const { deps, expired } = stand({ row: row({ status: 'completed' }), projectId: 'project-link' }, { outcome: 'duplicate', left: ['cs_test_other1'] })
+      const answer = await post({ ...deps, orderNumber: async () => 52 })
+      expect(answer).toMatchObject({ status: 200, paidOrderNumber: 52 })
+      for (const work of answer.later ?? []) await work()
+      expect(expired).toEqual(['cs_test_other1'])
+    })
+
+    test('the link\'s own row paid through an old session: its current session is expired too', async () => {
+      const { deps, expired } = stand({ row: row({ sessionId: 'cs_test_linkNewer' }), projectId: 'project-link' }, { left: [] })
+      const answer = await post(deps)
+      for (const work of answer.later ?? []) await work()
+      expect(expired).toEqual(['cs_test_linkNewer'])
+    })
   })
 
   test('a paid link makes the route schedule its confirmation: the order number comes back, as a cart\'s does', async () => {

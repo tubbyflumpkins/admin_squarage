@@ -274,6 +274,38 @@ test('after a link\'s first payment its other open checkouts are ended in the ba
   expect((await fakeStripe.calls()).filter((call) => call.path.endsWith('/expire')).map((call) => call.path).sort()).toEqual([`/v1/checkout/sessions/${otherA.session}/expire`, `/v1/checkout/sessions/${otherB.session}/expire`].sort())
 })
 
+const expireCalls = async () => (await fakeStripe.calls()).filter((call) => call.path.endsWith('/expire')).map((call) => call.path).sort()
+
+test('the same paid event delivered again expires the sessions its first delivery left open: the checkouts that batch ended are found by the rows, one ended before is not asked about, and nothing is written twice', async ({ request }) => {
+  const token = await link()
+  const [paying, other] = [await checkout({ token }), await checkout({ token })]
+  const gone = await checkout({ token }, { status: 'expired' })
+  const paid = completed(paying)
+  expect(await deliver(request, paid.body)).toBe(200)
+  await expect.poll(expireCalls).toEqual([`/v1/checkout/sessions/${other.session}/expire`])
+  // As if the first delivery had died before its after-work: the other checkout's row is ended, its session payable still
+  await fakeStripe.reset()
+  await fakeStripe.session(other.session, 'open')
+  await fakeStripe.session(gone.session, 'open')
+  await fakeStripe.session(paying.session, 'complete')
+  const before = [await ordersOfLink(token), await itemsOf(paying.orderId), await emailsOf(paying.orderId)]
+  expect(await deliver(request, paid.body)).toBe(200)
+  await expect.poll(expireCalls).toEqual([`/v1/checkout/sessions/${other.session}/expire`])
+  const sessions = Object.fromEntries((await fakeStripe.sessions()).map((one) => [one.id, one.status]))
+  expect([sessions[other.session], sessions[gone.session], sessions[paying.session]]).toEqual(['expired', 'open', 'complete'])
+  expect([await ordersOfLink(token), await itemsOf(paying.orderId), await emailsOf(paying.orderId)]).toEqual(before)
+  expect((await ordersOfLink(token)).length).toBe(1)
+})
+
+test('a link paid through an OLD session of its row: the row\'s current session is expired after the payment, the paid one never asked about', async ({ request }) => {
+  const token = await link()
+  const made = await checkout({ token })
+  const older = `cs_test_e2ePaidLinkOlder${unique()}`
+  expect(await deliver(request, completed(made, {}, { sessionId: older }).body)).toBe(200)
+  await expect.poll(expireCalls).toEqual([`/v1/checkout/sessions/${made.session}/expire`])
+  expect((await rowOf(made.id)).status).toBe('completed')
+})
+
 test('the link changed while it was being paid: the order is made from what was paid, with the new task; so does a link revoked meanwhile', async ({ request }) => {
   for (const change of ['price', 'revoked'] as const) {
     const token = await link()
