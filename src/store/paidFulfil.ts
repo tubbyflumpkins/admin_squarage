@@ -32,6 +32,18 @@ export type LinkWebhook = {
   expireSession: (sessionId: string) => Promise<void>
 }
 
+/**
+ * The welcome codes' world for a paid cart. A code admin made carries no limit on its uses at Stripe (Stripe counts
+ * a use when Pay is pressed, paid or not: a declined card would use the code up), so admin switches its own code off
+ * once an order paid with it is recorded. A code the owner made in the Dashboard is never touched.
+ */
+export type CodeWebhook = {
+  /** Whether a subscriber's row holds this promotion code id: admin made the code. */
+  isOurs: (promotionCodeId: string) => Promise<boolean>
+  /** Switches the code off at Stripe. Throws when it was not switched off. */
+  switchOff: (promotionCodeId: string) => Promise<void>
+}
+
 export type CheckoutWebhookDeps = {
   buildOwnerId: () => Promise<string | null>
   leadTimeDays: () => Promise<number>
@@ -39,6 +51,8 @@ export type CheckoutWebhookDeps = {
   readCheckout: CheckoutReader
   /** A link's world; needed only when a paid checkout is a link's (a cart's payment never reads it). */
   links?: LinkWebhook
+  /** The welcome codes; needed only when a paid cart's session names a promotion code (without it no code is switched off). */
+  codes?: CodeWebhook
   /** Hands work to run after the webhook's answer has gone (the route schedules it with `after`); when absent it is run before the answer. */
   defer?: (work: () => Promise<void>) => void
   /** One line of the log, never holding a customer field, a token or a whole id (console.error when left out). */
@@ -75,6 +89,8 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
     const found = await deps.readCheckout(checkoutId)
     let batch: EventBatch
     let others: string[] = []
+    // The promotion code a CART was paid with (a link takes no code: one paid with a discount raises its task, and its code is left alone)
+    let paidWith: string | null = null
     if (found === 'none') {
       batch = unknownCheckoutBatch(record, checkoutId, facts.paymentIntentId, at)
     } else if (found === 'unreadable' || found.row.orderId === null || found.row.lines.length === 0 || (found.row.kind === 'link' && (found.row.shareToken === null || found.row.shareOption === null))) {
@@ -92,6 +108,7 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
         linkName = linkCustomerName(rows, row.shareOption!)
         others = await links.openSessions(row.shareToken!, row.id)
       }
+      if (row.kind === 'cart') paidWith = facts.promotionCodeId
       const flags = checkPaid(row, facts, linkChanged)
       const ids = { projectId: found.projectId ?? randomUUID(), lineIds: row.lines.map(() => randomUUID()), emailId: randomUUID() }
       batch = paidCheckoutBatch(record, { row, marker: row.marker }, facts, flags, orderRecordOf(row, facts, flags, linkName), at, ids)
@@ -102,6 +119,14 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
       // (a failure is logged and goes no further: the start call's "already paid" refusal is the real gate)
       if (others.length > 0 && (ran.handled === 'paid' || ran.handled === 'paid_differs')) {
         const work = () => expireAll(others, checkoutId, deps)
+        if (deps.defer) deps.defer(work)
+        else await work()
+      }
+      // The order is recorded: the code it was paid with is switched off if it is one admin made, after the answer, best effort
+      // (never for an event recorded already: its first delivery did this)
+      if (paidWith !== null && deps.codes && (ran.handled === 'paid' || ran.handled === 'paid_differs')) {
+        const promotionCodeId = paidWith
+        const work = () => endOwnCode(promotionCodeId, deps)
         if (deps.defer) deps.defer(work)
         else await work()
       }
@@ -126,4 +151,26 @@ async function expireAll(sessions: readonly string[], checkoutId: string, deps: 
       }
     }),
   )
+}
+
+/** How many times the switch-off is tried: once, and once more. */
+const CODE_ATTEMPTS = 2
+
+/**
+ * Switches off the promotion code an order was paid with, when a subscriber's row holds its id (admin made it).
+ * Tried twice; then one line, naming the promotion code by its id and nothing else (the owner switches it off in
+ * Stripe by that id). Never throws: the order is recorded, and nothing here can change what Stripe was told.
+ */
+async function endOwnCode(promotionCodeId: string, deps: CheckoutWebhookDeps): Promise<void> {
+  const log = deps.log ?? ((line: string) => console.error(line))
+  for (let attempt = 1; attempt <= CODE_ATTEMPTS; attempt++) {
+    try {
+      if (!(await deps.codes!.isOurs(promotionCodeId))) return
+      await deps.codes!.switchOff(promotionCodeId)
+      return
+    } catch {
+      // once more, then said
+    }
+  }
+  log(`Stripe promotion code ${promotionCodeId}: could not be switched off after its order was paid.`)
 }

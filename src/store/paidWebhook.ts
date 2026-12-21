@@ -4,13 +4,13 @@ import { database } from '@/orders/write'
 import type { EventBatch, EventRow } from '@/payments/statements'
 import type { StripeEvent } from '@/payments/stripe'
 import type { Outcome } from '@/payments/payment'
-import { checkoutPayments } from '@/payments/stripe'
+import { checkoutPayments, promotionCodes } from '@/payments/stripe'
 import { checkoutRowOf, openCheckoutOf, openOfLinkStatement, readStatement } from './checkoutRowParse'
 import { liveLinkStore } from './linkRead'
-import { fulfilCheckoutEvent as fulfil, type CheckoutRead, type CheckoutReader, type CheckoutWebhookDeps, type LinkWebhook } from './paidFulfil'
+import { fulfilCheckoutEvent as fulfil, type CheckoutRead, type CheckoutReader, type CheckoutWebhookDeps, type CodeWebhook, type LinkWebhook } from './paidFulfil'
 import { CHANGED } from './paidStatements'
 
-export type { CheckoutRead, CheckoutReader, LinkWebhook }
+export type { CheckoutRead, CheckoutReader, CodeWebhook, LinkWebhook }
 
 // The real reader and error test for paidFulfil.ts (the glue): this file is the server's, with the database.
 
@@ -46,7 +46,23 @@ export function liveLinkWebhook(): LinkWebhook {
   }
 }
 
+/** The welcome codes on this server: a subscriber's row found by the promotion code's id, and Stripe's switch. */
+export function liveCodeWebhook(): CodeWebhook {
+  return {
+    isOurs: async (promotionCodeId) => {
+      const answer = await database().execute(sql`select 1 as found from email_subscribers s where s.stripe_promotion_code_id = ${promotionCodeId} limit 1`)
+      return answer.rows.length > 0
+    },
+    switchOff: async (promotionCodeId) => {
+      const codes = promotionCodes()
+      if (codes === null) throw new Error('Stripe is not connected.')
+      const answer = await codes.deactivatePromotionCode(promotionCodeId)
+      if (answer.kind !== 'off') throw new Error('Stripe did not switch the code off.')
+    },
+  }
+}
+
 /** The event's glue with the real error test: the guard's code (CHANGED) as Postgres answers it. */
 export function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string, deps: Omit<CheckoutWebhookDeps, 'isChanged' | 'readCheckout'> & { readCheckout?: CheckoutReader }, run: (batch: EventBatch) => Promise<{ handled: Outcome | 'duplicate'; number: number | null }>, record: EventRow) {
-  return fulfil(event, checkoutId, { ...deps, readCheckout: deps.readCheckout ?? liveReadCheckout, links: deps.links ?? liveLinkWebhook(), isChanged: (error) => postgresCodeOf(error) === CHANGED }, run, record)
+  return fulfil(event, checkoutId, { ...deps, readCheckout: deps.readCheckout ?? liveReadCheckout, links: deps.links ?? liveLinkWebhook(), codes: deps.codes ?? liveCodeWebhook(), isChanged: (error) => postgresCodeOf(error) === CHANGED }, run, record)
 }

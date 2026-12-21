@@ -7,7 +7,7 @@ import { dueDayFor } from '@/orders/rules'
 import { database, type Row } from '@/orders/write'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
 import { checkoutIdOf } from '@/store/paidCheckout'
-import { fulfilCheckoutEvent, liveReadCheckout, type CheckoutReader, type LinkWebhook } from '@/store/paidWebhook'
+import { fulfilCheckoutEvent, liveReadCheckout, type CheckoutReader, type CodeWebhook, type LinkWebhook } from '@/store/paidWebhook'
 import { effectOf, objectIdOf, type PaidSession } from './events'
 import { OUTCOMES, apiVersionTitle, type Outcome } from './payment'
 import {
@@ -55,6 +55,8 @@ export type WebhookDeps = {
   readCheckout?: CheckoutReader
   /** A link's world for a paid link checkout: the link as it is now, and its other sessions (liveLinkWebhook when left out). */
   links?: LinkWebhook
+  /** The welcome codes for a paid cart: whether a promotion code is admin's own, and Stripe's switch (liveCodeWebhook when left out). */
+  codes?: CodeWebhook
   /** Work to run after the answer (the route schedules it): handleWebhook sets it, collecting what a payment defers. */
   defer?: (work: () => Promise<void>) => void
 }
