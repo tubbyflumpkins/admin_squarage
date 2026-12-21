@@ -23,7 +23,7 @@
  *   purchase whose first label is made and whose others are WAITING until /__fake/finish; `failsecond`: a multi-parcel purchase whose first label is made and whose others are in ERROR, no label made), /__fake/refund `{ mode: ok | refused | error | refunderror | refusesecond | lost }` (lost: the refund is answered QUEUED and the transaction stays SUCCESS; refunderror: the transaction becomes REFUNDERROR; refusesecond: the second refund asked is refused), /__fake/land, /__fake/list `{ mode: ok | error | short | siblingserror }` (the
  *   transactions list. `error`: every list is a 500. The next two touch only the list of a rate that HAS transactions, so the check before a purchase still
  *   passes and the read of the other labels after it does not: `short` answers with the rate's first transaction alone, as if the others were not listed
- *   yet; `siblingserror` answers 500. Two answers of a Shippo that did not do as asked, which must never read as a whole list: `nofilter` gives every transaction of the account whatever `rate` says; `smallpages` gives a rate's list one row a page, with a `next`), /__fake/track `{ status }` (the tracking word a transaction now carries: TRANSIT, DELIVERED, ...), /__fake/finish (waiting
+ *   yet; `siblingserror` answers 500. Answers of a Shippo that did not do as asked, of which no part may read as the whole list: `nofilter` gives every transaction of the account whatever `rate` says; `smallpages` gives a rate's list one row a page and `pagesof5` gives every list 5 rows a page, each with a `next` and each answering the `page` asked for), /__fake/track `{ status }` (the tracking word a transaction now carries: TRANSIT, DELIVERED, ...), /__fake/finish (waiting
  *   transactions become SUCCESS), /__fake/settle (refunds that were asked become final: REFUNDPENDING becomes REFUNDED), /__fake/calls (every label call: `{ method, path, body }`, no key), /__fake/transactions (what the fake holds).
  *
  * A test reads and steers it under /__fake/:
@@ -41,7 +41,7 @@ export type FakeShippoRequest = { auth: string | null; body: unknown }
 export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'noratesbusy' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
 
 export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results' | 'late' | 'slowsecond' | 'failsecond'
-export type FakeListMode = 'ok' | 'error' | 'short' | 'siblingserror' | 'nofilter' | 'smallpages'
+export type FakeListMode = 'ok' | 'error' | 'short' | 'siblingserror' | 'nofilter' | 'smallpages' | 'pagesof5'
 
 type FakeRate = { id: string; amount: string; provider: string; name: string; token: string; parcels: number; shipment: string }
 type FakeShipment = { id: string; metadata: string; address_to: unknown; parcels: unknown[] }
@@ -219,8 +219,9 @@ async function labelCalls(state: State, request: IncomingMessage, response: Serv
   if (path === '/transactions/' && request.method === 'GET') {
     if (state.list === 'error') return reply(response, 500, { detail: 'fake failure' })
     const rate = url.searchParams.get('rate')
-    // `smallpages`: the page size asked for is not honoured (a rate's list comes a row at a time, with a `next`); `nofilter`: the `rate` filter is not applied
-    const size = rate !== null && state.list === 'smallpages' ? 1 : Math.min(100, Math.max(1, Number(url.searchParams.get('results') ?? 5)))
+    // The page size asked for is not honoured: `smallpages` gives a rate's list a row at a time, `pagesof5` gives every list Shippo's default of 5 a
+    // page; both name a `next` and answer the `page` asked for. `nofilter`: the `rate` filter is not applied
+    const size = rate !== null && state.list === 'smallpages' ? 1 : state.list === 'pagesof5' ? 5 : Math.min(100, Math.max(1, Number(url.searchParams.get('results') ?? 5)))
     const page = Math.max(1, Number(url.searchParams.get('page') ?? 1))
     let all = state.transactions.filter((one) => rate === null || state.list === 'nofilter' || one.rate === rate)
     // The read of a bought rate's labels, failing or short: the rate's other transactions are there, and this answer does not show them
