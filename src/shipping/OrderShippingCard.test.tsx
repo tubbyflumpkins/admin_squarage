@@ -526,6 +526,15 @@ describe('a voided label\'s refund, by Shippo\'s words (S-N1)', () => {
     expect(screen.getByRole('button', { name: 'Check refund' })).toBeInTheDocument()
   })
 
+  test('after a Void label that asked the good label and was refused the rejected one: each label\'s state, the rejection, Check refund, and no Void label or "still good" (re-review 2, S4)', () => {
+    voidedWith({ kind: 'rejected', day: ago(0), word: 'REFUNDREJECTED', each: 'Label 1: not refunded. Label 2: refund asked.' })
+    expect(screen.getByText('Label 1: not refunded. Label 2: refund asked.')).toBeInTheDocument()
+    expect(screen.getByText('Shippo did not refund this label. Look at it in Shippo.')).toBeInTheDocument()
+    expect(screen.queryByText(/still good/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Void label' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check refund' })).toBeInTheDocument()
+  })
+
   test('REFUNDED: refunded, and no Check refund', () => {
     voidedWith({ kind: 'refunded', day: ago(2), word: null })
     expect(screen.getByText(/Label \$12\.10, refunded/)).toBeInTheDocument()

@@ -9,7 +9,7 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, pickRefundWord, reencode, refundEach, refundMeaning, restFailedWords, orderMark, plainName, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
+import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, REFUND_ASKED_WORD, reencode, refundEach, refundMeaning, refundRecordOf, restFailedWords, orderMark, plainName, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
@@ -320,6 +320,11 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     const total = ids.length + unfinished
     const done = new Set(standing ? [] : stored.refunded)
     const trouble: string[] = []
+    // What this press learned of each label, by Shippo's own word (or the word for a refund just accepted), and which labels gave no answer at all
+    const learned = new Map<string, string>()
+    const unanswered = new Set<string>()
+    let accepted = 0
+    let refusedAny = false
     // The file of each label read this press, for the record of a partial void: only the labels that still stand are left to print
     const files = new Map<string, string | null>()
     for (const [at, transactionId] of ids.entries()) {
@@ -328,14 +333,22 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
         // A label already given back needs no second request
         const held = await getTransaction(transactionId)
         files.set(transactionId, held.labelUrl)
+        learned.set(transactionId, held.word)
         if (held.state === 'refunded') {
           done.add(transactionId)
           continue
         }
         const asked = await refundLabel(transactionId)
-        if (asked.kind === 'refused') trouble.push(`${total > 1 ? `Label ${at + 1}: ` : ''}${asked.messages.length > 0 ? asked.messages.join(' ') : 'Shippo refused the refund. The label may have been used.'}`)
-        else done.add(transactionId)
+        if (asked.kind === 'refused') {
+          refusedAny = true
+          trouble.push(`${total > 1 ? `Label ${at + 1}: ` : ''}${asked.messages.length > 0 ? asked.messages.join(' ') : 'Shippo refused the refund. The label may have been used.'}`)
+        } else {
+          done.add(transactionId)
+          accepted += 1
+          learned.set(transactionId, REFUND_ASKED_WORD)
+        }
       } catch (error) {
+        unanswered.add(transactionId)
         logFailure('void', error)
         const word = error instanceof ShippoError && error.kind === 'malformed' ? error.word : undefined
         const said = word ? `Shippo answered with a word we do not know (${word}). Nothing changed here. Look at it in Shippo.` : SHIPPO_DOWN
@@ -350,6 +363,23 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
         const urls = left.every((id) => files.has(id)) ? left.flatMap((id) => files.get(id) ?? []) : stored.urls
         const remembered = reencode(stored, { transactionIds: ids, refunded: [...done], urls })
         if (remembered !== null) await database().execute(rememberRefunded(shipment.id, remembered, releasedFound))
+      }
+      if (standing) {
+        // A voided shipment asked again that did not finish (re-review 2, S4): what the press learned is written, so the card says what is true now. A
+        // label whose refund was accepted is no longer "still good"; one Shippo refused keeps its own word; one that gave no answer keeps the word on
+        // record. Without this the card went on offering Void label for a label already asked, and "Void again to finish" could never finish.
+        const before = stored.refundWords.length === ids.length ? stored.refundWords : ids.map(() => stored.refundWord ?? '')
+        const words = ids.map((id, at) => learned.get(id) ?? before[at])
+        const { settled, refundWord, refundWords } = refundRecordOf(words)
+        const remembered = reencode(stored, { transactionIds: ids, refunded: [...new Set([...stored.refunded, ...done])], settled, refundWord, refundWords, ...(accepted > 0 ? { askedAt: new Date().toISOString() } : {}) })
+        if (remembered !== null && remembered !== shipment.labelUrl) await database().execute(rememberRefunded(shipment.id, remembered, true))
+        revalidateOffice()
+        // Pressing Void again helps only where a label gave no answer or is still being made; a refusal is Shippo's answer, and is looked at in Shippo
+        const again = unanswered.size > 0 || unfinished > 0
+        // Of the labels that needed asking this press (every one Shippo did not already show as given back)
+        const asked = ids.filter((id) => !done.has(id) || learned.get(id) === REFUND_ASKED_WORD).length
+        const said = total > 1 ? `Refund asked for ${accepted} of ${asked} labels. ${again ? 'Void again to finish. ' : ''}` : ''
+        return fail(`${said}${trouble.join(' ')}${refusedAny && !again ? ' Look at it in Shippo.' : ''}`.trim())
       }
       revalidateOffice()
       const said = total > 1 ? `${done.size} of ${total} labels refunded. Void again to finish. ` : ''
@@ -410,14 +440,10 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
         logFailure('refund', error)
         return fail(SHIPPO_DOWN)
       }
-      const meanings = words.map(refundMeaning)
       // Shippo's own words, read for what they mean: only REFUNDED on every label is final; a rejection, a label still good or a word we do not know is never shown as success
       // Among several labels the word kept is the one the owner can act on (pickRefundWord), and each label's own word is kept beside it while they differ
-      const problem = pickRefundWord(words)
-      const final = meanings.every((one) => one === 'refunded')
-      const differ = words.length > 1 && new Set(meanings).size > 1
-      const each = final || !differ ? [] : words
-      const next = reencode(stored, { settled: final, refundWord: final ? null : problem, refundWords: each })
+      const { settled: final, refundWord: problem, refundWords: each, differ } = refundRecordOf(words)
+      const next = reencode(stored, { settled: final, refundWord: problem, refundWords: each })
       const changed = final ? !stored.settled : problem !== stored.refundWord || each.join('|') !== stored.refundWords.join('|')
       if (next !== null && changed) await database().execute(rememberSettled(shipment.id, next))
       revalidateOffice()

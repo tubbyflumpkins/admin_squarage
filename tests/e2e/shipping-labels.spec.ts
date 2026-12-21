@@ -814,6 +814,44 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect((await shipmentsOf(order.id))[0].status).toBe('voided')
   })
 
+  test('a voided shipment with one label rejected and one still good: Void label asks the good one, and the card then says what is true (label 2 asked, label 1 not refunded), with no Void label left to press (re-review 2, S4)', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed({ boxes: { kind: 'parcel', boxes: [BOX, BOX] } })
+    await page.goto(`/orders/${order.id}`)
+    const shipping = await pricesAndBuy(page, 'Buy label · $24.20')
+    await shipping.getByRole('button', { name: 'Buy label · $24.20' }).click()
+    await expect(shipping.getByRole('link', { name: 'Print label 2' })).toBeVisible()
+    const made = await fakeShippo.transactions()
+    // both refunds are taken and never register; then the carrier rejects the first
+    await fakeShippo.refund('lost')
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+    await expect(shipping.getByText('Voided').first()).toBeVisible()
+    await fakeShippo.reject(made[0].id)
+    await fakeShippo.refund('ok')
+    await shipping.getByRole('button', { name: 'Check refund' }).click()
+    await expect(shipping.getByText('Label 1: not refunded. Label 2: still good.', { exact: true })).toBeVisible()
+    const stands = shipping.getByRole('alert').filter({ hasText: 'Shippo shows this label as still good.' })
+    await expect(stands).toBeVisible()
+    // Void label: the good one is asked and kept, the rejected one is refused again
+    const before = (await fakeShippo.calls()).filter((call) => call.path === '/refunds/').length
+    await shipping.getByRole('button', { name: 'Void label' }).click()
+    await shipping.getByRole('button', { name: 'Void this label?' }).click()
+    await expect(shipping.getByText('Refund asked for 1 of 2 labels. Label 1: Shippo refused the refund. The label may have been used. Look at it in Shippo.')).toBeVisible()
+    expect((await fakeShippo.calls()).filter((call) => call.path === '/refunds/').length).toBe(before + 2)
+    // the card says what is true now, and offers nothing that cannot finish
+    await expect(shipping.getByText('Label 1: not refunded. Label 2: refund asked.', { exact: true })).toBeVisible()
+    await expect(stands).toHaveCount(0)
+    await expect(shipping.getByRole('alert').filter({ hasText: 'Shippo did not refund this label. Look at it in Shippo.' })).toBeVisible()
+    await expect(shipping.getByRole('button', { name: 'Void label' })).toHaveCount(0)
+    await expect(shipping.getByRole('button', { name: 'Check refund' })).toBeVisible()
+    expect(JSON.parse(String((await shipmentsOf(order.id))[0].label_url))).toMatchObject({ refundWord: 'REFUNDREJECTED', refundWords: ['REFUNDREJECTED', 'REFUNDPENDING'] })
+    expect((await shipmentsOf(order.id))[0].status).toBe('voided')
+    // Check refund reads Shippo's own words and agrees
+    await shipping.getByRole('button', { name: 'Check refund' }).click()
+    await expect(page.getByText('Label 1: not refunded. Label 2: refund asked. Look at it in Shippo.')).toBeVisible()
+  })
+
   test('a refund Shippo rejects: a refused refund is not a void', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()

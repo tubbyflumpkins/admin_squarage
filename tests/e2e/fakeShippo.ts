@@ -30,6 +30,8 @@ export const fakeShippo = {
   finish: () => control('finish', {}),
   /** Refunds that were asked are final now (REFUNDPENDING becomes REFUNDED). */
   settle: () => control('settle', {}),
+  /** The carrier rejected that transaction's refund: its word is REFUNDREJECTED, and a second ask for it is refused. */
+  reject: (id: string) => control('reject', { id }),
   /** The tracking word the labels carry now: TRANSIT, DELIVERED, ... */
   track: (status: string) => control('track', { status }),
   /** Every label call so far: `{ method, path, body }`. */

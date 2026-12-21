@@ -250,6 +250,23 @@ export function pickRefundWord(words: readonly string[]): string | null {
   return null
 }
 
+/**
+ * The word kept for a label whose refund Shippo has just accepted, until Check refund reads Shippo's own word for it: a refund under way. Used where a
+ * press learned each label's state without a second read (a Void label on a voided shipment that did not finish).
+ */
+export const REFUND_ASKED_WORD = 'REFUNDPENDING'
+
+/**
+ * What the words of a voided shipment's labels make of its record: whether every refund is final, the one word that decides the card (pickRefundWord),
+ * and each label's own word while they differ (none when they agree, there is one label, or all is final).
+ */
+export function refundRecordOf(words: readonly string[]): { settled: boolean; refundWord: string | null; refundWords: string[]; differ: boolean } {
+  const meanings = words.map(refundMeaning)
+  const settled = meanings.every((one) => one === 'refunded')
+  const differ = words.length > 1 && new Set(meanings).size > 1
+  return { settled, refundWord: settled ? null : pickRefundWord(words), refundWords: settled || !differ ? [] : [...words], differ }
+}
+
 const REFUND_PHRASE = { refunded: 'refunded', asked: 'refund asked', rejected: 'not refunded', standing: 'still good' } as const
 
 /** Each label's refund in words, in the record's order: "Label 1: not refunded. Label 2: still good." */
