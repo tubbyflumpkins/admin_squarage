@@ -186,3 +186,41 @@ test('the outcome is written only under the claim that sent it: a sender that ov
   await sendOrderEmail('row1', deps({ store }).made)
   expect(written).toEqual([{ mark: ROW.mark, recorded: expect.objectContaining({ status: 'sent' }) }])
 })
+
+// A website order paid with a discount code
+describe('a discounted order', () => {
+  // $500.00 of lines, 10% off: $50.00; shipping $40.00, tax $10.00: Stripe took $500.00
+  const DISCOUNTED: OrderFacts = { ...FACTS, discountCents: 5_000, paidCents: 50_000 }
+  const built = (kind: EmailRow['kind'], facts: OrderFacts) => {
+    const made = buildOrderEmail(kind, facts, 'https://www.squarage.test')
+    if (!('email' in made)) throw new Error(`not built: ${made.problem}`)
+    return made.email
+  }
+
+  test('the confirmation says the subtotal, the discount as a row of its own, and the total Stripe took', () => {
+    const { text, html } = built('confirmation', DISCOUNTED)
+    expect(text).toContain('Subtotal: $500.00')
+    expect(text).toContain('Discount: -$50.00')
+    expect(text).toContain('Total: $500.00')
+    expect(html).toContain('Discount')
+    expect(html).toContain('-$50.00')
+  })
+
+  test('an order with no discount has no such row', () => {
+    const { text, html } = built('confirmation', FACTS)
+    expect(text).not.toContain('Discount')
+    expect(html).not.toContain('Discount')
+    expect(text).toContain('Total: $550.00')
+  })
+
+  test('the receipt email of a discounted order: the same rows', () => {
+    const { text } = built('receipt', { ...DISCOUNTED, paidDay: '2026-12-10', paidVia: 'stripe' })
+    expect(text).toContain('Discount: -$50.00')
+    expect(text).toContain('Total: $500.00')
+    expect(text).not.toContain('Total due')
+  })
+
+  test('with no Stripe amount on the order the total is the sum less the discount: the same number', () => {
+    expect(built('confirmation', { ...DISCOUNTED, paidCents: null }).text).toContain('Total: $500.00')
+  })
+})

@@ -600,3 +600,30 @@ describe('the session cache', () => {
     expect(load).toHaveBeenCalledTimes(2)
   })
 })
+
+// A website order paid with a discount code: the status answer and the receipt draw Stripe's discount
+describe('an order paid with a discount code', () => {
+  // $700.00 of lines, 10% off: $70.00; shipping $15.00, tax $3.21: Stripe took $648.21
+  const discounted = () => order({ discountCents: 7_000, paidCents: 64_821 })
+
+  test('the subtotal is before the discount, the discount is said, and the total is what Stripe took: the four add up', () => {
+    const answer = orderAnswer(discounted())
+    expect(answer).toMatchObject({ state: 'paid', subtotalCents: 70_000, discountCents: 7_000, shippingCents: 1500, taxCents: 321, totalCents: 64_821, payment: { status: 'paid', how: 'online', refundedCents: 0 } })
+    expect(answer.subtotalCents - answer.discountCents + answer.shippingCents + answer.taxCents).toBe(answer.totalCents)
+    // No line's price is changed by the discount
+    expect(answer.lines.map((line) => line.lineCents)).toEqual([60_000, 10_000])
+  })
+
+  test('the same total with no Stripe amount on the order (the sum less the discount): the two ways of reading it agree', () => {
+    expect(orderAnswer({ ...discounted(), paidCents: null }).totalCents).toBe(64_821)
+  })
+
+  test('refunded in full is told from what Stripe took, the discounted total', () => {
+    expect(orderAnswer({ ...discounted(), refundedCents: 64_821 })).toMatchObject({ state: 'refunded', payment: { status: 'refunded', refundedCents: 64_821 } })
+    expect(orderAnswer({ ...discounted(), refundedCents: 64_820 }).state).toBe('paid')
+  })
+
+  test('the answer names no code: the discount is an amount only', () => {
+    expect(JSON.stringify(orderAnswer(discounted()))).not.toMatch(/promo_|code/i)
+  })
+})
