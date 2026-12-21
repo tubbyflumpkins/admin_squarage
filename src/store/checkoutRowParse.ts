@@ -53,7 +53,7 @@ const shipTo = z.object({
 })
 const offer = z.looseObject({ id: z.string(), kind: z.enum(OFFER_KINDS), label: z.string(), amountCents: z.number().int().min(0), minDays: z.number().int().optional(), maxDays: z.number().int().optional(), carrier: z.string().optional(), serviceToken: z.string().optional() })
 const cents = z.number().int().min(0)
-const storedOffers = z.object({ options: z.array(offer), selectedId: z.string().nullable(), totals: z.object({ subtotalCents: cents, shippingCents: cents, taxCents: cents, totalCents: cents }) })
+const storedOffers = z.object({ options: z.array(offer), selectedId: z.string().nullable(), totals: z.object({ subtotalCents: cents, discountCents: cents.optional(), shippingCents: cents, taxCents: cents, totalCents: cents }) })
 
 const stored = z.object({
   id: z.string(),

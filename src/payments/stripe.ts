@@ -2,6 +2,7 @@ import 'server-only'
 import Stripe from 'stripe'
 import type { ElementsSessionRequest, ElementsUpdate } from './elementsSession'
 import { FINGERPRINT_KEY } from './fingerprint'
+import { refusalOf } from './refusal'
 import { linesHashOf } from '@/store/linesHash'
 import type { SessionRequest } from './session'
 
@@ -91,11 +92,14 @@ export type ElementsSession = {
 }
 
 /**
- * What Stripe answered an update: its own numbers (never our sums: tax is Stripe's alone), the ids it gave the
- * shipping options, in the order they were sent, and the one it selected (the first).
+ * What Stripe answered an update: its own numbers (never our sums: tax is Stripe's alone; `subtotalCents` is before a
+ * discount, `totalCents` after it), the ids it gave the shipping options, in the order they were sent, and the one it
+ * selected (the first).
  */
 export type UpdatedSession = {
   subtotalCents: number
+  /** What a discount code the customer applied on the page takes off (`total_details.amount_discount`; 0 with none). Stripe's figure: kept with the totals, never compared here. */
+  discountCents: number
   shippingCents: number
   taxCents: number
   totalCents: number
@@ -275,8 +279,10 @@ function updatedOf(session: Stripe.Checkout.Session): UpdatedSession {
   if (typeof session.amount_subtotal !== 'number' || typeof session.amount_total !== 'number') throw new Error('Stripe answered an update with no totals.')
   const rates = (session.shipping_options ?? []).map((option) => ({ id: rateIdOf(option.shipping_rate), amountCents: option.shipping_amount }))
   if (!rates.every((rate): rate is { id: string; amountCents: number } => rate.id !== null)) throw new Error('Stripe answered a shipping option with no id.')
+  const discount = session.total_details?.amount_discount
   return {
     subtotalCents: session.amount_subtotal,
+    discountCents: typeof discount === 'number' && Number.isInteger(discount) && discount > 0 ? discount : 0,
     shippingCents: session.total_details?.amount_shipping ?? 0,
     taxCents: session.total_details?.amount_tax ?? 0,
     totalCents: session.amount_total,
@@ -360,6 +366,103 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
     },
 
     expireSession: (id) => base.expireSession(id),
+  }
+}
+
+// Promotion codes: the welcome discount (src/email-capture/discount.ts) and the one-time import of the codes already
+// mailed (scripts/import-welcome-codes.ts). A customer types a code on the website's own checkout page and Stripe.js
+// applies it to the session (made with `allow_promotion_codes`, elementsSession.ts): this server only ever makes codes.
+
+/** A coupon's id: Stripe's own (letters and digits) or one the owner chose (`squarage-welcome-10`). */
+const COUPON_ID = /^[A-Za-z0-9_-]{1,200}$/
+/** A promotion code's id as Stripe writes them. */
+const PROMOTION_ID = /^promo_[A-Za-z0-9_]{1,250}$/
+/** A code a customer types: letters, digits, `-` and `_` (Stripe matches it without regard to case). */
+const PROMOTION_TEXT = /^[A-Za-z0-9_-]{1,200}$/
+
+/**
+ * The coupon every welcome code is made under (STRIPE_WELCOME_COUPON, server only): 10% off, once, made by hand in
+ * each Stripe environment, so its id is configuration, never a constant (the sandbox's and live's may differ).
+ * Trimmed; null when unset or when it does not look like a coupon's id (it then counts as not set: no code is made).
+ * Not a secret.
+ */
+export function welcomeCoupon(env: Env = process.env): string | null {
+  const value = env.STRIPE_WELCOME_COUPON?.trim() ?? ''
+  return COUPON_ID.test(value) ? value : null
+}
+
+/**
+ * How long one call for a promotion code may take, and how many times it is tried again: 5 seconds and none (the
+ * SDK's RequestOptions), so the three tries of a welcome code fit the subscribe call's 15 seconds.
+ */
+export const PROMOTION_TIMEOUT_MS = 5_000
+export const PROMOTION_RETRIES = 0
+
+/** One promotion code to make: its text, the coupon it is made under, when it stops working, how many times it may be used, and the subscriber's row it is for. */
+export type PromotionCodeRequest = { code: string; coupon: string; expiresAt: Date; maxRedemptions: number; subscriberId: string }
+
+/**
+ * What Stripe answered. `made`: the code exists and is active, with its id and its text as Stripe keeps it.
+ * `taken`: an active code of that text exists already (try another text). `refused`: Stripe would not make it (no
+ * such coupon, an expiry it will not take, an answer that is not the code asked for); `why` is for a log line and
+ * holds the kind of the refusal, never Stripe's message, the code or anything of a customer's.
+ */
+export type PromotionCodeAnswer = { kind: 'made'; id: string; code: string } | { kind: 'taken' } | { kind: 'refused'; why: string }
+
+export interface PromotionCodes {
+  /**
+   * Makes one promotion code. Its metadata is the subscriber row's id and nothing else: never an email. Throws
+   * when Stripe cannot be asked (no answer, Stripe failing, a key without the permission) or the request is not one.
+   */
+  createPromotionCode(request: PromotionCodeRequest): Promise<PromotionCodeAnswer>
+}
+
+/**
+ * Promotion codes through Stripe, or null when STRIPE_SECRET_KEY is unset or does not look like a secret key (as
+ * payments()). The key is checked at each call, before it is made: outside production a live one throws there.
+ * A restricted key needs Promotion codes (write; the read tells a taken code) and Coupons (read).
+ */
+export function promotionCodes(env: Env = process.env): PromotionCodes | null {
+  const mode = paymentsMode(env)
+  if (mode === 'off' || mode === 'invalid') return null
+  return {
+    async createPromotionCode(request) {
+      const expiresAt = Math.floor(request.expiresAt.getTime() / 1000)
+      const shaped = PROMOTION_TEXT.test(request.code) && COUPON_ID.test(request.coupon) && Number.isInteger(expiresAt) && expiresAt > 0
+        && Number.isInteger(request.maxRedemptions) && request.maxRedemptions >= 1 && request.subscriberId !== '' && request.subscriberId.length <= 255
+      if (!shaped) throw new Error('Not a promotion code request.')
+      const stripe = client(env)
+      const quick: Stripe.RequestOptions = { timeout: PROMOTION_TIMEOUT_MS, maxNetworkRetries: PROMOTION_RETRIES }
+      const params: Stripe.PromotionCodeCreateParams = {
+        promotion: { type: 'coupon', coupon: request.coupon },
+        code: request.code,
+        expires_at: expiresAt,
+        max_redemptions: request.maxRedemptions,
+        // The subscriber's row, by its id alone: never the email, never a name
+        metadata: { subscriber_id: request.subscriberId },
+      }
+      let made: Stripe.PromotionCode
+      try {
+        made = await stripe.promotionCodes.create(params, quick)
+      } catch (error) {
+        if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
+        const why = refusalOf(error)
+        // Something the request names is missing (the coupon): not a taken code, and nothing more to ask
+        if (isMissing(error)) return { kind: 'refused', why }
+        // Stripe documents no code for "an active promotion code of that text exists": ask whether one does, by its
+        // state and never by Stripe's words. The read failing leaves the refusal as it is.
+        try {
+          const found = await stripe.promotionCodes.list({ code: request.code, active: true, limit: 1 }, quick)
+          return found.data.length > 0 ? { kind: 'taken' } : { kind: 'refused', why }
+        } catch {
+          return { kind: 'refused', why }
+        }
+      }
+      // Only the code asked for, active, is one to mail (Stripe matches a code's text without regard to case)
+      const same = typeof made.code === 'string' && made.code.toLowerCase() === request.code.toLowerCase()
+      if (typeof made.id !== 'string' || !PROMOTION_ID.test(made.id) || !same || made.active !== true) return { kind: 'refused', why: 'the answer is not the code asked for' }
+      return { kind: 'made', id: made.id, code: made.code }
+    },
   }
 }
 

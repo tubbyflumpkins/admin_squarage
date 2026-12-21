@@ -127,13 +127,13 @@ export type Turns = ReturnType<typeof createTurns>
 
 /** The session request a checkout makes now, with its fingerprint. Throws when it cannot be built (nothing is sent). */
 export function requestFor(
-  checkout: { id: string; orderId: string; statusToken: string; delivery: Delivery; lines: readonly FrozenLine[]; expiresAt: Date },
+  checkout: { kind: 'cart' | 'link'; id: string; orderId: string; statusToken: string; delivery: Delivery; lines: readonly FrozenLine[]; expiresAt: Date },
   settings: TaxSettings,
   deps: Pick<CheckoutDeps, 'siteUrl' | 'apiVersion'>,
 ): ElementsSessionRequest {
   if (deps.siteUrl === null) throw new Error('No site address.')
   const request = elementsSessionRequest(
-    { checkoutId: checkout.id, orderId: checkout.orderId, statusToken: checkout.statusToken, delivery: checkout.delivery, lines: checkout.lines, expiresAt: checkout.expiresAt },
+    { kind: checkout.kind, checkoutId: checkout.id, orderId: checkout.orderId, statusToken: checkout.statusToken, delivery: checkout.delivery, lines: checkout.lines, expiresAt: checkout.expiresAt },
     settings,
     { siteUrl: deps.siteUrl },
   )
@@ -192,7 +192,7 @@ export function storedOffersOf(drafts: readonly OfferDraft[], updated: UpdatedSe
     options: drafts.map((draft, at) => ({ id: updated.rates[at].id, ...draft })),
     // The one Stripe says it selected, whichever it is (not assumed to be the first); none when it named none
     selectedId: updated.rates.some((rate) => rate.id === updated.selectedRateId) ? updated.selectedRateId : null,
-    totals: { subtotalCents: updated.subtotalCents, shippingCents: updated.shippingCents, taxCents: updated.taxCents, totalCents: updated.totalCents },
+    totals: { subtotalCents: updated.subtotalCents, discountCents: updated.discountCents, shippingCents: updated.shippingCents, taxCents: updated.taxCents, totalCents: updated.totalCents },
   }
 }
 
@@ -248,7 +248,7 @@ export async function replaceSession(
   const expiresAt = expiryFrom(now)
   let request: ElementsSessionRequest
   try {
-    request = requestFor({ id: row.id, orderId: row.orderId, statusToken: row.statusToken, delivery: next.delivery, lines: next.lines, expiresAt }, settings, deps)
+    request = requestFor({ kind: row.kind, id: row.id, orderId: row.orderId, statusToken: row.statusToken, delivery: next.delivery, lines: next.lines, expiresAt }, settings, deps)
   } catch (error) {
     log(`Store checkout ${named(row.id)}: no session request could be built: ${why(error)}`)
     return { ok: false, answer: RETRY }

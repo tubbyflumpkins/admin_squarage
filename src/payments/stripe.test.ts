@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
 import { refusalOf } from './refusal'
 import { elementsSessionRequest, linesPart, shippingPart, type ElementsUpdate } from './elementsSession'
-import { BadSignature, LinesHashNotKept, SessionNotOpen, checkoutPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation } from './stripe'
+import { BadSignature, LinesHashNotKept, PROMOTION_RETRIES, PROMOTION_TIMEOUT_MS, SessionNotOpen, checkoutPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, promotionCodes, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation, welcomeCoupon } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -437,7 +437,7 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
   const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345'
   const PIN = [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }]
   const request = elementsSessionRequest(
-    { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: TOKEN, delivery: 'ship', lines: PIN, expiresAt: new Date('2026-12-16T14:00:00Z') },
+    { kind: 'cart', checkoutId: 'checkout-1', orderId: 'order-1', statusToken: TOKEN, delivery: 'ship', lines: PIN, expiresAt: new Date('2026-12-16T14:00:00Z') },
     { tax: true, pickupLocation: null },
     { siteUrl: 'https://www.example.com' },
   )
@@ -506,7 +506,7 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
   test('updateSession sends the address and the offers in ONE call and answers Stripe\'s numbers and the rate ids in order', async () => {
     answer = () => ({ status: 200, body: elements('open', updated) })
     const result = await checkoutPayments(env())!.updateSession('cs_test_abc123', shippingPart(to, offers, { tax: true }))
-    expect(result).toEqual({ subtotalCents: 1_000, shippingCents: 4_500, taxCents: 564, totalCents: 6_064, rates: [{ id: 'shr_one', amountCents: 4_500 }, { id: 'shr_two', amountCents: 6_200 }], selectedRateId: 'shr_one' })
+    expect(result).toEqual({ subtotalCents: 1_000, discountCents: 0, shippingCents: 4_500, taxCents: 564, totalCents: 6_064, rates: [{ id: 'shr_one', amountCents: 4_500 }, { id: 'shr_two', amountCents: 6_200 }], selectedRateId: 'shr_one' })
     expect(seen).toHaveLength(1)
     expect(seen[0]).toMatchObject({ method: 'POST', path: '/v1/checkout/sessions/cs_test_abc123', version: STRIPE_API_VERSION })
     expect(Object.fromEntries(new URLSearchParams(seen[0].body))).toMatchObject({
@@ -595,5 +595,135 @@ describe("the website checkout's Stripe (own-page sessions)", () => {
     // An address and offers alone carry no hash: the answer's metadata is not looked at
     answer = () => ({ status: 200, body: elements('open', { ...updated, metadata: null }) })
     await expect(stripe.updateSession('cs_test_abc123', shippingPart(to, offers, { tax: true }))).resolves.toMatchObject({ subtotalCents: 1_000 })
+  })
+})
+
+describe('promotion codes (the welcome discount)', () => {
+  const CODE = 'WELCOME10-UNIT01'
+  const COUPON = 'unit-welcome-10'
+  const EXPIRES = new Date('2027-01-07T18:00:00.000Z')
+  const asked = { code: CODE, coupon: COUPON, expiresAt: EXPIRES, maxRedemptions: 1, subscriberId: 'subscriber-row-1' }
+  const promotion = (over: Record<string, unknown> = {}) => ({ id: 'promo_unit1', object: 'promotion_code', active: true, code: CODE, expires_at: 1_799_344_800, max_redemptions: 1, metadata: { subscriber_id: 'subscriber-row-1' }, promotion: { type: 'coupon', coupon: COUPON }, times_redeemed: 0, ...over })
+  const invalid = (over: Record<string, unknown> = {}) => ({ status: 400, body: { error: { type: 'invalid_request_error', message: `An active promotion code with code ${CODE} already exists for someone@squarage.test`, ...over } } })
+  const list = (data: unknown[]) => ({ status: 200, body: { object: 'list', url: '/v1/promotion_codes', has_more: false, data } })
+
+  test('no key, or one that is not a key: there is none', () => {
+    expect(promotionCodes({})).toBeNull()
+    expect(promotionCodes({ STRIPE_SECRET_KEY: 'pk_test_x' })).toBeNull()
+  })
+
+  test('outside production a live key throws before any call, as every other call', async () => {
+    await expect(promotionCodes({ STRIPE_SECRET_KEY: 'sk_live_x' })!.createPromotionCode(asked)).rejects.toThrow('Only a Stripe test key')
+    expect(seen).toEqual([])
+  })
+
+  test('one code under the coupon: its text, its expiry in seconds, one redemption, and only the subscriber row\'s id as metadata', async () => {
+    answer = () => ({ status: 200, body: promotion() })
+    expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'made', id: 'promo_unit1', code: CODE })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ method: 'POST', path: '/v1/promotion_codes', version: STRIPE_API_VERSION })
+    // The whole form, key by key: nothing else is sent (no customer, no restrictions, no email)
+    expect(Object.fromEntries(new URLSearchParams(seen[0].body))).toEqual({
+      'promotion[type]': 'coupon',
+      'promotion[coupon]': COUPON,
+      code: CODE,
+      expires_at: String(Math.floor(EXPIRES.getTime() / 1000)),
+      max_redemptions: '1',
+      'metadata[subscriber_id]': 'subscriber-row-1',
+    })
+  })
+
+  test('a code Stripe already has active is `taken`: told by asking Stripe for it, never by the words of the refusal', async () => {
+    answer = (one) => (one.method === 'POST' ? invalid() : list([promotion({ id: 'promo_other' })]))
+    expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'taken' })
+    expect(seen.map((one) => one.method)).toEqual(['POST', 'GET'])
+    const read = new URL(seen[1].path, 'http://stripe.test')
+    expect(read.pathname).toBe('/v1/promotion_codes')
+    expect(Object.fromEntries(read.searchParams)).toEqual({ code: CODE, active: 'true', limit: '1' })
+  })
+
+  test('any other refusal is `refused`, with its kind for a log line and never Stripe\'s message', async () => {
+    // Refused, and no active code of that text exists: the request itself was wrong
+    answer = (one) => (one.method === 'POST' ? invalid({ param: 'expires_at' }) : list([]))
+    const refused = await promotionCodes(env())!.createPromotionCode(asked)
+    expect(refused).toEqual({ kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, param expires_at, HTTP 400)' })
+    // No such coupon: Stripe names what is missing, and nothing more is asked
+    seen = []
+    answer = () => ({ status: 404, body: { error: { type: 'invalid_request_error', code: 'resource_missing', param: 'promotion[coupon]', message: `No such coupon: ${COUPON}` } } })
+    expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code resource_missing, param promotion[coupon], HTTP 404)' })
+    expect(seen).toHaveLength(1)
+    // The read that would tell a taken code fails: the refusal stands
+    answer = (one) => (one.method === 'POST' ? invalid() : { status: 500, body: { error: { type: 'api_error', message: 'unexpected' } } })
+    expect(await promotionCodes(env())!.createPromotionCode(asked)).toMatchObject({ kind: 'refused' })
+  })
+
+  test('an answer that is not the code asked for (another text, not active, no id) is `refused`: nothing to mail', async () => {
+    for (const over of [{ code: 'WELCOME10-OTHER1' }, { active: false }, { id: 'not-a-promotion' }, { id: null }]) {
+      answer = () => ({ status: 200, body: promotion(over) })
+      expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'refused', why: 'the answer is not the code asked for' })
+    }
+    // Stripe matches codes without regard to case: an answer in another case is the same code, and Stripe's text is the one kept
+    answer = () => ({ status: 200, body: promotion({ code: CODE.toLowerCase() }) })
+    expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'made', id: 'promo_unit1', code: CODE.toLowerCase() })
+  })
+
+  test('Stripe failing, or a key without the permission, throws: the caller stores PENDING', async () => {
+    answer = () => ({ status: 500, body: { error: { type: 'api_error', message: 'unexpected' } } })
+    await expect(promotionCodes(env())!.createPromotionCode(asked)).rejects.toMatchObject({ type: 'StripeAPIError' })
+    answer = () => ({ status: 403, body: { error: { type: 'invalid_request_error', message: 'The provided key does not have the required permissions' } } })
+    await expect(promotionCodes(env())!.createPromotionCode(asked)).rejects.toMatchObject({ type: 'StripePermissionError' })
+  })
+
+  test('a request that is not one is refused before any call', async () => {
+    for (const bad of [{ code: '' }, { code: 'has space' }, { coupon: '' }, { maxRedemptions: 0 }, { maxRedemptions: 1.5 }, { subscriberId: '' }, { expiresAt: new Date(Number.NaN) }]) {
+      await expect(promotionCodes(env())!.createPromotionCode({ ...asked, ...bad })).rejects.toThrow('Not a promotion code request')
+    }
+    expect(seen).toEqual([])
+  })
+
+  test('each call waits 5 seconds and is not tried again, so three tries fit the subscribe call\'s 15 seconds', () => {
+    expect([PROMOTION_TIMEOUT_MS, PROMOTION_RETRIES]).toEqual([5_000, 0])
+  })
+
+  test('a Stripe that drops the connection throws; the SDK asks a closed connection once more whatever the setting, under one idempotency key, so no second code is made', async () => {
+    const dropping = createServer((request) => request.socket.destroy())
+    await new Promise<void>((resolve) => dropping.listen(0, '127.0.0.1', resolve))
+    let tries = 0
+    const keys = new Set<string>()
+    dropping.on('request', (request: IncomingMessage) => {
+      tries += 1
+      keys.add(String(request.headers['idempotency-key']))
+    })
+    try {
+      await expect(promotionCodes(env({ STRIPE_API_BASE: `http://127.0.0.1:${(dropping.address() as AddressInfo).port}` }))!.createPromotionCode(asked)).rejects.toMatchObject({ type: 'StripeConnectionError' })
+      expect(tries).toBeLessThanOrEqual(2)
+      expect(keys.size).toBe(1)
+      expect([...keys][0]).not.toBe('undefined')
+    } finally {
+      await new Promise<void>((resolve) => dropping.close(() => resolve()))
+    }
+  })
+
+  test("the coupon: STRIPE_WELCOME_COUPON, trimmed, only when it looks like a coupon's id", () => {
+    expect(welcomeCoupon({ STRIPE_WELCOME_COUPON: 'squarage-welcome-10' })).toBe('squarage-welcome-10')
+    expect(welcomeCoupon({ STRIPE_WELCOME_COUPON: '  Zx81_abc\n' })).toBe('Zx81_abc')
+    for (const value of [undefined, '', '   ', 'has space', 'a/b', 'x'.repeat(201), 'né']) expect(welcomeCoupon({ STRIPE_WELCOME_COUPON: value })).toBeNull()
+  })
+})
+
+describe('an update\'s answer with a discount on the session', () => {
+  test('the discount is read from total_details.amount_discount, and the totals are Stripe\'s own', async () => {
+    const to = { name: 'Unit Person', address: { line1: '1 Unit St', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' as const } }
+    const body = {
+      id: 'cs_test_abc123', object: 'checkout.session', status: 'open', ui_mode: 'elements', client_secret: 'cs_test_abc123_secret_unitElements', metadata: {},
+      amount_subtotal: 10_000, amount_total: 14_500, total_details: { amount_discount: 1_000, amount_shipping: 4_500, amount_tax: 1_000 },
+      shipping_options: [{ shipping_amount: 4_500, shipping_rate: 'shr_one' }], shipping_cost: { amount_subtotal: 4_500, shipping_rate: 'shr_one' },
+    }
+    answer = () => ({ status: 200, body })
+    const result = await checkoutPayments(env())!.updateSession('cs_test_abc123', shippingPart(to, [{ kind: 'carrier', label: 'Ground', amountCents: 4_500 }], { tax: true }))
+    expect(result).toMatchObject({ subtotalCents: 10_000, discountCents: 1_000, shippingCents: 4_500, taxCents: 1_000, totalCents: 14_500 })
+    // An answer with no total_details, or a discount that is not a whole number of cents: none
+    answer = () => ({ status: 200, body: { ...body, total_details: null } })
+    expect((await checkoutPayments(env())!.updateSession('cs_test_abc123', shippingPart(to, [{ kind: 'carrier', label: 'Ground', amountCents: 4_500 }], { tax: true }))).discountCents).toBe(0)
   })
 })

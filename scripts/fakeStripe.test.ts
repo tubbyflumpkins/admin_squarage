@@ -90,7 +90,7 @@ test("Stripe Tax's two reads: ready by default; told pending, not set up; told n
 
 // The website checkout's calls (own-page sessions), through the real SDK
 describe("the website checkout's sessions", () => {
-  const checkout = { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000) }
+  const checkout = { kind: 'cart' as const, checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 2, unitCents: 500 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000) }
   const settings = { tax: true, pickupLocation: 'taxloc_fake' }
   const at = { siteUrl: 'http://127.0.0.1:3199' }
   const delivery = elementsSessionRequest({ ...checkout, delivery: 'ship' }, settings, at)
@@ -304,7 +304,7 @@ describe('its own checkout.session.expired events', () => {
     async function paid(over: Record<string, unknown> = {}) {
       await control('events', { to, secret: E2E_WEBHOOK_SECRET, prefix: 'evt_unitFake', when: 'held' })
       const { id } = await store.createSession(
-        elementsSessionRequest({ checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 10, unitCents: 1_000 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000), delivery: 'ship' }, { tax: true, pickupLocation: null }, { siteUrl: 'http://127.0.0.1:3199' }),
+        elementsSessionRequest({ kind: 'cart', checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 10, unitCents: 1_000 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000), delivery: 'ship' }, { tax: true, pickupLocation: null }, { siteUrl: 'http://127.0.0.1:3199' }),
       )
       await store.updateSession(id, shippingPart({ name: 'Pat Invented', address: { line1: '1 Invented Way', city: 'Los Angeles', state: 'CA', postal_code: '90012', country: 'US' } }, [{ kind: 'carrier', label: 'Standard', amountCents: 1500 }], { tax: true }))
       await control('complete', { id, ...over })

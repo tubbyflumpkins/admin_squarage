@@ -146,7 +146,7 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
     let wanted: string | undefined
     try {
       session = await stripe.readSession(sessionId)
-      wanted = requestFor({ id, orderId, statusToken, delivery: row.delivery, lines: row.lines, expiresAt: row.expiresAt }, settings, deps).metadata.request_fingerprint
+      wanted = requestFor({ kind: row.kind, id, orderId, statusToken, delivery: row.delivery, lines: row.lines, expiresAt: row.expiresAt }, settings, deps).metadata.request_fingerprint
     } catch (error) {
       deps.log(`Store checkout ${named(id)}: the session could not be checked: ${why(error)}`)
       return RETRY

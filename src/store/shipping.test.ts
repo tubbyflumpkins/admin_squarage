@@ -236,7 +236,7 @@ describe('offers', () => {
     for (const rate of ids) expect(rate).toMatch(/^shr_/)
     expect(offered.selectedId).toBe(ids[0])
     // Stripe's numbers: the fake's tax is in them, which no sum of ours would hold
-    expect(offered.totals).toEqual({ subtotalCents: 20_000, shippingCents: 9_000, taxCents: 2_900, totalCents: 31_900 })
+    expect(offered.totals).toEqual({ subtotalCents: 20_000, discountCents: 0, shippingCents: 9_000, taxCents: 2_900, totalCents: 31_900 })
     expect(Object.keys(offered).sort()).toEqual(['options', 'selectedId', 'totals'])
 
     expect(row()).toMatchObject({ shipTo: SHIP_TO, offers: { options: offered.options, selectedId: ids[0], totals: offered.totals }, contact: { name: CUSTOMER.name, phone: CUSTOMER.phone }, status: 'open' })
@@ -598,6 +598,34 @@ describe('what goes wrong', () => {
     deps.stripe.failNext = 'expire'
     expect(await ask(withAddress({ line1: '2 Other Rd' }))).toEqual({ status: 503, body: { problem: 'retry' } })
     expect(row().shipTo).toMatchObject({ address: { line1: CUSTOMER.line1 } })
+    expectCleanLogs(deps)
+  })
+})
+
+describe('a discount code applied on the page', () => {
+  test("a cart's session is made to take one, delivery and pickup alike", async () => {
+    for (const delivery of ['ship', 'pickup'] as const) {
+      const { session } = await begun(delivery)
+      expect(session().request.allow_promotion_codes).toBe(true)
+    }
+  })
+
+  test("the shipping answer's totals are Stripe's with the discount: the subtotal as it was, the discount, the tax on what is left, the total lower by it; stored as answered", async () => {
+    const { deps, ask, row, session } = await begun()
+    // The customer applies a code with Stripe.js: no call of this server carries it
+    deps.stripe.applyCode(row().sessionId!, 10, 'promo_unit1')
+    const answer = await ask()
+    expect(answer.status).toBe(200)
+    const offered = answer.body as Offered
+    // 20,000 of lines, 10% off: 2,000; the first offer is 6,200; the fake's tax is 10% of what is left with shipping
+    expect(offered.totals).toEqual({ subtotalCents: 20_000, discountCents: 2_000, shippingCents: 6_200, taxCents: 2_420, totalCents: 26_620 })
+    expect(row().offers?.totals).toEqual(offered.totals)
+    // Nothing this server sends names a discount: one update, the address and the offers
+    expect(deps.stripe.of('update')).toHaveLength(1)
+    expect(JSON.stringify(deps.stripe.of('update')[0].update)).not.toMatch(/discount|promotion/)
+    // The row's own subtotal is the lines': the discount is Stripe's alone, never frozen into the checkout
+    expect(row().subtotalCents).toBe(20_000)
+    expect(session().discount).toEqual({ percentOff: 10, promotionCodeId: 'promo_unit1' })
     expectCleanLogs(deps)
   })
 })

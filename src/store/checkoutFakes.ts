@@ -1,5 +1,5 @@
 import type { ElementsSessionRequest, ElementsUpdate, TaxSettings } from '@/payments/elementsSession'
-import { LinesHashNotKept, SessionNotOpen, type CheckoutPayments, type ElementsSession } from '@/payments/stripe'
+import { LinesHashNotKept, SessionNotOpen, type CheckoutPayments, type ElementsSession, type PromotionCodeAnswer, type PromotionCodeRequest, type PromotionCodes } from '@/payments/stripe'
 import type { RateSource } from '@/shipping/rates'
 import type { CheckoutDeps } from './checkoutCore'
 import type { CheckoutChange, CheckoutRow, CheckoutRows, NewCheckout } from './checkoutRows'
@@ -154,7 +154,11 @@ export type StripeCall =
   | { op: 'update'; id: string; update: ElementsUpdate }
   | { op: 'expire'; id: string }
 
-type HeldSession = { status: 'open' | 'complete' | 'expired'; clientSecret: string; request: ElementsSessionRequest; lines: { amount: number; quantity: number }[]; linesHash: string | null; rates: { id: string; amountCents: number }[]; hasAddress: boolean }
+type HeldSession = {
+  status: 'open' | 'complete' | 'expired'; clientSecret: string; request: ElementsSessionRequest; lines: { amount: number; quantity: number }[]; linesHash: string | null; rates: { id: string; amountCents: number }[]; hasAddress: boolean
+  /** A discount code the customer applied on the page (applyCode): a share of the lines, and the promotion code it came from. */
+  discount: { percentOff: number; promotionCodeId: string } | null
+}
 
 /** Stripe refusing the address itself, as the SDK throws it: an invalid request naming the shipping details. Its message quotes the address. */
 export function addressRefusal(): Error {
@@ -186,6 +190,17 @@ export function fakeStripe() {
     dropRate: false,
     /** Stripe applies an update's lines and not its metadata: the adapter then refuses the answer (LinesHashNotKept). */
     dropHash: false,
+    /**
+     * The customer applies a discount code on the page (Stripe.js's applyPromotionCode: no call of ours carries it).
+     * As Stripe: only a session made with `allow_promotion_codes` takes one. Every answer after it has the discount off
+     * the total, the subtotal as it was, and the tax worked out on what is left.
+     */
+    applyCode(id: string, percentOff = 10, promotionCodeId = 'promo_fake1') {
+      const session = sessions.get(id)
+      if (!session || session.status !== 'open') throw new Error('The fake Stripe: no such open session.')
+      if (session.request.allow_promotion_codes !== true) throw new Error('The fake Stripe: this session does not take promotion codes.')
+      session.discount = { percentOff, promotionCodeId }
+    },
     open: () => [...sessions].filter(([, session]) => session.status === 'open').map(([id]) => id),
     of: <Op extends StripeCall['op']>(op: Op) => calls.filter((call): call is Extract<StripeCall, { op: Op }> => call.op === op),
   }
@@ -201,7 +216,7 @@ export function fakeStripe() {
       failing('create')
       const id = `cs_test_fake${++made}`
       calls.push({ op: 'create', id, request })
-      sessions.set(id, { status: 'open', clientSecret: `${id}_secret_fake${made}`, request, lines: linesOf(request.line_items), linesHash: linesHashOf(request.metadata), rates: ratesOf(request.shipping_options ?? []), hasAddress: false })
+      sessions.set(id, { status: 'open', clientSecret: `${id}_secret_fake${made}`, request, lines: linesOf(request.line_items), linesHash: linesHashOf(request.metadata), rates: ratesOf(request.shipping_options ?? []), hasAddress: false, discount: null })
       return { id, clientSecret: `${id}_secret_fake${made}` }
     },
     async readSession(id): Promise<ElementsSession> {
@@ -235,8 +250,10 @@ export function fakeStripe() {
       const subtotalCents = session.lines.reduce((sum, line) => sum + line.amount * line.quantity, 0)
       const picked = state.select === 'none' ? null : (session.rates[state.select === 'second' ? 1 : 0] ?? null)
       const shippingCents = picked?.amountCents ?? 0
-      const taxCents = session.hasAddress ? Math.round((subtotalCents + shippingCents) * state.taxRate) : 0
-      return { subtotalCents, shippingCents, taxCents, totalCents: subtotalCents + shippingCents + taxCents, rates: state.dropRate ? session.rates.slice(1) : session.rates, selectedRateId: picked?.id ?? null }
+      // As Stripe: a discount comes off the lines (never the shipping), the subtotal stays as it was, and the tax is on what is left
+      const discountCents = session.discount ? Math.round((subtotalCents * session.discount.percentOff) / 100) : 0
+      const taxCents = session.hasAddress ? Math.round((subtotalCents - discountCents + shippingCents) * state.taxRate) : 0
+      return { subtotalCents, discountCents, shippingCents, taxCents, totalCents: subtotalCents - discountCents + shippingCents + taxCents, rates: state.dropRate ? session.rates.slice(1) : session.rates, selectedRateId: picked?.id ?? null }
     },
     async expireSession(id) {
       calls.push({ op: 'expire', id })
@@ -249,6 +266,42 @@ export function fakeStripe() {
     },
   }
   return Object.assign(state, { payments })
+}
+
+export type PromotionCall = PromotionCodeRequest
+
+/**
+ * A stand-in for Stripe's promotion codes (the welcome discount, the import of the codes already mailed): it keeps
+ * every code it made, refuses a text that is already active as `taken` (without regard to case, as Stripe), and
+ * records every request, so a test can say exactly what was asked. `next` queues answers that come first (a refusal,
+ * or an Error to throw as a Stripe that could not be asked); `coupons` is what exists: a code under any other is refused.
+ */
+export function fakePromotionCodes(coupons: readonly string[] = ['fake-welcome-10']) {
+  const made: { id: string; code: string; request: PromotionCodeRequest }[] = []
+  const calls: PromotionCall[] = []
+  const state = {
+    made,
+    calls,
+    next: [] as (PromotionCodeAnswer | Error)[],
+    /** A code that exists already (made by hand, or by an earlier run). */
+    hold(code: string) {
+      made.push({ id: `promo_fake${made.length + 1}`, code, request: { code, coupon: coupons[0] ?? '', expiresAt: new Date(0), maxRedemptions: 1, subscriberId: '' } })
+    },
+  }
+  const codes: PromotionCodes = {
+    async createPromotionCode(request) {
+      calls.push(request)
+      const queued = state.next.shift()
+      if (queued instanceof Error) throw queued
+      if (queued) return queued
+      if (!coupons.includes(request.coupon)) return { kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code resource_missing, param promotion[coupon], HTTP 404)' }
+      if (made.some((one) => one.code.toLowerCase() === request.code.toLowerCase())) return { kind: 'taken' }
+      const id = `promo_fake${made.length + 1}`
+      made.push({ id, code: request.code, request })
+      return { kind: 'made', id, code: request.code }
+    },
+  }
+  return Object.assign(state, { codes })
 }
 
 /** The catalog the tests' carts are priced from: two products On the website, three variants for sale and one not. */

@@ -442,7 +442,7 @@ describe('the same checkout', () => {
     expect(offered.options.map((offer) => offer.id)).not.toContain(next.options[0].id)
     expect(next.selectedId).toBe(next.options[0].id)
     expect(next.clientSecret).toBe(first.clientSecret)
-    expect(row().offers).toEqual({ options: next.options, selectedId: next.options[0].id, totals: { subtotalCents: 40_000, shippingCents: 7_000, taxCents: 4_700, totalCents: 51_700 } })
+    expect(row().offers).toEqual({ options: next.options, selectedId: next.options[0].id, totals: { subtotalCents: 40_000, discountCents: 0, shippingCents: 7_000, taxCents: 4_700, totalCents: 51_700 } })
     expect(row().shipTo).toMatchObject({ name: CUSTOMER.name })
   })
 

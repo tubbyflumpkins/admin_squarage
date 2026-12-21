@@ -32,8 +32,13 @@ export type ShipAddress = { line1: string; line2?: string; city: string; state: 
 /** Where a checkout ships: what `checkouts.ship_to` holds, and what a reload is shown. */
 export type ShipTo = { name: string; phone?: string; address: ShipAddress }
 
-/** What Stripe answered the update that set the offers: its numbers, never our sums. */
-export type Totals = { subtotalCents: number; shippingCents: number; taxCents: number; totalCents: number }
+/**
+ * What Stripe answered the update that set the offers: its numbers, never our sums. `discountCents` is what a
+ * discount code applied on the page takes off (0 with none; absent on offers stored before discount codes, which
+ * means none): `subtotalCents` is before it and `totalCents` after it, so the total is the subtotal less the
+ * discount, plus shipping and tax. Kept and answered, never compared.
+ */
+export type Totals = { subtotalCents: number; discountCents?: number; shippingCents: number; taxCents: number; totalCents: number }
 
 /**
  * What `checkouts.offers` holds once an address is stored: the offers with the Stripe rate ids of the LAST

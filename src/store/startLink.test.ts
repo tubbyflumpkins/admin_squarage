@@ -700,3 +700,18 @@ describe('the price notice on the address path', () => {
     expect(body(await ask(deps, link({ checkoutId: option2.checkoutId }, 1))).changes).toEqual([])
   })
 })
+
+describe('discount codes', () => {
+  test("a link's session never takes one, a shelf's or an invoice's: the key is not sent, and the stand-in refuses a code as Stripe does", async () => {
+    const { ask } = setup()
+    for (const rows of [[shelfRow()], [invoiceRow()]]) {
+      const deps = withLink(rows)
+      const started = await ask(deps, link(rows[0].variant === 'materials' ? { delivery: 'pickup' } : {}))
+      expect(started.status).toBe(200)
+      const [made] = deps.stripe.of('create')
+      expect(made.request).not.toHaveProperty('allow_promotion_codes')
+      expect(made.request).not.toHaveProperty('discounts')
+      expect(() => deps.stripe.applyCode(made.id)).toThrow('does not take promotion codes')
+    }
+  })
+})

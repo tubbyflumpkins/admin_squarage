@@ -12,6 +12,7 @@ const on = { tax: true, pickupLocation: LOCATION }
 const off = { tax: false, pickupLocation: LOCATION }
 
 const checkout: ElementsCheckout = {
+  kind: 'cart',
   checkoutId: 'checkout-1',
   orderId: 'order-1',
   statusToken: TOKEN,
@@ -36,6 +37,7 @@ test('a delivery with tax on, field by field: the design\'s shape, with no shipp
     ],
     automatic_tax: { enabled: true },
     adaptive_pricing: { enabled: false },
+    allow_promotion_codes: true,
     shipping_address_collection: { allowed_countries: ['US'] },
     permissions: { update_shipping_details: 'server_only' },
     excluded_payment_method_types: ['us_bank_account'],
@@ -69,6 +71,7 @@ test('a pickup with tax on, field by field: no address, no permissions, one $0 P
     ],
     automatic_tax: { enabled: true },
     adaptive_pricing: { enabled: false },
+    allow_promotion_codes: true,
     shipping_options: [{ shipping_rate_data: { type: 'fixed_amount', display_name: 'Pickup', fixed_amount: { amount: 0, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000' } }],
     excluded_payment_method_types: ['us_bank_account'],
     wallet_options: { link: { display: 'never' } },
@@ -227,5 +230,38 @@ describe('the fingerprint', () => {
     expect(sent.metadata).toEqual({ order_id: 'order-1', checkout_id: 'checkout-1', lines_hash: linesHash(checkout.lines), [FINGERPRINT_KEY]: base })
     expect(sent.payment_intent_data.metadata).toEqual({ order_id: 'order-1', checkout_id: 'checkout-1' })
     expect(elementsFingerprint(sent, V)).toBe(base)
+  })
+})
+
+describe('discount codes', () => {
+  const V = '2026-11-18.endive'
+  const link: ElementsCheckout = { ...checkout, kind: 'link' }
+  const pickupLink: ElementsCheckout = { ...pickup, kind: 'link' }
+
+  test("a cart's session takes promotion codes, delivery and pickup alike, tax on or off: the page applies a code with Stripe.js", () => {
+    for (const settings of [on, off]) {
+      for (const shape of [checkout, pickup]) expect(elementsSessionRequest(shape, settings, at).allow_promotion_codes).toBe(true)
+    }
+  })
+
+  test("a link's session never does: the key is not sent at all, so Stripe refuses a code applied to it", () => {
+    for (const settings of [on, off]) {
+      for (const shape of [link, pickupLink]) expect(elementsSessionRequest(shape, settings, at)).not.toHaveProperty('allow_promotion_codes')
+    }
+    // Everything else of a link's session is a cart's
+    expect({ ...elementsSessionRequest(link, on, at), allow_promotion_codes: true }).toEqual(elementsSessionRequest(checkout, on, at))
+  })
+
+  test('no session carries a discount of its own: a code is only ever applied on the page', () => {
+    for (const shape of [checkout, pickup, link, pickupLink]) expect(elementsSessionRequest(shape, on, at)).not.toHaveProperty('discounts')
+  })
+
+  test('the flag is in the fingerprint: a session made without it is not reused for a cart, nor a cart\'s for a link', () => {
+    const cart = elementsFingerprint(elementsSessionRequest(checkout, on, at), V)
+    expect(elementsFingerprint(elementsSessionRequest(link, on, at), V)).not.toBe(cart)
+    // A session made before discount codes had no flag: its fingerprint is a link's of today, never a cart's
+    const before = { ...elementsSessionRequest(checkout, on, at), allow_promotion_codes: undefined }
+    expect(elementsFingerprint(before, V)).toBe(elementsFingerprint(elementsSessionRequest(link, on, at), V))
+    expect(elementsFingerprint(before, V)).not.toBe(cart)
   })
 })

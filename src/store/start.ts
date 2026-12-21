@@ -204,7 +204,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     const expiresAt = expiryFrom(now)
     let request: ElementsSessionRequest
     try {
-      request = requestFor({ id: minted.checkoutId, orderId: minted.orderId, statusToken: minted.statusToken, delivery: start.delivery, lines: frozen.lines, expiresAt }, settings, deps)
+      request = requestFor({ kind: start.link ? 'link' : 'cart', id: minted.checkoutId, orderId: minted.orderId, statusToken: minted.statusToken, delivery: start.delivery, lines: frozen.lines, expiresAt }, settings, deps)
     } catch (error) {
       deps.log(`Store checkout ${named(minted.checkoutId)}: no session request could be built: ${why(error)}`)
       return RETRY
@@ -295,7 +295,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     }
     let wanted: ElementsSessionRequest
     try {
-      wanted = requestFor({ id, orderId, statusToken, delivery: start.delivery, lines: frozen.lines, expiresAt: row.expiresAt }, settings, deps)
+      wanted = requestFor({ kind: row.kind, id, orderId, statusToken, delivery: start.delivery, lines: frozen.lines, expiresAt: row.expiresAt }, settings, deps)
     } catch (error) {
       deps.log(`Store checkout ${named(id)}: no session request could be built: ${why(error)}`)
       return RETRY

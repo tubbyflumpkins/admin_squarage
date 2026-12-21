@@ -47,6 +47,12 @@ export type ElementsSessionRequest = {
   automatic_tax?: { enabled: true }
   /** Off, always: the Dashboard's Adaptive Pricing switch never decides the currency (NO_ADAPTIVE_PRICING). */
   adaptive_pricing: typeof NO_ADAPTIVE_PRICING
+  /**
+   * A cart only: the page may apply a discount code to it (Stripe.js's applyPromotionCode). Never on a link's
+   * session, where the key is not sent and Stripe refuses a code. A session is never made with a discount of its
+   * own (`discounts`): Stripe takes one or the other, and this server never chooses a code.
+   */
+  allow_promotion_codes?: true
   /** A delivery only: required for `server_only`. */
   shipping_address_collection?: { allowed_countries: ['US'] }
   /** A delivery only: the browser cannot set the address or pick an offer the server did not write. */
@@ -85,8 +91,9 @@ export type ElementsUpdate = LinesPart | ShippingPart | (LinesPart & ShippingPar
 /** The tax switch, and the studio's tax location for a pickup (taxPickupLocation). */
 export type TaxSettings = { tax: boolean; pickupLocation: string | null }
 
-/** What the builder reads of a checkout. */
+/** What the builder reads of a checkout. `kind`: a cart takes discount codes, a custom link never does. */
 export type ElementsCheckout = {
+  kind: 'cart' | 'link'
   checkoutId: string
   orderId: string
   statusToken: string
@@ -166,7 +173,7 @@ export function returnUrl(siteUrl: string, statusToken: string): string {
  *
  * Both: Stripe's own-page mode, the lines from the frozen lines, tax by the Settings switch as /pay
  * (automatic_tax and the tax codes only when it is on), Adaptive Pricing off (US dollars, whatever the Dashboard
- * says), ACH left out, Link off, the order and the checkout named
+ * says), discount codes allowed on a cart and never on a link (`allow_promotion_codes`), ACH left out, Link off, the order and the checkout named
  * in the session's and the payment's metadata, the hash of its lines in the session's (linesHash), Stripe's label
  * for the integration as sessionRequest sends it, expiring when the checkout does.
  *
@@ -184,6 +191,8 @@ export function elementsSessionRequest(checkout: ElementsCheckout, settings: Tax
     line_items: elementsLineItems(checkout.lines, checkout.delivery, settings),
     ...(settings.tax ? { automatic_tax: { enabled: true } } : {}),
     adaptive_pricing: NO_ADAPTIVE_PRICING,
+    // Only a cart, and only by the exact word: anything else (a link, a kind this code does not know) takes no code
+    ...(checkout.kind === 'cart' ? { allow_promotion_codes: true as const } : {}),
     ...(checkout.delivery === 'pickup'
       ? { shipping_options: [shippingOption({ label: PICKUP_LABEL, amountCents: 0 }, settings)] }
       : { shipping_address_collection: { allowed_countries: ['US'] }, permissions: { update_shipping_details: 'server_only' } }),
@@ -216,8 +225,9 @@ export function shippingPart(to: { name: string; address: ShipAddress }, offers:
  * What of a session's request cannot be updated in place, for its fingerprint (fingerprint.ts): everything but
  * the lines' own names, prices and quantities (the lines' tax shape stays: it follows the switch and the
  * delivery), the lines' hash (it moves with the lines), the clock, and the fingerprint itself. So the kind of
- * session, the delivery shape, the return address, the excluded methods, the Link flag, the tax switch and the
- * pickup location are all in it; lines, the address and the offers are not.
+ * session, the delivery shape, the return address, the excluded methods, the Link flag, the tax switch, the
+ * pickup location and whether it takes discount codes are all in it; lines, the address and the offers are not.
+ * (So every cart session open when discount codes shipped is replaced at its next start call: expected.)
  */
 export function elementsFixedPart(request: ElementsSessionRequest): unknown {
   // JSON leaves out a key whose value is undefined, as requestFingerprint relies on too
