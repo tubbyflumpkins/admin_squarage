@@ -15,6 +15,10 @@ import ShipFromCard from '@/settings/ShipFromCard'
 import UsersCard from '@/settings/UsersCard'
 import { zipDistanceMiles } from '@/shipping/zipDistance'
 
+// The function limit, in seconds, for this page and its server actions (an action takes its page segment's limit):
+// the Stripe card reads Stripe Tax (3 s, no retry) and the tax switch's save checks it again (src/payments/stripe.ts).
+export const maxDuration = 30
+
 export const metadata: Metadata = { title: 'Settings · Squarage Admin' }
 
 export default async function SettingsPage() {

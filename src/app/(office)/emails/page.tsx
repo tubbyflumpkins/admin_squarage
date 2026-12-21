@@ -9,6 +9,10 @@ import SentCard from '@/mail/SentCard'
 import SubscribersCard from '@/mail/SubscribersCard'
 import TemplatesCard from '@/mail/TemplatesCard'
 
+// The function limit, in seconds, for this page and its server actions (an action takes its page segment's limit):
+// Send now, Send again and Send me a test each send once through Resend (10 s at most, src/mail/send.ts).
+export const maxDuration = 30
+
 export const metadata: Metadata = { title: 'Emails · Squarage Admin' }
 
 /** The wordmark as this app serves it, so a preview shows it before the app is deployed. */

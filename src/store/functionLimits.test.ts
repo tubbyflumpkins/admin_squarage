@@ -1,0 +1,89 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { STRIPE_RETRIES, STRIPE_TIMEOUT_MS } from '@/payments/stripe'
+
+// Every page and route that can reach Stripe, Shippo or Resend names its own function limit (maxDuration, seconds).
+// A server action takes the limit of the page segment it is called from (Next 15.5's route segment config), so a
+// page counts when any file it imports, however deep, imports one of the outside callers. Found by reading the
+// import statements (type-only imports left out), the same way for a new page: one that reaches out and is not in
+// the table below fails here until its limit is set and argued in its file.
+const src = join(__dirname, '..')
+const app = join(src, 'app')
+const OUTSIDE = ['payments/stripe.ts', 'shipping/shippo.ts', 'mail/send.ts', 'email-capture/discount.ts'].map((f) => join(src, f))
+
+const LIMITS: Record<string, number> = {
+  'api/stripe/webhook/route.ts': 60,
+  'api/store/checkout/route.ts': 60,
+  'api/store/checkout/[checkoutId]/shipping/route.ts': 60,
+  'api/store/order/[[...token]]/route.ts': 30,
+  'api/email-capture/public/subscribe/route.ts': 30,
+  'pay/[token]/checkout/route.ts': 60,
+  'pay/[token]/page.tsx': 30,
+  '(office)/orders/[id]/page.tsx': 60,
+  '(office)/orders/page.tsx': 60,
+  '(office)/orders/numbers/page.tsx': 30,
+  '(office)/orders/schedule/page.tsx': 30,
+  '(office)/emails/page.tsx': 30,
+  '(office)/emails/subscribers.csv/route.ts': 30,
+  '(office)/settings/page.tsx': 30,
+  '(office)/account/page.tsx': 30,
+}
+
+const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]))
+
+function resolveImport(from: string, spec: string): string | null {
+  const base = spec.startsWith('@/') ? join(src, spec.slice(2)) : spec.startsWith('.') ? resolve(dirname(from), spec) : null
+  if (base === null) return null
+  for (const ext of ['', '.ts', '.tsx', '/index.ts', '/index.tsx']) if (existsSync(base + ext) && statSync(base + ext).isFile()) return base + ext
+  return null
+}
+
+const imports = new Map<string, string[]>()
+function importsOf(file: string): string[] {
+  if (!imports.has(file)) {
+    const text = readFileSync(file, 'utf8')
+    const specs = [...text.matchAll(/^\s*(?:import|export)\s+(?!type\b)[^'"]*?from\s+'([^']+)'/gm)].map((m) => m[1])
+    imports.set(file, specs.map((s) => resolveImport(file, s)).filter((f): f is string => f !== null))
+  }
+  return imports.get(file)!
+}
+
+function reachesOutside(entry: string): boolean {
+  const seen = new Set([entry])
+  const queue = [entry]
+  while (queue.length > 0) {
+    for (const next of importsOf(queue.pop()!)) {
+      if (OUTSIDE.includes(next)) return true
+      if (!seen.has(next)) {
+        seen.add(next)
+        queue.push(next)
+      }
+    }
+  }
+  return false
+}
+
+const limitOf = (file: string) => {
+  const found = /^export const maxDuration = (\d+)$/m.exec(readFileSync(file, 'utf8'))
+  return found ? Number(found[1]) : null
+}
+
+const entries = walk(app).filter((f) => /\/(page|route)\.tsx?$/.test(f))
+const reaching = entries.filter(reachesOutside).map((f) => relative(app, f)).sort()
+const oneStripeCall = (STRIPE_TIMEOUT_MS / 1000) * (1 + STRIPE_RETRIES)
+
+test('the scan finds the outside callers through deep imports', () => {
+  expect(OUTSIDE.every((f) => existsSync(f))).toBe(true)
+  expect(reaching).toContain('(office)/orders/[id]/page.tsx')
+  expect(reaching).toContain('api/stripe/webhook/route.ts')
+})
+
+test('every page and route that reaches Stripe, Shippo or Resend is in the table, and only those', () => {
+  expect(reaching).toEqual(Object.keys(LIMITS).sort())
+})
+
+test.each(Object.entries(LIMITS))('%s may run %i seconds: past one Stripe call with its retry, within what a project not on Fluid may set', (entry, seconds) => {
+  expect(limitOf(join(app, entry))).toBe(seconds)
+  expect(seconds).toBeGreaterThan(oneStripeCall)
+  expect(seconds).toBeLessThanOrEqual(60)
+})

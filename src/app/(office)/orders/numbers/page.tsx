@@ -7,6 +7,10 @@ import NumbersView from '@/orders/NumbersView'
 import OrdersHeader from '@/orders/OrdersHeader'
 import { listPaidLines, orderYears } from '@/orders/queries'
 
+// The function limit, in seconds. New order calls out to nothing; the orders' action module also holds the actions
+// that close a Stripe session, so the page is bounded (src/store/functionLimits.test.ts).
+export const maxDuration = 30
+
 export const metadata: Metadata = { title: 'Numbers · Squarage Admin' }
 
 /**
