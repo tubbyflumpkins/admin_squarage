@@ -48,6 +48,8 @@ Nothing live changes in this section. Do it in any order, days ahead.
 - [ ] 16. **Vercel: confirm admin's project runs on Fluid compute** (project Settings, Functions) **and read the plan's ceiling for `maxDuration`.** The code sets its own limits of 30 and 60 seconds on every page and route that calls Stripe, Shippo or Resend (`src/store/functionLimits.test.ts`), never above 60, the most a project not on Fluid may set. On Fluid the Hobby ceiling is 300: then the order page may rise to 120, so a label's whole buy (up to about 90 s at Shippo's limits) fits in one press. Without Fluid, a page or route with no limit of its own stops at 10 s.
 - [ ] 17. **Meta:** rotate the CAPI token before the day (section 7), so the new one goes on the site with the switch.
 - [ ] 18. **Subscribers that differ only in case or spaces, counted on Production** (read only; counts, never an address): `npx neonctl@9.15.5 psql <production branch> --project-id <project id> -- -c "select count(*) as groups, coalesce(sum(n), 0) as rows from (select count(*) as n from email_subscribers group by lower(btrim(email)) having count(*) > 1) d"`. Since the subscribe endpoint matches an address trimmed and without case, such a group is one person: a sign-up finds one of its rows. 0 groups: nothing to do. More: Dylan decides, before the day, which row of each stays (by id, never by printing the address).
+- [ ] 19. **Stripe, the live account's active promotion codes.** List them in the live Dashboard (Product catalog, Coupons, Promotion codes). **Any active code works on a website cart's checkout**: switch off every one that should not.
+- [ ] 20. **A rule for the owner, from the day on: never make a code that can bring an order to $0** (100% off, or a fixed amount as large as an order). Such a payment makes no order in admin, only the "payment could not be read" to-do (a $0 checkout has no order path yet, section 8).
 
 ### 1C. Admin's Settings and products on Production
 
@@ -127,7 +129,9 @@ No Stripe key lives on the site: the publishable key comes from admin's start ca
 
 ### 2D. Discount codes (steps to be filled at the join)
 
-Another builder is adding discount codes on its own branch. What is known now: a migration **`0007_discount_codes.sql`** and two settings, **`DISCOUNT_CODES`** and **`STRIPE_WELCOME_COUPON`**. When that branch joins `storefront`, this section gets: what each setting holds and where it is set (Prod, Prev, Local), what the migration adds and why it is safe for the live code, any Stripe Dashboard object to make (the coupon) and with which key, the order against the steps below (the migration rides in section 3 step 5 with the others), the checks, and its undo row in section 6. Until then the welcome popup keeps minting Shopify codes that the new `/checkout` cannot take.
+Another builder is adding discount codes on its own branch. What is known now: a migration **`0007_discount_codes.sql`** and two settings, **`DISCOUNT_CODES`** and **`STRIPE_WELCOME_COUPON`**. When that branch joins `storefront`, this section gets: what each setting holds and where it is set (Prod, Prev, Local), what the migration adds and why it is safe for the live code, any Stripe Dashboard object to make (the coupon) and with which key, the order against the steps below (the migration rides in section 3 step 5 with the others, before the code reaches `main`, whatever `DISCOUNT_CODES` says: section 3), the checks, and its undo row in section 6. Until then the welcome popup keeps minting Shopify codes that the new `/checkout` cannot take.
+
+Known already: any active promotion code on the live Stripe account works on a cart's checkout (1B step 19), and a code that brings an order to $0 makes no order (1B step 20).
 
 ---
 
@@ -135,7 +139,7 @@ Another builder is adding discount codes on its own branch. What is known now: a
 
 Production has the swap's four migrations and the product copy of 2026-12-16 (3 collections, 14 products, 84 variants, 134 photos). It lacks `0005_storefront.sql`, `0006_order_steps.sql` (and `0007_discount_codes.sql` once 2D joins). **Never `drizzle-kit`, never `npm run db:push`**, in any folder, also after a rollback. Every command runs from a working copy of admin on the joined `storefront` (never from `~/code/admin_squarage`). Read each script's first lines before each step: the database label it names and whether it writes.
 
-**Why the migrations are safe for the live code.** `0005`: three new tables (`checkouts`, `shipments`, `order_emails`) and nullable or defaulted columns (on `orders`, `catalog_products.shipping`, `catalog_variants.shipping`, `catalog_photos.option_values` default `[]`, `shared_designs.ships_like_variant_id`); only `create ... if not exists` and `add column if not exists`. `0006`: two nullable columns on `orders`. Live admin and live labs never name them. **The new admin code does not run without `0006`**, so both come before admin's deploy.
+**Why the migrations are safe for the live code.** `0005`: three new tables (`checkouts`, `shipments`, `order_emails`) and nullable or defaulted columns (on `orders`, `catalog_products.shipping`, `catalog_variants.shipping`, `catalog_photos.option_values` default `[]`, `shared_designs.ships_like_variant_id`); only `create ... if not exists` and `add column if not exists`. `0006`: two nullable columns on `orders`. Live admin and live labs never name them. **The new admin code does not run without `0006`**, so both come before admin's deploy. **Every migration the joined `storefront` holds (`0005`, `0006`, `0007`) is applied before that code reaches `main`, whatever `DISCOUNT_CODES` says**: drizzle names every declared column in an insert, so on a database without `0007`'s column the public subscribe endpoint answers 500, even on the Shopify path. The migrations are tied to the merge (4A step 4 before step 5), never to the Stripe switch.
 
 - [ ] 1. **Labels.** Record the copy's label and production's expected label (carry-over skill, step 1). Stop if they are equal.
 - [ ] 2. **Snapshot.** `npx neonctl@9.15.5 branches create --project-id <project id> --parent <production branch> --name before-storefront-<YYYY-MM-DD> --no-compute --no-secrets`. Restoring from it rolls back every table, labs' included: a disaster only.
@@ -174,7 +178,7 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 - [ ] 1. **Code ready:** 1A steps 1 to 4 done.
 - [ ] 2. **Tag the live admin:** `admin-v2-pre-storefront-<YYYY-MM-DD>` on `origin/main`, pushed.
 - [ ] 3. **Variables on Production that are not Stripe** (nothing reads them until the code is there): `STORE_API_SECRET`, `STORE_SITE_URL`, `STORE_PHOTO_ORIGIN`, `SHIPPO_API_KEY` (live, regenerated), `STUDIO_TEXT_NUMBER`, `NEXTAUTH_URL` (`https://admin.squarage.com`: an order holding a pay link does not draw without it, and step 7 draws order pages). Leave `PHOTO_BACKUP=on`.
-- [ ] 4. **The database:** section 3, steps 1 to 9.
+- [ ] 4. **The database:** section 3, steps 1 to 9. Every migration applied before step 5: the new code's subscribe endpoint answers 500 on a database that lacks one.
 - [ ] **GO (admin's deploy).**
 - [ ] 5. **Merge `storefront` into `main` and push**, as at the swap: in a throwaway worktree of `origin/main`, `git merge --no-ff storefront` (first parent the old `main`, so the undo is one `git revert -m 1`), push, remove the worktree. Never in `~/code/admin_squarage`. Vercel builds Production (webpack; do not change the build command).
 - [ ] 6. **Section 3, step 10.**
