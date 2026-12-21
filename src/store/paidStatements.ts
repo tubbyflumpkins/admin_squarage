@@ -227,13 +227,17 @@ function ownerTask(eventId: string, outcome: 'no_checkout' | 'unreadable' | 'unr
 
 /**
  * An owner task in no project, outside any event's batch (the webhook's after-work: a discount code that could not
- * be switched off): one statement, once while a task of that title is open.
+ * be switched off), once while a task of that title is open. Two statements for ONE transaction: the title is
+ * locked first (titleLock, as ownerTask), so two events whose work fails in the same moment cannot both find it absent.
  */
-export function looseOwnerTask(title: string, at: { ownerId: string | null; today: Day }): SQL {
-  return sql`
-    insert into tasks (id, title, owner_id, due_day, project_id)
-    select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
-    where not exists (select 1 from tasks t where t.title = ${title} and t.completed_at is null)`
+export function looseOwnerTask(title: string, at: { ownerId: string | null; today: Day }): SQL[] {
+  return [
+    titleLock(title),
+    sql`
+      insert into tasks (id, title, owner_id, due_day, project_id)
+      select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
+      where not exists (select 1 from tasks t where t.title = ${title} and t.completed_at is null)`,
+  ]
 }
 
 /**

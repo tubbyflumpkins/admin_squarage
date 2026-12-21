@@ -1,5 +1,6 @@
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { postgresCodeOf } from '@/lib/action'
+import { revalidateOffice } from '@/lib/revalidate'
 import { database } from '@/orders/write'
 import type { EventBatch, EventRow } from '@/payments/statements'
 import type { StripeEvent } from '@/payments/stripe'
@@ -46,6 +47,26 @@ export function liveLinkWebhook(): LinkWebhook {
   }
 }
 
+/** Statements as one batch, which the driver sends as one transaction. */
+async function sendTogether(statements: SQL[]): Promise<void> {
+  const store = database()
+  const [first, ...rest] = statements
+  await store.batch([store.execute(first), ...rest.map((statement) => store.execute(statement))])
+}
+
+/**
+ * The owner's task for a code left on, written once: its two statements (looseOwnerTask: the title's lock, then the
+ * insert if absent) go as ONE transaction, and the office's pages are refreshed whatever the write's promise does
+ * (when its answer is lost it may have committed all the same), as every other write of the webhook is.
+ */
+export async function raiseLooseTask(title: string, at: Parameters<CodeWebhook['raiseTask']>[1], send: (statements: SQL[]) => Promise<void> = sendTogether, refresh: () => void = revalidateOffice): Promise<void> {
+  try {
+    await send(looseOwnerTask(title, at))
+  } finally {
+    refresh()
+  }
+}
+
 /** The welcome codes on this server: a subscriber's row found by the promotion code's id, and Stripe's switch. */
 export function liveCodeWebhook(): CodeWebhook {
   return {
@@ -61,9 +82,7 @@ export function liveCodeWebhook(): CodeWebhook {
       const answer = await codes.deactivatePromotionCode(promotionCodeId)
       if (answer.kind !== 'off') throw new Error('Stripe did not switch the code off.')
     },
-    raiseTask: async (title, at) => {
-      await database().execute(looseOwnerTask(title, at))
-    },
+    raiseTask: (title, at) => raiseLooseTask(title, at),
   }
 }
 

@@ -6,7 +6,7 @@ import { handleWebhook, type WebhookDeps } from '@/payments/webhook'
 import type { Offer } from '@/shipping/rates'
 import type { CheckoutRow } from './checkoutRows'
 import { CHANGED, looseOwnerTask } from './paidStatements'
-import type { CheckoutRead, CodeWebhook } from './paidWebhook'
+import { raiseLooseTask, type CheckoutRead, type CodeWebhook } from './paidWebhook'
 
 // The webhook's path for a website checkout, with every dependency stood in: the row the reader answers, and a
 // `send` that records the batches. The SQL itself runs on the tests' database (tests/e2e/paidCheckout.spec.ts).
@@ -437,13 +437,36 @@ describe("the order's discount code: the text when a subscriber holds the promot
   })
 })
 
-test('the task for a code left on: one insert, in no project, for the owner, due today, only while no open task has that title', () => {
-  const { sql, params } = textOf(looseOwnerTask('A title.', { ownerId: 'user-builder', today: '2026-12-16' }))
-  const flat = sql.replace(/\s+/g, ' ')
-  expect(flat).toContain('insert into tasks (id, title, owner_id, due_day, project_id)')
-  expect(flat).toContain('where not exists (select 1 from tasks t where t.title = $')
-  expect(flat).toContain('t.completed_at is null')
-  expect(params).toEqual(['A title.', 'user-builder', '2026-12-16', 'A title.'])
+describe('the task for a code left on, written outside any event\'s batch', () => {
+  const AT = { ownerId: 'user-builder', today: '2026-12-16' } as const
+
+  test('two statements: the title locked first, then one insert, in no project, for the owner, due today, only while no open task has that title', () => {
+    const [lock, insert] = looseOwnerTask('A title.', AT).map(textOf)
+    expect(looseOwnerTask('A title.', AT)).toHaveLength(2)
+    // The lock the batch's own no-project tasks take: two events at once take turns, and the second sees the first's task
+    expect(lock.sql).toBe('select pg_advisory_xact_lock(hashtextextended($1, 0))')
+    expect(lock.params).toEqual(['A title.'])
+    const flat = insert.sql.replace(/\s+/g, ' ')
+    expect(flat).toContain('insert into tasks (id, title, owner_id, due_day, project_id)')
+    expect(flat).toContain('where not exists (select 1 from tasks t where t.title = $')
+    expect(flat).toContain('t.completed_at is null')
+    expect(insert.params).toEqual(['A title.', 'user-builder', '2026-12-16', 'A title.'])
+  })
+
+  test('sent as ONE batch (one transaction, so the lock holds over the insert), and the office is refreshed after it', async () => {
+    const sent: SQL[][] = []
+    const order: string[] = []
+    await raiseLooseTask('A title.', AT, async (statements) => void (sent.push(statements), order.push('sent')), () => void order.push('refreshed'))
+    expect(sent).toHaveLength(1)
+    expect(sent[0].map((one) => textOf(one).sql.replace(/\s+/g, ' ').trim().slice(0, 30))).toEqual(['select pg_advisory_xact_lock(h', 'insert into tasks (id, title, '])
+    expect(order).toEqual(['sent', 'refreshed'])
+  })
+
+  test('the write failing is thrown to the caller (who logs it), and the office is refreshed all the same: its answer may have been lost after it took', async () => {
+    let refreshed = 0
+    await expect(raiseLooseTask('A title.', AT, async () => { throw new Error('the batch failed') }, () => void refreshed++)).rejects.toThrow('the batch failed')
+    expect(refreshed).toBe(1)
+  })
 })
 
 // A welcome code carries no limit on its uses at Stripe (Stripe counts a use when Pay is pressed, paid or not), so
