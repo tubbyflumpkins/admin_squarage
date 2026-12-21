@@ -166,15 +166,17 @@ export function deliverShipment(id: string): SQL {
 }
 
 /**
- * "Undo delivered" on a Shippo label marked delivered (a wrong press of Mark delivered): back to `shipped`, its delivered day cleared. Only a delivered row
- * that has a Shippo transaction (a hand shipment has its own Undo: removeHandShipment). A carrier's later word may deliver it again (trackShipment). One
- * transaction: the order's row locked first, as its neighbours do; the row's answer at index 1; then, last, the order's step goes back with it
- * (stepAfterUndelivered: a delivered order whose shipment is out again is Shipped again).
+ * "Undo delivered" on a shipment marked delivered by a wrong press of Mark delivered: back to `to`, its delivered day cleared. `to` is `shipped`, or where
+ * the carrier says the parcel is when the action could ask (on its way, returned, failed), so a row that was on its way is not set back a step. Only a
+ * delivered row that has a Shippo transaction or a tracking number (a label, or tracking added by hand); a local delivery or pickup done has neither and
+ * has its own Undo (removeHandShipment). A carrier's later word may deliver it again (trackShipment). One transaction: the order's row locked first, as
+ * its neighbours do; the row's answer at index 1; then, last, the order's step goes back with it (stepAfterUndelivered: a delivered order whose shipment
+ * is out again, whichever of the four it went back to, is Shipped again).
  */
-export function undoDelivered(orderId: string, id: string): [SQL, SQL, SQL] {
+export function undoDelivered(orderId: string, id: string, to: 'shipped' | 'in_transit' | 'returned' | 'failure' = 'shipped'): [SQL, SQL, SQL] {
   return [
     lockOrder(orderId),
-    sql`update shipments set status = 'shipped', delivered_at = null, updated_at = now() where id = ${id} and order_id = ${orderId} and status = 'delivered' and shippo_transaction_id is not null returning id`,
+    sql`update shipments set status = ${to}, delivered_at = null, updated_at = now() where id = ${id} and order_id = ${orderId} and status = 'delivered' and (shippo_transaction_id is not null or tracking_number is not null) returning id`,
     stepAfterUndelivered(orderId),
   ]
 }

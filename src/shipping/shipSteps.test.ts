@@ -146,12 +146,15 @@ describe('a label voided', () => {
 })
 
 describe('Undo delivered on a Shippo label', () => {
-  test('the batch: the order locked, the shipment back to shipped (index 1), the step back with it, last', () => {
-    const batch = undoDelivered('o1', 's1')
-    expect(batch).toHaveLength(3)
-    same(batch[0], lockOrder('o1'))
-    expect(said(batch[1]).sql).toContain("update shipments set status = 'shipped', delivered_at = null")
-    same(batch[2], undelivered)
+  test('the batch: the order locked, the shipment back to where it was (index 1), the step back with it, last, whichever of the four it goes back to', () => {
+    for (const to of [undefined, 'shipped', 'in_transit', 'returned', 'failure'] as const) {
+      const batch = undoDelivered('o1', 's1', to)
+      expect(batch).toHaveLength(3)
+      same(batch[0], lockOrder('o1'))
+      expect(said(batch[1]).sql).toContain('update shipments set status = $1, delivered_at = null')
+      expect(said(batch[1]).params[0]).toBe(to ?? 'shipped')
+      same(batch[2], undelivered)
+    }
   })
 
   test('the action sends it, and reads the shipment\'s answer at index 1 whatever the step answered', async () => {

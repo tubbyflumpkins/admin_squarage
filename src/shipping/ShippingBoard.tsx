@@ -38,7 +38,7 @@ const service = (row: { carrier: string | null; service: string | null }) => [ro
 /** Fewer labels on record than boxes, said in the row: its order's card reads the rest. */
 const fewerLabels = (labelUrl: string | null): string | null => {
   const short = labelsShort(decodeLabels(labelUrl, null))
-  return short === null ? null : `${short.read} of ${short.boxes} labels read`
+  return short === null ? null : `${short.read} of ${short.boxes} labels ${short.missing === 0 ? 'made' : 'read'}`
 }
 
 /**

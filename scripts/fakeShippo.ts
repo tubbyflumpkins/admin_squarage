@@ -20,11 +20,11 @@
  *   `error`: 500 and nothing made; `lostafter`: the transaction is made and the connection dropped; `lostbefore`: connection dropped, nothing made;
  *   `slowafter`: made, answered only after `delayMs`; `notjson`: made, a 200 that is not JSON; `queued`: made, WAITING until /__fake/finish; `results`:
  *   a multi-parcel answer as `{ results: [...] }`; `late`: the connection is dropped and nothing made until /__fake/land; `slowsecond`: a multi-parcel
- *   purchase whose first label is made and whose others are WAITING until /__fake/finish), /__fake/refund `{ mode: ok | refused | error | refunderror | refusesecond | lost }` (lost: the refund is answered QUEUED and the transaction stays SUCCESS; refunderror: the transaction becomes REFUNDERROR; refusesecond: the second refund asked is refused), /__fake/land, /__fake/list `{ mode: ok | error | short | siblingserror }` (the
+ *   purchase whose first label is made and whose others are WAITING until /__fake/finish; `failsecond`: a multi-parcel purchase whose first label is made and whose others are in ERROR, no label made), /__fake/refund `{ mode: ok | refused | error | refunderror | refusesecond | lost }` (lost: the refund is answered QUEUED and the transaction stays SUCCESS; refunderror: the transaction becomes REFUNDERROR; refusesecond: the second refund asked is refused), /__fake/land, /__fake/list `{ mode: ok | error | short | siblingserror }` (the
  *   transactions list. `error`: every list is a 500. The next two touch only the list of a rate that HAS transactions, so the check before a purchase still
  *   passes and the read of the other labels after it does not: `short` answers with the rate's first transaction alone, as if the others were not listed
- *   yet; `siblingserror` answers 500), /__fake/track `{ status }` (the tracking word a transaction now carries: TRANSIT, DELIVERED, ...), /__fake/finish (waiting
- *   transactions become SUCCESS), /__fake/calls (every label call: `{ method, path, body }`, no key), /__fake/transactions (what the fake holds).
+ *   yet; `siblingserror` answers 500. Two answers of a Shippo that did not do as asked, which must never read as a whole list: `nofilter` gives every transaction of the account whatever `rate` says; `smallpages` gives a rate's list one row a page, with a `next`), /__fake/track `{ status }` (the tracking word a transaction now carries: TRANSIT, DELIVERED, ...), /__fake/finish (waiting
+ *   transactions become SUCCESS), /__fake/settle (refunds that were asked become final: REFUNDPENDING becomes REFUNDED), /__fake/calls (every label call: `{ method, path, body }`, no key), /__fake/transactions (what the fake holds).
  *
  * A test reads and steers it under /__fake/:
  * - GET /__fake/requests: every shipment asked for so far, `{ auth, body }` (the JSON as sent)
@@ -40,8 +40,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 export type FakeShippoRequest = { auth: string | null; body: unknown }
 export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'noratesbusy' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
 
-export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results' | 'late' | 'slowsecond'
-export type FakeListMode = 'ok' | 'error' | 'short' | 'siblingserror'
+export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results' | 'late' | 'slowsecond' | 'failsecond'
+export type FakeListMode = 'ok' | 'error' | 'short' | 'siblingserror' | 'nofilter' | 'smallpages'
 
 type FakeRate = { id: string; amount: string; provider: string; name: string; token: string; parcels: number; shipment: string }
 type FakeShipment = { id: string; metadata: string; address_to: unknown; parcels: unknown[] }
@@ -49,7 +49,7 @@ type FakeTransaction = {
   id: string
   rate: string
   metadata: string
-  status: 'SUCCESS' | 'ERROR' | 'WAITING' | 'REFUNDPENDING' | 'REFUNDERROR'
+  status: 'SUCCESS' | 'ERROR' | 'WAITING' | 'REFUNDPENDING' | 'REFUNDERROR' | 'REFUNDED'
   tracking: string
   trackingStatus: string
   amount: string
@@ -201,7 +201,7 @@ async function labelCalls(state: State, request: IncomingMessage, response: Serv
     const made: FakeTransaction[] = []
     for (let parcel = 0; parcel < rate.parcels; parcel += 1) {
       state.counter += 1
-      made.push({ id: `txn_fake_${state.counter}`, rate: rate.id, metadata: parcel === 0 ? String(body.metadata ?? '') : '', status: mode === 'queued' || (mode === 'slowsecond' && parcel > 0) ? 'WAITING' : 'SUCCESS', tracking: `FAKE${100_000 + state.counter}`, trackingStatus: 'UNKNOWN', amount: rate.amount, provider: rate.provider, name: rate.name, token: rate.token, createdAt: new Date().toISOString(), messages: [] })
+      made.push({ id: `txn_fake_${state.counter}`, rate: rate.id, metadata: parcel === 0 ? String(body.metadata ?? '') : '', status: mode === 'queued' || (mode === 'slowsecond' && parcel > 0) ? 'WAITING' : mode === 'failsecond' && parcel > 0 ? 'ERROR' : 'SUCCESS', tracking: `FAKE${100_000 + state.counter}`, trackingStatus: 'UNKNOWN', amount: rate.amount, provider: rate.provider, name: rate.name, token: rate.token, createdAt: new Date().toISOString(), messages: [] })
     }
     state.transactions.push(...made)
     if (mode === 'lostafter') return void request.socket.destroy()
@@ -219,9 +219,10 @@ async function labelCalls(state: State, request: IncomingMessage, response: Serv
   if (path === '/transactions/' && request.method === 'GET') {
     if (state.list === 'error') return reply(response, 500, { detail: 'fake failure' })
     const rate = url.searchParams.get('rate')
-    const size = Math.min(100, Math.max(1, Number(url.searchParams.get('results') ?? 25)))
+    // `smallpages`: the page size asked for is not honoured (a rate's list comes a row at a time, with a `next`); `nofilter`: the `rate` filter is not applied
+    const size = rate !== null && state.list === 'smallpages' ? 1 : Math.min(100, Math.max(1, Number(url.searchParams.get('results') ?? 5)))
     const page = Math.max(1, Number(url.searchParams.get('page') ?? 1))
-    let all = state.transactions.filter((one) => rate === null || one.rate === rate)
+    let all = state.transactions.filter((one) => rate === null || state.list === 'nofilter' || one.rate === rate)
     // The read of a bought rate's labels, failing or short: the rate's other transactions are there, and this answer does not show them
     if (rate !== null && all.length > 0 && state.list === 'siblingserror') return reply(response, 500, { detail: 'fake failure' })
     if (rate !== null && state.list === 'short') all = all.slice(0, 1)
@@ -295,6 +296,10 @@ export function startFakeShippo(port: number): Promise<Server> {
       }
       if (path === '/__fake/finish' && request.method === 'POST') {
         for (const one of state.transactions) if (one.status === 'WAITING') one.status = 'SUCCESS'
+        return reply(response, 200, {})
+      }
+      if (path === '/__fake/settle' && request.method === 'POST') {
+        for (const one of state.transactions) if (one.status === 'REFUNDPENDING') one.status = 'REFUNDED'
         return reply(response, 200, {})
       }
       if (path === '/__fake/calls' && request.method === 'GET') return reply(response, 200, state.calls)

@@ -53,6 +53,12 @@ test('on their way: a shipment saved with fewer labels than boxes says so in its
   expect(within(way).getByRole('link', { name: /Print label/ })).toHaveAttribute('href', 'https://shippo.test/1.pdf')
 })
 
+test('on their way: one whose other label failed at Shippo says how many were made, not "read" (re-review R5)', () => {
+  const failed = JSON.stringify({ labels: ['https://shippo.test/1.pdf'], transactions: ['tx1'], boxes: 2, failed: 1 })
+  render(<ShippingBoard board={{ ...board, onTheirWay: [{ ...board.onTheirWay[0], labelUrl: failed }, board.onTheirWay[1]] }} today="2026-12-16" />)
+  expect(within(screen.getByRole('region', { name: 'On their way' })).getByText('1 of 2 labels made')).toBeInTheDocument()
+})
+
 test('delivered lately lists what arrived', () => {
   render(<ShippingBoard board={board} today="2026-12-16" />)
   const done = screen.getByRole('region', { name: 'Delivered lately' })
