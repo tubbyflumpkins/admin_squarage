@@ -106,7 +106,7 @@ test.each([
 
 test.each([
   [{ kind: 'held' } as const, { ok: true, data: { message: 'Held: this machine does not mail that address. It sends in production.' } }],
-  [{ kind: 'off' } as const, { ok: false, message: 'Email is not set up on this machine.' }],
+  [{ kind: 'off' } as const, { ok: false, message: 'Email is not set up yet.' }],
   [{ kind: 'not_sent', reason: 'Not sent: the order is not a pickup.' } as const, { ok: false, message: 'Not sent: the order is not a pickup.' }],
   [{ kind: 'failed', reason: 'The send failed.' } as const, { ok: false, message: 'It did not send. The send failed.' }],
 ])('what the sender says is the answer: %j', async (outcome, expected) => {

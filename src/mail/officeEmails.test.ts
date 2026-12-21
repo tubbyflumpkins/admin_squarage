@@ -2,7 +2,7 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { ORDER_EMAIL_KINDS } from '@/db/schema'
 import { EMAIL_KINDS, OFFICE_KINDS, buildOrderEmail, emailKindOf, sendOrderEmail, type EmailRow, type MailDeps, type OrderFacts } from './orderMail'
 import { queueOfficeEmail } from './orderMailStatements'
-import { sendAnswer } from './outcome'
+import { sendAnswer, testSendAnswer } from './outcome'
 import type { MailMessage } from './send'
 import { sampleEmail, TEMPLATE_NAMES, TEMPLATES } from './samples'
 import { KIND_WORDS, RECEIPT_SENT_WORDS, emailLine } from './states'
@@ -103,7 +103,8 @@ test('the receipt of an order not paid says what is due; how it was paid is neve
 test.each(['in_production', 'built', 'receipt'] as const)('%s is not built for a cancelled order, one with no page, or with no site set', (kind) => {
   expect(buildOrderEmail(kind, facts({ cancelled: true }), SITE)).toEqual({ problem: 'Not sent: the order was cancelled.' })
   expect(buildOrderEmail(kind, facts({ statusToken: null }), SITE)).toEqual({ problem: 'Not sent: the order has no page to link to.' })
-  expect(buildOrderEmail(kind, facts(), null)).toEqual({ problem: expect.stringContaining('STORE_SITE_URL') })
+  // Words the office reads on an order's page for the weeks before the website's switch: no variable's name, no "this machine"
+  expect(buildOrderEmail(kind, facts(), null)).toEqual({ problem: "Not sent: the website's order page is not switched on yet." })
 })
 
 // THE SENDER'S OWN CHECK OF THE STEP: the queue checks it when a row is made (queueOfficeEmail); a row that
@@ -225,10 +226,17 @@ test('the queue statement: one statement, the row to the order\'s own address, n
   expect(params.filter((param) => typeof param === 'string' && param.includes('@'))).toEqual([])
 })
 
+test('testSendAnswer: what Send me a test says. A hold starts with "Held" (the go-live checklist stops on that word) and names no variable', () => {
+  expect(testSendAnswer({ kind: 'sent', id: 'r1' })).toEqual({ ok: true, data: { message: 'Test sent to you.' } })
+  expect(testSendAnswer({ kind: 'off' })).toEqual({ ok: false, message: 'Email is not set up yet.' })
+  expect(testSendAnswer({ kind: 'held', reason: 'Held: this machine mails only its allowed address.' })).toEqual({ ok: false, message: 'Held: this machine does not mail your address. It sends in production.' })
+  expect(testSendAnswer({ kind: 'failed', reason: 'The send failed.' })).toEqual({ ok: false, message: 'It did not send. The send failed.' })
+})
+
 test('sendAnswer: what a press is told', () => {
   expect(sendAnswer({ kind: 'sent' })).toEqual({ ok: true, data: { message: 'Sent.' } })
   expect(sendAnswer({ kind: 'held' })).toEqual({ ok: true, data: { message: 'Held: this machine does not mail that address. It sends in production.' } })
-  expect(sendAnswer({ kind: 'off' })).toEqual({ ok: false, message: 'Email is not set up on this machine.' })
+  expect(sendAnswer({ kind: 'off' })).toEqual({ ok: false, message: 'Email is not set up yet.' })
   expect(sendAnswer({ kind: 'taken' })).toEqual({ ok: false, message: 'That email is sent or being sent already.' })
   expect(sendAnswer({ kind: 'not_sent', reason: 'Not sent: the order was cancelled.' })).toEqual({ ok: false, message: 'Not sent: the order was cancelled.' })
   expect(sendAnswer({ kind: 'failed', reason: 'The send failed.' })).toEqual({ ok: false, message: 'It did not send. The send failed.' })

@@ -257,11 +257,11 @@ describe('Ready for pickup... asks whether to email the customer first', () => {
   })
 
   test('an email that does not go still leaves the order ready: the dialog closes and says so', async () => {
-    vi.mocked(emailOrder).mockResolvedValue({ ok: false, message: 'Email is not set up on this machine.' })
+    vi.mocked(emailOrder).mockResolvedValue({ ok: false, message: 'Email is not set up yet.' })
     const dialog = await open()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Mark ready' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(await screen.findByText('Ready for pickup. The email did not go: Email is not set up on this machine.')).toBeInTheDocument()
+    expect(await screen.findByText('Ready for pickup. The email did not go: Email is not set up yet.')).toBeInTheDocument()
   })
 
   test('held on this machine is said as it is', async () => {

@@ -277,6 +277,7 @@ describe('buying', () => {
   test('a key the guard refuses stops before any row or call', async () => {
     const { deps, log } = setup({ shippo: { ready: () => { throw new ShippoError('refused') } } })
     expect(await buyLabel(press(), deps)).toEqual({ ok: false, message: NOT_SET_UP })
+    expect(NOT_SET_UP).toBe('Shippo is not set up yet.')
     expect(log).toEqual([])
   })
 

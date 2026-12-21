@@ -14,7 +14,7 @@ import { admin, creator } from './users'
 // (scripts/e2eEnv.ts), so nothing here can send: a press queues its row, and the answer says email is not set up.
 ownRows()
 
-const NOT_SET_UP = 'Email is not set up on this machine.'
+const NOT_SET_UP = 'Email is not set up yet.'
 const emailAct = (page: Page, baseURL: string | undefined, input: unknown) => callAction(page, baseURL, '/orders', 'orders/emailActions.ts', 'emailOrder', input)
 const mailOf = (orderId: string) => database()`select id, kind, to_email as to, status, error, shipment_id from order_emails where order_id = ${orderId} order by kind`
 

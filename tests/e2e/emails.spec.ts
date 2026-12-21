@@ -95,7 +95,7 @@ test('the templates: each one rendered with the invented order, at phone and des
   await expect(frame).toHaveAttribute('srcdoc', /Paid Dec 5, 2026 online\./)
 
   await page.getByRole('button', { name: 'Send me a test' }).click()
-  await expect(page.getByText('Email is not set up on this machine.')).toBeVisible()
+  await expect(page.getByText('Email is not set up yet.')).toBeVisible()
   // Tests are not written to the log
   expect(Number((await database()`select count(*)::int as n from order_emails`)[0].n)).toBe(before)
 })
@@ -132,7 +132,7 @@ test('the log says each state in words, shows the recipient and the error, links
 
   // Opening the screen sent nothing and changed nothing; pressing Send with no key claims nothing
   await row(waiting).getByRole('button', { name: 'Send now' }).click()
-  await expect(page.getByText('Email is not set up on this machine.')).toBeVisible()
+  await expect(page.getByText('Email is not set up yet.')).toBeVisible()
   const [after] = await database()`select status, error from order_emails where order_id = ${waiting.id}`
   expect(after).toEqual({ status: 'queued', error: null })
 

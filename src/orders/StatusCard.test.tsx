@@ -260,12 +260,12 @@ describe('the email about the step the order is at', () => {
   })
 
   test('one that waits or failed says so and can be sent now', async () => {
-    vi.mocked(emailOrder).mockResolvedValue({ ok: false, message: 'Email is not set up on this machine.' })
+    vi.mocked(emailOrder).mockResolvedValue({ ok: false, message: 'Email is not set up yet.' })
     render(card(order(), offer({ line: 'Customer email waiting', again: true })))
     expect(screen.getByRole('link', { name: 'Customer email waiting' })).toHaveAttribute('href', '/emails')
     await userEvent.click(screen.getByRole('button', { name: 'Send it now' }))
     await userEvent.click(screen.getByRole('button', { name: 'Send it?' }))
-    expect(await screen.findByText('Email is not set up on this machine.')).toBeInTheDocument()
+    expect(await screen.findByText('Email is not set up yet.')).toBeInTheDocument()
   })
 
   test('nothing is offered with no email address, at a step with no email, for another step\'s email, or when the page could not read it', () => {

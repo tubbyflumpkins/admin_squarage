@@ -14,7 +14,7 @@ import type { ReceiptLink } from './receiptLink'
 
 const NO_LINK: Record<'no_link' | 'no_site', string> = {
   no_link: 'This order has no receipt link yet.',
-  no_site: 'The website address is not set on this machine, so the link cannot be shown.',
+  no_site: "The website's order page is not switched on yet.",
 }
 
 /**

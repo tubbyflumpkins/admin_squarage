@@ -1019,7 +1019,7 @@ describe('a voided shipment whose label still stands at Shippo: the refund never
     // a machine with no usable key says that, once
     live.rows = [voided(short({ settled: true }))]
     vi.mocked(listLabelsOf).mockRejectedValue(new ShippoError('refused'))
-    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo is not set up on this machine.' })
+    expect(await refreshTracking({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo is not set up yet.' })
     // the list was read and a label put on record, then Shippo dropped: "Nothing changed" would not be true, so it is not said
     live.rows = [voided(short()), [{ id: 's1' }]]
     live.executed = []

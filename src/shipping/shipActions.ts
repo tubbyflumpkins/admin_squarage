@@ -147,7 +147,7 @@ export async function getLabelPrices(input: unknown): Promise<ActionResult<Label
       }
     } catch (error) {
       logFailure('label prices', error)
-      if (error instanceof ShippoError && error.kind === 'refused') return fail(`Shippo is not set up on this machine.`)
+      if (error instanceof ShippoError && error.kind === 'refused') return fail(`Shippo is not set up yet.`)
       return fail(error instanceof ShippoError && error.kind === 'rejected' ? 'Shippo could not price that address or those boxes. Check them.' : SHIPPO_DOWN)
     }
     // The cheapest of each service
@@ -312,7 +312,7 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     } catch (error) {
       if (!(error instanceof ShippoError)) throw error
       logFailure('void list', error)
-      return fail(error.kind === 'refused' ? 'Shippo is not set up on this machine.' : `${LIST_UNREAD} Nothing was voided. Try again.`)
+      return fail(error.kind === 'refused' ? 'Shippo is not set up yet.' : `${LIST_UNREAD} Nothing was voided. Try again.`)
     }
     const ids = stored.transactionIds
     // A label Shippo is still making cannot be given back yet, and the shipment is not voided while one is
@@ -455,7 +455,7 @@ export async function refreshTracking(input: unknown): Promise<ActionResult<{ me
         } catch (error) {
           if (!(error instanceof ShippoError)) throw error
           logFailure('refund list', error)
-          if (error.kind === 'refused') return fail('Shippo is not set up on this machine.')
+          if (error.kind === 'refused') return fail('Shippo is not set up yet.')
           unread = ` ${LIST_UNREAD} Try again.`
         }
       }
@@ -549,7 +549,7 @@ export async function readShipmentLabels(input: unknown): Promise<ActionResult<{
     } catch (error) {
       if (!(error instanceof ShippoError)) throw error
       logFailure('labels', error)
-      return fail(error.kind === 'refused' ? 'Shippo is not set up on this machine.' : `${LIST_UNREAD} Nothing changed. Try again.`)
+      return fail(error.kind === 'refused' ? 'Shippo is not set up yet.' : `${LIST_UNREAD} Nothing changed. Try again.`)
     }
     revalidateOffice()
     const still = labelsShort(read)

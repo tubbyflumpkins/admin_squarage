@@ -23,7 +23,7 @@ export const E2E_STORE_ENV = {
   STORE_PHOTO_ORIGIN: '',
   STORE_SITE_URL: E2E_STORE_SITE_URL,
   STORE_TEST_FLAT_RATE_CENTS: String(E2E_TEST_FLAT_RATE_CENTS),
-  // Mail: the run has no key and no allowed address, whatever .env.local holds, so nothing can leave it (Emails tab: "Email is not set up on this machine.")
+  // Mail: the run has no key and no allowed address, whatever .env.local holds, so nothing can leave it (Emails tab: "Email is not set up yet.")
   RESEND_API_KEY: '',
   MAIL_ALLOWED_TO: '',
   // The studio's number for texts is invented too (a 555-01xx number is never a real one), so the run never shows the machine's own

@@ -33,7 +33,7 @@ import { RELEASE_AFTER_MS, decodeLabels, encodeLabels, reencode, orderMark, plai
 // our request gave up, and a release lets the office buy another label for the order.
 
 export const BUSY = 'A label was bought, or is being bought, for this order a moment ago. Look at its shipments first.'
-export const NOT_SET_UP = 'Shippo is not set up on this machine.'
+export const NOT_SET_UP = 'Shippo is not set up yet.'
 export const NO_ANSWER = 'We could not confirm this label. Check again.'
 export const PRICE_CHANGED = 'The price changed. Get label prices again.'
 export const NOT_NOW = 'This order cannot get a label now. It must be paid, not cancelled, not refunded, and a carrier delivery.'

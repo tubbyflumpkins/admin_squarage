@@ -49,10 +49,10 @@ test('what the sender answers is said: held as it is, a refusal beside the butto
   await userEvent.click(screen.getByRole('button', { name: 'Email the receipt' }))
   await userEvent.click(screen.getByRole('button', { name: 'Send it?' }))
   expect(await screen.findByText('Held: this machine does not mail that address. It sends in production.')).toBeInTheDocument()
-  vi.mocked(emailOrder).mockResolvedValueOnce({ ok: false, message: 'Email is not set up on this machine.' })
+  vi.mocked(emailOrder).mockResolvedValueOnce({ ok: false, message: 'Email is not set up yet.' })
   await userEvent.click(await screen.findByRole('button', { name: 'Email the receipt' }))
   await userEvent.click(screen.getByRole('button', { name: 'Send it?' }))
-  expect(await screen.findByText('Email is not set up on this machine.')).toBeInTheDocument()
+  expect(await screen.findByText('Email is not set up yet.')).toBeInTheDocument()
 })
 
 test('an order with no email address says so and cannot be mailed; the link is still there to copy', () => {
@@ -70,7 +70,7 @@ test('a cancelled order, or one refunded in full, is not offered the email; its 
 
 test.each([
   ['no_link', 'This order has no receipt link yet.'],
-  ['no_site', 'The website address is not set on this machine, so the link cannot be shown.'],
+  ['no_site', "The website's order page is not switched on yet."],
 ] as const)('with no link to show (%s) it says why, and offers neither the copy nor the email', (why, words) => {
   card({ link: { address: null, why } })
   expect(screen.getByText(words)).toBeInTheDocument()

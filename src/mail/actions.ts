@@ -4,12 +4,11 @@ import { z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { welcomeLinkOf } from '@/email-capture/discount'
 import { failureOf } from '@/lib/action'
-import { fail, ok, type ActionResult } from '@/lib/result'
+import type { ActionResult } from '@/lib/result'
 import { textNumberOf } from '@/orders/customer'
 import { revalidateOffice } from '@/lib/revalidate'
-import { NOT_SET_UP } from './orderMail'
 import { sendRow } from './orderMailLive'
-import { sendAnswer } from './outcome'
+import { sendAnswer, testSendAnswer } from './outcome'
 import { readSamplePhotos } from './queries'
 import { sampleEmail, TEMPLATES } from './samples'
 import { sendMail } from './send'
@@ -48,16 +47,7 @@ export async function sendTestEmail(input: unknown): Promise<ActionResult<{ mess
       idempotencyKey: `test-email/${randomUUID()}`,
       tags: [{ name: 'category', value: 'test' }],
     })
-    switch (result.kind) {
-      case 'off':
-        return fail(NOT_SET_UP)
-      case 'held':
-        return fail('This machine does not mail your address. Set MAIL_ALLOWED_TO to it to try the test here.')
-      case 'failed':
-        return fail(`It did not send. ${result.reason}`)
-      case 'sent':
-        return ok({ message: 'Test sent to you.' })
-    }
+    return testSendAnswer(result)
   } catch (error) {
     return failureOf(error)
   }

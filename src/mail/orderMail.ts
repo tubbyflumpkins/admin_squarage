@@ -15,7 +15,7 @@ import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, 
 // - `Held: ...` (HELD_WORDS): the guard refused the address on this machine; the email is fine and goes in production.
 
 export { SENDING_PREFIX, SENDING_STALE_MS } from './marks'
-export const NOT_SET_UP = 'Email is not set up on this machine.'
+export const NOT_SET_UP = 'Email is not set up yet.'
 
 /**
  * The emails an order can send (order_emails.kind; the schema's list, held equal by a test). `confirmation` is
@@ -118,7 +118,7 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
   // (facts read by older code say nothing of how the order was paid: Stripe's money then counts, as it always did)
   if (refundedAll(money)) return { problem: 'Not sent: the order was refunded in full.' }
   if (facts.cancelled) return { problem: 'Not sent: the order was cancelled.' }
-  if (siteUrl === null) return { problem: 'Not sent: STORE_SITE_URL is not set, so the order link cannot be made.' }
+  if (siteUrl === null) return { problem: "Not sent: the website's order page is not switched on yet." }
   if (facts.statusToken === null) return { problem: 'Not sent: the order has no page to link to.' }
   const link = orderUrl(siteUrl, facts.statusToken)
   const lines = answerLines({ lines: facts.lines, frozen: facts.frozen })
