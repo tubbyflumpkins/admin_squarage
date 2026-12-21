@@ -36,6 +36,23 @@ export function parcelLimitProblem(box: BoxSize): string | null {
 export type BoxText = { length: string; width: string; height: string; weight: string }
 export const BLANK_BOX: BoxText = { length: '', width: '', height: '', weight: '' }
 
+const boxWords = (box: BoxText) => `${box.length} × ${box.width} × ${box.height} in, ${box.weight} lb`
+
+/**
+ * An order's boxes as the products give them, in a line or a few: "1 box, 40 × 20 × 8 in, 35 lb, from the
+ * product". Several alike are said once ("3 boxes, each ..."); several that differ get a line each under a first
+ * line that counts them. `products` is how many of the order's lines gave boxes: more than one, and it reads
+ * "from the products". No box gives no line.
+ */
+export function boxesInWords(boxes: readonly BoxText[], products = 1): string[] {
+  if (boxes.length === 0) return []
+  const from = products > 1 ? 'from the products' : 'from the product'
+  if (boxes.length === 1) return [`1 box, ${boxWords(boxes[0])}, ${from}`]
+  const alike = boxes.every((box) => boxWords(box) === boxWords(boxes[0]))
+  if (alike) return [`${boxes.length} boxes, each ${boxWords(boxes[0])}, ${from}`]
+  return [`${boxes.length} boxes, ${from}`, ...boxes.map((box, at) => `Box ${at + 1}: ${boxWords(box)}`)]
+}
+
 export const BOX_FIELDS = ['lengthIn', 'widthIn', 'heightIn', 'weightLb'] as const
 export type BoxField = (typeof BOX_FIELDS)[number]
 const FIELD_WORD: Record<BoxField, string> = { lengthIn: 'length', widthIn: 'width', heightIn: 'height', weightLb: 'weight' }

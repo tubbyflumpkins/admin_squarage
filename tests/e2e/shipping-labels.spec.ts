@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { E2E_STORE_API_SECRET } from '../../scripts/e2eEnv'
 import { todayInStudio } from '@/kit/days'
+import { orderNumber } from '@/orders/order'
 import { RELEASE_AFTER_MS } from '@/shipping/labels'
 import { addByHandBatch, beginBuying } from '@/shipping/shipStatements'
 import { deleteOrdersNamed, deleteProductsNamed, e2eDatabase as database } from './database'
@@ -11,7 +12,7 @@ import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
 // Shipping an order (task A6) through the run's servers and the fake Shippo (scripts/fakeShippo.ts): the order page's
-// Shipping card (prices, buy, check again, void, by hand, local delivery and pickup, the address), the Shipping page,
+// Shipping card (prices, buy, check again, void, by hand, the address it reads; a local delivery or a pickup has none), the Shipping page,
 // and what the customer's status call says. Every order is "E2E ship: …", with a product, a checkout and an invented
 // address, and is deleted after each test (its shipments and email rows with it); the ship-from setting is put back
 // as found. No mail key is set in this run, so the shipped email stays queued. Names and addresses are invented.
@@ -117,11 +118,23 @@ async function signIn(context: Parameters<Parameters<typeof test>[2]>[0]['contex
 
 const shipmentsOf = (orderId: string) =>
   database()`select id, status, carrier, service, tracking_number, tracking_url, label_url, shippo_transaction_id, cost_cents, shipped_at is not null as shipped, delivered_at is not null as delivered from shipments where order_id = ${orderId} order by created_at`
+/** The order's step as stored (null: placed). */
+const stepOf = async (orderId: string) => (await database()`select step from orders where id = ${orderId}`)[0].step as string | null
 const emailsOf = (orderId: string) => database()`select id, kind, status, error, shipment_id, to_email from order_emails where order_id = ${orderId} and kind = 'shipped' order by created_at`
 const statusOf = async (request: Parameters<Parameters<typeof test>[2]>[0]['request'], token: string) => {
   const response = await request.get(`/api/store/order/${token}`, { headers: { Authorization: `Bearer ${E2E_STORE_API_SECRET}`, 'x-forwarded-for': `e2e-${crypto.randomUUID()}` } })
   expect(response.status()).toBe(200)
   return (await response.json()) as { state: string; shipments: Record<string, unknown>[] }
+}
+
+/** The order's steps, as the Status card's row draws them. */
+const stepsRow = (page: Page) => card(page, 'Status').getByRole('list', { name: 'Status of the order' })
+/** The Customer card's form, opened. */
+async function customerForm(page: Page) {
+  await card(page, 'Customer').getByRole('button', { name: 'Edit' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Customer' })
+  await expect(dialog).toBeVisible()
+  return dialog
 }
 
 /** The card's two presses. */
@@ -145,9 +158,13 @@ test.describe('buying a label', () => {
     const errors = errorsOf(page)
     await page.goto(`/orders/${order.id}`)
     const shipping = card(page, 'Shipping')
-    await expect(shipping.getByText('UPS Ground')).toBeVisible()
-    await expect(shipping.getByText('$15.00', { exact: true })).toBeVisible()
-    await expect(shipping.getByLabel('Length, inches')).toHaveValue('40')
+    // what the customer chose and paid is on the Customer card and the Receipt; the Shipping card says where the label goes and the product's boxes, in a line
+    await expect(card(page, 'Customer').getByText('UPS Ground')).toBeVisible()
+    await expect(card(page, 'Receipt').getByText('$15.00', { exact: true })).toBeVisible()
+    await expect(shipping.getByText('Label to')).toBeVisible()
+    await expect(shipping.getByText('1 box, 40 × 20 × 8 in, 35 lb, from the product')).toBeVisible()
+    await expect(shipping.getByLabel('Length, inches')).toHaveCount(0)
+    await expect(shipping.getByRole('button', { name: 'Change address' })).toHaveCount(0)
     await expect(shipping.getByRole('button', { name: /^Buy label/ })).toHaveCount(0)
     await page.setViewportSize({ width: 1280, height: 900 })
     await shot(page, 'card-before-buying')
@@ -274,6 +291,10 @@ test.describe('buying a label', () => {
     const order = await seed()
     await page.goto(`/orders/${order.id}`)
     const shipping = card(page, 'Shipping')
+    // the product's box is a line until Change boxes opens the fields on it
+    await expect(shipping.getByRole('button', { name: 'Add a box' })).toHaveCount(0)
+    await shipping.getByRole('button', { name: 'Change boxes' }).click()
+    await expect(shipping.getByRole('group', { name: 'Box 1' }).getByLabel('Length, inches')).toHaveValue('40')
     await shipping.getByRole('button', { name: 'Add a box' }).click()
     const box2 = shipping.getByRole('group', { name: 'Box 2' })
     await box2.getByLabel('Length, inches').fill('10')
@@ -644,9 +665,9 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect(text).toContain('A voided label has no email to send.')
     // the order is in Waiting to ship again
     await page.goto('/orders/shipping')
-    await expect(page.getByRole('link', { name: `Order ${order.number}` }).first()).toBeVisible()
-    await expect(page.getByRole('region', { name: 'Waiting to ship' }).getByRole('link', { name: `Order ${order.number}` })).toBeVisible()
-    await expect(page.getByRole('region', { name: 'On their way' }).getByRole('link', { name: `Order ${order.number}` })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: `Order ${orderNumber(order.number)}` }).first()).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Waiting to ship' }).getByRole('link', { name: `Order ${orderNumber(order.number)}` })).toBeVisible()
+    await expect(page.getByRole('region', { name: 'On their way' }).getByRole('link', { name: `Order ${orderNumber(order.number)}` })).toHaveCount(0)
   })
 
   test('a void after the shipped email went out tells the office what the customer holds; the refund is only asked', async ({ page, context, baseURL }) => {
@@ -671,11 +692,13 @@ test.describe('giving a label back, tracking, by hand', () => {
     const order = await seed()
     const shipping = await bought(page, order)
     await expect(shipping.getByText('A label was bought for the old address.')).toHaveCount(0)
-    await shipping.getByRole('button', { name: 'Change address' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Change address' })
-    await dialog.getByLabel('Street').fill('99 Moved Road')
+    // the address is changed on the Customer card's form, the one place it is
+    const dialog = await customerForm(page)
+    await dialog.getByRole('group', { name: 'Address' }).getByLabel('Street').fill('99 Moved Road')
     await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toBeHidden()
     await expect(shipping.getByText('A label was bought for the old address. Void it and buy again.')).toBeVisible()
+    await expect(shipping.getByText('Changed after payment')).toBeVisible()
     await shot(page, 'card-address-changed-after-label')
   })
 
@@ -693,17 +716,27 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect(await emailsOf(order.id)).toHaveLength(1)
   })
 
-  test('a cancelled order with a live label shows no Shipped badge in the order page\'s header, where the list shows none either', async ({ page, context, baseURL }) => {
+  test('a cancelled order with a live label: the header says Cancelled and never where the package is, the steps are gone, and the Shipping card keeps the label with nothing to buy', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()
     await database()`insert into shipments (id, order_id, carrier, service, tracking_number, status, shipped_at, created_at, updated_at) values (${crypto.randomUUID()}, ${order.id}, 'UPS', 'Ground', 'CX1', 'shipped', now(), now(), now())`
     await page.goto(`/orders/${order.id}`)
     const header = page.locator('header').filter({ has: page.getByRole('heading', { level: 1 }) })
-    await expect(header.getByText('Shipped', { exact: true })).toHaveCount(1)
+    const shipping = card(page, 'Shipping')
+    // where the package is belongs to the steps and the Shipping card, never the header (it holds the money and Cancelled)
+    await expect(shipping.getByRole('group', { name: 'UPS Ground' })).toBeVisible()
+    await expect(stepsRow(page)).toBeVisible()
+    await expect(header.getByText('Paid', { exact: true })).toBeVisible()
+    await expect(header.getByText(/^(Shipped|Arrived)$/)).toHaveCount(0)
     await database()`update orders set cancelled_at = now() where id = ${order.id}`
     await page.reload()
-    await expect(header.getByText('Shipped', { exact: true })).toHaveCount(0)
-    await expect(header.getByText('Arrived', { exact: true })).toHaveCount(0)
+    await expect(header.getByText('Cancelled', { exact: true })).toBeVisible()
+    await expect(header.getByText(/^(Shipped|Arrived)$/)).toHaveCount(0)
+    // a cancelled order has no steps; its label is still there to void, and nothing more can be bought
+    await expect(shipping.getByRole('group', { name: 'UPS Ground' })).toBeVisible()
+    await expect(card(page, 'Status')).toHaveCount(0)
+    await expect(shipping.getByText('This order is cancelled. No label can be bought.')).toBeVisible()
+    await expect(shipping.getByRole('button', { name: /Get label prices|Buy another label|Add tracking by hand/ })).toHaveCount(0)
   })
 
   test('an address with accented and non-Latin text is found equal by the insert itself (no case folding to disagree)', async () => {
@@ -1102,9 +1135,13 @@ test.describe('giving a label back, tracking, by hand', () => {
     await signIn(context, baseURL)
     const order = await seed()
     const shipping = await bought(page, order)
+    expect(await stepOf(order.id)).toBe('shipped')
     await shipping.getByRole('button', { name: 'Mark delivered' }).click()
     await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('delivered')
     expect((await statusOf(request, order.token)).state).toBe('delivered')
+    // the order's step went with it, and the Status row says so
+    expect(await stepOf(order.id)).toBe('delivered')
+    await expect(stepsRow(page).locator('button[aria-current="step"]')).toHaveText('Delivered')
   })
 
   test('Mark delivered on a Shippo label can be undone: back to shipped with no delivered day, Void label shows again, and the carrier\'s word may deliver it again (review 2, I3)', async ({ page, context, baseURL, request }) => {
@@ -1131,6 +1168,9 @@ test.describe('giving a label back, tracking, by hand', () => {
     // it goes back to where the carrier says the parcel is (on its way), not a step further back, with no delivered day (re-review R8)
     await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'in_transit', delivered: false })
     expect((await statusOf(request, order.token)).state).toBe('shipped')
+    // the order's step went back with it: on its way is Shipped, for the office and for the customer
+    expect(await stepOf(order.id)).toBe('shipped')
+    await expect(stepsRow(page).locator('button[aria-current="step"]')).toHaveText('Shipped')
     await expect(shipping.getByRole('button', { name: 'Void label' })).toBeVisible()
     await expect(shipping.getByRole('button', { name: 'Undo delivered' })).toHaveCount(0)
     // a carrier that says nothing yet: a second wrong press is undone to shipped
@@ -1140,11 +1180,13 @@ test.describe('giving a label back, tracking, by hand', () => {
     await shipping.getByRole('button', { name: 'Undo delivered' }).click()
     await shipping.getByRole('button', { name: 'Undo it?' }).click()
     await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'shipped', delivered: false })
+    expect(await stepOf(order.id)).toBe('shipped')
     expect((await fakeShippo.calls()).filter((call) => call.path === '/refunds/')).toHaveLength(0)
     // the carrier may deliver it again
     await fakeShippo.track('DELIVERED')
     await shipping.getByRole('button', { name: 'Refresh tracking' }).click()
     await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'delivered', delivered: true })
+    expect(await stepOf(order.id)).toBe('delivered')
   })
 
   test('by hand: an address that is not https is refused; https is taken, the order is shipped, and the email is queued for that shipment only when ticked', async ({ page, context, baseURL, request }) => {
@@ -1173,28 +1215,40 @@ test.describe('giving a label back, tracking, by hand', () => {
     // marked delivered by mistake, it has the same Undo delivered as a label: back to shipped, the tracking kept (re-review R8)
     await shipping.getByRole('button', { name: 'Mark delivered' }).click()
     await expect.poll(async () => (await shipmentsOf(order.id))[0].status).toBe('delivered')
+    expect(await stepOf(order.id)).toBe('delivered')
     await shipping.getByRole('button', { name: 'Undo delivered' }).click()
     await shipping.getByRole('button', { name: 'Undo it?' }).click()
     await expect.poll(async () => (await shipmentsOf(order.id))[0]).toMatchObject({ status: 'shipped', delivered: false, tracking_number: 'FRT-1' })
+    expect(await stepOf(order.id)).toBe('shipped')
     await expect(shipping.getByRole('button', { name: 'Undo delivered' })).toHaveCount(0)
     expect(await fakeShippo.calls()).toEqual([])
   })
 
-  test('a local delivery and a pickup have no label path: one button each, no email, and the order is delivered', async ({ page, context, baseURL, request }) => {
+  test('a local delivery and a pickup have no Shipping card: each is handed over on its Status row, with no shipment, no email and nothing asked of Shippo, and the order is delivered', async ({ page, context, baseURL, request }) => {
     await signIn(context, baseURL)
     const local = await seed({ delivery: 'local_delivery', service: 'Local delivery', who: 'Local' })
     const pickup = await seed({ delivery: 'pickup', service: null, who: 'Pickup' })
-    for (const [order, button] of [[local, 'Mark delivered'], [pickup, 'Mark picked up']] as const) {
+    for (const [order, steps, step] of [
+      [local, ['Placed', 'In production', 'Built', 'Delivered'], 'delivered'],
+      [pickup, ['Placed', 'In production', 'Built', 'Ready for pickup', 'Picked up'], 'picked_up'],
+    ] as const) {
       await page.goto(`/orders/${order.id}`)
-      const shipping = card(page, 'Shipping')
-      await expect(shipping.getByRole('button', { name: 'Get label prices' })).toHaveCount(0)
-      await expect(shipping.getByRole('button', { name: 'Add tracking by hand' })).toHaveCount(0)
+      const row = stepsRow(page)
+      await expect(row.getByRole('button')).toHaveText([...steps])
+      await expect(row.locator('button[aria-current="step"]')).toHaveText('Placed')
+      // the steps are all of it: no Shipping card, so no label, no tracking by hand and no second way to hand it over
+      await expect(card(page, 'Shipping')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: /Get label prices|Add tracking by hand/ })).toHaveCount(0)
       expect((await statusOf(request, order.token)).state).toBe('paid')
-      await shipping.getByRole('button', { name: button, exact: true }).first().click()
-      await expect.poll(async () => (await shipmentsOf(order.id)).length).toBe(1)
-      expect((await shipmentsOf(order.id))[0]).toMatchObject({ status: 'delivered', label_url: null, carrier: null, delivered: true })
+      const last = steps[steps.length - 1]
+      await row.getByRole('button', { name: last, exact: true }).click()
+      await expect(row.locator('button[aria-current="step"]')).toHaveText(last)
+      await expect.poll(() => stepOf(order.id)).toBe(step)
+      expect(await shipmentsOf(order.id)).toHaveLength(0)
       expect(await emailsOf(order.id)).toHaveLength(0)
       expect((await statusOf(request, order.token)).state).toBe('delivered')
+      // still no Shipping card once handed over
+      await expect(card(page, 'Shipping')).toHaveCount(0)
     }
     expect(await fakeShippo.requests()).toHaveLength(0)
   })
@@ -1208,32 +1262,48 @@ test.describe('giving a label back, tracking, by hand', () => {
     expect(await shipmentsOf(local.id)).toHaveLength(0)
   })
 
-  test('an order edited from a carrier delivery to a local one stops offering a label and shows the studio\'s own service', async ({ page, context, baseURL }) => {
+  test('an order edited from a carrier delivery to a local one has no Shipping card and no label to buy, and shows the studio\'s own service', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()
     await database()`update orders set delivery = 'local_delivery' where id = ${order.id}`
     await page.goto(`/orders/${order.id}`)
-    const shipping = card(page, 'Shipping')
-    await expect(shipping.getByRole('button', { name: 'Mark delivered' })).toBeVisible()
-    await expect(shipping.getByRole('button', { name: 'Get label prices' })).toHaveCount(0)
-    await expect(shipping.getByText('UPS Ground')).toHaveCount(0)
+    await expect(stepsRow(page).getByRole('button')).toHaveText(['Placed', 'In production', 'Built', 'Delivered'])
+    await expect(card(page, 'Shipping')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Get label prices' })).toHaveCount(0)
     await expect(card(page, 'Customer').getByText('UPS Ground')).toHaveCount(0)
+    await expect(card(page, 'Customer').getByText('Local delivery', { exact: true })).toBeVisible()
+  })
+
+  test('an order that shipped and was then made a pickup keeps its shipment on a Shipping card, with nothing to buy', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const order = await seed()
+    const shipping = await bought(page, order)
+    await database()`update orders set delivery = 'pickup' where id = ${order.id}`
+    await page.reload()
+    await expect(shipping.getByRole('group', { name: 'UPS Ground' })).toBeVisible()
+    await expect(shipping.getByRole('button', { name: 'Void label' })).toBeVisible()
+    await expect(shipping.getByRole('button', { name: /Get label prices|Buy another label|Add tracking by hand|Mark picked up/ })).toHaveCount(0)
+    await expect(shipping.getByText('Label to')).toHaveCount(0)
   })
 })
 
 test.describe('the address', () => {
-  test('Change address writes the data and the text together and marks the card; the label then goes to the new address', async ({ page, context, baseURL }) => {
+  test('the Customer form changes the address: the data and the text together, the Shipping card marked; the label then goes to the new address', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()
     await page.goto(`/orders/${order.id}`)
     const shipping = card(page, 'Shipping')
     await expect(shipping.getByText('Changed after payment')).toHaveCount(0)
-    await shipping.getByRole('button', { name: 'Change address' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Change address' })
-    await dialog.getByLabel('Street').fill('99 Moved Road')
-    await dialog.getByLabel('City').fill('Dallas')
-    await dialog.getByLabel('ZIP').fill('75201')
+    // the Shipping card reads the address and has no way to change it
+    await expect(shipping.getByRole('button', { name: 'Change address' })).toHaveCount(0)
+    const dialog = await customerForm(page)
+    const address = dialog.getByRole('group', { name: 'Address' })
+    await expect(address.getByLabel('Street')).toHaveValue('12 Invented Street')
+    await address.getByLabel('Street').fill('99 Moved Road')
+    await address.getByLabel('City').fill('Dallas')
+    await address.getByLabel('ZIP').fill('75201')
     await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toBeHidden()
     await expect(shipping.getByText('Changed after payment')).toBeVisible()
     const [row] = await database()`select address, ship_to from orders where id = ${order.id}`
     expect(row.address).toBe('99 Moved Road\nDallas, TX 75201')
@@ -1245,19 +1315,22 @@ test.describe('the address', () => {
     expect((asked.body as { address_to: Record<string, unknown> }).address_to).toMatchObject({ street1: '99 Moved Road', city: 'Dallas', zip: '75201' })
   })
 
-  test('the customer card no longer edits the address text of an order whose address is data', async ({ page, context, baseURL }) => {
+  test('a Customer save must say what its form opened with: one that does not is refused, one that does saves, and one whose order has changed since is refused with the words', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL)
     const order = await seed()
     await page.goto(`/orders/${order.id}`)
-    await card(page, 'Customer').getByRole('button', { name: 'Edit' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Customer' })
-    await expect(dialog.getByLabel('Address')).toHaveCount(0)
-    await expect(dialog.getByText('The address is changed on the Shipping card, with Change address.')).toBeVisible()
-    // and the action refuses an address text sent alone
-    const text = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderDetails', { id: order.id, customerName: order.name, customerEmail: EMAIL, delivery: 'shipping', address: '1 Elsewhere', channel: 'Website' })
-    expect(text).toContain('Change the address with Change address on the Shipping card.')
-    const [row] = await database()`select address from orders where id = ${order.id}`
-    expect(row.address).toBe('12 Invented Street\nAustin, TX 78701')
+    const stored = async () => String((await database()`select address from orders where id = ${order.id}`)[0].address)
+    const opened = { customerName: order.name, customerEmail: EMAIL, customerPhone: '', delivery: 'shipping', channel: 'Website', shipName: order.name, line1: '12 Invented Street', line2: '', city: 'Austin', state: 'TX', postalCode: '78701' }
+    const save = (input: Record<string, unknown>) => callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderDetails', { id: order.id, ...opened, ...input })
+    // no caller writes over an order it has not read: a save that carries no "opened" writes nothing
+    expect(await save({ line1: '1 Elsewhere' })).toContain('"ok":false')
+    expect(await stored()).toBe('12 Invented Street\nAustin, TX 78701')
+    // with what the form opened with, it saves
+    expect(await save({ line1: '1 Elsewhere', opened })).toContain('"ok":true')
+    expect(await stored()).toBe('1 Elsewhere\nAustin, TX 78701')
+    // the same "opened" again is no longer the order (the address moved): refused, nothing written
+    expect(await save({ line1: '2 Elsewhere', opened })).toContain('This order changed. Close this and open it again.')
+    expect(await stored()).toBe('1 Elsewhere\nAustin, TX 78701')
   })
 })
 
@@ -1277,7 +1350,6 @@ test.describe('who may', () => {
       ['readShipmentLabels', { shipmentId: 'x' }],
       ['voidLabel', { shipmentId: 'x' }],
       ['undoShipmentDelivered', { shipmentId: 'x' }],
-      ['changeShipTo', { orderId: order.id, name: 'P', line1: '1', line2: '', city: 'X', state: 'TX', postalCode: '75201' }],
     ] as const) {
       const text = await callAction(page, baseURL, '/', 'shipping/shipActions.ts', name, input)
       expect(text, name).toContain('You cannot do that.')
@@ -1323,37 +1395,37 @@ test.describe('the Shipping page', () => {
     await page.goto('/orders/shipping')
     await expect(page.getByRole('heading', { level: 1, name: 'Shipping' })).toBeVisible()
     const waiting = page.getByRole('region', { name: 'Waiting to ship' })
-    const links = await waiting.getByRole('link', { name: /^Order \d+$/ }).allTextContents()
-    const mine = [rows.waitingOld, rows.waitingNew, rows.local].map((order) => `Order ${order.number}`)
+    const links = await waiting.getByRole('link', { name: /^Order #\d+$/ }).allTextContents()
+    const mine = [rows.waitingOld, rows.waitingNew, rows.local].map((order) => `Order ${orderNumber(order.number)}`)
     const shown = links.map((text) => text.replace(/\s+/g, ' ').trim()).filter((text) => mine.includes(text))
-    expect(shown[0]).toBe(`Order ${rows.waitingOld.number}`)
+    expect(shown[0]).toBe(`Order ${orderNumber(rows.waitingOld.number)}`)
     expect(shown).toHaveLength(3)
-    const oldRow = waiting.getByRole('link', { name: `Order ${rows.waitingOld.number}` }).locator('xpath=ancestor::*[@role="row"][1]')
+    const oldRow = waiting.getByRole('link', { name: `Order ${orderNumber(rows.waitingOld.number)}` }).locator('xpath=ancestor::*[@role="row"][1]')
     await expect(oldRow).toContainText('UPS Ground')
     await expect(oldRow).toContainText('Austin, TX')
     await expect(oldRow).toContainText(/Waiting \d+ days/)
-    await expect(waiting.getByRole('link', { name: `Order ${rows.local.number}` }).locator('xpath=ancestor::*[@role="row"][1]')).toContainText('Local delivery')
+    await expect(waiting.getByRole('link', { name: `Order ${orderNumber(rows.local.number)}` }).locator('xpath=ancestor::*[@role="row"][1]')).toContainText('Local delivery')
     // a pickup, an unpaid order and a voided label's order: pickup and unpaid are not here; the voided one is waiting again
-    await expect(waiting.getByRole('link', { name: `Order ${rows.pickup.number}` })).toHaveCount(0)
-    await expect(waiting.getByRole('link', { name: `Order ${rows.unpaid.number}` })).toHaveCount(0)
-    await expect(waiting.getByRole('link', { name: `Order ${rows.voided.number}` })).toHaveCount(1)
+    await expect(waiting.getByRole('link', { name: `Order ${orderNumber(rows.pickup.number)}` })).toHaveCount(0)
+    await expect(waiting.getByRole('link', { name: `Order ${orderNumber(rows.unpaid.number)}` })).toHaveCount(0)
+    await expect(waiting.getByRole('link', { name: `Order ${orderNumber(rows.voided.number)}` })).toHaveCount(1)
 
     const way = page.getByRole('region', { name: 'On their way' })
-    const awayRow = way.getByRole('link', { name: `Order ${rows.away.number}` }).locator('xpath=ancestor::*[@role="row"][1]')
+    const awayRow = way.getByRole('link', { name: `Order ${orderNumber(rows.away.number)}` }).locator('xpath=ancestor::*[@role="row"][1]')
     await expect(awayRow.getByRole('link', { name: /ONTHEWAY1/ })).toHaveAttribute('href', 'https://carrier.invalid/ONTHEWAY1')
     await expect(awayRow.getByRole('link', { name: /Print label/ })).toHaveAttribute('href', 'https://labels.invalid/ontheway.pdf')
     await expect(awayRow).toContainText('Shipped Dec 14')
-    await expect(way.getByRole('link', { name: `Order ${rows.voided.number}` })).toHaveCount(0)
+    await expect(way.getByRole('link', { name: `Order ${orderNumber(rows.voided.number)}` })).toHaveCount(0)
     // a cancelled order with a live label stays, saying so; an unconfirmed purchase is flagged in Waiting
-    await expect(way.getByRole('link', { name: `Order ${rows.cancelledAway.number}` }).locator('xpath=ancestor::*[@role="row"][1]')).toContainText('Cancelled')
-    await expect(waiting.getByRole('link', { name: `Order ${rows.unconfirmed.number}` }).locator('xpath=ancestor::*[@role="row"][1]')).toContainText('Label not confirmed')
-    await expect(way.getByRole('link', { name: `Order ${rows.arrived.number}` })).toHaveCount(0)
+    await expect(way.getByRole('link', { name: `Order ${orderNumber(rows.cancelledAway.number)}` }).locator('xpath=ancestor::*[@role="row"][1]')).toContainText('Cancelled')
+    await expect(waiting.getByRole('link', { name: `Order ${orderNumber(rows.unconfirmed.number)}` }).locator('xpath=ancestor::*[@role="row"][1]')).toContainText('Label not confirmed')
+    await expect(way.getByRole('link', { name: `Order ${orderNumber(rows.arrived.number)}` })).toHaveCount(0)
 
     const done = page.getByRole('region', { name: 'Delivered lately' })
-    await expect(done.getByRole('link', { name: `Order ${rows.arrived.number}` })).toBeVisible()
-    await expect(done.getByRole('link', { name: `Order ${rows.voided.number}` })).toHaveCount(0)
+    await expect(done.getByRole('link', { name: `Order ${orderNumber(rows.arrived.number)}` })).toBeVisible()
+    await expect(done.getByRole('link', { name: `Order ${orderNumber(rows.voided.number)}` })).toHaveCount(0)
     // a row opens its order
-    await waiting.getByRole('link', { name: `Order ${rows.waitingOld.number}` }).click()
+    await waiting.getByRole('link', { name: `Order ${orderNumber(rows.waitingOld.number)}` }).click()
     await expect(page).toHaveURL(new RegExp(`/orders/${rows.waitingOld.id}$`))
     expect(errors).toEqual([])
   })

@@ -4,7 +4,7 @@ import { database, ensureShippedEmail } from './shipLive'
 import { getTransaction, listLabelsOf, refundLabel, quoteLabel, ShippoError, type Transaction } from './shippo'
 import { checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
 import {
-  addTrackingByHand, buyShippingLabel, changeShipTo, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel,
+  addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel,
 } from './shipActions'
 
 vi.mock('@/auth/access', () => {
@@ -64,7 +64,6 @@ const everyAction: [string, (input: unknown) => Promise<unknown>, unknown][] = [
   ['addTrackingByHand', addTrackingByHand, { orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false }],
   ['markHandedOff', markHandedOff, { orderId: 'o1' }],
   ['sendShippedNow', sendShippedNow, { shipmentId: 's1' }],
-  ['changeShipTo', changeShipTo, { orderId: 'o1', name: 'P', line1: '1 St', line2: '', city: 'LA', state: 'CA', postalCode: '90012' }],
 ]
 
 test.each(everyAction)('%s is the Orders section\'s: without it, nothing is read, written, asked of Shippo or mailed', async (_name, action, input) => {
@@ -313,7 +312,7 @@ describe('refunded, and what a buy is sent with (I1, C1)', () => {
     live.rows = [row()]
     expect(await buyShippingLabel({ ...press, boxes: [{ ...box, weight: '' }] })).toEqual({ ok: false, message: 'Box 1: Enter the weight.' })
     live.rows = [row({ ship_to: null })]
-    expect(await buyShippingLabel(press)).toEqual({ ok: false, message: 'This order has no address as data. Use Change address, then try again.' })
+    expect(await buyShippingLabel(press)).toEqual({ ok: false, message: 'This order has no address as data. Use Edit on the Customer card, then try again.' })
     expect(buyDeps.calls).toEqual([])
   })
 
@@ -1043,10 +1042,3 @@ describe('Undo delivered on a Shippo label (review 2, I3)', () => {
   })
 })
 
-test('the address change writes one statement: data and text together', async () => {
-  live.rows = [[{ id: 'o1' }]]
-  expect(await changeShipTo({ orderId: 'o1', name: 'Pat', line1: '9 New St', line2: '', city: 'Austin', state: 'tx', postalCode: '78701' })).toEqual({ ok: true, data: undefined })
-  expect(live.executed).toHaveLength(1)
-  expect(await changeShipTo({ orderId: 'o1', name: 'Pat', line1: '9 New St', line2: '', city: 'Austin', state: 'Texas', postalCode: '78701' })).toMatchObject({ ok: false, fields: { state: 'Write the two-letter state.' } })
-  expect(live.executed).toHaveLength(1)
-})

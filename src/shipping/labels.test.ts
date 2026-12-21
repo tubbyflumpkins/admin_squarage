@@ -86,7 +86,7 @@ describe('the address of a label', () => {
   })
   test('a country that is set and is not the US gets no label: "Milano, MI 20121" is not Michigan (review 2, m3)', () => {
     const italy = { ...stored, address: { ...stored.address, city: 'Milano', state: 'MI', postal_code: '20121', country: 'IT' } }
-    expect(labelAddressProblem(parseShipTo(italy), 'Pat')).toBe('A label needs a US address. Use Change address.')
+    expect(labelAddressProblem(parseShipTo(italy), 'Pat')).toBe('A label needs a US address. Use Edit on the Customer card.')
     // US in any case, or no country at all (an address typed in the office), is fine
     for (const country of ['US', 'us', ' US ', '']) expect(labelAddressProblem(parseShipTo({ ...stored, address: { ...stored.address, country } }), 'Pat')).toBeNull()
     expect(labelAddressProblem(parseShipTo({ ...stored, address: { line1: '2 Test Ave', city: 'Austin', state: 'TX', postal_code: '78701' } }), 'Pat')).toBeNull()

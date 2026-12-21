@@ -199,8 +199,8 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
       .limit(1)
     if (!before) return fromRead(fail(GONE))
     const storedAddress = addressFieldsOf(parseShipTo(before.shipTo), before.address ?? '', before.customerName)
-    // The form holds every field, so saved over an order that changed while it was open (another tab, the label's
-    // address change) it would put the old values back without a word: refused, from what it says it opened with
+    // The form holds every field, so saved over an order that changed while it was open (another tab)
+    // it would put the old values back without a word: refused, from what it says it opened with
     if (data.opened) {
       const now: Record<keyof typeof data.opened, string> = {
         customerName: before.customerName, customerEmail: before.customerEmail, customerPhone: before.customerPhone ?? '', delivery: before.delivery, channel: before.channel ?? '', ...storedAddress,

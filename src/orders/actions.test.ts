@@ -414,7 +414,7 @@ test.each([
   ['the phone', { customerPhone: '512-555-0100' }],
   ['the delivery', { delivery: 'pickup' }],
   ['the channel', { channel: 'Website' }],
-  ['the address, by the label\'s Change address or another tab', { shipTo: AUSTIN_DATA, address: '12 Invented Street\nApt 4\nAustin, TX 78701' }],
+  ['the address, in another tab', { shipTo: AUSTIN_DATA, address: '12 Invented Street\nApt 4\nAustin, TX 78701' }],
   ['an old order\'s address text', { address: '12 Invented Street\nAustin, TX 78701' }],
 ])('saved over an order that changed while the form was open (%s): refused with the words, before Stripe is asked anything, and nothing is written', async (_, change) => {
   vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: 'cs_open' })

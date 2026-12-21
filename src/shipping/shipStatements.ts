@@ -40,7 +40,7 @@ export const COOLDOWN_SECONDS = 60
  * order's row locked (so a second press, tab or user waits here and then reads what the first committed), then the
  * insert whose `not exists` is that read. `known` is the number of live shipments the page showed: if the order has another count now (a label bought in another tab, a void), nothing is written, so a second label is only ever a deliberate one. The answer of the second statement has a row only for the press that took the turn.
  */
-/** The address the press compared with Shippo's shipment, tested again inside the insert (after the lock), so a Change address that lands in between buys nothing. */
+/** The address the press compared with Shippo's shipment, tested again inside the insert (after the lock), so an address change that lands in between (the Customer card, another tab) buys nothing. */
 export type ExpectedTo = { name: string; street1: string; street2: string; city: string; state: string; zip: string }
 
 /**

@@ -1,4 +1,4 @@
-import { boxInputOf, boxProblems, checkSetup, meaningLine, parcelLimitProblem, parseMeasure, parseSizeText, shippingStateOf, storedModeOf, suggestionFor, summaryOf, TOO_BIG, unsetNote, type BoxText, type SetupInput } from './shippingSetup'
+import { boxInputOf, boxProblems, boxesInWords, checkSetup, meaningLine, parcelLimitProblem, parseMeasure, parseSizeText, shippingStateOf, storedModeOf, suggestionFor, summaryOf, TOO_BIG, unsetNote, type BoxText, type SetupInput } from './shippingSetup'
 
 const box = (lengthIn: number, widthIn: number, heightIn: number, weightLb: number) => ({ lengthIn, widthIn, heightIn, weightLb })
 const parcel = (...boxes: ReturnType<typeof box>[]) => ({ kind: 'parcel' as const, boxes })
@@ -263,5 +263,25 @@ describe('the list', () => {
     expect(unsetNote(products)).toEqual({ firstId: 'b', lead: '3 products on the website have no shipping set.', rest: "They can't be bought until they do." })
     expect(unsetNote(products.filter((p) => p.id !== 'd' && p.id !== 'e'))).toEqual({ firstId: 'b', lead: '1 product on the website has no shipping set.', rest: "It can't be bought until it does." })
     expect(unsetNote(products.filter((p) => p.id === 'a' || p.id === 'c'))).toBeNull()
+  })
+})
+
+describe('boxesInWords: the boxes the products give, as the order page says them', () => {
+  const box = { length: '40', width: '20', height: '8', weight: '35' }
+  test('no box says nothing', () => {
+    expect(boxesInWords([])).toEqual([])
+  })
+  test('one box is one line', () => {
+    expect(boxesInWords([box])).toEqual(['1 box, 40 × 20 × 8 in, 35 lb, from the product'])
+  })
+  test('several alike are said once', () => {
+    expect(boxesInWords([box, { ...box }, { ...box }])).toEqual(['3 boxes, each 40 × 20 × 8 in, 35 lb, from the product'])
+  })
+  test('several that differ are counted, then a line each', () => {
+    expect(boxesInWords([box, { length: '12', width: '10', height: '6', weight: '4.5' }])).toEqual(['2 boxes, from the product', 'Box 1: 40 × 20 × 8 in, 35 lb', 'Box 2: 12 × 10 × 6 in, 4.5 lb'])
+  })
+  test('more than one line gave them: from the products', () => {
+    expect(boxesInWords([box], 2)[0]).toBe('1 box, 40 × 20 × 8 in, 35 lb, from the products')
+    expect(boxesInWords([box, box], 2)[0]).toBe('2 boxes, each 40 × 20 × 8 in, 35 lb, from the products')
   })
 })

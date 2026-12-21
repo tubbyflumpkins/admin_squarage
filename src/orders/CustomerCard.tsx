@@ -57,7 +57,7 @@ function CustomerForm({ customer, onClose, guard }: { customer: Customer; onClos
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    // With what it opened with: the save is refused when the order no longer reads so (another tab, a label's address change)
+    // With what it opened with: the save is refused when the order no longer reads so (another tab)
     void save.run({ id: customer.id, ...form, opened: start })
   }
 

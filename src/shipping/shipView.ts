@@ -77,6 +77,8 @@ export type OrderShippingView = {
   boxes: { length: string; width: string; height: string; weight: string }[]
   /** Said when the lines do not give the boxes: "Freight", or lines with no set-up */
   boxesNote: string | null
+  /** How many of the order's lines gave boxes (their products' set-up): the card says "from the product" or "from the products" */
+  boxLines: number
   /** A shipment that is `buying` */
   unsettled: ShipmentView | null
   shipments: ShipmentView[]

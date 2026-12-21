@@ -104,13 +104,13 @@ export function parseShipTo(stored: unknown): StoredShipTo | null {
 
 /** What a label needs of an address: the carriers take a US two-letter state and a 5 or 9 digit ZIP, and the country, when the address names one, is the US. Said in words, or null. */
 export function labelAddressProblem(to: StoredShipTo | null, customerName: string): string | null {
-  if (to === null) return 'This order has no address as data. Use Change address, then try again.'
-  if ((to.name || customerName).trim() === '') return 'A label needs a name. Use Change address.'
-  if (!/^[A-Za-z]{2}$/.test(to.address.state)) return 'A label needs the two-letter state. Use Change address.'
-  if (!/^\d{5}(-\d{4})?$/.test(to.address.postal_code)) return 'A label needs a 5 digit ZIP. Use Change address.'
+  if (to === null) return 'This order has no address as data. Use Edit on the Customer card, then try again.'
+  if ((to.name || customerName).trim() === '') return 'A label needs a name. Use Edit on the Customer card.'
+  if (!/^[A-Za-z]{2}$/.test(to.address.state)) return 'A label needs the two-letter state. Use Edit on the Customer card.'
+  if (!/^\d{5}(-\d{4})?$/.test(to.address.postal_code)) return 'A label needs a 5 digit ZIP. Use Edit on the Customer card.'
   // Every label goes out as a US address (shippo.ts sends `country: 'US'`): an address that says another country must not be priced or bought as a US one
   const country = (to.address.country ?? '').trim().toUpperCase()
-  if (country !== '' && country !== 'US') return 'A label needs a US address. Use Change address.'
+  if (country !== '' && country !== 'US') return 'A label needs a US address. Use Edit on the Customer card.'
   return null
 }
 
@@ -440,7 +440,7 @@ export function waitedWords(days: number): string {
 /** How many days the Delivered list reaches back. */
 export const DELIVERED_LATELY_DAYS = 30
 
-/** What the one button of a local delivery or a pickup says, and the service word its shipment row holds. */
+/** The service word a hand-over's shipment row holds (a local delivery or a pickup done, markHandedOff), and what its button said while the order page had one. */
 export const HANDOFF: Record<'local_delivery' | 'pickup', { button: string; service: string }> = {
   local_delivery: { button: 'Mark delivered', service: LOCAL_DELIVERY_LABEL },
   pickup: { button: 'Mark picked up', service: 'Pickup' },

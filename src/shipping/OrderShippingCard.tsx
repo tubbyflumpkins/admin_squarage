@@ -18,16 +18,13 @@ import TextLink from '@/kit/TextLink'
 import Toggle from '@/kit/Toggle'
 import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
-import { DELIVERY_LABELS } from '@/orders/order'
 import { dayOfInstant, formatDay, type Day } from '@/kit/days'
-import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, restFailedWords, statusWord } from './labels'
+import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, restFailedWords, statusWord } from './labels'
 import {
   addTrackingByHand,
   buyShippingLabel,
-  changeShipTo,
   checkLabelPurchase,
   getLabelPrices,
-  markHandedOff,
   markShipmentDelivered,
   readShipmentLabels,
   refreshTracking,
@@ -38,7 +35,7 @@ import {
   voidLabel,
   type LabelPrices,
 } from './shipActions'
-import { BLANK_BOX, BOX_FIELDS, boxInputOf, boxProblems, type BoxField, type BoxText } from './shippingSetup'
+import { BLANK_BOX, BOX_FIELDS, boxInputOf, boxProblems, boxesInWords, type BoxField, type BoxText } from './shippingSetup'
 import type { OrderShippingView, ShipmentView } from './shipView'
 
 const FIELD_LABEL: Record<BoxField, string> = { lengthIn: 'Length', widthIn: 'Width', heightIn: 'Height', weightLb: 'Weight' }
@@ -53,18 +50,21 @@ const CONFIRM_STAYS_MS = 30_000
 const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 
 /**
- * The order's Shipping card: what the customer chose and paid, the address as paid (and Change address), the boxes, the two presses that buy a
- * label (Get label prices, then Buy label), and each shipment as a row. A local delivery or a pickup has one button and no label. The server
- * decides everything (the buy rule is src/shipping/buy.ts); this is only its screen.
+ * The order's Shipping card, for an order that ships by carrier: where the label goes (the name and the address
+ * the Customer card holds, marked when it was changed after payment), the boxes, the two presses that buy a
+ * label (Get label prices, then Buy label), and each shipment as a row. Nothing here changes the address: that
+ * is the Customer card's Edit, and this card and the label read what it saved. What the customer chose and paid
+ * is on the Customer card and the Receipt, and beside today's price once prices are asked. A local delivery or a
+ * pickup has no card (its steps are all of it); one that still holds a shipment from when it shipped is shown
+ * that shipment and nothing to buy. The server decides everything (the buy rule is src/shipping/buy.ts); this
+ * is only its screen.
  */
 export default function OrderShippingCard({ view, today }: { view: OrderShippingView; today: Day }) {
-  const [addressOpen, setAddressOpen] = useState(false)
   const [handOpen, setHandOpen] = useState(false)
   const [buyOpen, setBuyOpen] = useState(false)
   const carrier = view.delivery === 'shipping'
   const canShip = view.paid && !view.cancelled && !view.refunded
   const live = view.shipments.filter((one) => one.status !== 'voided')
-  const handoff = view.delivery === 'pickup' || view.delivery === 'local_delivery' ? view.delivery : null
   const changed = view.shipTo?.changedAt
   const shipments =
     view.shipments.length > 0 ? (
@@ -97,35 +97,25 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
   return (
     <Card title="Shipping" action={pill}>
       <div className="flex flex-col gap-5">
-        <Facts
-          rows={[
-            { label: 'Delivery', value: view.service ?? DELIVERY_LABELS[view.delivery] },
-            ...(view.delivery === 'pickup' ? [] : [{ label: 'Customer paid for shipping', value: money(view.shippingCents) }]),
-            ...(view.delivery === 'pickup'
-              ? []
-              : [
-                  {
-                    label: 'Address as paid',
-                    value: (
-                      <span className="flex flex-col gap-2">
-                        <span>{view.addressText.trim() === '' ? 'None' : view.addressText}</span>
-                        {carrier && <span>Label to: {view.labelTo}</span>}
-                        {changed && (
-                          <span>
-                            <Pill tone="orange">Changed after payment</Pill>
-                          </span>
-                        )}
-                        <span>
-                          <Button size="sm" onClick={() => setAddressOpen(true)}>
-                            Change address
-                          </Button>
-                        </span>
+        {carrier && (
+          <Facts
+            rows={[
+              {
+                label: 'Label to',
+                value: (
+                  <span className="flex flex-col gap-2">
+                    <span>{[view.labelTo, view.addressText.trim() === '' ? 'No address' : view.addressText.trim()].filter((part) => part !== '').join('\n')}</span>
+                    {changed && (
+                      <span>
+                        <Pill tone="orange">Changed after payment</Pill>
                       </span>
-                    ),
-                  },
-                ]),
-          ]}
-        />
+                    )}
+                  </span>
+                ),
+              },
+            ]}
+          />
+        )}
 
         {view.labelBeforeChange && <Notice tone="danger">A label was bought for the old address. Void it and buy again.</Notice>}
         {!view.labelBeforeChange && view.trackingBeforeChange && <Notice tone="neutral">This tracking was added before the address changed.</Notice>}
@@ -138,16 +128,13 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
           </Text>
         )}
 
-        {canShip && handoff && live.length === 0 && <HandOff orderId={view.orderId} delivery={handoff} />}
-
         {live.length === 0 && shipments && (
           <>
-            <Divider />
+            {carrier && <Divider />}
             {shipments}
           </>
         )}
       </div>
-      <ChangeAddress view={view} open={addressOpen} onClose={() => setAddressOpen(false)} />
       <ByHand view={view} open={handOpen} onClose={() => setHandOpen(false)} />
     </Card>
   )
@@ -159,6 +146,11 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
 function Buying({ view }: { view: OrderShippingView }) {
   const toast = useToast()
   const [boxes, setBoxes] = useState<BoxText[]>(() => (view.boxes.length > 0 ? view.boxes : [{ ...BLANK_BOX }]))
+  // The boxes come from the products. When every line gave its own they are said in a line, and the fields open
+  // only behind Change boxes; an order whose lines do not give them all (the note says why) opens on the fields
+  const fromProducts = view.boxes.length > 0 && view.boxesNote === null
+  const [changing, setChanging] = useState(false)
+  const fields = !fromProducts || changing
   const [prices, setPrices] = useState<{ for: string; address: string; data: LabelPrices } | null>(null)
   const [rateId, setRateId] = useState<string | null>(null)
   const [email, setEmail] = useState(true)
@@ -187,7 +179,8 @@ function Buying({ view }: { view: OrderShippingView }) {
 
   function getPrices() {
     setTried(true)
-    if (problem.some((one) => one !== null)) return
+    // A box that cannot ship as it is: said on its fields, so they open when the line was all that showed
+    if (problem.some((one) => one !== null)) return setChanging(true)
     // What the last Buy press was refused for was about the prices before these
     buy.clear()
     void quote.run({ orderId: view.orderId, boxes })
@@ -196,52 +189,69 @@ function Buying({ view }: { view: OrderShippingView }) {
   return (
     <div className="flex flex-col gap-4">
       {another && <Notice tone="neutral">This order already has a label. A second one is bought only on purpose.</Notice>}
-      <Text weight="medium">Boxes</Text>
-      {view.boxesNote && (
-        <Text size="sm" tone="muted">
-          {view.boxesNote}
-        </Text>
+      {fields ? (
+        <>
+          <Text weight="medium">Boxes</Text>
+          {view.boxesNote && (
+            <Text size="sm" tone="muted">
+              {view.boxesNote}
+            </Text>
+          )}
+          <div className="flex flex-col gap-4">
+            {boxes.map((box, at) => {
+              const found = problem[at]
+              return (
+                <div key={at} className="flex flex-col gap-2" role="group" aria-label={`Box ${at + 1}`}>
+                  <div className="flex min-h-8 items-center justify-between gap-3">
+                    <Text size="sm" tone="muted" weight="medium">
+                      Box {at + 1}
+                    </Text>
+                    {boxes.length > 1 && (
+                      <Button size="sm" onClick={() => setBoxes(boxes.filter((_, i) => i !== at))}>
+                        <span className="sr-only">Remove box {at + 1}</span>
+                        <span aria-hidden="true">Remove</span>
+                      </Button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {BOX_FIELDS.map((field) => (
+                      <MeasureField
+                        key={field}
+                        label={FIELD_LABEL[field]}
+                        unit={FIELD_UNIT[field]}
+                        unitName={FIELD_UNIT_NAME[field]}
+                        value={box[FIELD_TEXT[field]]}
+                        onChange={(value) => edit(at, field, value)}
+                        invalid={tried && found !== null && (found.fields[field] !== undefined || found.box !== undefined)}
+                      />
+                    ))}
+                  </div>
+                  {tried && found !== null && (
+                    <Text size="sm" tone="danger">
+                      {found.box ?? Object.values(found.fields)[0]}
+                    </Text>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="flex min-w-0 flex-col">
+            {boxesInWords(boxes, view.boxLines).map((line) => (
+              <Text as="span" key={line}>
+                {line}
+              </Text>
+            ))}
+          </span>
+          <Button size="sm" onClick={() => setChanging(true)}>
+            Change boxes
+          </Button>
+        </div>
       )}
-      <div className="flex flex-col gap-4">
-        {boxes.map((box, at) => {
-          const found = problem[at]
-          return (
-            <div key={at} className="flex flex-col gap-2" role="group" aria-label={`Box ${at + 1}`}>
-              <div className="flex min-h-8 items-center justify-between gap-3">
-                <Text size="sm" tone="muted" weight="medium">
-                  Box {at + 1}
-                </Text>
-                {boxes.length > 1 && (
-                  <Button size="sm" onClick={() => setBoxes(boxes.filter((_, i) => i !== at))}>
-                    <span className="sr-only">Remove box {at + 1}</span>
-                    <span aria-hidden="true">Remove</span>
-                  </Button>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {BOX_FIELDS.map((field) => (
-                  <MeasureField
-                    key={field}
-                    label={FIELD_LABEL[field]}
-                    unit={FIELD_UNIT[field]}
-                    unitName={FIELD_UNIT_NAME[field]}
-                    value={box[FIELD_TEXT[field]]}
-                    onChange={(value) => edit(at, field, value)}
-                    invalid={tried && found !== null && (found.fields[field] !== undefined || found.box !== undefined)}
-                  />
-                ))}
-              </div>
-              {tried && found !== null && (
-                <Text size="sm" tone="danger">
-                  {found.box ?? Object.values(found.fields)[0]}
-                </Text>
-              )}
-            </div>
-          )
-        })}
-      </div>
       <div className="flex flex-wrap items-center gap-3">
-        {boxes.length < MAX_LABEL_BOXES && <Button onClick={() => setBoxes([...boxes, { ...BLANK_BOX }])}>Add a box</Button>}
+        {fields && boxes.length < MAX_LABEL_BOXES && <Button onClick={() => setBoxes([...boxes, { ...BLANK_BOX }])}>Add a box</Button>}
         <Button variant={fresh ? 'secondary' : 'primary'} busy={quote.busy} disabled={!view.shipFromSet || view.addressProblem !== null} onClick={getPrices}>
           Get label prices
         </Button>
@@ -343,20 +353,6 @@ function Unsettled({ shipment }: { shipment: ShipmentView }) {
         {(check.message ?? release.message) && <span>{check.message ?? release.message}</span>}
       </span>
     </Notice>
-  )
-}
-
-function HandOff({ orderId, delivery }: { orderId: string; delivery: 'local_delivery' | 'pickup' }) {
-  const done = useAction(markHandedOff)
-  return (
-    <div className="flex flex-col gap-2">
-      <div>
-        <Button variant="primary" busy={done.busy} onClick={() => void done.run({ orderId })}>
-          {HANDOFF[delivery].button}
-        </Button>
-      </div>
-      {done.message && <Notice tone="danger">{done.message}</Notice>}
-    </div>
   )
 }
 
@@ -522,58 +518,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// The two dialogs
-
-function ChangeAddress({ view, open, onClose }: { view: OrderShippingView; open: boolean; onClose: () => void }) {
-  return (
-    <Dialog open={open} onClose={onClose} title="Change address" width="w-[min(92vw,520px)]">
-      {open && <AddressForm view={view} onClose={onClose} />}
-    </Dialog>
-  )
-}
-
-function AddressForm({ view, onClose }: { view: OrderShippingView; onClose: () => void }) {
-  const stored = view.shipTo
-  const [form, setForm] = useState({
-    name: stored?.name || view.customerName,
-    line1: stored?.address.line1 ?? '',
-    line2: stored?.address.line2 ?? '',
-    city: stored?.address.city ?? '',
-    state: stored?.address.state ?? '',
-    postalCode: stored?.address.postal_code ?? '',
-  })
-  const save = useAction(changeShipTo, { onDone: onClose })
-  const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }))
-  function submit(e: FormEvent) {
-    e.preventDefault()
-    void save.run({ orderId: view.orderId, ...form })
-  }
-  const fields = save.fields
-  return (
-    <form onSubmit={submit}>
-      <DialogBody>
-        {view.paid && (
-          <Text size="sm" tone="muted">
-            This order is paid. The change is marked on the card. The next label goes to the new address. A label already bought is not changed.
-          </Text>
-        )}
-        <TextField label="Name" name="name" value={form.name} onChange={set('name')} required error={fields.name} />
-        <TextField label="Street" name="line1" value={form.line1} onChange={set('line1')} required error={fields.line1} />
-        <TextField label="Line 2" name="line2" value={form.line2} onChange={set('line2')} error={fields.line2} />
-        <TextField label="City" name="city" value={form.city} onChange={set('city')} required error={fields.city} />
-        <TextField label="State" name="state" value={form.state} onChange={set('state')} required error={fields.state} placeholder="CA" />
-        <TextField label="ZIP" name="postalCode" value={form.postalCode} onChange={set('postalCode')} required error={fields.postalCode} />
-        {save.message && <Notice tone="danger">{save.message}</Notice>}
-      </DialogBody>
-      <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" type="submit" busy={save.busy}>
-          Save
-        </Button>
-      </DialogActions>
-    </form>
-  )
-}
+// Tracking by hand
 
 function ByHand({ view, open, onClose }: { view: OrderShippingView; open: boolean; onClose: () => void }) {
   return (

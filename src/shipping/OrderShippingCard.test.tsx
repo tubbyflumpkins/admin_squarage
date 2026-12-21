@@ -2,13 +2,12 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import OrderShippingCard from './OrderShippingCard'
-import { addTrackingByHand, buyShippingLabel, changeShipTo, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel } from './shipActions'
+import { addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel } from './shipActions'
 import type { OrderShippingView, ShipmentView } from './shipView'
 
 vi.mock('./shipActions', () => ({
   addTrackingByHand: vi.fn(),
   buyShippingLabel: vi.fn(),
-  changeShipTo: vi.fn(),
   checkLabelPurchase: vi.fn(),
   getLabelPrices: vi.fn(),
   markHandedOff: vi.fn(),
@@ -31,7 +30,7 @@ const shipTo = { name: 'Pat Q. Customer', address: { line1: '2 Test Ave', city: 
 const view = (over: Partial<OrderShippingView> = {}): OrderShippingView => ({
   orderId: 'o1', delivery: 'shipping', paid: true, cancelled: false, refunded: false, state: (over.shipments ?? []).some((one) => one.status !== 'voided') ? 'shipped' : null, labelBeforeChange: false, trackingBeforeChange: false, labelTo: 'Pat Q. Customer', addressProblem: null, liveCount: (over.shipments ?? []).filter((one) => one.status !== 'voided').length, service: 'UPS Ground', shippingCents: 1500,
   chosen: { label: 'UPS Ground', carrier: 'UPS', serviceToken: 'ups_ground' }, shipTo, addressText: '2 Test Ave\nAustin, TX 78701', customerName: 'Pat Q. Customer',
-  hasEmail: true, shipFromSet: true, boxes: [{ length: '40', width: '20', height: '8', weight: '35' }], boxesNote: null, unsettled: null, shipments: [], ...over,
+  hasEmail: true, shipFromSet: true, boxes: [{ length: '40', width: '20', height: '8', weight: '35' }], boxesNote: null, boxLines: 1, unsettled: null, shipments: [], ...over,
 })
 const shipment = (over: Partial<ShipmentView> = {}): ShipmentView => ({
   id: 's1', carrier: 'UPS', service: 'Ground', trackingNumber: '1ZTRACK', trackingUrl: 'https://carrier.test/1ZTRACK', labelUrls: ['https://shippo.test/l.pdf'], status: 'shipped', costCents: 1210,
@@ -44,22 +43,82 @@ const rates = [
 const draw = (v: OrderShippingView) => render(<ToastProvider><OrderShippingCard view={v} today={TODAY} /></ToastProvider>)
 
 describe('before buying', () => {
-  test('what the customer chose and paid, the address as paid, the boxes the lines make; nothing is bought and no Buy button yet', () => {
+  test('where the label goes and the boxes the products give, in a line; no box fields, nothing bought and no Buy button yet', () => {
     draw(view())
-    expect(screen.getByText('UPS Ground')).toBeInTheDocument()
-    expect(screen.getByText('$15.00')).toBeInTheDocument()
-    expect(screen.getByText(/2 Test Ave/)).toBeInTheDocument()
-    expect(screen.getByLabelText('Length, inches')).toHaveValue('40')
-    expect(screen.getByLabelText('Weight, pounds')).toHaveValue('35')
+    // what the customer chose and paid is the Customer card's and the Receipt's: not said again here before prices are asked
+    expect(screen.queryByText('UPS Ground')).toBeNull()
+    expect(screen.queryByText('$15.00')).toBeNull()
+    expect(screen.queryByText('Customer paid for shipping')).toBeNull()
+    expect(screen.getByText('Label to')).toBeInTheDocument()
+    expect(screen.getByText(/Pat Q\. Customer\s+2 Test Ave\s+Austin, TX 78701/)).toBeInTheDocument()
+    expect(screen.getByText('1 box, 40 × 20 × 8 in, 35 lb, from the product')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Length, inches')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add a box' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Change boxes' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Get label prices' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Buy label/ })).toBeNull()
+    // the address is the Customer card's to change
+    expect(screen.queryByRole('button', { name: 'Change address' })).toBeNull()
     expect(getLabelPrices).not.toHaveBeenCalled()
     expect(buyShippingLabel).not.toHaveBeenCalled()
+  })
+
+  test('Change boxes opens the fields on the product\'s boxes, with Add a box; the line is gone', async () => {
+    draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Change boxes' }))
+    expect(screen.getByLabelText('Length, inches')).toHaveValue('40')
+    expect(screen.getByLabelText('Weight, pounds')).toHaveValue('35')
+    expect(screen.getByRole('button', { name: 'Add a box' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Change boxes' })).toBeNull()
+    expect(screen.queryByText(/from the product/)).toBeNull()
+  })
+
+  test('the boxes as they are are what Get label prices sends when nothing was changed', async () => {
+    vi.mocked(getLabelPrices).mockResolvedValue({ ok: true, data: { rates, defaultRateId: 'r-ground', notice: null } })
+    draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
+    expect(getLabelPrices).toHaveBeenCalledWith({ orderId: 'o1', boxes: [{ length: '40', width: '20', height: '8', weight: '35' }] })
+    // still a line: asking for prices does not open the fields
+    expect(screen.getByText('1 box, 40 × 20 × 8 in, 35 lb, from the product')).toBeInTheDocument()
+  })
+
+  test('several boxes: alike they are said once, different they get a line each, and two lines that gave them read "from the products"', () => {
+    const box = { length: '40', width: '20', height: '8', weight: '35' }
+    const { unmount } = draw(view({ boxes: [box, box, box] }))
+    expect(screen.getByText('3 boxes, each 40 × 20 × 8 in, 35 lb, from the product')).toBeInTheDocument()
+    unmount()
+    draw(view({ boxes: [box, { length: '12', width: '10', height: '6', weight: '4' }], boxLines: 2 }))
+    expect(screen.getByText('2 boxes, from the products')).toBeInTheDocument()
+    expect(screen.getByText('Box 1: 40 × 20 × 8 in, 35 lb')).toBeInTheDocument()
+    expect(screen.getByText('Box 2: 12 × 10 × 6 in, 4 lb')).toBeInTheDocument()
+  })
+
+  test('an order whose lines do not give every box opens on the fields with why: a line with none set up, a freight item, no lines with boxes', () => {
+    for (const boxesNote of ['A line has no boxes set up. Enter them below.', 'A freight item. Add boxes below to buy a carrier label, or add tracking by hand.']) {
+      const { unmount } = draw(view({ boxesNote }))
+      expect(screen.getByText(boxesNote)).toBeInTheDocument()
+      expect(screen.getByLabelText('Length, inches')).toHaveValue('40')
+      expect(screen.queryByRole('button', { name: 'Change boxes' })).toBeNull()
+      expect(screen.queryByText(/from the product/)).toBeNull()
+      unmount()
+    }
+    draw(view({ boxes: [], boxLines: 0, boxesNote: 'This order has no lines with boxes. Enter them below.' }))
+    expect(screen.getByLabelText('Length, inches')).toHaveValue('')
+    expect(screen.queryByRole('button', { name: 'Change boxes' })).toBeNull()
+  })
+
+  test('a product\'s box that cannot ship as it is opens the fields and says why, and asks nothing of Shippo', async () => {
+    draw(view({ boxes: [{ length: '40', width: '20', height: '8', weight: '' }] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
+    expect(getLabelPrices).not.toHaveBeenCalled()
+    expect(screen.getByText('Enter the weight.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Weight, pounds')).toHaveValue('')
   })
 
   test('Get label prices sends the boxes as typed (edited for this shipment), then the customer\'s service is the one on the Buy button, with today\'s price and what was paid', async () => {
     vi.mocked(getLabelPrices).mockResolvedValue({ ok: true, data: { rates, defaultRateId: 'r-ground', notice: null } })
     draw(view())
+    await userEvent.click(screen.getByRole('button', { name: 'Change boxes' }))
     await userEvent.clear(screen.getByLabelText('Weight, pounds'))
     await userEvent.type(screen.getByLabelText('Weight, pounds'), '41')
     await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
@@ -109,6 +168,9 @@ describe('before buying', () => {
     draw(view())
     await userEvent.click(screen.getByRole('button', { name: 'Get label prices' }))
     await screen.findByRole('button', { name: 'Buy label · $12.10' })
+    await userEvent.click(screen.getByRole('button', { name: 'Change boxes' }))
+    // opening the fields changes no box: the price stays until one is edited
+    expect(screen.getByRole('button', { name: 'Buy label · $12.10' })).toBeInTheDocument()
     await userEvent.type(screen.getByLabelText('Weight, pounds'), '9')
     expect(screen.queryByRole('button', { name: /^Buy label/ })).toBeNull()
   })
@@ -196,24 +258,22 @@ describe('prices that need care (F2, F3, F5)', () => {
 })
 
 describe('what an order may do', () => {
-  test('a local delivery has one button and no label; a pickup says picked up; once marked there is no button', async () => {
-    vi.mocked(markHandedOff).mockResolvedValue({ ok: true, data: undefined })
-    const { unmount } = draw(view({ delivery: 'local_delivery', service: 'Local delivery' }))
-    expect(screen.queryByRole('button', { name: 'Get label prices' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Add tracking by hand' })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Mark delivered' }))
-    expect(markHandedOff).toHaveBeenCalledWith({ orderId: 'o1' })
-    unmount()
-    draw(view({ delivery: 'pickup', service: null }))
-    expect(screen.getByRole('button', { name: 'Mark picked up' })).toBeInTheDocument()
-    expect(screen.queryByText('Address as paid')).toBeNull()
+  test('a local delivery or a pickup has nothing to press here: no label, no tracking, no hand-over button (that is the Status row\'s), no address', () => {
+    for (const delivery of ['local_delivery', 'pickup'] as const) {
+      const { unmount } = draw(view({ delivery, service: null }))
+      expect(screen.queryAllByRole('button')).toEqual([])
+      expect(screen.queryByText('Label to')).toBeNull()
+      expect(markHandedOff).not.toHaveBeenCalled()
+      unmount()
+    }
   })
 
-  test('an order edited to a local delivery or a pickup no longer offers a label, and the old carrier service is not shown as current', () => {
-    draw(view({ delivery: 'local_delivery', service: null }))
-    expect(screen.queryByText('UPS Ground')).toBeNull()
-    expect(screen.getByText('Local delivery')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Get label prices' })).toBeNull()
+  test('one that still holds a shipment from when it shipped shows that shipment, and nothing to buy', () => {
+    draw(view({ delivery: 'pickup', service: null, shipments: [shipment()] }))
+    expect(screen.getByRole('group', { name: 'UPS Ground' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Void label' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Get label prices|Buy another label|Add tracking by hand|Mark picked up/ })).toBeNull()
+    expect(screen.queryByText('Label to')).toBeNull()
   })
 
   test('a cancelled order, or one not paid, buys nothing', () => {
@@ -225,16 +285,14 @@ describe('what an order may do', () => {
     expect(screen.queryByRole('button', { name: 'Get label prices' })).toBeNull()
   })
 
-  test('the address changed after payment is marked, and Change address sends the structured fields', async () => {
-    vi.mocked(changeShipTo).mockResolvedValue({ ok: true, data: undefined })
+  test('the address changed after payment is marked beside where the label goes; the card has no way to change it', () => {
+    const { unmount } = draw(view())
+    expect(screen.queryByText('Changed after payment')).toBeNull()
+    unmount()
     draw(view({ shipTo: { ...shipTo, changedAt: '2026-12-16T09:00:00.000Z' } }))
     expect(screen.getByText('Changed after payment')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Change address' }))
-    const dialog = await screen.findByRole('dialog')
-    await userEvent.clear(within(dialog).getByLabelText('Street'))
-    await userEvent.type(within(dialog).getByLabelText('Street'), '9 New St')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    expect(changeShipTo).toHaveBeenCalledWith({ orderId: 'o1', name: 'Pat Q. Customer', line1: '9 New St', line2: '', city: 'Austin', state: 'TX', postalCode: '78701' })
+    expect(screen.queryByRole('button', { name: 'Change address' })).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   test('tracking by hand sends the carrier, number and address and the email box', async () => {
@@ -404,12 +462,6 @@ describe('what the card tells the office (screens review)', () => {
     expect(screen.getByText('A label was bought for the old address. Void it and buy again.')).toBeInTheDocument()
   })
 
-  test('the dialog says the next label goes to the new address and a bought one does not change', async () => {
-    draw(view())
-    await userEvent.click(screen.getByRole('button', { name: 'Change address' }))
-    expect(await screen.findByText(/The next label goes to the new address\. A label already bought is not changed\./)).toBeInTheDocument()
-  })
-
   test('the header reads the order\'s state, not the first shipment\'s', () => {
     // the first shipment says delivered, the order says shipped: the pill must say Shipped (the block's own pill says Delivered, and its day rows are left out)
     draw(view({ state: 'shipped', shipments: [shipment({ status: 'delivered', shippedDay: null, deliveredDay: null }), shipment({ id: 's2', status: 'in_transit', shippedDay: null })] }))
@@ -429,14 +481,15 @@ describe('what the card tells the office (screens review)', () => {
   })
 
   test('an order with no address data says so up front and cannot ask for prices', () => {
-    draw(view({ shipTo: null, addressProblem: 'This order has no address as data. Use Change address, then try again.' }))
-    expect(screen.getByText('This order has no address as data. Use Change address, then try again.')).toBeInTheDocument()
+    draw(view({ shipTo: null, addressText: '', addressProblem: 'This order has no address as data. Use Edit on the Customer card, then try again.' }))
+    expect(screen.getByText('This order has no address as data. Use Edit on the Customer card, then try again.')).toBeInTheDocument()
+    expect(screen.getByText(/Pat Q\. Customer\s+No address/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Get label prices' })).toBeDisabled()
   })
 
   test('the name the label goes to is shown with the address', () => {
     draw(view({ labelTo: 'Pat on the label' }))
-    expect(screen.getByText('Label to: Pat on the label')).toBeInTheDocument()
+    expect(screen.getByText(/^Pat on the label\s+2 Test Ave/)).toBeInTheDocument()
   })
 
   test('the shipments come before the buy controls once there is a label', () => {

@@ -9,12 +9,12 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, pickRefundWord, reencode, refundEach, refundMeaning, restFailedWords, orderMark, plainName, addressFormSchema, addressTextOf, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
+import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, pickRefundWord, reencode, refundEach, refundMeaning, restFailedWords, orderMark, plainName, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
-import { addByHandBatch, changeAddress, deliverShipment, handOffBatch, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, undoDelivered, voidShipment, withOrderStep } from './shipStatements'
+import { addByHandBatch, deliverShipment, handOffBatch, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, undoDelivered, voidShipment, withOrderStep } from './shipStatements'
 import { PURCHASE_MARK_PREFIX, ShippoError, failureClass, getTransaction, listLabelsOf, purchaseMark, quoteLabel, refundLabel, type Transaction } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
@@ -575,7 +575,11 @@ export async function addTrackingByHand(input: unknown): Promise<ActionResult> {
 
 const handOffSchema = z.object({ orderId: id })
 
-/** "Mark delivered" / "Mark picked up": a local delivery or a pickup is done. One shipment row with no label, no carrier and no email. */
+/**
+ * "Mark delivered" / "Mark picked up": a local delivery or a pickup is done. One shipment row with no label, no carrier and no email.
+ * No page calls this since the order page's Shipping card was trimmed: a local delivery or a pickup has no card, and is handed over on
+ * its Status row (the order's step). The rows it made before are still shown, with their Undo delivered (removeShipment).
+ */
 export async function markHandedOff(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('orders')
@@ -625,28 +629,6 @@ export async function sendShippedNow(input: unknown): Promise<ActionResult<{ mes
       case 'sent':
         return ok({ message: 'Sent.' })
     }
-  } catch (error) {
-    return failureOf(error)
-  }
-}
-
-// ---------------------------------------------------------------------------------------------------------
-// The address as paid, changed
-
-const changeSchema = addressFormSchema.extend({ orderId: id })
-
-/**
- * "Change address": the address as data (`ship_to`) and as text (`address`) written together in one statement, and a paid order marked "Changed after payment".
- * An order's address text is edited here only; the customer card's own field is for orders with no address as data.
- */
-export async function changeShipTo(input: unknown): Promise<ActionResult> {
-  try {
-    await requireSectionForAction('orders')
-    const data = changeSchema.parse(input)
-    const address = { line1: data.line1, ...(data.line2 === '' ? {} : { line2: data.line2 }), city: data.city, state: data.state, postal_code: data.postalCode, country: 'US' }
-    const rows = (await database().execute(changeAddress({ orderId: data.orderId, name: data.name, address, text: addressTextOf(data), at: new Date() }))).rows
-    revalidateOffice()
-    return rows.length > 0 ? ok() : fail(GONE)
   } catch (error) {
     return failureOf(error)
   }

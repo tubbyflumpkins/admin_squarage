@@ -115,6 +115,7 @@ export async function getOrderShipping(orderId: string): Promise<OrderShippingVi
     liveCount: all.filter((one) => one.status !== BUYING && one.status !== 'voided').length,
     boxes: boxes.slice(0, 20).map((box) => ({ ...boxTextOf(box) })),
     boxesNote,
+    boxLines: shipped.filter((line) => line.shipping?.kind === 'parcel').length,
     unsettled: all.find((one) => one.status === BUYING) ?? null,
     shipments: all.filter((one) => one.status !== BUYING),
   }
