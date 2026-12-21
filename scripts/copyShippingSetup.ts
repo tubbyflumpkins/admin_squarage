@@ -228,13 +228,15 @@ export function summaryLines(plan: ShippingCopyPlan): string[] {
   lines.push('Settings:')
   for (const s of plan.settings) lines.push(`  ${s.key}: ${SETTING_WORDS[s.outcome]}${s.outcome === 'never' ? (s.setOnTarget ? '; set on the target' : '; NOT set on the target yet') : ''}`)
   const copied = plan.products.filter((p) => p.outcome === 'copy').length
+  lines.push('updated_at set to now on each row written, as the Shipping card\'s own save does.')
   lines.push(`To write: ${some(copied, 'product')} (${plan.productWrites.length} product values, ${some(plan.variantWrites.length, 'variant override')}), ${some(plan.photoWrites.length, 'photo')}, ${some(plan.settingWrites.length, 'setting')}.`)
   return lines
 }
 
 /**
  * One statement per row, each filling only what is still empty, so a run twice (or a change in between) writes
- * nothing over.
+ * nothing over. `updated_at = now()` on each row written, as the Shipping card's own save does to the same rows
+ * (`writeSetup`, src/shipping/setupStatements.ts) and as the photo backfill does to a photo.
  *
  * A product is the owner's or the copy's, never half of each: after a product's statements comes its guard, which
  * fails the whole batch (one transaction, so nothing at all is written) unless the product and every one of its

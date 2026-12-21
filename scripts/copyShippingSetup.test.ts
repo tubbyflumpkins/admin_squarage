@@ -239,6 +239,11 @@ describe('statementsFor', () => {
     expect(guard.params).toEqual(['p-shelf', JSON.stringify(small), JSON.stringify([{ id: 'v-shelf-l', shipping: box }])])
   })
 
+  test('the time each row changed is set as the Shipping card sets it (updated_at = now())', () => {
+    const statements = statementsFor(planShippingCopy(source(), target()))
+    for (const s of statements.filter((x) => x.kind === 'product' || x.kind === 'variant' || x.kind === 'photo')) expect(s.text).toContain('updated_at = now()')
+    expect(summaryLines(planShippingCopy(source(), target())).join('\n')).toContain('updated_at set to now on each row written, as the Shipping card')
+  })
 })
 
 describe('runShippingCopy', () => {
