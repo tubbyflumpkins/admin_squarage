@@ -742,6 +742,39 @@ test.describe('giving a label back, tracking, by hand', () => {
     await expect(shipping.getByRole('button', { name: /Get label prices|Buy another label|Add tracking by hand/ })).toHaveCount(0)
   })
 
+  // The final review's M4: a cancel never refuses for a label, so it says the label is still live, and Void stays on the card
+  test('cancelling an order that holds a Shippo label is allowed and says to void it; the cancelled order still offers Void label. Tracking added by hand says nothing', async ({ page, context, baseURL }) => {
+    await signIn(context, baseURL)
+    const cancelIt = async () => {
+      await page.getByRole('button', { name: 'Order actions' }).click()
+      await page.getByRole('menuitem', { name: 'Cancel order' }).click()
+      const asking = page.getByRole('dialog', { name: 'Cancel this order?' })
+      await asking.getByRole('button', { name: 'Cancel order' }).click()
+      await asking.getByRole('button', { name: 'Cancel for good?' }).click()
+      await expect(asking).toHaveCount(0)
+    }
+    const header = page.locator('header').filter({ has: page.getByRole('heading', { level: 1 }) })
+    const labelled = await seed()
+    await database()`insert into shipments (id, order_id, carrier, service, tracking_number, shippo_transaction_id, status, shipped_at, created_at, updated_at) values (${crypto.randomUUID()}, ${labelled.id}, 'UPS', 'Ground', 'CX2', ${`tx-${crypto.randomUUID()}`}, 'shipped', now(), now(), now())`
+    await page.goto(`/orders/${labelled.id}`)
+    await cancelIt()
+    const said = page.getByRole('dialog', { name: 'Order cancelled' })
+    await expect(said.getByText('This order has a label. Void it if it will not ship.')).toBeVisible()
+    // the page underneath is the cancelled order already, and the words stay until they are closed
+    await expect(header.getByText('Cancelled', { exact: true })).toBeVisible()
+    await said.getByRole('button', { name: 'OK' }).click()
+    await expect(said).toHaveCount(0)
+    expect((await database()`select cancelled_at is not null as cancelled from orders where id = ${labelled.id}`)[0].cancelled).toBe(true)
+    await expect(card(page, 'Shipping').getByRole('button', { name: 'Void label' })).toBeVisible()
+
+    const byHand = await seed()
+    await database()`insert into shipments (id, order_id, carrier, service, tracking_number, status, shipped_at, created_at, updated_at) values (${crypto.randomUUID()}, ${byHand.id}, 'UPS', 'Ground', 'CX3', 'shipped', now(), now(), now())`
+    await page.goto(`/orders/${byHand.id}`)
+    await cancelIt()
+    await expect(header.getByText('Cancelled', { exact: true })).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  })
+
   test('an address with accented and non-Latin text is found equal by the insert itself (no case folding to disagree)', async () => {
     const order = await seed()
     await database()`update orders set ship_to = jsonb_set(jsonb_set(ship_to, '{address,line1}', '"Rue Éloïse 12, 日本橋 Ünï"'), '{address,city}', '"Zürich-Ö"') where id = ${order.id}`

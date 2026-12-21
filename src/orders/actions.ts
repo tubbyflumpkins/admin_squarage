@@ -15,7 +15,7 @@ import { changeAddress } from '@/shipping/shipStatements'
 import { addressFieldsOf, noAddress, sameFields } from './address'
 import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
 import { DELIVERIES, ITEM_STATES, ORDER_STEPS, type Delivery, type ItemState, type OrderStep } from './order'
-import { getBuildOrder, orderHasShipment, type BuildOrder } from './queries'
+import { getBuildOrder, orderHasLabel, orderHasShipment, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
 import { addLine, cancelOrderRow, deleteOrderRows, detailsAsRead, linesOf, newOrderRows, payOrder, projectNameOf, removeLine, saveLine, saveReceipt, setDueDay, setLineState, setStep, stepFollowsLines, stripePaymentWaiting, unpayOrder } from './statements'
 import { stepOf, stepProblem } from './steps'
@@ -613,11 +613,20 @@ export async function setOrderStep(input: unknown): Promise<ActionResult> {
   }
 }
 
+/** What a cancel answers when the order holds a label that can still be given back (the final review's M4). */
+const HAS_LABEL = 'This order has a label. Void it if it will not ship.'
+
 /**
  * Cancels an order, paid or not, for good: there is no way back. The reconcile removes its open build tasks in
  * the same transaction; finished ones stay. One already cancelled is fine.
+ *
+ * A shipment never refuses a cancel (it does refuse not-paid and delete: the record of the label must stay, and a
+ * cancelled order keeps it). But a label bought stays live at Shippo, and paid for, until someone voids it, so the
+ * answer carries a `note` saying so when the order holds one or is buying one (orderHasLabel). Asked after the
+ * write, and only then: the order is cancelled whatever that read says, and one that fails says nothing.
+ * The cancelled order's Shipping card still offers Void label.
  */
-export async function cancelOrder(input: unknown): Promise<ActionResult> {
+export async function cancelOrder(input: unknown): Promise<ActionResult<{ note: string } | undefined>> {
   try {
     await requireSectionForAction('orders')
     const data = byId.parse(input)
@@ -630,7 +639,8 @@ export async function cancelOrder(input: unknown): Promise<ActionResult> {
     if (!cancelled) return fail(CHANGED)
     // Taken by nothing: cancelled by another call (fine), or deleted
     if (cancelled.length === 0 && !(await orderExists(data.id))) return fail(GONE)
-    return ok()
+    const labelled = await orderHasLabel(order.id).catch(() => false)
+    return labelled ? ok({ note: HAS_LABEL }) : ok()
   } catch (error) {
     return failureOf(error)
   }

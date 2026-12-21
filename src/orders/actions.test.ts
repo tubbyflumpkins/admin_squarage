@@ -12,7 +12,7 @@ import {
 } from './actions'
 import { addressFieldsOf } from './address'
 import type { BuildItem } from './buildTasks'
-import { getBuildOrder, orderHasShipment, type BuildOrder } from './queries'
+import { getBuildOrder, orderHasLabel, orderHasShipment, type BuildOrder } from './queries'
 
 vi.mock('@/auth/access', () => {
   class AccessError extends Error {
@@ -25,7 +25,7 @@ vi.mock('@/auth/access', () => {
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 // What the actions read before they write: the order (only to word a refusal, and for a line's order), the lead
 // time, and who build tasks go to. Each test says what is there
-vi.mock('./queries', () => ({ getBuildOrder: vi.fn(), orderHasShipment: vi.fn() }))
+vi.mock('./queries', () => ({ getBuildOrder: vi.fn(), orderHasLabel: vi.fn(), orderHasShipment: vi.fn() }))
 vi.mock('@/settings/queries', () => ({ getLeadTimeDays: vi.fn(), getBuildOwnerId: vi.fn() }))
 // The order's stored Stripe session (none, unless a test says), and Stripe itself: off unless a test stands it in
 vi.mock('@/payments/queries', () => ({ storedSessionOf: vi.fn() }))
@@ -180,6 +180,7 @@ beforeEach(() => {
   stored(unpaid())
   vi.mocked(getLeadTimeDays).mockReset().mockResolvedValue(30)
   vi.mocked(orderHasShipment).mockReset().mockResolvedValue(false)
+  vi.mocked(orderHasLabel).mockReset().mockResolvedValue(false)
   vi.mocked(getBuildOwnerId).mockReset().mockResolvedValue('u-build')
   vi.mocked(storedSessionOf).mockReset().mockResolvedValue({ sessionId: null })
   vi.mocked(payments).mockReset().mockReturnValue(null)
@@ -918,6 +919,30 @@ describe('cancelOrder', () => {
     fake.results = [closedAnswers([{ id: 'o1' }])]
     expect(await cancelOrder({ id: 'o1' })).toEqual({ ok: true, data: undefined })
     expect(written()).toEqual({ text: 'update orders set cancelled_at = now(), updated_at = now() where id = $1 and cancelled_at is null returning id', params: ['o1'] })
+  })
+
+  // The final review's M4: cancelling never refuses for a shipment (unpay and delete do), and the label stays live at Shippo
+  test('an order with a live label, or one being bought, is still cancelled in the same write, and the answer says to void the label', async () => {
+    vi.mocked(orderHasLabel).mockResolvedValue(true)
+    stored(paid())
+    fake.results = [closedAnswers([{ id: 'o1' }])]
+    expect(await cancelOrder({ id: 'o1' })).toEqual({ ok: true, data: { note: 'This order has a label. Void it if it will not ship.' } })
+    expect(written()).toEqual({ text: 'update orders set cancelled_at = now(), updated_at = now() where id = $1 and cancelled_at is null returning id', params: ['o1'] })
+    expect(orderHasLabel).toHaveBeenCalledWith('o1')
+  })
+
+  test('the label is asked about only once the order is cancelled, and a read that fails then changes nothing: the order is cancelled, the answer is ok', async () => {
+    vi.mocked(orderHasLabel).mockRejectedValue(new Error('select … from shipments failed'))
+    stored(paid())
+    fake.results = [closedAnswers([{ id: 'o1' }])]
+    expect(await cancelOrder({ id: 'o1' })).toEqual({ ok: true, data: undefined })
+    written()
+    // refused before the write: nothing is asked
+    again()
+    vi.mocked(orderHasLabel).mockReset().mockResolvedValue(true)
+    stored(null)
+    expect((await cancelOrder({ id: 'o1' })).ok).toBe(false)
+    expect(orderHasLabel).not.toHaveBeenCalled()
   })
 
   test('an unpaid order can be cancelled too; one already cancelled is ok and writes nothing; one gone says so', async () => {

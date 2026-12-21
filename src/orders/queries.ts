@@ -301,6 +301,20 @@ export async function orderHasShipment(orderId: string): Promise<boolean> {
   return row !== undefined
 }
 
+/**
+ * Whether the order holds a label that can still be given back: a shipment bought through Shippo (it holds a
+ * transaction or stored labels) that is not voided and not delivered, or one being bought (`buying`: its label
+ * may exist at Shippo already). What Cancel says afterwards (cancelOrder); tracking added by hand is no label.
+ */
+export async function orderHasLabel(orderId: string): Promise<boolean> {
+  const { rows } = await database().execute(sql`
+    select 1 from shipments s
+    where s.order_id = ${orderId} and s.status not in ('voided', 'delivered') and s.delivered_at is null
+      and (s.status = 'buying' or s.shippo_transaction_id is not null or s.label_url is not null)
+    limit 1`)
+  return rows.length > 0
+}
+
 /** Every year a paid order that is not cancelled was paid in, newest first. */
 export async function orderYears(): Promise<number[]> {
   const rows = await database()

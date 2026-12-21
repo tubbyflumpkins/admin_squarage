@@ -275,6 +275,12 @@ describe('what an order may do', () => {
     expect(screen.queryByText('Label to')).toBeNull()
   })
 
+  test('a cancelled order that holds a label still offers Void label (the label is live at Shippo until it is given back), and still buys nothing', () => {
+    draw(view({ cancelled: true, shipments: [shipment()] }))
+    expect(screen.getByRole('button', { name: 'Void label' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Get label prices|Buy another label|Add tracking by hand/ })).toBeNull()
+  })
+
   test('a cancelled order, or one not paid, buys nothing', () => {
     const { unmount } = draw(view({ cancelled: true }))
     expect(screen.queryByRole('button', { name: 'Get label prices' })).toBeNull()

@@ -113,6 +113,25 @@ test('Cancel order says it is final before the second press, and cancels only on
   await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
+test('an order cancelled with a label: the answer is said in a dialog that stays until it is closed, also once the page has drawn the order as cancelled and the menu is gone', async () => {
+  vi.mocked(cancelOrder).mockResolvedValue({ ok: true, data: { note: 'This order has a label. Void it if it will not ship.' } })
+  const { rerender } = render(actions(true))
+  await menuItems()
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Cancel order' }))
+  const asking = screen.getByRole('dialog', { name: 'Cancel this order?' })
+  await userEvent.click(within(asking).getByRole('button', { name: 'Cancel order' }))
+  await userEvent.click(within(asking).getByRole('button', { name: 'Cancel for good?' }))
+  const said = await screen.findByRole('dialog', { name: 'Order cancelled' })
+  expect(within(said).getByText('This order has a label. Void it if it will not ship.')).toBeInTheDocument()
+  expect(screen.queryByRole('dialog', { name: 'Cancel this order?' })).toBeNull()
+  // The page comes back with the order cancelled: a paid cancelled order has no menu, and the words are still there
+  rerender(<OrderActions orderId="o1" paid cancelled />)
+  expect(screen.queryByRole('button', { name: 'Order actions' })).toBeNull()
+  expect(within(screen.getByRole('dialog', { name: 'Order cancelled' })).getByText('This order has a label. Void it if it will not ship.')).toBeInTheDocument()
+  await userEvent.click(within(screen.getByRole('dialog', { name: 'Order cancelled' })).getByRole('button', { name: 'Close' }))
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
 test('a refused cancel says why in the dialog; Keep order closes it without cancelling', async () => {
   vi.mocked(cancelOrder).mockResolvedValue({ ok: false, message: 'That order is gone.' })
   render(actions(false))
