@@ -139,7 +139,7 @@ test('the shipping call: a fixed link has one offer at the link\'s amount, a fre
   const fixedOffer = await address(request, f.body.checkoutId)
   expect(fixedOffer.status).toBe(200)
   expect(fixedOffer.body.options).toEqual([{ id: expect.stringMatching(/^shr_/), kind: 'fixed', label: 'Shipping', amountCents: 1_850 }])
-  expect(fixedOffer.body.totals).toEqual({ subtotalCents: 120_000, shippingCents: 1_850, taxCents: 0, totalCents: 121_850 })
+  expect(fixedOffer.body.totals).toEqual({ subtotalCents: 120_000, discountCents: 0, shippingCents: 1_850, taxCents: 0, totalCents: 121_850 })
   expect((await rowOf(f.body.checkoutId)).offers).toMatchObject({ options: [expect.objectContaining({ kind: 'fixed', amountCents: 1_850 })] })
   let calls = await writes()
   expect(calls.map(([what]) => what)).toEqual(['create', 'update'])

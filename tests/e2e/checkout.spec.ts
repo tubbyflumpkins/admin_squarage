@@ -155,7 +155,7 @@ test('a cart is priced and frozen, its session made, an address priced, the cart
     expect(offered.cache).toBe('no-store')
     expect(offered.body.options).toEqual([{ id: expect.stringMatching(/^shr_/), kind: 'carrier', label: 'Standard shipping (test)', amountCents: E2E_TEST_FLAT_RATE_CENTS }])
     expect(offered.body.selectedId).toBe(offered.body.options[0].id)
-    expect(offered.body.totals).toEqual({ subtotalCents: 24_600, shippingCents: 1_500, taxCents: 0, totalCents: 26_100 })
+    expect(offered.body.totals).toEqual({ subtotalCents: 24_600, discountCents: 0, shippingCents: 1_500, taxCents: 0, totalCents: 26_100 })
     calls = await writes()
     expect(calls.map(([what]) => what)).toEqual(['create', 'update'])
     expect(calls[1][1]).toEqual({
@@ -271,7 +271,7 @@ test('with Stripe Tax on: the totals are Stripe\'s, the offer carries the shippi
     expect(first.status).toBe(200)
     const offered = await address(request, first.body.checkoutId, CALIFORNIA)
     // the fake taxes a California address 10.25% of goods and shipping: a number only Stripe's answer holds
-    expect(offered.body.totals).toEqual({ subtotalCents: 24_600, shippingCents: 1_500, taxCents: 2_675, totalCents: 28_775 })
+    expect(offered.body.totals).toEqual({ subtotalCents: 24_600, discountCents: 0, shippingCents: 1_500, taxCents: 2_675, totalCents: 28_775 })
     let calls = await writes()
     expect(calls[0][1]).toMatchObject({ 'automatic_tax[enabled]': 'true', 'line_items[0][price_data][tax_behavior]': 'exclusive', 'line_items[0][price_data][product_data][tax_code]': 'txcd_99999999' })
     expect(calls[1][1]).toMatchObject({
