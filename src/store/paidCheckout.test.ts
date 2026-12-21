@@ -240,8 +240,9 @@ describe('the other checks', () => {
     expect(taskTitle('late', 12)).toBe('Order #0012 was paid after its checkout expired. Check it before building.')
     expect(taskTitle('old_session', 12)).toBe('Order #0012 was paid through an old checkout session. Check the amount.')
     expect(unknownCheckoutTitle('pi_3Abc123456789xyz')).toBe('A payment arrived for a checkout that does not exist. Look at it in Stripe. Payment …789xyz.')
-    // The whole id: it is what the owner looks the code up by in Stripe, and it names no one
-    expect(codeLeftOnTitle('promo_1UozrXInvented')).toBe('A discount code could not be switched off after its order was paid. Switch it off in Stripe: promotion code promo_1UozrXInvented.')
+    // The whole id: it is what the owner looks the code up by in Stripe, and it names no one. "A payment", not "its
+    // order": the task is also raised where the payment made no order of its own (a second payment, no checkout)
+    expect(codeLeftOnTitle('promo_1UozrXInvented')).toBe('A discount code could not be switched off after a payment used it. Switch it off in Stripe: promotion code promo_1UozrXInvented.')
     for (const flag of ['amount', 'delivery_choice', 'delivery', 'lines', 'late', 'old_session'] as const) expect(taskTitle(flag, 1)).not.toMatch(/—|–/)
   })
 })

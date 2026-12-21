@@ -216,7 +216,7 @@ async function endOwnCode(promotionCodeId: string, known: boolean, at: { ownerId
     log(`Stripe promotion code ${promotionCodeId}: whose code it is could not be read, so it was left as it is.`)
     return
   }
-  log(`Stripe promotion code ${promotionCodeId}: could not be switched off after its order was paid.`)
+  log(`Stripe promotion code ${promotionCodeId}: could not be switched off after a payment used it.`)
   try {
     await deps.codes!.raiseTask(codeLeftOnTitle(promotionCodeId), at)
   } catch {

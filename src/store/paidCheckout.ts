@@ -262,10 +262,11 @@ export const taskTitle = (flag: Flag, number: number): string => `Order ${orderN
 export const unknownCheckoutTitle = (paymentIntentId: string): string => `A payment arrived for a checkout that does not exist. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
 
 /**
- * The owner's task when admin's own discount code could not be switched off after its order was paid (both tries):
+ * The owner's task when admin's own discount code could not be switched off after a payment used it (both tries;
+ * "a payment", since it is also raised where the payment made no order of its own: a second payment, no checkout):
  * it names the promotion code by its whole id, which is what Stripe's Dashboard finds it by, and nothing of a customer.
  */
-export const codeLeftOnTitle = (promotionCodeId: string): string => `A discount code could not be switched off after its order was paid. Switch it off in Stripe: promotion code ${promotionCodeId}.`
+export const codeLeftOnTitle = (promotionCodeId: string): string => `A discount code could not be switched off after a payment used it. Switch it off in Stripe: promotion code ${promotionCodeId}.`
 
 /** The task for a payment that arrived for a checkout whose row cannot be used (unreadable, no order id, no lines, or a link's with no token or option): the same naming. */
 export const unusableCheckoutTitle = (paymentIntentId: string): string => `A payment arrived for a checkout that could not be read. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`

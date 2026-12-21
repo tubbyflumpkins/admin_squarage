@@ -567,7 +567,7 @@ describe('a code admin made is switched off after its order is recorded', () => 
   })
 
   test('both tries failing leaves the owner a task naming the promotion code by its id, due today, once the line is logged; the task failing too changes nothing', async () => {
-    const TITLE = `A discount code could not be switched off after its order was paid. Switch it off in Stripe: promotion code ${PROMO}.`
+    const TITLE = `A discount code could not be switched off after a payment used it. Switch it off in Stripe: promotion code ${PROMO}.`
     for (const taskFails of [false, true]) {
       logs = []
       const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }))
@@ -576,7 +576,7 @@ describe('a code admin made is switched off after its order is recorded', () => 
       expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
       await expect(answer.later![0]()).resolves.toBeUndefined()
       expect(tasks).toEqual([[TITLE, { ownerId: 'user-builder', today: '2026-12-16' }]])
-      expect(logs[1]).toBe(`Stripe promotion code ${PROMO}: could not be switched off after its order was paid.`)
+      expect(logs[1]).toBe(`Stripe promotion code ${PROMO}: could not be switched off after a payment used it.`)
       expect(logs.slice(2)).toEqual(taskFails ? [`Stripe promotion code ${PROMO}: the task saying so could not be written.`] : [])
       cleanLogs()
     }
@@ -589,7 +589,7 @@ describe('a code admin made is switched off after its order is recorded', () => 
     expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
     await expect(answer.later![0]()).resolves.toBeUndefined()
     expect(off).toHaveLength(2)
-    expect(logs).toEqual([PAID_LINE, `Stripe promotion code ${PROMO}: could not be switched off after its order was paid.`])
+    expect(logs).toEqual([PAID_LINE, `Stripe promotion code ${PROMO}: could not be switched off after a payment used it.`])
     expect(tasks).toHaveLength(1)
     cleanLogs()
   })
@@ -617,7 +617,7 @@ describe('a code admin made is switched off after its order is recorded', () => 
     const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
     await answer.later![0]()
     expect(off).toEqual([PROMO])
-    expect(logs).toEqual([PAID_LINE, `Stripe promotion code ${PROMO}: could not be switched off after its order was paid.`])
+    expect(logs).toEqual([PAID_LINE, `Stripe promotion code ${PROMO}: could not be switched off after a payment used it.`])
     expect(tasks).toHaveLength(1)
     cleanLogs()
   })
