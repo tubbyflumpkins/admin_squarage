@@ -3,7 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { requireSectionForAction, AccessError } from '@/auth/access'
 import {
   addPhoto, addVariant, createProduct, placePhoto, removePhoto, savePhoto, deleteCollection, deleteProduct, moveCollection, moveVariant, removeVariant, saveCollection, saveOptionNames, saveProductDetails,
-  savePrices, saveVariant, setOnWebsite, setProductDesign, setVariantPhoto,
+  savePrices, saveVariant, setOnWebsite, setProductDesign, setVariantPhoto, undoPhotoMove,
 } from './actions'
 import { photoStoreConfigured, storedPhoto } from './blob'
 import { getDesign } from './queries'
@@ -753,13 +753,32 @@ describe('savePhoto', () => {
     const [lock, update] = batchSql()
     expect(lock).toBe(LOCK_OF_PHOTO)
     expect(update).toMatch(
-      /^with ok as \( select ph\.id, ph\.product_id from catalog_photos ph where ph\.id = \$\d+ and \(\$\d+::text is null or exists \(select 1 from catalog_variants v where v\.id = \$\d+ and v\.product_id = ph\.product_id\)\) \)/,
+      /^with ok as \( select ph\.id, ph\.product_id from catalog_photos ph where ph\.id = \$\d+ and \(not \$\d+::boolean or \$\d+::text is null or exists \(select 1 from catalog_variants v where v\.id = \$\d+ and v\.product_id = ph\.product_id\)\) \)/,
     )
-    // what it shows follows what it belongs to: none for the drawing, kept while the variant stays, else the new variant's values (none for every option)
-    expect(update).toMatch(
-      /update catalog_photos p set alt = \$\d+, variant_id = \$\d+, is_dimensions = \$\d+::boolean, option_values = case when \$\d+::boolean then '\[\]'::jsonb when p\.variant_id is not distinct from \$\d+::text then p\.option_values else coalesce\(\(select v\.option_values from catalog_variants v where v\.id = \$\d+\), '\[\]'::jsonb\) end, updated_at = now\(\) from ok where p\.id = ok\.id returning p\.id$/,
-    )
-    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'v1', 'The desk from the front', false]))
+    // changed, it is tied to that variant; what it shows is the variant's, kept only when it is tied so already AND in that box by what it shows
+    expect(update).toMatch(/update catalog_photos p set alt = \$\d+, is_dimensions = \$\d+::boolean, variant_id = case when \$\d+::boolean then null when \$\d+::boolean then \$\d+::text else p\.variant_id end, option_values = case when \$\d+::boolean then '\[\]'::jsonb when not \$\d+::boolean then p\.option_values when p\.variant_id is not distinct from \$\d+::text and \(jsonb_array_length\(p\.option_values\) > 0 and coalesce\(\(select \(.*\) from catalog_variants bv where bv\.id = \$\d+\), false\)\) then p\.option_values else coalesce\(\(select v\.option_values from catalog_variants v where v\.id = \$\d+\), '\[\]'::jsonb\) end, updated_at = now\(\) from ok where p\.id = ok\.id returning p\.id$/)
+    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'v1', 'The desk from the front', false, true]))
+  })
+
+  test('what it belongs to left out (the alt text alone): what it is tied to and what it shows are kept, whatever they are', async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ id: 'ph1' })]]
+    expect(await savePhoto({ id: 'ph1', alt: 'New words', isDimensions: false })).toEqual({ ok: true, data: undefined })
+    const update = batchSql()[1]
+    // the same statement, its "changing" false: the tie falls to p.variant_id and the values to p.option_values, and no variant is asked for
+    expect(update).toMatch(/when \$\d+::boolean then \$\d+::text else p\.variant_id end/)
+    expect(update).toMatch(/when not \$\d+::boolean then p\.option_values/)
+    const params = batchParams(1)
+    expect(params).toEqual(expect.arrayContaining(['ph1', 'New words', false, null]))
+    expect(params).not.toContain(true)
+    expect(params).not.toContain('v1')
+  })
+
+  test("to every option: null is a change like any other, and a photo tied to nothing that shows a variant's values then shows none (it is not in every option's box)", async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ id: 'ph1' })]]
+    expect(await savePhoto({ ...photo, variantId: null })).toEqual({ ok: true, data: undefined })
+    const update = batchSql()[1]
+    expect(update).toMatch(/when p\.variant_id is not distinct from \$\d+::text and \(jsonb_array_length\(p\.option_values\) = 0 or not exists \(select 1 from catalog_variants bv where bv\.product_id = p\.product_id and \(.*\)\)\) then p\.option_values else /)
+    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', true, null]))
   })
 
   test('the dimensions drawing: set on this one and cleared on the others of its product in the same statement, tied to no variant', async () => {
@@ -769,6 +788,8 @@ describe('savePhoto', () => {
     expect(update).toMatch(
       /cleared as \( update catalog_photos o set is_dimensions = false, updated_at = now\(\) from ok where \$\d+::boolean and o\.product_id = ok\.product_id and o\.id <> ok\.id and o\.is_dimensions returning o\.id \)/,
     )
+    // the drawing's own branches come first: tied to none, showing none, whatever was sent
+    expect(update).toMatch(/variant_id = case when \$\d+::boolean then null /)
     const params = batchParams(1)
     expect(params).not.toContain('v1')
     expect(params).toEqual(expect.arrayContaining([true, null]))
@@ -871,6 +892,70 @@ describe('placePhoto', () => {
     expect(await placePhoto({ id: 'ph1', before: 'ph1' })).toEqual({ ok: true, data: undefined })
     expect((await placePhoto({ id: 'ph1', before: 3 })).ok).toBe(false)
     expect((await placePhoto({ id: 'ph1', direction: 'up' })).ok).toBe(false)
+    expect(fake.calls).toEqual([])
+  })
+})
+
+describe('undoPhotoMove', () => {
+  const undo = {
+    id: 'ph1',
+    rows: [{ id: 'ph0', left: 0, was: 0 }, { id: 'ph1', left: 1, was: 7 }, { id: 'ph2', left: 2, was: 3 }],
+    left: { variantId: 'v2', optionValues: ['Birch', 'Large'] },
+    was: { variantId: null, optionValues: ['birch'] },
+  }
+
+  test("the product's lock found from the photo, then one statement: only while every photo is as the move left it, each goes back to the position it had and the moved one to what it was tied to and showed", async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ asleft: 1, allowed: 1, written: 2 })]]
+    expect(await undoPhotoMove(undo)).toEqual({ ok: true, data: undefined })
+    const [lock, restore] = batchSql()
+    expect(lock).toBe(LOCK_OF_PHOTO)
+    // the compare: the moved photo's tie and values as left, the same photos (none more, none fewer, none twice), each at the position left
+    expect(restore).toMatch(/asleft as \( select me\.id, me\.product_id, me\.is_dimensions from me where me\.variant_id is not distinct from \$\d+::text and me\.option_values = \$\d+::jsonb /)
+    expect(restore).toMatch(/\(select count\(\*\) from sent\) = \(select count\(distinct s\.id\) from sent s\) and \(select count\(\*\) from sent\) = \(select count\(\*\) from catalog_photos p where p\.product_id = me\.product_id\)/)
+    expect(restore).toMatch(/not exists \( select 1 from catalog_photos p left join sent s on s\.id = p\.id where p\.product_id = me\.product_id and \(s\.id is null or p\.position <> s\."left"\) \)/)
+    // the set: from what was allowed only, the positions sent as was, and the tie and values on the moved photo alone
+    expect(restore).toMatch(/update catalog_photos p set position = s\.was, variant_id = case when p\.id = a\.id then \$\d+::text else p\.variant_id end, option_values = case when p\.id = a\.id then \$\d+::jsonb else p\.option_values end, updated_at = now\(\) from allowed a, sent s where p\.id = s\.id and p\.product_id = a\.product_id/)
+    const params = batchParams(1)
+    expect(params).toEqual(expect.arrayContaining(['ph1', JSON.stringify(undo.rows), 'v2', JSON.stringify(['Birch', 'Large']), JSON.stringify(['birch']), null, false]))
+  })
+
+  test("what it showed is written only when it could have been there: not on the drawing, a variant of the product's own, no more values than options, each one of the product's own values", async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ asleft: 1, allowed: 1, written: 1 })]]
+    await undoPhotoMove(undo)
+    const restore = batchSql()[1]
+    expect(restore).toMatch(/allowed as \( select a\.id, a\.product_id from asleft a where \$\d+::boolean or \(not a\.is_dimensions and \(\$\d+::text is null or exists \(select 1 from catalog_variants v where v\.id = \$\d+ and v\.product_id = a\.product_id\)\)/)
+    expect(restore).toMatch(/jsonb_array_length\(\$\d+::jsonb\) <= \(select jsonb_array_length\(pr\.option_names\) from catalog_products pr where pr\.id = a\.product_id\)/)
+    expect(restore).toMatch(/not exists \( select 1 from jsonb_array_elements_text\(\$\d+::jsonb\) as e\(value\) where not exists \( select 1 from catalog_variants v, jsonb_array_elements_text\(v\.option_values\) as own\(value\) where v\.product_id = a\.product_id and lower\(regexp_replace\(own\.value, .*\) = lower\(regexp_replace\(e\.value, .*\) \) \)\)/)
+  })
+
+  test('a move that changed places only says so, and then nothing it showed is asked about', async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ asleft: 1, allowed: 1, written: 2 })]]
+    const tie = { variantId: 'v1', optionValues: ['Oak'] }
+    expect((await undoPhotoMove({ ...undo, left: tie, was: tie })).ok).toBe(true)
+    // the first parameter of allowed's test: the tie is the same on both sides
+    expect(batchSql()[1]).toMatch(/from asleft a where \$(\d+)::boolean or /)
+    expect(batchParams(1)).toContain(true)
+  })
+
+  test('the photos are no longer as the move left them: nothing written, That photo has moved since.; what it showed is no longer the product\'s: That option is gone.; a photo that is gone says so', async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ asleft: 0, allowed: 0, written: 0 })]]
+    expect(await undoPhotoMove(undo)).toEqual({ ok: false, message: 'That photo has moved since. Put it back by hand.' })
+    fake.results = [[rows({ id: 'p1' }), rows({ asleft: 1, allowed: 0, written: 0 })]]
+    expect(await undoPhotoMove(undo)).toEqual({ ok: false, message: 'That option is gone.' })
+    fake.results = [[rows(), rows({ asleft: 0, allowed: 0, written: 0 })]]
+    expect(await undoPhotoMove(undo)).toEqual({ ok: false, message: 'That photo is gone.' })
+  })
+
+  test('refused before anything is sent: no rows, rows without the photo itself, a position that is not a whole number', async () => {
+    expect((await undoPhotoMove({ ...undo, rows: [] })).ok).toBe(false)
+    expect((await undoPhotoMove({ ...undo, rows: [{ id: 'ph0', left: 0, was: 0 }] })).ok).toBe(false)
+    expect((await undoPhotoMove({ ...undo, rows: [{ id: 'ph1', left: 0.5, was: 0 }] })).ok).toBe(false)
+    expect(fake.calls).toEqual([])
+  })
+
+  test('admins only', async () => {
+    vi.mocked(requireSectionForAction).mockRejectedValueOnce(new AccessError(403))
+    expect((await undoPhotoMove(undo)).ok).toBe(false)
     expect(fake.calls).toEqual([])
   })
 })

@@ -21,9 +21,10 @@ import { swatchOf } from './colours'
 import OptionsDialog from './OptionsDialog'
 import { slideshowPhoto, variantPhoto } from './photoOrder'
 import PriceDialog, { type PriceOpening } from './PriceDialog'
-import { pricesBy, priceShape, type PriceRow, type PriceShape } from './pricing'
+import { pricesBy, priceShape, startPrice, type PriceRow, type PriceShape } from './pricing'
 import { variantTitle } from './rules'
 import VariantDialog, { type VariantOpening } from './VariantDialog'
+import PhotoUndoLine, { type LastMove } from './PhotoUndoLine'
 import VariantPhotoDialog from './VariantPhotoDialog'
 import { WHERE_SHOWN, slideshowPerColour, type WebsitePage } from './website'
 
@@ -90,9 +91,10 @@ export default function VariantsCard({
   const [opening, setOpening] = useState<VariantOpening | null>(null)
   const [pricing, setPricing] = useState<PriceOpening | null>(null)
   const [choosingFor, setChoosingFor] = useState<string | null>(null)
+  // The last photo a slideshow was given here, while it can still be undone
+  const [lastPhoto, setLastPhoto] = useState<LastMove | null>(null)
   // Asked for from the one price's menu: prices by this option, shown though they are still all the same
   const [splitAt, setSplitAt] = useState<number | null>(null)
-  const last = variants.at(-1)
 
   const stored = priceShape(optionNames, variants)
   const split = stored.kind === 'one' && splitAt !== null && optionNames[splitAt] !== undefined ? pricesBy(variants, splitAt) : null
@@ -105,8 +107,14 @@ export default function VariantsCard({
   }
 
   const open = (variant: Variant) => setOpening({ variant, start: { values: [...variant.optionValues], priceCents: variant.priceCents, forSale: variant.forSale } })
-  // A new one takes the product's one price unasked (the database gives it the last variant's, and its weight), or with prices that differ starts from the last variant's and asks
-  const openNew = () => setOpening({ variant: null, askPrice: shape.kind !== 'one', start: { values: optionNames.map(() => ''), priceCents: last?.priceCents ?? null, forSale: true } })
+  // A new one takes the product's one price unasked (the database gives it the last variant's, and its weight). With
+  // prices that differ it asks, starting from the price of the value typed where an option sets the price, else from
+  // the last variant's, and says which (startPrice)
+  const startPriceOf = (values: readonly string[]) => startPrice(shape, variants, values)
+  const openNew = () => {
+    const values = optionNames.map(() => '')
+    setOpening({ variant: null, askPrice: shape.kind !== 'one', start: { values, priceCents: startPriceOf(values).priceCents, forSale: true } })
+  }
   const openPrice = (row: PriceRow) => setPricing({ title: `Price: ${row.label}`, priceCents: row.priceCents, scope: row.scope })
   const openOnePrice = () =>
     setPricing({ title: 'One price for all', priceCents: variants[0]?.priceCents ?? null, scope: { kind: 'all' }, note: 'Every option will cost this.' })
@@ -224,11 +232,12 @@ export default function VariantsCard({
           empty={{ title: 'No options yet.' }}
         />
         </div>
+        <PhotoUndoLine photos={photos} last={lastPhoto} onDone={() => setLastPhoto(null)} />
       </div>
       <OptionsDialog productId={productId} optionNames={optionNames} open={editingNames} onClose={() => setEditingNames(false)} />
-      <VariantDialog productId={productId} optionNames={optionNames} opening={opening} onClose={() => setOpening(null)} />
+      <VariantDialog productId={productId} optionNames={optionNames} opening={opening} startPrice={startPriceOf} onClose={() => setOpening(null)} />
       <PriceDialog productId={productId} opening={pricing} onClose={() => setPricing(null)} onSaved={(scope) => scope.kind === 'all' && setSplitAt(null)} />
-      <VariantPhotoDialog variant={choosing} variants={variants} photos={photos} optionNames={optionNames} page={page} onClose={() => setChoosingFor(null)} />
+      <VariantPhotoDialog variant={choosing} variants={variants} photos={photos} optionNames={optionNames} page={page} onClose={() => setChoosingFor(null)} onMoved={setLastPhoto} />
     </Card>
   )
 }

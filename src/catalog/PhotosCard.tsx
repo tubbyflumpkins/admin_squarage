@@ -17,7 +17,8 @@ import type { ProductPhoto, Variant } from './catalog'
 import { everyLabel, swatchOf, type SwatchLook } from './colours'
 import PhotoDialog from './PhotoDialog'
 import { UPLOADS_PAUSED } from './photoDisplay'
-import { EVERY_BOX, photoBoxes, placePhotoIn, shownApart, stepBefore, type PhotoPlace } from './photoOrder'
+import { EVERY_BOX, boxVariantOf, photoBoxes, placePhotoIn, shownApart, stepBefore, undoOf, type PhotoPlace } from './photoOrder'
+import PhotoUndoLine, { type LastMove } from './PhotoUndoLine'
 import { PHOTO_TYPES, variantTitle } from './rules'
 import { sendPhotos, type Failure } from './upload'
 import { slideshowPerColour, type WebsitePage } from './website'
@@ -41,14 +42,15 @@ const swatch = (look: SwatchLook | null | undefined, size: 'sm' | 'md' = 'md') =
  * and shows its values, and keeps its place in the product's one order (so moved back, every row is as it was; it
  * shows in the new box where that place puts it, and a drag inside the box does the rest). A box is by what a
  * photo SHOWS (its option values, `boxVariantOf`), as the website files it, never by what it is tied to; one with
- * every colour that still shows something (a finish alone) says so on its tile. A move inside a box rearranges
+ * every colour that still shows something (a finish alone) says so on its tile, and that another box changes it. A move inside a box rearranges
  * that box's photos among the places they hold and changes nothing else. The dimensions drawing sits apart there: it
  * is in no slideshow.
  *
  * A drag shows at once and is saved behind it (`placePhoto`: rows only, never a file), said by the photos' ids so
  * a move from a page that is behind lands where it was meant or is refused; a refusal is a toast and the photos
- * go back to what is stored. Each tile's small menu has the same moves for keyboard and touch. A photo opens its
- * dialog. With no store connected the card says so at once and Add photos is disabled; the rest works as ever.
+ * go back to what is stored. Each tile's small menu has the same moves for keyboard and touch. A move that saved
+ * leaves a line saying what it did, with **Undo** (PhotoUndoLine): every row back exactly as it was. A photo opens
+ * its dialog. With no store connected the card says so at once and Add photos is disabled; the rest works as ever.
  */
 export default function PhotosCard({
   productId,
@@ -74,6 +76,7 @@ export default function PhotosCard({
   const [progress, setProgress] = useState<{ at: number; total: number } | null>(null)
   const [failures, setFailures] = useState<Failure[]>([])
   const [openId, setOpenId] = useState<string | null>(null)
+  const [last, setLast] = useState<LastMove | null>(null)
   // What is drawn: the stored photos with the moves still being saved already made, the way the database makes them
   const [shown, moveShown] = useOptimistic(photos, (now: ProductPhoto[], move: { id: string; place: PhotoPlace }) => placePhotoIn(now, move.id, move.place, variants) ?? now)
   const opened = shown.find((photo) => photo.id === openId) ?? null
@@ -94,11 +97,31 @@ export default function PhotosCard({
     }
   }
 
-  /** Shows the move at once and saves it. The page keeps the move until the save is back with the stored photos; a refusal is a toast. */
+  /** What a move did, for the line beside Undo: where the photo went, and where it sits in a box it joined (the first leads that slideshow). */
+  function saidOf(after: readonly ProductPhoto[], id: string, joined: boolean): string {
+    const at = after.findIndex((photo) => photo.id === id)
+    const name = after[at].alt || `Photo ${at + 1}`
+    if (!joined) return `Moved ${name}.`
+    const target = boxVariantOf(after[at], variants)
+    const box = photoBoxes(after, variants).boxes.find((one) => one.variantId === target)?.photos ?? []
+    const nth = box.findIndex((photo) => photo.id === id)
+    const where = box.length < 2 ? '' : nth === 0 ? ' It is first there.' : nth === box.length - 1 ? ' It is last there.' : ` It is number ${nth + 1} there.`
+    return `Moved ${name} to ${labelOf(target)}.${where}`
+  }
+
+  /**
+   * Shows the move at once and saves it. The page keeps the move until the save is back with the stored photos; a
+   * refusal is a toast. Saved, it can be undone: the line under the photos says what it did.
+   */
   function move(id: string, place: PhotoPlace) {
+    const me = shown.find((photo) => photo.id === id)
+    const after = placePhotoIn(shown, id, place, variants)
+    const undo = after && undoOf(shown, after, id)
+    const moved: LastMove | null = me && after && undo ? { undo, said: saidOf(after, id, boxed && boxVariantOf(me, variants) !== boxVariantOf(after.find((photo) => photo.id === id)!, variants)) } : null
     startTransition(async () => {
       moveShown({ id, place })
       const result = await callAction(placePhoto, { id, ...place })
+      setLast(result.ok ? moved : null)
       if (!result.ok) toast.show(result.message, 'danger')
     })
   }
@@ -195,9 +218,11 @@ export default function PhotosCard({
               metaOf={(photo) => {
                 if (!hasOptions) return undefined
                 if (!boxed) return labelOf(photo.variantId)
-                // With every option, yet it shows something: the website files it by that all the same
+                // With every option, yet it shows something: the website files it by that all the same. No screen can
+                // give a photo such values, so the tile says before any move that another box replaces them (Undo
+                // gives them back; a move back by hand does not)
                 const apart = shownApart(photo, variants)
-                return apart ? `Shows ${variantTitle(apart)} on the website` : undefined
+                return apart ? `Shows ${variantTitle(apart)} on the website. Another box changes that.` : undefined
               }}
               markOf={(photo) => {
                 const variant = boxed ? undefined : variants.find((one) => one.id === photo.variantId)
@@ -209,6 +234,7 @@ export default function PhotosCard({
               onMove={dropped}
               across={boxed ? 'box' : 'place'}
             />
+            <PhotoUndoLine photos={shown} last={last} onDone={() => setLast(null)} />
             <Text size="sm" tone="muted">
               The first photo that is not the drawing leads on the Products page.
             </Text>

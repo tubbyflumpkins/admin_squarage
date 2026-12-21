@@ -129,3 +129,41 @@ export function staysPut(list: readonly { id: string }[], id: string, before: st
   if (at === -1) return false
   return before === id || (list[at + 1]?.id ?? null) === before
 }
+
+/** What a photo is tied to (a variant, or none) and what it shows. */
+export type PhotoTie = { variantId: string | null; optionValues: string[] }
+
+/**
+ * One move, said so it can be put back exactly (`undoPhotoMove`; restorePhotoRows in statements.ts): every photo
+ * of the product with the position the move left it at and the one it had, and what the moved photo was tied to
+ * and showed, after and before. Positions are the stored numbers, gaps and all, so Undo writes back the very rows.
+ */
+export type PhotoUndo = { id: string; rows: { id: string; left: number; was: number }[]; left: PhotoTie; was: PhotoTie }
+
+const tieOf = (photo: ProductPhoto): PhotoTie => ({ variantId: photo.variantId, optionValues: [...photo.optionValues] })
+const sameTie = (a: PhotoTie, b: PhotoTie) => a.variantId === b.variantId && a.optionValues.length === b.optionValues.length && a.optionValues.every((value, at) => value === b.optionValues[at])
+
+/**
+ * How to undo the move of photo `id` that turned `before` into `after` (`placePhotoIn`'s answer). Null when the
+ * move changed nothing, or the two are not the same photos.
+ */
+export function undoOf(before: readonly ProductPhoto[], after: readonly ProductPhoto[], id: string): PhotoUndo | null {
+  const was = new Map(before.map((photo) => [photo.id, photo]))
+  const mine = was.get(id)
+  const moved = after.find((photo) => photo.id === id)
+  if (!mine || !moved || was.size !== before.length || after.length !== before.length || after.some((photo) => !was.has(photo.id))) return null
+  const rows = after.map((photo) => ({ id: photo.id, left: photo.position, was: was.get(photo.id)!.position }))
+  const undo = { id, rows, left: tieOf(moved), was: tieOf(mine) }
+  return rows.some((row) => row.left !== row.was) || !sameTie(undo.left, undo.was) ? undo : null
+}
+
+/**
+ * Whether the photos are still exactly as a move left them: the same photos, each at the position it was left at,
+ * the moved one tied to and showing what the move gave it. The database asks the same before it puts anything
+ * back; the page asks it to know whether Undo can still be offered.
+ */
+export function leftAsMoved(photos: readonly ProductPhoto[], undo: PhotoUndo): boolean {
+  const left = new Map(undo.rows.map((row) => [row.id, row.left]))
+  if (photos.length !== undo.rows.length || left.size !== undo.rows.length) return false
+  return photos.every((photo) => left.get(photo.id) === photo.position && (photo.id !== undo.id || sameTie(tieOf(photo), undo.left)))
+}

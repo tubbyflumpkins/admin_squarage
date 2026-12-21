@@ -1,5 +1,5 @@
 import type { ProductPhoto } from './catalog'
-import { EVERY_BOX, photoBoxes, placePhotoIn, shownApart, slideshowPhoto, staysPut, stepBefore, variantPhoto } from './photoOrder'
+import { EVERY_BOX, leftAsMoved, photoBoxes, placePhotoIn, shownApart, slideshowPhoto, staysPut, stepBefore, undoOf, variantPhoto } from './photoOrder'
 
 const photo = (id: string, position: number, variantId: string | null = null, over: Partial<ProductPhoto> = {}): ProductPhoto => ({
   id, url: `/images/kit/${id}.svg`, alt: '', position, isDimensions: false, variantId, optionValues: variantId === null ? [] : [variantId.toUpperCase()], ...over,
@@ -266,4 +266,53 @@ test('staysPut: dropped on itself, or just before the photo already after it, or
   expect(staysPut(list, 'a', null)).toBe(false)
   // from another box it always moves
   expect(staysPut(list, 'x', null)).toBe(false)
+})
+
+describe('undoOf: a move said so it can be put back exactly', () => {
+  // stored positions with gaps, as old rows have them: g1 b1 b2 o1
+  const stored = [photo('g1', 0), photo('b1', 4, 'birch'), photo('b2', 5, 'birch'), photo('o1', 9, 'oak')]
+
+  test('a place in a box: every photo with the position the move left and the one it had, gaps and all; the tie is the same on both sides', () => {
+    const after = placePhotoIn(stored, 'b2', { before: 'b1', box: { variantId: 'birch' } }, variants)!
+    expect(undoOf(stored, after, 'b2')).toEqual({
+      id: 'b2',
+      rows: [{ id: 'g1', left: 0, was: 0 }, { id: 'b2', left: 1, was: 5 }, { id: 'b1', left: 2, was: 4 }, { id: 'o1', left: 3, was: 9 }],
+      left: { variantId: 'birch', optionValues: ['BIRCH'] },
+      was: { variantId: 'birch', optionValues: ['BIRCH'] },
+    })
+  })
+
+  test('to another box: what it was tied to and showed, in its own spelling, even values the page cannot make (a finish alone)', () => {
+    const racks = [{ id: 'bs', optionValues: ['Birch', 'Small'] }, { id: 'bl', optionValues: ['Birch', 'Large'] }]
+    const alone = [photo('a', 0, null, { optionValues: ['birch'] }), photo('b', 1, 'bs', { optionValues: ['Birch', 'Small'] })]
+    const after = placePhotoIn(alone, 'a', { box: { variantId: 'bl' } }, racks)!
+    const undo = undoOf(alone, after, 'a')!
+    expect(undo.left).toEqual({ variantId: 'bl', optionValues: ['Birch', 'Large'] })
+    expect(undo.was).toEqual({ variantId: null, optionValues: ['birch'] })
+    expect(undo.rows).toEqual([{ id: 'a', left: 0, was: 0 }, { id: 'b', left: 1, was: 1 }])
+  })
+
+  test('null when the move changed nothing, or the two are not the same photos', () => {
+    const dense = [photo('g1', 0), photo('b1', 1, 'birch')]
+    expect(undoOf(dense, placePhotoIn(dense, 'b1', { before: null, box: { variantId: 'birch' } }, variants)!, 'b1')).toBeNull()
+    expect(undoOf(dense, dense, 'nope')).toBeNull()
+    expect(undoOf(dense, [dense[0]], 'g1')).toBeNull()
+    expect(undoOf(dense, [dense[0], photo('new', 1)], 'g1')).toBeNull()
+  })
+
+  test('leftAsMoved: only while every photo is where the move left it and the moved one is tied to and shows what the move gave it', () => {
+    const after = placePhotoIn(stored, 'o1', { before: 'b1', box: { variantId: 'birch' } }, variants)!
+    const undo = undoOf(stored, after, 'o1')!
+    expect(leftAsMoved(after, undo)).toBe(true)
+    expect(leftAsMoved(stored, undo)).toBe(false)
+    // another photo moved since
+    expect(leftAsMoved(placePhotoIn(after, 'g1', { before: null }, variants)!, undo)).toBe(false)
+    // one added, one removed
+    expect(leftAsMoved([...after, photo('new', 4)], undo)).toBe(false)
+    expect(leftAsMoved(after.slice(1), undo)).toBe(false)
+    // the moved one was given something else since
+    expect(leftAsMoved(after.map((p) => (p.id === 'o1' ? { ...p, variantId: null, optionValues: [] } : p)), undo)).toBe(false)
+    // another photo's tie is not the move's business
+    expect(leftAsMoved(after.map((p) => (p.id === 'g1' ? { ...p, alt: 'new words' } : p)), undo)).toBe(true)
+  })
 })

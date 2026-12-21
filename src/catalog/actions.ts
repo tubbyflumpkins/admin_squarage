@@ -14,7 +14,7 @@ import { tagsOf } from './catalog'
 import { getDesign } from './queries'
 import { COLLECTION_TEXT_MAX, HANDLE_MAX, OPTION_TEXT_MAX, PHOTO_SIDE_MAX, TAGS_MAX, TAG_MAX, TITLE_MAX, containedValuesProblem, firstFreeHandle, handleProblemWithin, optionChange, optionNamesProblem, sameValues, slugOf, valuesProblem } from './rules'
 import {
-  deletePhoto, deleteVariant, insertPhoto, insertVariant, lockProduct, lockProductOfPhoto, lockProductOfVariant, moveVariantRow, placePhotoRow, setVariantPhotoRow,
+  deletePhoto, deleteVariant, insertPhoto, insertVariant, lockProduct, lockProductOfPhoto, lockProductOfVariant, moveVariantRow, placePhotoRow, restorePhotoRows, setVariantPhotoRow,
   syncPhotoValues, updatePhoto, updatePrices, updateVariant, writeOptionNames,
 } from './statements'
 
@@ -102,7 +102,8 @@ const addPhotoSchema = z.object({ productId: id, url: z.string().min(1).max(2_00
 const savePhotoSchema = z.object({
   id,
   alt: z.string().trim().max(500, 'Keep the alt text under 500 characters.'),
-  variantId: id.nullable(),
+  // Sent only when what the photo belongs to is being changed: left out, its tie and what it shows are kept
+  variantId: id.nullable().optional(),
   isDimensions: z.boolean(),
 })
 
@@ -111,6 +112,13 @@ const savePhotoSchema = z.object({
 const placePhotoSchema = z
   .object({ id, before: id.nullable().optional(), box: z.object({ variantId: id.nullable() }).optional() })
   .refine((place) => place.before !== undefined || place.box !== undefined)
+// A stored position: any whole number the column takes
+const position = z.number().int().min(-2_147_483_648).max(2_147_483_647)
+// Wide on purpose: what the move left must be said as the row has it, whatever an old row holds. The statement decides what may be written
+const tieSchema = z.object({ variantId: id.nullable(), optionValues: z.array(z.string().max(500)).max(10) })
+const undoPhotoSchema = z
+  .object({ id, rows: z.array(z.object({ id, left: position, was: position })).min(1).max(2_000), left: tieSchema, was: tieSchema })
+  .refine((undo) => undo.rows.some((row) => row.id === undo.id))
 const variantPhotoSchema = z.object({ variantId: id, photoId: id.nullable() })
 
 const CHECK = 'Check the marked fields.'
@@ -131,6 +139,7 @@ const NOT_IN_STORE = 'That file is not in the photo store.'
 const PHOTO_GONE = 'That photo is gone.'
 const OPTION_GONE = 'That option is gone.'
 const PHOTOS_CHANGED = 'The photos have changed. Look again.'
+const MOVED_SINCE = 'That photo has moved since. Put it back by hand.'
 const NOT_ITS_PHOTO = 'That photo cannot be used here.'
 
 const PRODUCT_HANDLE = 'catalog_products_handle_unique'
@@ -637,16 +646,17 @@ export async function addPhoto(input: unknown): Promise<ActionResult<{ id: strin
 }
 
 /**
- * A photo's alt text, the variant it belongs to (null: every option) and whether it is the product's dimensions
- * drawing (at most one: setting it here clears it on the others in the same statement; a drawing belongs to no
- * variant). A variant that is not the photo's product's own, or is gone, is refused: That option is gone.
+ * A photo's alt text, what it belongs to, and whether it is the product's dimensions drawing (at most one: setting
+ * it here clears it on the others in the same statement; a drawing belongs to no variant). `variantId` is sent
+ * only when what it belongs to is being changed (a variant, or null for every option): left out, what the photo is
+ * tied to and what it shows are kept as they are (updatePhoto). A variant that is not the photo's product's own,
+ * or is gone, is refused: That option is gone.
  */
 export async function savePhoto(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('products')
     const data = savePhotoSchema.parse(input)
-    const variantId = data.isDimensions ? null : data.variantId
-    const written = await lockedWrite(lockProductOfPhoto(data.id), updatePhoto({ id: data.id, alt: data.alt, variantId, isDimensions: data.isDimensions }))
+    const written = await lockedWrite(lockProductOfPhoto(data.id), updatePhoto({ id: data.id, alt: data.alt, isDimensions: data.isDimensions, ...(data.isDimensions || data.variantId === undefined ? {} : { variantId: data.variantId }) }))
     if (!written.locked) return refused(PHOTO_GONE)
     if (written.rows.length === 0) {
       const [still] = await database().select({ id: catalogPhotos.id }).from(catalogPhotos).where(eq(catalogPhotos.id, data.id)).limit(1)
@@ -678,6 +688,30 @@ export async function placePhoto(input: unknown): Promise<ActionResult> {
     // The photo is there (the lock found its product), so what refused it is the box: not its product's variant, or it is the drawing
     if (Number(answer?.found) !== 1) return refused(OPTION_GONE)
     if (Number(answer?.placed) !== 1) return refused(PHOTOS_CHANGED)
+    revalidateOffice()
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * Undo of the last photo move, said by the page that made it (PhotoUndo, photoOrder.ts): every photo back at the
+ * position it had, the moved one tied to and showing what it did. Exact or not at all: it writes only while the
+ * product's photos are still as the move left them, else it is refused (That photo has moved since.) and nothing
+ * changes. What the photo showed is written only when each value is one of the product's own (restorePhotoRows).
+ * One statement behind the product's lock; rows only, never a file.
+ */
+export async function undoPhotoMove(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('products')
+    const data = undoPhotoSchema.parse(input)
+    const written = await lockedWrite(lockProductOfPhoto(data.id), restorePhotoRows(data))
+    const answer = written.rows[0]
+    if (!written.locked) return refused(PHOTO_GONE)
+    if (Number(answer?.asleft) !== 1) return refused(MOVED_SINCE)
+    // The rows are as the move left them, so what refused it is what the photo showed: a variant or a value the product no longer has
+    if (Number(answer?.allowed) !== 1) return refused(OPTION_GONE)
     revalidateOffice()
     return ok()
   } catch (error) {
