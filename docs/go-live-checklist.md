@@ -45,17 +45,18 @@ Nothing live changes in this section. Do it in any order, days ahead.
 - [ ] 13. **Shippo live key** (`shippo_live_`): **regenerate it first** (the old one was pasted into a chat) and revoke the old. In the live Shippo account activate UPS and USPS. Read one residential and one commercial quote there (rates only, nothing bought) for a residential surcharge.
 - [ ] 14. **Resend:** the live admin already holds its three variables. The sending domain is verified for the from address. Nothing new unless the from address changes.
 - [ ] 15. **The store feed's bearer secret:** one long random secret, admin's `STORE_API_SECRET` and the site's `ADMIN_STORE_SECRET`, the same value, Production only. A different one on Preview if a preview ever reads admin.
-- [ ] 16. **Meta:** rotate the CAPI token before the day (section 7), so the new one goes on the site with the switch.
+- [ ] 16. **Vercel: confirm admin's project runs on Fluid compute** (project Settings, Functions) **and read the plan's ceiling for `maxDuration`.** The code sets its own limits of 30 and 60 seconds on every page and route that calls Stripe, Shippo or Resend (`src/store/functionLimits.test.ts`), never above 60, the most a project not on Fluid may set. On Fluid the Hobby ceiling is 300: then the order page may rise to 120, so a label's whole buy (up to about 90 s at Shippo's limits) fits in one press. Without Fluid, a page or route with no limit of its own stops at 10 s.
+- [ ] 17. **Meta:** rotate the CAPI token before the day (section 7), so the new one goes on the site with the switch.
 
 ### 1C. Admin's Settings and products on Production (after section 3 and admin's deploy, 4A; listed here so they are ready)
 
-- [ ] 17. **The shipping set-up: decide where it is typed.** On 2026-12-20 **the copy has none either**: `scripts/copy-shipping-setup.ts --e2e` read every one of its 14 products as "Shipping not set" and found no local delivery or handling row. Two ways, Dylan's choice:
+- [ ] 18. **The shipping set-up: decide where it is typed.** On 2026-12-20 **the copy has none either**: `scripts/copy-shipping-setup.ts --e2e` read every one of its 14 products as "Shipping not set" and found no local delivery or handling row. Two ways, Dylan's choice:
   - **On the copy, then carried** (section 3 step 7): set each product's Shipping card (Boxes, with "Boxes differ by" where the size changes them, or Freight), Settings' Local delivery and Handling on the copy at `127.0.0.1:3100`; the script copies them to Production by id. Checked first on the copy with the Products grid (no orange "Shipping not set" on a product On the website).
   - **On Production by hand**, product by product, after admin's deploy. The script is then not run.
   Either way **Settings, Ships from is typed on Production by Dylan**: the studio's name, address, phone and the studio's email (USPS needs it). The script never copies it. Unset Ships from makes every cart `no_rates`.
-- [ ] 18. **Settings, Payments:** the tax switch (Dylan decides); after the Stripe keys the card says Live mode and nothing under the switch.
-- [ ] 19. **Settings: lead time and who build tasks go to** are as Dylan wants.
-- [ ] 20. **Products, a last look at each one On the website:** title, price per variant, options, photos in the right boxes (the finish slideshows read `option_values`, section 3 steps 7 and 8), "On the website" only for what should sell, each price compared with Shopify's today. The Products grid shows no "Shipping not set".
+- [ ] 19. **Settings, Payments:** the tax switch (Dylan decides); after the Stripe keys the card says Live mode and nothing under the switch.
+- [ ] 20. **Settings: lead time and who build tasks go to** are as Dylan wants.
+- [ ] 21. **Products, a last look at each one On the website:** title, price per variant, options, photos in the right boxes (the finish slideshows read `option_values`, section 3 steps 7 and 8), "On the website" only for what should sell, each price compared with Shopify's today. The Products grid shows no "Shipping not set".
 
 ---
 
@@ -142,7 +143,7 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 - [ ] **GO (database).**
 - [ ] 5. **Migrate, apply:** the same with `-- --apply --host <label>`. One `Applied:` line per file, each one transaction. Then the dry run again: `Pending: none`.
 - [ ] 6. **Store health, first read** (read only, pooled): `DATABASE_URL="$(npx neonctl@9.15.5 connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/check-store-health.ts --production`. Its first line names production's label. On a database with no website order yet every count is 0 (exit 0). This proves the reads work before they matter.
-- [ ] 7. **Shipping set-up from the copy** (only if 1C step 17 chose "on the copy"). Both connections pooled, in the one command:
+- [ ] 7. **Shipping set-up from the copy** (only if 1C step 18 chose "on the copy"). Both connections pooled, in the one command:
   `SOURCE_DATABASE_URL="$(npx neonctl@9.15.5 connection-string <copy branch> --project-id <project id> --pooled)" DATABASE_URL="$(npx neonctl@9.15.5 connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/copy-shipping-setup.ts --production`
   Its first lines: `Source:` the copy's label, `Target:` production's label, `Dry run`. Then one line per product (its handle, Boxes or Freight, copy or why not), the photos' option values, the settings (`local_delivery`, `shipping_handling` copied; `ship_from` never, with whether it is set on the target), and the totals. A product listed "not in the target" or with variants that do not match is skipped by id: decide it by hand. Read it to Dylan; on his word, the same command with `--apply --host <label>` (production's label). It fills only what is still empty, in one transaction; then the dry run again: "nothing left to copy".
 - [ ] 8. **Photo option values** (pooled), dry run, then apply on Dylan's word:
@@ -175,7 +176,7 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 - [ ] 5. **Merge `storefront` into `main` and push**, as at the swap: in a throwaway worktree of `origin/main`, `git merge --no-ff storefront` (first parent the old `main`, so the undo is one `git revert -m 1`), push, remove the worktree. Never in `~/code/admin_squarage`. Vercel builds Production (webpack; do not change the build command).
 - [ ] 6. **Section 3, step 10.**
 - [ ] 7. **Checks, signed out and signed in, no Stripe yet:** Orders and an order page draw; the Shipping page draws; Settings, Payments says "Payments are not connected yet."; the Emails tab shows the templates and the wordmark (load `/images/email/wordmark.png` signed out). The feed: `GET /api/store/catalog` with the bearer answers 200 with the products On the website (from the operator's machine, the secret in the environment, never printed). **One photo:** `GET /api/store/photo/<a photo id from the feed>` answers 200 `image/jpeg`, signed out. The route reads the backup from the function's own disk. The build traces all 134 backup files into that function, and `next.config.ts` names them (`outputFileTracingIncludes`, checked by a test). This is the first run on Vercel, so look once.
-- [ ] 8. **Settings and products on Production:** 1C steps 17 to 20 (Ships from typed by Dylan; shipping on every product, by step 3.7 or by hand; local delivery, handling, prices).
+- [ ] 8. **Settings and products on Production:** 1C steps 18 to 21 (Ships from typed by Dylan; shipping on every product, by step 3.7 or by hand; local delivery, handling, prices).
 - [ ] **GO (Stripe).**
 - [ ] 9. **Stripe variables on Production only:** `STRIPE_SECRET_KEY` (live restricted), `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_live_`), `STRIPE_WEBHOOK_SECRET` (the live endpoint's), `STRIPE_TAX_PICKUP_LOCATION` (live), `NEXTAUTH_URL` (`https://admin.squarage.com`). `PAY_LINK_BASE` stays unset. No other environment gets a live key, and no server on the production database that is not Production ever gets any Stripe key.
 - [ ] 10. **Enable the live endpoint** (if made disabled) and **redeploy Production.**
@@ -252,7 +253,7 @@ Dylan as the customer, a real card, the smallest product, delivery chosen so a l
 
 - [ ] 1. **Shopify, not on the day.** Keep the store, its products and checkout until the site has run on admin for some weeks with no rollback (it is the undo). Then, on Dylan's word: pause the online store's checkout or the plan; delete labs' remaining drafts; remove the Shopify variables from the site, labs and admin (once discount codes no longer use them).
 - [ ] 2. **Meta, Purchase in Test Events.** Set `META_TEST_EVENT_CODE` on the site's Production, pay one order (or replay the proof's purchase), read Events Manager's Test Events: one Purchase, browser and server deduplicated, value right. Remove the variable and redeploy. Decide automatic advanced matching.
-- [ ] 3. **Rotate the Meta CAPI token** (it was printed once into a local terminal): new token, set on the site, redeploy, revoke the old. Best before the day (1B step 16).
+- [ ] 3. **Rotate the Meta CAPI token** (it was printed once into a local terminal): new token, set on the site, redeploy, revoke the old. Best before the day (1B step 17).
 - [ ] 4. **The old Shippo key** revoked (1B step 13); the local key file outside the repos updated.
 - [ ] 5. **Test and proof rows.** On Production: the go-live proof orders, their projects and build tasks; any test link in labs (revoke). On the copy: the old `no_order` events, paid checkouts with no order, checkouts still `open` (`check-store-health.ts` on the copy lists them by id). Never deleted by name: by order number or id, reviewed by Dylan.
 - [ ] 6. **Photo store back** (about 2027-01-13): products skill, "Going back": remove `PHOTO_BACKUP` from admin's Production and Preview, set the site's `ADMIN_PHOTO_ORIGIN` to the store's origin and redeploy the site, check the feed's photos load on the site and uploads work in admin.
@@ -265,7 +266,7 @@ Dylan as the customer, a real card, the smallest product, delivery chosen so a l
 
 Most important first. Closed on `storefront-golive` (2026-12-20): the photo route's tracing (traced and named, 4A step 7 looks once), a way to carry the shipping set-up (3.7), an on-demand check for money with no order and mail never sent (3.6, 5.8), the function limits of the routes that call Stripe, Shippo or Resend, a subscriber matched without case, the mail variable's name in the design.
 
-1. **No product has shipping, on Production or on the copy.** Every cart is `no_rates` until 1C step 17 is done one way or the other, and Ships from is typed on Production.
+1. **No product has shipping, on Production or on the copy.** Every cart is `no_rates` until 1C step 18 is done one way or the other, and Ships from is typed on Production.
 2. **Admin's branches are not joined** (1A steps 1 and 2).
 3. **Discount codes are not joined** (2D), and the design lists them as required before go-live. A $0 checkout has no order path yet (recorded `unreadable` with a task).
 4. **Apple Pay and Google Pay are unproven anywhere**; both domains must be registered (1B step 12).
