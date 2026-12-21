@@ -58,8 +58,34 @@ test('a slow Shippo (past its own timeout) costs no one the local offer', async 
   const logged: string[] = []
   const result = await priceShipping({ lines, address: pasadena, settings: local, quote: real(60), log: (text) => logged.push(text) })
   expect(result).toEqual([{ kind: 'local_delivery', label: 'Local delivery', amountCents: 2500 }])
-  expect(logged).toEqual(['Shipping rates: the carrier could not be asked: Shippo: timeout'])
+  expect(logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 1). Try 1: the carrier could not be asked: Shippo: timeout.'])
   // Outside the radius the same slow carrier is no_rates
   const austin: RateAddress = { line1: '1 Test St', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' }
   expect(await priceShipping({ lines, address: austin, settings: local, quote: real(60) })).toBe('no_rates')
+})
+
+// The second try, with the real quoteShipment against the fake Shippo: how many requests leave, and what is written
+test('a carrier with nothing to offer is asked twice and never three times; a 5xx too; a 4xx once; the line holds counts only', async () => {
+  const austin: RateAddress = { line1: '2 Test Ave', line2: 'Apt 4', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' }
+  const budget = { leftMs: () => 8_000 }
+  const asked = async (mode: string) => {
+    await control('reset', {})
+    await control('answer', { mode })
+    const logged: string[] = []
+    const result = await priceShipping({ lines, address: austin, settings: settings(), quote: real(), budget, log: (text) => logged.push(text) })
+    return { result, logged, requests: ((await control('requests')) as unknown[]).length }
+  }
+  // Shippo answers with no rates and a carrier's message that it timed out: two requests, the message counted and not read
+  const busy = await asked('noratesbusy')
+  expect(busy).toMatchObject({ result: 'no_rates', requests: 2 })
+  expect(busy.logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 2). Try 1: rates none, messages 1. Try 2: rates none, messages 1.'])
+  expect(busy.logged[0]).not.toMatch(/timed|Test Ave|Apt|Austin|78701|TX|shp_|rate_/)
+  const down = await asked('error')
+  expect(down).toMatchObject({ result: 'no_rates', requests: 2 })
+  expect(down.logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 2). Try 1: the carrier could not be asked: Shippo: server (500). Try 2: the carrier could not be asked: Shippo: server (500).'])
+  for (const mode of ['rejected', 'ratelimit', 'unauthorized']) expect(await asked(mode), mode).toMatchObject({ result: 'no_rates', requests: 1 })
+  // and with rates on the first answer, one request
+  const fine = await asked('ok')
+  expect(fine.result).not.toBe('no_rates')
+  expect(fine).toMatchObject({ requests: 1, logged: [] })
 })

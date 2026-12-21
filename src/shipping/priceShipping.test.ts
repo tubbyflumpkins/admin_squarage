@@ -1,5 +1,6 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
 import { CARRIER_OFFERS, FREIGHT_LABEL, LOCAL_DELIVERY_LABEL, MAX_PARCELS, carrierOffers, priceShipping, type PriceInput } from './priceShipping'
+import { SECOND_TRY_NEEDS_MS } from './rates'
 import type { ShippedLine } from './productShipping'
 import type { RateAddress } from './rates'
 import { ShippoError, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'
@@ -24,7 +25,7 @@ function run(over: Partial<PriceInput> & { rates?: ShippoRate[] } = {}) {
   const logged: string[] = []
   const quote: ShippoQuote = async (shipment, signal) => {
     asked.push({ shipment, signal })
-    return over.rates ?? [rate('UPS', 'Ground', 2420, 5)]
+    return { rates: over.rates ?? [rate('UPS', 'Ground', 2420, 5)], messages: 0 }
   }
   const result = priceShipping({ lines: [line(parcel)], address: austin, settings: settings(), quote, log: (text) => logged.push(text), ...over })
   return { result, asked, logged }
@@ -222,7 +223,7 @@ describe('the carrier failing', () => {
     const result = await priceShipping({ lines: [line(parcel)], address: austin, settings: settings(), quote: async () => { throw error }, log: (text) => logged.push(text) })
     expect(result).toBe('no_rates')
     expect(logged).toHaveLength(1)
-    expect(logged[0]).toMatch(/^Shipping rates: the carrier could not be asked: Shippo: /)
+    expect(logged[0]).toMatch(/^Shipping rates: nothing to offer \(parcels 2, tries 1\)\. Try 1: the carrier could not be asked: Shippo: /)
     expect(logged[0]).not.toMatch(/boom|Test St|Austin|78701/)
   })
 
@@ -232,6 +233,123 @@ describe('the carrier failing', () => {
     const result = priceShipping({ lines: [line(parcel)], address: austin, settings: settings(), quote: slow, signal: controller.signal })
     controller.abort()
     expect(await result).toBe('no_rates')
+  })
+})
+
+// Shippo's answer sometimes comes back without a carrier's rates (seen on its test key: 4 of 12 quotes for two boxes
+// had none, and the same cart priced a minute before and after). So an answer with nothing usable, a network error
+// or a 5xx is asked once more, when the call's time allows. Never a third time, and never after a 4xx.
+describe('a second try', () => {
+  const UPS = [rate('UPS', 'Ground', 2420, 5), rate('UPS', 'Second Day Air', 6960, 2)]
+  type Step = ShippoRate[] | Error | { rates: ShippoRate[]; messages: number }
+  /** A quote that answers each step in turn (the last one again after that), and a clock the test moves. */
+  function tried(steps: Step[], over: Partial<PriceInput> & { leftMs?: number[] } = {}) {
+    const logged: string[] = []
+    let calls = 0
+    const quote: ShippoQuote = async () => {
+      const step = steps[Math.min(calls, steps.length - 1)]
+      calls += 1
+      if (step instanceof Error) throw step
+      return Array.isArray(step) ? { rates: step, messages: 0 } : step
+    }
+    const { leftMs: left = [8_000], ...input } = over
+    let read = 0
+    const budget = { leftMs: () => left[Math.min(read++, left.length - 1)] }
+    const result = priceShipping({ lines: [line(parcel)], address: austin, settings: settings(), quote, budget, log: (text) => logged.push(text), ...input })
+    return { result, logged, calls: () => calls }
+  }
+
+  test('rates on the first answer: one call, nothing logged', async () => {
+    const { result, logged, calls } = tried([UPS])
+    expect((await result as { label: string }[]).map((offer) => offer.label)).toEqual(['UPS Ground', 'UPS Second Day Air'])
+    expect(calls()).toBe(1)
+    expect(logged).toEqual([])
+  })
+
+  test('empty, then rates: the offers are the second answer\'s, two calls, nothing logged', async () => {
+    const { result, logged, calls } = tried([[], UPS])
+    expect((await result as { label: string }[]).map((offer) => offer.label)).toEqual(['UPS Ground', 'UPS Second Day Air'])
+    expect(calls()).toBe(2)
+    expect(logged).toEqual([])
+  })
+
+  test('empty twice: no_rates, two calls and never a third, and one line that counts and names nothing of the customer', async () => {
+    const { result, logged, calls } = tried([{ rates: [], messages: 3 }, { rates: [], messages: 1 }, UPS])
+    expect(await result).toBe('no_rates')
+    expect(calls()).toBe(2)
+    expect(logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 2). Try 1: rates none, messages 3. Try 2: rates none, messages 1.'])
+    expect(logged[0]).not.toMatch(/Test St|Austin|78701|TX/)
+  })
+
+  test('rates that make no offer count as none to offer and are asked again; the line counts them by the carrier\'s name, and a name that is not a plain short one is "other"', async () => {
+    const unusable = [rate('USPS', 'Priority Mail', 0), rate('USPS', 'Ground Advantage', 0), rate('Odd\ncarrier: 1 Test St', 'x', 0)]
+    const { result, logged, calls } = tried([unusable])
+    expect(await result).toBe('no_rates')
+    expect(calls()).toBe(2)
+    expect(logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 2). Try 1: rates USPS 2, other 1, messages 0. Try 2: rates USPS 2, other 1, messages 0.'])
+  })
+
+  test.each([
+    ['a network error', new ShippoError('network')],
+    ['a 5xx', new ShippoError('server', 503)],
+  ])('%s, then rates: the offers, two calls', async (_, error) => {
+    const { result, logged, calls } = tried([error, UPS])
+    expect((await result as unknown[]).length).toBe(2)
+    expect(calls()).toBe(2)
+    expect(logged).toEqual([])
+  })
+
+  test('a 5xx twice: no_rates, two calls, one line with each try\'s class', async () => {
+    const { result, logged, calls } = tried([new ShippoError('server', 503), new ShippoError('network')])
+    expect(await result).toBe('no_rates')
+    expect(calls()).toBe(2)
+    expect(logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 2). Try 1: the carrier could not be asked: Shippo: server (503). Try 2: the carrier could not be asked: Shippo: network.'])
+  })
+
+  test.each([
+    ['a refused shipment (400)', new ShippoError('rejected', 400)],
+    ['a bad key (401)', new ShippoError('unauthorized', 401)],
+    ['too many calls (429)', new ShippoError('rate_limited', 429)],
+    ['its own timeout', new ShippoError('timeout')],
+    ['an answer that is not a shipment\'s', new ShippoError('malformed', 200)],
+    ['the key guard', new ShippoError('refused')],
+    ['something else', new Error('boom')],
+  ])('%s is never asked again: one call', async (_, error) => {
+    const { result, logged, calls } = tried([error, UPS])
+    expect(await result).toBe('no_rates')
+    expect(calls()).toBe(1)
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toMatch(/^Shipping rates: nothing to offer \(parcels 2, tries 1\)\. Try 1: the carrier could not be asked: Shippo: /)
+  })
+
+  test('a first answer that leaves under four seconds of the call\'s time: one call; exactly four is enough', async () => {
+    expect(SECOND_TRY_NEEDS_MS).toBe(4_000)
+    const short = tried([[], UPS], { leftMs: [3_999] })
+    expect(await short.result).toBe('no_rates')
+    expect(short.calls()).toBe(1)
+    expect(short.logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 1). Try 1: rates none, messages 0.'])
+    const enough = tried([[], UPS], { leftMs: [4_000] })
+    expect((await enough.result as unknown[]).length).toBe(2)
+    expect(enough.calls()).toBe(2)
+  })
+
+  test('a caller that gave up (the signal aborted), or one that names no budget, is not asked again', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const gone = tried([[], UPS], { signal: controller.signal })
+    expect(await gone.result).toBe('no_rates')
+    expect(gone.calls()).toBe(1)
+    const none = tried([[], UPS], { budget: undefined })
+    expect(await none.result).toBe('no_rates')
+    expect(none.calls()).toBe(1)
+  })
+
+  test('local delivery still stands when the carrier has nothing twice, and the line is still written', async () => {
+    const local = settings({ localDelivery: { enabled: true, radiusMiles: 50, feeCents: 2500 } })
+    const { result, logged, calls } = tried([[]], { settings: local, address: pasadena })
+    expect(await result).toEqual([{ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 2500 }])
+    expect(calls()).toBe(2)
+    expect(logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 2). Try 1: rates none, messages 0. Try 2: rates none, messages 0.'])
   })
 })
 

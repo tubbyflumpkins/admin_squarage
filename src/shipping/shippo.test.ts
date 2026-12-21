@@ -87,7 +87,8 @@ describe('a quote, against the fake Shippo', () => {
   beforeEach(() => control('reset', {}))
 
   test('rates come back mapped: carrier, service, token, cents, days', async () => {
-    const rates = await quoteShipment(shipment, undefined, { env })
+    const { rates, messages } = await quoteShipment(shipment, undefined, { env })
+    expect(messages).toBe(0)
     expect(rates).toEqual([
       { carrier: 'UPS', service: 'Ground', serviceToken: 'ups_ground', amountCents: 2420, currency: 'USD', estimatedDays: 5 },
       { carrier: 'UPS', service: 'Second Day Air', serviceToken: 'ups_second_day_air', amountCents: 6960, currency: 'USD', estimatedDays: 2 },
@@ -111,15 +112,20 @@ describe('a quote, against the fake Shippo', () => {
 
   test('rates that cannot be used are dropped one by one: not USD, not cents, no service', async () => {
     await control('answer', { mode: 'mixed' })
-    const rates = await quoteShipment(shipment, undefined, { env })
+    const { rates } = await quoteShipment(shipment, undefined, { env })
     expect(rates.map((rate) => `${rate.carrier} ${rate.service}`)).toEqual(['UPS Ground', 'UPS Second Day Air', 'USPS Priority Mail'])
     await control('answer', { mode: 'nonusd' })
-    expect((await quoteShipment(shipment, undefined, { env })).map((rate) => rate.service)).toEqual(['Second Day Air', 'Priority Mail'])
+    expect((await quoteShipment(shipment, undefined, { env })).rates.map((rate) => rate.service)).toEqual(['Second Day Air', 'Priority Mail'])
   })
 
   test('no rates is an empty list, not an error', async () => {
     await control('answer', { mode: 'norates' })
-    expect(await quoteShipment(shipment, undefined, { env })).toEqual([])
+    expect(await quoteShipment(shipment, undefined, { env })).toEqual({ rates: [], messages: 0 })
+    // Shippo's messages (why a carrier gave no rate) are counted, never read: their text is not kept
+    await control('answer', { mode: 'noratesbusy' })
+    const busy = await quoteShipment(shipment, undefined, { env })
+    expect(busy.messages).toBe(1)
+    expect(JSON.stringify(busy)).not.toMatch(/timed|UPS/)
   })
 
   test.each([

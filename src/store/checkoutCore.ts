@@ -159,7 +159,9 @@ export async function quoteOffers(source: RateSource, lines: readonly RateLine[]
         reject(new RateSourceTimeout())
       }, budgetMs)
     })
-    const asked = source.quote(lines.map(({ variantId, productId, quantity, unitCents }) => ({ variantId, productId, quantity, unitCents })), address, controller.signal)
+    // The source is told how much of the budget is left, so it can tell whether asking its carrier a second time fits
+    const ends = performance.now() + budgetMs
+    const asked = source.quote(lines.map(({ variantId, productId, quantity, unitCents }) => ({ variantId, productId, quantity, unitCents })), address, controller.signal, { leftMs: () => ends - performance.now() })
     asked.catch(() => {}) // a late failure of an answer no one waits for
     const quote = await Promise.race([asked, late])
     if (quote === 'no_rates' || quote.length === 0) return 'no_rates'

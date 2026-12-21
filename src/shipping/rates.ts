@@ -26,16 +26,23 @@ export type RateLine = { variantId: string | null; productId: string | null; qua
 /** `no_rates`: nothing can be offered to this address (it cannot be priced, or the carrier failed). Never an error for the customer's address. */
 export type Quote = OfferDraft[] | 'no_rates'
 
+/** How much of the call's time budget is left, in milliseconds, read when asked. Given by the caller that holds the budget. */
+export type RateBudget = { leftMs(): number }
+
 /**
  * Prices a checkout's lines to an address. May throw: the caller takes a throw as `no_rates`. `signal` aborts when
  * the call's time budget (RATE_BUDGET_MS) is spent: a source should stop then; one that does not is given up on anyway.
+ * `budget` says how much of that time is left, for a source that may ask its carrier a second time.
  */
 export interface RateSource {
-  quote(lines: readonly RateLine[], address: RateAddress, signal?: AbortSignal): Promise<Quote>
+  quote(lines: readonly RateLine[], address: RateAddress, signal?: AbortSignal, budget?: RateBudget): Promise<Quote>
 }
 
 /** How long the shipping call waits for a rate source: the page's own update gives up after 20 seconds, and the checkout's turn is held meanwhile. */
 export const RATE_BUDGET_MS = 8_000
+
+/** A carrier is asked a second time only while at least this much of the budget is left (ruled 2026-12-21). */
+export const SECOND_TRY_NEEDS_MS = 4_000
 
 /** Stripe takes at most five shipping options on a session. */
 export const MAX_OFFERS = 5

@@ -377,7 +377,7 @@ export function fakeDeps(over: Partial<CheckoutDeps> = {}, seed: CheckoutRow[] =
     photos: { origin: null, backup: false, manifest: {} },
     rows: db.rows,
     links: labs.store,
-    rates: { quote: (lines, address, signal) => quote.rates.quote(lines, address, signal) },
+    rates: { quote: (lines, address, signal, budget) => quote.rates.quote(lines, address, signal, budget) },
     mint: () => {
       const n = minted.length + 1
       const ids = { checkoutId: `00000000-0000-4000-8000-${hex(n)}`, orderId: `10000000-0000-4000-8000-${hex(n)}`, projectId: `20000000-0000-4000-8000-${hex(n)}`, statusToken: `statusTokenNumber${String(n).padStart(3, '0')}AbCdEfGhIjKl` }

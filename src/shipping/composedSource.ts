@@ -28,7 +28,7 @@ export type ComposedDeps = {
   /** The three shipping settings: `getShippingSettings` (settings/queries.ts). Throws when they cannot be read. */
   settings(): Promise<ShippingSettings>
   quote: ShippoQuote
-  /** One line per failure of the carrier (its class and status only) and per set-up gap. */
+  /** One line per quote the carrier had nothing to offer for (counts and failure classes only) and per set-up gap. */
   log?: (line: string) => void
   /** The environment the flat test rate reads (STORE_TEST_FLAT_RATE_CENTS, and what isProduction reads). */
   env?: { [name: string]: string | undefined }
@@ -51,7 +51,7 @@ export function composedRateSource(deps: ComposedDeps): RateSource {
   const env = deps.env ?? process.env
   const flat = testFlatRateSource(env)
   return {
-    async quote(lines, address, signal) {
+    async quote(lines, address, signal, budget) {
       const [shipped, settings] = await Promise.all([deps.shippingOf(lines), deps.settings()])
       const gap = setupGap(shipped, settings)
       if (gap !== null) {
@@ -59,7 +59,7 @@ export function composedRateSource(deps: ComposedDeps): RateSource {
         deps.log?.(gapLine(gap, lines))
         return 'no_rates'
       }
-      return priceShipping({ lines: shipped, address, settings, quote: deps.quote, signal, log: deps.log })
+      return priceShipping({ lines: shipped, address, settings, quote: deps.quote, signal, budget, log: deps.log })
     },
   }
 }

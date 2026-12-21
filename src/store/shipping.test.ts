@@ -281,6 +281,17 @@ describe('offers', () => {
     expectCleanLogs(deps)
   })
 
+  test('the rate source is told how much of the call\'s time is left, so it can tell whether a second try fits', async () => {
+    const { ask, deps } = await begun()
+    deps.rateBudgetMs = 500
+    const left: number[] = []
+    deps.quote.rates = { quote: async (_lines, _address, _signal, budget) => { left.push(budget!.leftMs()); await new Promise((resolve) => setTimeout(resolve, 40)); left.push(budget!.leftMs()); return [{ kind: 'carrier', label: 'Quick', amountCents: 100 }] } }
+    expect(((await ask()).body as Offered).options).toHaveLength(1)
+    expect(left[0]).toBeLessThanOrEqual(500)
+    expect(left[0]).toBeGreaterThan(400)
+    expect(left[1]).toBeLessThan(left[0] - 20)
+  })
+
   test('a rate source that is slow and then fails does not leave an unhandled rejection; a fast one is untouched by the budget', async () => {
     const { ask, deps } = await begun()
     deps.rateBudgetMs = 20

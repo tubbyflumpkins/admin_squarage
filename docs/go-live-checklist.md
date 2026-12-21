@@ -337,3 +337,4 @@ Most important first. Closed on `storefront-golive` (2026-12-20): the photo rout
 11. **A Stripe key on a server with the production database** is refused by nothing (the mode guard keys on the server's own environment, `VERCEL_ENV` and `NODE_ENV` both `production`, never on the database): a rule for people (4A step 9). What code does refuse: a live key anywhere but Production, and a test key on Production.
 12. **The integration label** on embedded sessions is still `hosted_web_0001`; cosmetic, Dylan's call.
 13. **Policies still say Shopify** (section 7 step 8). The privacy policy's sentence on who receives delivery details is read before the first label (4C step 4a).
+14. **Shippo's rates can come and go.** On Shippo's test key, UPS rates came and went (4 of 12 quotes for two boxes had none). Admin now asks twice. Watch the first week's 'no rates' log lines on Production. They start "Shipping rates: nothing to offer" and hold counts only.

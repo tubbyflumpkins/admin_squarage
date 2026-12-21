@@ -20,7 +20,7 @@ function build(shipping: (ProductShipping | null)[], settings: ShippingSettings,
   const source = composedRateSource({
     shippingOf: async (lines) => lines.map((one, at): ShippedLine => ({ quantity: one.quantity, shipping: shipping[at] })),
     settings: async () => settings,
-    quote: quote ?? (async (shipment) => { asked.push(shipment); return RATES }),
+    quote: async (shipment, signal) => { asked.push(shipment); return { rates: quote ? await quote(shipment, signal) : RATES, messages: 0 } },
     log: (text) => logs.push(text),
     env,
   })
@@ -54,7 +54,19 @@ describe('the composed source', () => {
     expect(await source.quote([line('p1')], FAR)).toBe('no_rates')
     const failing = build([PARCEL], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: '1500' }, async () => { throw new Error('down') })
     expect(await failing.source.quote([line('p1')], FAR)).toBe('no_rates')
-    expect(logs).toEqual([])
+    // the carrier's empty answer is written down, by its counts only
+    expect(logs).toEqual(['Shipping rates: nothing to offer (parcels 1, tries 1). Try 1: rates none, messages 0.'])
+  })
+
+  test('the call\'s budget is handed to the rule: an empty answer is asked once more when four seconds are left, and not when they are not', async () => {
+    const answers: ShippoRate[][] = [[], RATES]
+    const twice = build([PARCEL], SETTINGS, {}, async () => answers.shift() ?? [])
+    expect(await twice.source.quote([line('p1')], FAR, undefined, { leftMs: () => 6_000 })).toHaveLength(1)
+    expect(twice.asked).toHaveLength(2)
+    expect(twice.logs).toEqual([])
+    const once = build([PARCEL], SETTINGS, {}, async () => [])
+    expect(await once.source.quote([line('p1')], FAR, undefined, { leftMs: () => 3_000 })).toBe('no_rates')
+    expect(once.asked).toHaveLength(1)
   })
 
   test('a line not set up, with the variable: the flat test offer; without it: no_rates and one log line naming the product by id', async () => {
@@ -116,7 +128,7 @@ describe('the composed source', () => {
   })
 
   test('rows or settings that cannot be read throw: the caller takes it as no_rates', async () => {
-    const source = composedRateSource({ shippingOf: async () => { throw new Error('db down') }, settings: async () => SETTINGS, quote: async () => [], env: { STORE_TEST_FLAT_RATE_CENTS: '1500' } })
+    const source = composedRateSource({ shippingOf: async () => { throw new Error('db down') }, settings: async () => SETTINGS, quote: async () => ({ rates: [], messages: 0 }), env: { STORE_TEST_FLAT_RATE_CENTS: '1500' } })
     await expect(source.quote([line('p1')], FAR)).rejects.toThrow('db down')
   })
 

@@ -1,7 +1,7 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
 import { boxesFor, type Box, type ShippedLine } from './productShipping'
-import { orderOffers, type OfferDraft, type Quote, type RateAddress } from './rates'
-import { failureClass, type ShippoQuote, type ShippoRate } from './shippo'
+import { SECOND_TRY_NEEDS_MS, orderOffers, type OfferDraft, type Quote, type RateAddress, type RateBudget } from './rates'
+import { ShippoError, failureClass, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'
 import { zipDistanceMiles } from './zipDistance'
 
 // The rule: a cart and an address in, delivery offers out. Pure of the database, Stripe and Shippo (the quote
@@ -26,7 +26,9 @@ export type PriceInput = {
   settings: ShippingSettings
   quote: ShippoQuote
   signal?: AbortSignal
-  /** One line per failure of the carrier: its class and status only. */
+  /** How much of the call's time is left. Without it the carrier is never asked a second time. */
+  budget?: RateBudget
+  /** One line per quote the carrier had nothing to offer for: counts and failure classes only. */
   log?: (line: string) => void
 }
 
@@ -54,6 +56,61 @@ export function carrierOffers(rates: readonly ShippoRate[], handlingCents: numbe
   return offers
 }
 
+/** One try of the carrier: what it answered, or what was thrown. */
+type Try = { rates: readonly ShippoRate[]; messages: number } | { error: unknown }
+
+/** A failure worth one more try: no answer at all, or the carrier's own fault (5xx). Never a 4xx (a refused shipment, a bad key, 429), a timeout, or the caller giving up. */
+const passing = (error: unknown) => error instanceof ShippoError && (error.kind === 'network' || error.kind === 'server')
+
+/** A carrier's name as a log line may hold it: a plain short word of Shippo's (UPS, USPS, FedEx), else "other". Never free text. */
+const carrierName = (name: string) => (/^[A-Za-z][A-Za-z0-9 ]{0,19}$/.test(plain(name)) ? plain(name) : 'other')
+
+/** What one try is said to have answered: how many rates per carrier name (or none) and how many messages, or the failure's class. Counts only. */
+function saidOf(one: Try): string {
+  if ('error' in one) return `the carrier could not be asked: ${failureClass(one.error)}`
+  const counts = new Map<string, number>()
+  for (const rate of one.rates) counts.set(carrierName(rate.carrier), (counts.get(carrierName(rate.carrier)) ?? 0) + 1)
+  const rates = counts.size === 0 ? 'none' : [...counts].map(([name, count]) => `${name} ${count}`).join(', ')
+  return `rates ${rates}, messages ${one.messages}`
+}
+
+/**
+ * The line written when the carrier had nothing to offer, so the day it happens on Production it can be seen: how
+ * many parcels, how many tries, and for each try its counts or its failure's class. Never the address, the ZIP, a
+ * name, a message's text or an id.
+ */
+export function nothingToOfferLine(parcels: number, tries: readonly Try[]): string {
+  return `Shipping rates: nothing to offer (parcels ${parcels}, tries ${tries.length}). ${tries.map((one, at) => `Try ${at + 1}: ${saidOf(one)}.`).join(' ')}`
+}
+
+/**
+ * The carrier's offers for a shipment, asked once, and once more when the first try has nothing usable (an answer
+ * that makes no offer, a network error, a 5xx) while at least SECOND_TRY_NEEDS_MS of the call's time are left and
+ * the caller has not given up. Never a third time. Shippo's answer sometimes comes back without a carrier's rates
+ * (seen on its test key, 2026-12-21: 4 of 12 quotes for two boxes had none, and the same cart priced a minute
+ * before and after), and two boxes have no USPS rate, so one such answer left a customer with nothing to pay for.
+ * The offers are those of the try that answered with them. With none, one line is logged.
+ */
+async function askCarrier(quote: ShippoQuote, shipment: Shipment, handlingCents: number, input: Pick<PriceInput, 'signal' | 'budget' | 'log'>): Promise<CarrierOfferDraft[]> {
+  const tries: Try[] = []
+  for (;;) {
+    let again: boolean
+    try {
+      const answer = await quote(shipment, input.signal)
+      const offers = carrierOffers(answer.rates, handlingCents)
+      if (offers.length > 0) return offers
+      tries.push({ rates: answer.rates, messages: answer.messages })
+      again = true
+    } catch (error) {
+      tries.push({ error })
+      again = passing(error)
+    }
+    if (!again || tries.length >= 2 || input.signal?.aborted || input.budget === undefined || input.budget.leftMs() < SECOND_TRY_NEEDS_MS) break
+  }
+  input.log?.(nothingToOfferLine(shipment.parcels.length, tries))
+  return []
+}
+
 /**
  * The offers for a cart sent to an address, in the order they are offered, or `no_rates`.
  *
@@ -62,11 +119,12 @@ export function carrierOffers(rates: readonly ShippoRate[], handlingCents: numbe
  * - Any freight line: one freight offer, the sum of price times quantity over the freight lines (a sum no offer can hold: `no_rates`); parcel lines ride
  *   with it free; no carrier is asked.
  * - Otherwise one quote for every box of every line (at most 20); the three cheapest, handling added.
- * - A carrier that fails, is slow, or answers nothing usable adds no offer, and is logged once by its class. Local
- *   delivery is still offered when it applies; with no offer at all the answer is `no_rates`.
+ * - A carrier that fails, is slow, or answers nothing usable is asked once more when the call's time allows
+ *   (askCarrier), and then adds no offer, with one line logged (counts and classes only). Local delivery is still
+ *   offered when it applies; with no offer at all the answer is `no_rates`.
  */
 export async function priceShipping(input: PriceInput): Promise<Quote> {
-  const { lines, address, settings, quote, signal, log } = input
+  const { lines, address, settings, quote, signal, budget, log } = input
   const { shipFrom, localDelivery, handling } = settings
   if (lines.length === 0 || shipFrom === null) return 'no_rates'
   const shipping = lines.map((line) => line.shipping)
@@ -98,19 +156,12 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
     if (freightCents > MAX_AMOUNT_CENTS) return 'no_rates'
     offers.push({ kind: 'freight', label: FREIGHT_LABEL, amountCents: freightCents })
   } else if (boxes.length >= 1 && boxes.length <= MAX_PARCELS) {
-    try {
-      const rates = await quote(
-        {
-          from: { name: shipFrom.name, street1: shipFrom.street1, ...(shipFrom.street2 ? { street2: shipFrom.street2 } : {}), city: shipFrom.city, state: shipFrom.state, zip: shipFrom.zip, phone: shipFrom.phone },
-          to: { street1: address.line1, ...(address.line2 ? { street2: address.line2 } : {}), city: address.city, state: address.state, zip: address.postal_code },
-          parcels: boxes,
-        },
-        signal,
-      )
-      offers.push(...carrierOffers(rates, handling.cents))
-    } catch (error) {
-      log?.(`Shipping rates: the carrier could not be asked: ${failureClass(error)}`)
+    const shipment: Shipment = {
+      from: { name: shipFrom.name, street1: shipFrom.street1, ...(shipFrom.street2 ? { street2: shipFrom.street2 } : {}), city: shipFrom.city, state: shipFrom.state, zip: shipFrom.zip, phone: shipFrom.phone },
+      to: { street1: address.line1, ...(address.line2 ? { street2: address.line2 } : {}), city: address.city, state: address.state, zip: address.postal_code },
+      parcels: boxes,
     }
+    offers.push(...(await askCarrier(quote, shipment, handling.cents, { signal, budget, log })))
   }
 
   return offers.length === 0 ? 'no_rates' : orderOffers(offers)

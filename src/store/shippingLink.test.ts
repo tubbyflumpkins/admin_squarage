@@ -36,7 +36,7 @@ function setup(link: LinkRow[] = [shelfRow()], env: { [name: string]: string | u
     settings: async () => SETTINGS,
     quote: async (shipment) => {
       seen.shippo.push(shipment)
-      return RATES
+      return { rates: RATES, messages: 0 }
     },
     log: () => {},
     env,

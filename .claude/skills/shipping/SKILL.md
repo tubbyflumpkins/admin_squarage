@@ -5,12 +5,12 @@ description: Use when touching how an order is shipped from admin: buying, print
 
 # Shipping an order (task A6)
 
-The office ships a paid order from its page: buys the carrier's label through Shippo, prints it, and the customer is told. Pricing the customer's shipping at checkout is the `storefront` skill; this is what happens after payment. A shipment covers the whole order (no table ties lines to a shipment); an order may have more than one (a replacement, a second box).
+The office ships a paid order from its page: buys the carrier's label through Shippo, prints it, and the customer is told. Pricing the customer's shipping at checkout is the `storefront` skill; this is what happens after payment. The checkout's quote asks Shippo a second time when the first answer has no usable rate (the storefront skill, "The carrier is asked a second time"); nothing on the label path here does: `quoteLabel`, buying and voiding ask once. A shipment covers the whole order (no table ties lines to a shipment); an order may have more than one (a replacement, a second box).
 
 ## Files
 
 ```
-src/shipping/shippo.ts          the only file that knows Shippo: quoteShipment (checkout prices) and the label calls: quoteLabel, getRate, purchaseLabel, findPurchase, getTransaction, listLabelsOf (every label of a shipment's rate, strict), refundLabel (same guard, timeouts, failure classes)
+src/shipping/shippo.ts          the only file that knows Shippo: quoteShipment (checkout prices; one request, answers `{ rates, messages }` with the messages only counted) and the label calls: quoteLabel, getRate, purchaseLabel, findPurchase, getTransaction, listLabelsOf (every label of a shipment's rate, strict), refundLabel (same guard, timeouts, failure classes)
 src/shipping/buy.ts             THE BUY RULE (read its table): buyLabel, checkPurchase; pure of the database and Shippo
 src/shipping/shipStatements.ts  every write's SQL (pure): beginBuying, completeBought, releaseBuying, voidShipment, addByHand, changeAddress
 src/shipping/shipLive.ts        the real store and Shippo behind buy.ts; after() sends the shipped email

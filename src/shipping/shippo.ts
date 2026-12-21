@@ -88,8 +88,11 @@ export type Shipment = { from: QuoteFrom; to: QuoteTo; parcels: readonly Parcel[
 /** A rate, as the rule reads it: the carrier and service named, the service's token (what a later label purchase names), the price in whole cents, USD, and the days when Shippo gives them. */
 export type ShippoRate = { carrier: string; service: string; serviceToken: string; amountCents: number; currency: 'USD'; estimatedDays: number | null }
 
+/** What a quote answered: the rates that can be used, and how many messages Shippo sent with them (why a carrier gave none). The messages are counted, never kept: their text is Shippo's and may quote the address. */
+export type ShippoAnswer = { rates: ShippoRate[]; messages: number }
+
 /** Asks for rates for a shipment. Throws ShippoError. The signal ends the wait. */
-export type ShippoQuote = (shipment: Shipment, signal?: AbortSignal) => Promise<ShippoRate[]>
+export type ShippoQuote = (shipment: Shipment, signal?: AbortSignal) => Promise<ShippoAnswer>
 
 /**
  * A price in dollars as Shippo writes it ("12.10", "12.1", "12", "12.100") as whole cents, parsed from the text so no
@@ -142,8 +145,9 @@ export type QuoteOptions = { env?: Env; fetch?: typeof fetch; timeoutMs?: number
 /**
  * Asks Shippo for rates for a shipment (POST /shipments, `async: false`). Rates only: nothing is bought. The guard
  * is checked first. Rates that cannot be used are dropped one by one; an answer with no rates list is `malformed`.
+ * One request, never a second: the rule that asks again is priceShipping's (the checkout's quote), not this call's.
  */
-export async function quoteShipment(shipment: Shipment, signal?: AbortSignal, options: QuoteOptions = {}): Promise<ShippoRate[]> {
+export async function quoteShipment(shipment: Shipment, signal?: AbortSignal, options: QuoteOptions = {}): Promise<ShippoAnswer> {
   const env = options.env ?? process.env
   const key = guardedKey(env)
   if (signal?.aborted) throw new ShippoError('aborted')
@@ -174,7 +178,8 @@ export async function quoteShipment(shipment: Shipment, signal?: AbortSignal, op
   }
   const rates = typeof answer === 'object' && answer !== null ? (answer as { rates?: unknown }).rates : undefined
   if (!Array.isArray(rates)) throw new ShippoError('malformed', status)
-  return rates.map(rateOf).filter((rate): rate is ShippoRate => rate !== null)
+  const messages = (answer as { messages?: unknown }).messages
+  return { rates: rates.map(rateOf).filter((rate): rate is ShippoRate => rate !== null), messages: Array.isArray(messages) ? messages.length : 0 }
 }
 
 // ---------------------------------------------------------------------------------------------------------
