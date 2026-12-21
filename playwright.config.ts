@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test'
 import { config } from 'dotenv'
 import { e2eDatabaseUrl } from './scripts/e2eDatabase'
 import { databaseLabel, safeErrorLine } from './scripts/migrations'
+import { DEAD_PROXY } from './tests/e2e/deadProxy'
 
 // The server and the minted session cookie must share NEXTAUTH_SECRET (from .env.local). 127.0.0.1, never
 // localhost: cookies ignore ports, and a localhost cookie from this app would clobber the website's dev session
@@ -35,10 +36,11 @@ export default defineConfig({
   globalSetup: './tests/e2e/users.ts',
   use: {
     baseURL: E2E_URL,
-    // The test browser never leaves this machine: every request to a host other than 127.0.0.1 or localhost goes
-    // to a proxy on a closed local port and fails at once (Chromium never proxies loopback). A spec that wants an
-    // outside answer gives its own with page.route, which comes before the network
-    proxy: { server: 'http://127.0.0.1:9', bypass: '127.0.0.1,localhost' },
+    // The test BROWSER never leaves this machine: every request to a host other than 127.0.0.1 or localhost goes
+    // to a proxy on a closed local port and fails at once (Chromium never proxies loopback; the global setup checks
+    // the port is closed). A spec that wants an outside answer gives its own with page.route, which comes before
+    // the network. The servers' own outside calls are not covered here: their fakes hold them
+    proxy: { server: DEAD_PROXY, bypass: '127.0.0.1,localhost' },
   },
   webServer: {
     // node itself, not tsx's wrapper: tsx's parent process gives the script about 60 ms to acknowledge a signal

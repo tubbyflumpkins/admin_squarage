@@ -198,7 +198,7 @@ async function addSpecLink(name: string) {
   `
 }
 
-test('a quick link whose icon is on an outside host never holds the page: load fires at once, and the test browser never leaves this machine', async ({ page, baseURL }) => {
+test('a quick link whose icon is on an outside host never holds the page: load fires at once, and the test browser never reaches an outside host', async ({ page, baseURL }) => {
   await signIn(page, admin, baseURL)
   const name = `${PREFIX}outside icon`
   await database()`
