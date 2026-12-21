@@ -189,7 +189,8 @@ export const emailSubscribers = pgTable('email_subscribers', {
   source: varchar('source', { length: 50 }).default('popup').notNull(),
   discountCode: varchar('discount_code', { length: 50 }),
   // The Stripe promotion code behind discount_code (migration 0007), or null: a Shopify code, PENDING, or none.
-  // A paid checkout's event names the code only by this id (src/store/paidStatements.ts finds the text by it)
+  // A paid checkout's event names the code only by this id: the webhook finds the text by it, before its batch
+  // (liveCodeWebhook, src/store/paidWebhook.ts)
   stripePromotionCodeId: varchar('stripe_promotion_code_id', { length: 255 }),
   consentMarketing: boolean('consent_marketing').default(false).notNull(),
   consentTimestamp: timestamp('consent_timestamp'),
