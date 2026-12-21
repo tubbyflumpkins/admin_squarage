@@ -2,7 +2,7 @@ import type { Offer } from '@/shipping/rates'
 import type { StripeEvent } from '@/payments/stripe'
 import {
   amountMatches, checkoutEffectOf, checkoutIdOf, checkPaid, deliveryMatches, differs, FALLBACK_NAME, linesMatch, matchedOffer, orderRecordOf, paidLate, paidThroughOldSession,
-  sameAddress, sameLinesPaid, shippingAmountMatches, taskTitle, unknownCheckoutTitle, type PaidFacts, type PaidRow,
+  codeLeftOnTitle, sameAddress, sameLinesPaid, shippingAmountMatches, taskTitle, unknownCheckoutTitle, type PaidFacts, type PaidRow,
 } from './paidCheckout'
 import type { FrozenLine } from './freeze'
 import { linesHash } from './linesHash'
@@ -239,6 +239,8 @@ describe('the other checks', () => {
     expect(taskTitle('late', 12)).toBe('Order #0012 was paid after its checkout expired. Check it before building.')
     expect(taskTitle('old_session', 12)).toBe('Order #0012 was paid through an old checkout session. Check the amount.')
     expect(unknownCheckoutTitle('pi_3Abc123456789xyz')).toBe('A payment arrived for a checkout that does not exist. Look at it in Stripe. Payment …789xyz.')
+    // The whole id: it is what the owner looks the code up by in Stripe, and it names no one
+    expect(codeLeftOnTitle('promo_1UozrXInvented')).toBe('A discount code could not be switched off after its order was paid. Switch it off in Stripe: promotion code promo_1UozrXInvented.')
     for (const flag of ['amount', 'delivery_choice', 'delivery', 'lines', 'late', 'old_session'] as const) expect(taskTitle(flag, 1)).not.toMatch(/—|–/)
   })
 })

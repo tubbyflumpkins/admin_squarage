@@ -87,7 +87,7 @@ function stand(found: CheckoutRead, options: { rows?: LinkRow[]; others?: string
     }),
     links,
     // No subscriber holds any promotion code, unless a test hands in its own
-    codes: { ownCode: async () => null, switchOff: async () => {} },
+    codes: { ownCode: async () => null, switchOff: async () => {}, raiseTask: async () => {}, pause: async () => {} },
   }
   return { sent, reads, expired, linkReads, asked, deps }
 }
@@ -393,7 +393,7 @@ describe('a link paid with a discount', () => {
     const { deps, sent } = stand({ row: row(), projectId: 'project-link' }, { others: ['cs_test_other1'] })
     const asked: string[] = []
     const off: string[] = []
-    const answer = await post({ ...deps, codes: { ownCode: async (id) => (asked.push(id), { code: 'WELCOME10-UNIT01' }), switchOff: async (id) => void off.push(id) } }, body('checkout.session.completed', discounted()))
+    const answer = await post({ ...deps, codes: { ownCode: async (id) => (asked.push(id), { code: 'WELCOME10-UNIT01' }), switchOff: async (id) => void off.push(id), raiseTask: async () => {}, pause: async () => {} } }, body('checkout.session.completed', discounted()))
     expect(answer.status).toBe(200)
     expect(sent[0].map(textOf).find((one) => one.sql.includes('insert into orders'))!.params).toContain('WELCOME10-UNIT01')
     // The link's own after-work (its other sessions expired) and nothing for the code

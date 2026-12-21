@@ -255,6 +255,12 @@ export const taskTitle = (flag: Flag, number: number): string => `Order ${orderN
 /** The task for a payment that arrived for a checkout that does not exist: names the payment by its last six characters, as the dispute task does. */
 export const unknownCheckoutTitle = (paymentIntentId: string): string => `A payment arrived for a checkout that does not exist. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
 
+/**
+ * The owner's task when admin's own discount code could not be switched off after its order was paid (both tries):
+ * it names the promotion code by its whole id, which is what Stripe's Dashboard finds it by, and nothing of a customer.
+ */
+export const codeLeftOnTitle = (promotionCodeId: string): string => `A discount code could not be switched off after its order was paid. Switch it off in Stripe: promotion code ${promotionCodeId}.`
+
 /** The task for a payment that arrived for a checkout whose row cannot be used (unreadable, no order id, no lines, or a link's with no token or option): the same naming. */
 export const unusableCheckoutTitle = (paymentIntentId: string): string => `A payment arrived for a checkout that could not be read. Look at it in Stripe. Payment …${paymentIntentId.slice(-6)}.`
 

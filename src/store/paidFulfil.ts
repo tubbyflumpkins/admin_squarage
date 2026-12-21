@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { dayOfInstant, todayInStudio } from '@/kit/days'
+import { dayOfInstant, todayInStudio, type Day } from '@/kit/days'
 import { dueDayFor } from '@/orders/rules'
 import { recordOnly, type EventBatch, type EventRow } from '@/payments/statements'
 import type { StripeEvent } from '@/payments/stripe'
 import type { Outcome } from '@/payments/payment'
 import type { CheckoutRow } from './checkoutRowParse'
 import { linkCustomerName, linkUnchanged, type LinkRow } from './link'
-import { checkoutEffectOf, checkPaid, orderRecordOf } from './paidCheckout'
+import { checkoutEffectOf, checkPaid, codeLeftOnTitle, orderRecordOf } from './paidCheckout'
 import { checkoutExpiredBatch, paidCheckoutBatch, unknownCheckoutBatch, unreadablePaymentBatch, unusableCheckoutBatch } from './paidStatements'
 
 // What the webhook does with an event that names a website checkout (`metadata.checkout_id`). The pure parts are
@@ -45,6 +45,10 @@ export type CodeWebhook = {
   ownCode: (promotionCodeId: string) => Promise<{ code: string | null } | null>
   /** Switches the code off at Stripe. Throws when it was not switched off. */
   switchOff: (promotionCodeId: string) => Promise<void>
+  /** Leaves the owner a task (in no project, once while one of that title is open). Throws when it could not be written. */
+  raiseTask: (title: string, at: { ownerId: string | null; today: Day }) => Promise<void>
+  /** Waits before the second try (a real wait when left out). */
+  pause?: (ms: number) => Promise<void>
 }
 
 export type CheckoutWebhookDeps = {
@@ -142,7 +146,7 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
       // (never for an event recorded already: its first delivery did this)
       if (paidWith !== null && deps.codes && (ran.handled === 'paid' || ran.handled === 'paid_differs')) {
         const promotionCodeId = paidWith
-        const work = () => endOwnCode(promotionCodeId, own !== 'unread', deps)
+        const work = () => endOwnCode(promotionCodeId, own !== 'unread', { ownerId: at.ownerId, today: at.today }, deps)
         if (deps.defer) deps.defer(work)
         else await work()
       }
@@ -169,19 +173,24 @@ async function expireAll(sessions: readonly string[], checkoutId: string, deps: 
   )
 }
 
-/** How many times the switch-off is tried: once, and once more. */
+/** How many times the switch-off is tried: once, and once more after a short wait (a Stripe that failed a moment ago may answer now). */
 const CODE_ATTEMPTS = 2
+export const CODE_RETRY_PAUSE_MS = 2_000
 
 /**
  * Switches off the promotion code an order was paid with, when a subscriber's row holds its id (admin made it).
  * `known`: the read before the batch said it is admin's own; otherwise that read failed and it is asked here.
- * Tried twice; then one line, naming the promotion code by its id and nothing else (the owner switches it off in
- * Stripe by that id). Never throws: the order is recorded, and nothing here can change what Stripe was told.
+ * Tried twice, with a short wait between; then one line, naming the promotion code by its id and nothing else,
+ * and a task for the owner that names it the same way (the code has no use limit: it is switched off in Stripe by
+ * that id). Never throws, the task's write included: the order is recorded, and nothing here can change what
+ * Stripe was told. If this work never runs at all (the function ended first), nothing says so.
  */
-async function endOwnCode(promotionCodeId: string, known: boolean, deps: CheckoutWebhookDeps): Promise<void> {
+async function endOwnCode(promotionCodeId: string, known: boolean, at: { ownerId: string | null; today: Day }, deps: CheckoutWebhookDeps): Promise<void> {
   const log = deps.log ?? ((line: string) => console.error(line))
+  const pause = deps.codes!.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   for (let attempt = 1; attempt <= CODE_ATTEMPTS; attempt++) {
     try {
+      if (attempt > 1) await pause(CODE_RETRY_PAUSE_MS)
       if (!known && (await deps.codes!.ownCode(promotionCodeId)) === null) return
       await deps.codes!.switchOff(promotionCodeId)
       return
@@ -190,4 +199,9 @@ async function endOwnCode(promotionCodeId: string, known: boolean, deps: Checkou
     }
   }
   log(`Stripe promotion code ${promotionCodeId}: could not be switched off after its order was paid.`)
+  try {
+    await deps.codes!.raiseTask(codeLeftOnTitle(promotionCodeId), at)
+  } catch {
+    log(`Stripe promotion code ${promotionCodeId}: the task saying so could not be written.`)
+  }
 }

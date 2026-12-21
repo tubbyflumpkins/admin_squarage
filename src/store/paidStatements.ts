@@ -226,6 +226,17 @@ function ownerTask(eventId: string, outcome: 'no_checkout' | 'unreadable' | 'unr
 }
 
 /**
+ * An owner task in no project, outside any event's batch (the webhook's after-work: a discount code that could not
+ * be switched off): one statement, once while a task of that title is open.
+ */
+export function looseOwnerTask(title: string, at: { ownerId: string | null; today: Day }): SQL {
+  return sql`
+    insert into tasks (id, title, owner_id, due_day, project_id)
+    select gen_random_uuid()::text, ${title}, ${at.ownerId}::varchar, ${at.today}::date, null::varchar
+    where not exists (select 1 from tasks t where t.title = ${title} and t.completed_at is null)`
+}
+
+/**
  * A payment for a checkout that does not exist: the event recorded (`no_checkout`) and a task for the owner, once
  * while one is open, naming the payment by its last six characters and no project. The guard fails (CHANGED) if
  * the row has appeared since it was read.

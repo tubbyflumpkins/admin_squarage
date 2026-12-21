@@ -8,7 +8,7 @@ import { checkoutPayments, promotionCodes } from '@/payments/stripe'
 import { checkoutRowOf, openCheckoutOf, openOfLinkStatement, readStatement } from './checkoutRowParse'
 import { liveLinkStore } from './linkRead'
 import { fulfilCheckoutEvent as fulfil, type CheckoutRead, type CheckoutReader, type CheckoutWebhookDeps, type CodeWebhook, type LinkWebhook } from './paidFulfil'
-import { CHANGED } from './paidStatements'
+import { CHANGED, looseOwnerTask } from './paidStatements'
 
 export type { CheckoutRead, CheckoutReader, CodeWebhook, LinkWebhook }
 
@@ -60,6 +60,9 @@ export function liveCodeWebhook(): CodeWebhook {
       if (codes === null) throw new Error('Stripe is not connected.')
       const answer = await codes.deactivatePromotionCode(promotionCodeId)
       if (answer.kind !== 'off') throw new Error('Stripe did not switch the code off.')
+    },
+    raiseTask: async (title, at) => {
+      await database().execute(looseOwnerTask(title, at))
     },
   }
 }
