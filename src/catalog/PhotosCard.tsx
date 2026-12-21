@@ -42,7 +42,7 @@ const swatch = (look: SwatchLook | null | undefined, size: 'sm' | 'md' = 'md') =
  * and shows its values, and keeps its place in the product's one order (so moved back, every row is as it was; it
  * shows in the new box where that place puts it, and a drag inside the box does the rest). A box is by what a
  * photo SHOWS (its option values, `boxVariantOf`), as the website files it, never by what it is tied to; one with
- * every colour that still shows something (a finish alone) says so on its tile. A move inside a box rearranges
+ * every colour that still shows something (a finish alone) says so on its tile, and that another box changes it. A move inside a box rearranges
  * that box's photos among the places they hold and changes nothing else. The dimensions drawing sits apart there: it
  * is in no slideshow.
  *
@@ -218,9 +218,11 @@ export default function PhotosCard({
               metaOf={(photo) => {
                 if (!hasOptions) return undefined
                 if (!boxed) return labelOf(photo.variantId)
-                // With every option, yet it shows something: the website files it by that all the same
+                // With every option, yet it shows something: the website files it by that all the same. No screen can
+                // give a photo such values, so the tile says before any move that another box replaces them (Undo
+                // gives them back; a move back by hand does not)
                 const apart = shownApart(photo, variants)
-                return apart ? `Shows ${variantTitle(apart)} on the website` : undefined
+                return apart ? `Shows ${variantTitle(apart)} on the website. Another box changes that.` : undefined
               }}
               markOf={(photo) => {
                 const variant = boxed ? undefined : variants.find((one) => one.id === photo.variantId)

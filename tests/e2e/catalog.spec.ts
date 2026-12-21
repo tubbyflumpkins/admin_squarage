@@ -1148,7 +1148,7 @@ test("a shelf's photos are boxed by what they show, and a move inside a box neve
   // An untied photo that shows a variant's values is in that variant's box; one that shows a finish alone is with
   // every option, and its tile says what the website will file it by
   await expect(tilesIn('Birch / Small')).toHaveText(['E2E small tied', 'E2E small untied'])
-  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website', 'E2E being made'])
+  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website. Another box changes that.', 'E2E being made'])
   await expect(box('Birch / Large').getByText('No photos yet. Drag one here.')).toBeVisible()
   // The options list shows the photo that leads the slideshow, tied or not
   const list = card(page, 'Options and prices').getByRole('group', { name: 'Options list' })
@@ -1157,11 +1157,11 @@ test("a shelf's photos are boxed by what they show, and a move inside a box neve
   // Reordered inside Every option, from the menu and by dragging: its place changes, what it shows does not
   await photos.getByRole('button', { name: 'Move E2E birch alone', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Move later' }).click()
-  await expect(tilesIn('Every option')).toHaveText(['E2E being made', 'E2E birch aloneShows Birch on the website'])
+  await expect(tilesIn('Every option')).toHaveText(['E2E being made', 'E2E birch aloneShows Birch on the website. Another box changes that.'])
   await expect.poll(async () => (await slideshowOf(id)).filter((p) => p.variant === null && p.alt !== 'E2E small untied').map((p) => p.alt)).toEqual(['E2E being made', 'E2E birch alone'])
   expect(await shown('E2E birch alone')).toEqual({ variant: null, shows: ['Birch'] })
   await tilesIn('Every option').nth(1).dragTo(tilesIn('Every option').nth(0), { targetPosition: { x: 6, y: 30 } })
-  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website', 'E2E being made'])
+  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website. Another box changes that.', 'E2E being made'])
   await expect.poll(async () => (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E birch alone') < (await slideshowOf(id)).findIndex((p) => p.alt === 'E2E being made')).toBe(true)
   expect(await shown('E2E birch alone')).toEqual({ variant: null, shows: ['Birch'] })
 
@@ -1179,7 +1179,7 @@ test("a shelf's photos are boxed by what they show, and a move inside a box neve
   await expect.poll(() => shown('E2E small tied')).toEqual({ variant: birchLarge, shows: ['Birch', 'Large'] })
   // Into Every option: it belongs to none and shows none, the only move that empties what a photo shows
   await tilesIn('Birch / Large').nth(0).dragTo(box('Every option'))
-  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website', 'E2E being made', 'E2E small tied'])
+  await expect(tilesIn('Every option')).toHaveText(['E2E birch aloneShows Birch on the website. Another box changes that.', 'E2E being made', 'E2E small tied'])
   await expect.poll(() => shown('E2E small tied')).toEqual({ variant: null, shows: [] })
   // Out of Every option, from the menu: the finish it showed alone becomes that variant's values
   await photos.getByRole('button', { name: 'Move E2E birch alone', exact: true }).click()

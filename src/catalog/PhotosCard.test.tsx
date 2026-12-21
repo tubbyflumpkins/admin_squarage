@@ -472,7 +472,7 @@ describe('a box for each colour (a product the website gives a slideshow a colou
       expect(tileNames(region('Walnut / Large'))).toEqual([])
       expect(tileNames(region('Every option'))).toEqual(['Walnut alone', 'Being made'])
       const alone = screen.getByRole('button', { name: 'Walnut alone' })
-      expect(document.getElementById(alone.getAttribute('aria-describedby')!)?.textContent).toBe('Shows Walnut on the website')
+      expect(document.getElementById(alone.getAttribute('aria-describedby')!)?.textContent).toBe('Shows Walnut on the website. Another box changes that.')
       expect(screen.getByRole('button', { name: 'Being made' })).not.toHaveAttribute('aria-describedby')
       expect(screen.getByRole('button', { name: 'Untied small' })).not.toHaveAttribute('aria-describedby')
     })
@@ -487,7 +487,7 @@ describe('a box for each colour (a product the website gives a slideshow a colou
       // shown at once, while the save is still out
       expect(tileNames(region('Every option'))).toEqual(['Being made', 'Walnut alone'])
       const alone = screen.getByRole('button', { name: 'Walnut alone' })
-      expect(document.getElementById(alone.getAttribute('aria-describedby')!)?.textContent).toBe('Shows Walnut on the website')
+      expect(document.getElementById(alone.getAttribute('aria-describedby')!)?.textContent).toBe('Shows Walnut on the website. Another box changes that.')
       await act(async () => finish({ ok: true, data: undefined }))
     })
 
