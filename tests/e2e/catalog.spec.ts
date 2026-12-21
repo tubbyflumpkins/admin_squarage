@@ -1211,7 +1211,8 @@ test("a shelf's photos are boxed by what they show, and a move inside a box neve
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(dialog).toBeHidden()
   await expect.poll(() => rowOf('E2E small untied, described')).toEqual({ variant: null, shows: [] })
-  await expect(tilesIn('Every option')).toHaveText(['E2E being made', 'E2E small tied', 'E2E small untied, described'])
+  // where its place in the product's order puts it: it was dragged ahead of the tied one above
+  await expect(tilesIn('Every option')).toHaveText(['E2E being made', 'E2E small untied, described', 'E2E small tied'])
   await expect(box('Birch / Small').getByText('No photos yet. Drag one here.')).toBeVisible()
   expect(errors).toEqual([])
 })
