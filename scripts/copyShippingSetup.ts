@@ -369,6 +369,6 @@ export async function runShippingCopy(
   const planned = statements.filter((st) => st.kind !== 'guard').length
   const wrote = landed('product') + landed('variant') + landed('photo') + landed('setting')
   log(`Wrote ${some(landed('product'), 'product')}, ${some(landed('variant'), 'variant')}, ${some(landed('photo'), 'photo')}, ${some(landed('setting'), 'setting')}.`)
-  if (wrote < planned) log('Some photos or settings were already filled when the batch ran (changed since the plan) and were left as they were. Run the dry run again to see.')
+  if (wrote < planned) log('Some rows were already filled when the batch ran (changed since the plan) and were left as they were: a product or variant only with the very value planned (its guard checked it), a photo or a setting with any. Run the dry run again to see.')
   return 0
 }

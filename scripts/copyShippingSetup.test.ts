@@ -304,6 +304,16 @@ describe('runShippingCopy', () => {
     expect(h.lines.join('\n')).toContain('Wrote 3 products, 1 variant, 1 photo, 2 settings.')
   })
 
+  test('a row already filled when the batch ran is said as a row, whatever its kind', async () => {
+    // The product's own update touched nothing (the owner set the same value meanwhile), its guard passed
+    const h = harness({ write: async (st: Statement[]) => st.map((x) => (x.kind === 'product' && x.params[1] === 'p-rack' ? 0 : 1)) })
+    expect(await runShippingCopy(['--production', '--apply', '--host', 'ep-prod-123'], { source: COPY, target: PROD }, h.log, h.build)).toBe(0)
+    const text = h.lines.join('\n')
+    expect(text).toContain('Wrote 2 products, 1 variant, 1 photo, 2 settings.')
+    expect(text).toContain('Some rows were already filled when the batch ran')
+    expect(text).not.toContain('Some photos or settings')
+  })
+
   test('an apply with nothing to do writes nothing', async () => {
     const empty: SetupRows = { products: [], variants: [], photos: [], settings: {} }
     const h = harness({ source: empty })
