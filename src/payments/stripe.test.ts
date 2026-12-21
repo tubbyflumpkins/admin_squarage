@@ -692,6 +692,42 @@ describe('promotion codes (the welcome discount)', () => {
     expect(seen).toEqual([])
   })
 
+  describe('finding the codes of a text (the one-time import, after a 400)', () => {
+    const list = (data: unknown[], more = false) => ({ status: 200, body: { object: 'list', url: '/v1/promotion_codes', has_more: more, data } })
+
+    test('one list by the text, active or not: each code\'s id, whether it is active, and the subscriber row it names', async () => {
+      answer = () => list([promotion({ id: 'promo_old1', active: false, metadata: { subscriber_id: 'subscriber-row-0' } }), promotion(), promotion({ id: 'promo_hand1', metadata: {} }), promotion({ id: 'promo_hand2', metadata: null })])
+      expect(await promotionCodes(env())!.findPromotionCodes(CODE)).toEqual([
+        { id: 'promo_old1', active: false, subscriberId: 'subscriber-row-0' },
+        { id: 'promo_unit1', active: true, subscriberId: 'subscriber-row-1' },
+        { id: 'promo_hand1', active: true, subscriberId: null },
+        { id: 'promo_hand2', active: true, subscriberId: null },
+      ])
+      expect(seen).toHaveLength(1)
+      const read = new URL(seen[0].path, 'http://stripe.test')
+      expect([seen[0].method, read.pathname]).toEqual(['GET', '/v1/promotion_codes'])
+      // No `active`: a code switched off is listed too
+      expect(Object.fromEntries(read.searchParams)).toEqual({ code: CODE, limit: '100' })
+    })
+
+    test('none is an empty list; a code of another text or with no id in the answer is left out', async () => {
+      answer = () => list([])
+      expect(await promotionCodes(env())!.findPromotionCodes(CODE)).toEqual([])
+      answer = () => list([promotion({ code: 'WELCOME10-OTHER1' }), promotion({ id: null }), promotion({ code: CODE.toLowerCase(), id: 'promo_lower1' })])
+      expect(await promotionCodes(env())!.findPromotionCodes(CODE)).toEqual([{ id: 'promo_lower1', active: true, subscriberId: 'subscriber-row-1' }])
+    })
+
+    test('more than one page of them, Stripe failing, or a text that is not a code: it throws (nothing is decided from part of an answer)', async () => {
+      answer = () => list([promotion()], true)
+      await expect(promotionCodes(env())!.findPromotionCodes(CODE)).rejects.toThrow('More promotion codes than one page')
+      answer = () => ({ status: 500, body: { error: { type: 'api_error', message: 'unexpected' } } })
+      await expect(promotionCodes(env())!.findPromotionCodes(CODE)).rejects.toMatchObject({ type: 'StripeAPIError' })
+      seen = []
+      await expect(promotionCodes(env())!.findPromotionCodes('has space')).rejects.toThrow('Not a promotion code text')
+      expect(seen).toEqual([])
+    })
+  })
+
   describe('switching a code off (after an order was paid with it)', () => {
     test('one update of that code, `active: false` and nothing else', async () => {
       answer = () => ({ status: 200, body: promotion({ active: false }) })

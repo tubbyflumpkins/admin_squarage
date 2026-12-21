@@ -404,6 +404,23 @@ describe('promotion codes', () => {
     expect((await control('promotions')) as FakePromotion[]).toEqual([{ id: 'promo_e2eHeld1', code: 'WELCOME10-HELD01', coupon: FAKE_COUPON, expiresAt: null, maxRedemptions: null, active: false, metadata: {} }])
   })
 
+  test('the codes of a text are listed, active or not, in any case, each with the subscriber its metadata names (the import\'s look-up after a 400)', async () => {
+    const codes = promotionCodes(env())!
+    await codes.createPromotionCode(asked())
+    await codes.deactivatePromotionCode('promo_fake1')
+    await codes.createPromotionCode(asked({ subscriberId: 'subscriber-row-2' }))
+    await control('hold', { id: 'promo_e2eHeld9', code: 'WELCOME10-OTHER9' })
+    expect(await codes.findPromotionCodes('welcome10-aaaaaa')).toEqual([
+      { id: 'promo_fake1', active: false, subscriberId: 'subscriber-row-1' },
+      { id: 'promo_fake2', active: true, subscriberId: 'subscriber-row-2' },
+    ])
+    expect(await codes.findPromotionCodes('WELCOME10-OTHER9')).toEqual([{ id: 'promo_e2eHeld9', active: true, subscriberId: null }])
+    expect(await codes.findPromotionCodes('WELCOME10-NEVER1')).toEqual([])
+    const read = ((await control('requests')) as FakeCall[]).find((call) => call.method === 'GET')!
+    expect(read.path).toBe('/v1/promotion_codes')
+    expect(Object.fromEntries(read.form)).toEqual({ code: 'welcome10-aaaaaa', limit: '100' })
+  })
+
   test('a coupon the fake does not know is refused as Stripe refuses a missing one, and nothing is made', async () => {
     const answer = await promotionCodes(env())!.createPromotionCode(asked({ coupon: 'some-other-coupon' }))
     expect(answer.kind).toBe('refused')

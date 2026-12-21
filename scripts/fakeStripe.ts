@@ -26,6 +26,7 @@
  *   with the text, expiry, uses and metadata sent. A coupon it does not know is refused as a missing one (400,
  *   `resource_missing`); a text it already holds ACTIVE, in any case, is refused as Stripe was seen to refuse one: a
  *   400 with `code: null`, `param: null` and only words
+ * - GET /v1/promotion_codes?code=…: the codes it holds of that text, in any case, active or not (the import's look-up)
  * - POST /v1/promotion_codes/:id `active=false`: the code is switched off (it stays held; its text can then be made
  *   anew); one it does not hold is 404 `resource_missing`; `active=true` on a code switched off is refused (400)
  * A session made with `allow_promotion_codes=true` says so, and only such a session takes a code (/__fake/apply below).
@@ -493,10 +494,17 @@ function promotionOf(made: FakePromotion) {
   }
 }
 
-/** The promotion code calls: a code made under the one coupon, and a code switched off by its id. */
-function promotions(state: State, request: IncomingMessage, path: string, body: string, response: ServerResponse) {
+/** The promotion code calls: a code made under the one coupon, the codes of a text listed, and a code switched off by its id. */
+function promotions(state: State, request: IncomingMessage, path: string, query: URLSearchParams, body: string, response: ServerResponse) {
   const noRetry = { 'stripe-should-retry': 'false' }
   if (state.promotion === 'error') return reply(response, 500, failing, noRetry)
+  if (request.method === 'GET' && path === '/v1/promotion_codes') {
+    // The codes of a text, in any case, active or not unless `active` says
+    const code = (query.get('code') ?? '').toLowerCase()
+    const active = query.get('active')
+    const data = state.promotions.filter((one) => (code === '' || one.code.toLowerCase() === code) && (active === null || String(one.active) === active)).map(promotionOf)
+    return reply(response, 200, { object: 'list', url: '/v1/promotion_codes', has_more: false, data })
+  }
   if (request.method !== 'POST') return reply(response, 404, { error: { type: 'invalid_request_error', message: 'The fake Stripe has no such route.' } })
   const form = new URLSearchParams(body)
   if (path !== '/v1/promotion_codes') {
@@ -527,7 +535,7 @@ function promotions(state: State, request: IncomingMessage, path: string, body: 
 /** Answers one Stripe call. */
 async function stripe(state: State, request: IncomingMessage, path: string, query: URLSearchParams, body: string, response: ServerResponse) {
   const noRetry = { 'stripe-should-retry': 'false' }
-  if (path === '/v1/promotion_codes' || path.startsWith('/v1/promotion_codes/')) return promotions(state, request, path, body, response)
+  if (path === '/v1/promotion_codes' || path.startsWith('/v1/promotion_codes/')) return promotions(state, request, path, query, body, response)
   if (request.method === 'POST' && path === '/v1/checkout/sessions') {
     // As Stripe was seen to: the expiry event of the session just closed lands while its replacement is being made
     if (state.sending?.when === 'at_create') await deliverWaiting(state)
@@ -624,7 +632,7 @@ export function startFakeStripe(port: number): Promise<Server> {
           if (!(await control(state, request, path, body, response))) reply(response, 404, { error: 'no such control' })
           return
         }
-        // A read's query is recorded as its form: a GET has no body
+        // A read's query (the promotion codes list) is recorded as its form: a GET has no body
         state.calls.push({ method: request.method ?? '', path, form: [...new URLSearchParams(body), ...query] })
         const version = request.headers['stripe-version']
         if (typeof version === 'string' && version !== '') state.version = version

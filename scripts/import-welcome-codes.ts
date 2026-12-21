@@ -10,7 +10,9 @@
  *   ... --production                                                                           production: see below
  *
  * It prints the database's host label, the Stripe key's KIND and counts: never an email, a code, a subscriber's id,
- * a key or a coupon's id. A row that holds a Stripe code is left alone, so running twice makes nothing twice.
+ * a key or a coupon's id. A row that holds a Stripe code is left alone, so running twice makes nothing twice. A
+ * run that failed part way is put right by running again: a code Stripe made for a row whose id was not kept is
+ * found by its text (its metadata names the row) and kept; a 400 with nothing behind it stops the run.
  *
  * Which key for which database (keyRule), checked before anything is read:
  * - the copy (.env.local) takes only a TEST key. A live key is refused.

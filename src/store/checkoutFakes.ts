@@ -1,5 +1,5 @@
 import type { ElementsSessionRequest, ElementsUpdate, TaxSettings } from '@/payments/elementsSession'
-import { LinesHashNotKept, SessionNotOpen, type CheckoutPayments, type ElementsSession, type PromotionCodeAnswer, type PromotionCodeRequest, type PromotionCodes } from '@/payments/stripe'
+import { LinesHashNotKept, SessionNotOpen, type CheckoutPayments, type ElementsSession, type FoundPromotionCode, type PromotionCodeAnswer, type PromotionCodeRequest, type PromotionCodes } from '@/payments/stripe'
 import type { RateSource } from '@/shipping/rates'
 import type { CheckoutDeps } from './checkoutCore'
 import type { CheckoutChange, CheckoutRow, CheckoutRows, NewCheckout } from './checkoutRows'
@@ -276,7 +276,9 @@ export type PromotionCall = PromotionCodeRequest
  * records every request, so a test can say exactly what was asked. `next` queues answers that come first (a refusal,
  * or an Error to throw as a Stripe that could not be asked); `coupons` is what exists: a code under any other is refused.
  * A code is switched off by its id (`off` lists every id asked for, in order): it stays held, no longer active, and
- * its text can then be made anew.
+ * its text can then be made anew. `lost` makes that many next creates MAKE the code and then fail (a timeout: the
+ * answer is lost). The codes of a text are found with the subscriber each names (`finds` lists the texts asked for;
+ * `findNext` queues errors to throw).
  */
 /** What the real maker says of a taken text: the bare 400. */
 const TAKEN_WHY = 'StripeInvalidRequestError (type invalid_request_error, HTTP 400)'
@@ -290,9 +292,12 @@ export function fakePromotionCodes(coupons: readonly string[] = ['fake-welcome-1
     calls,
     off,
     next: [] as (PromotionCodeAnswer | Error)[],
-    /** A code that exists already (made by hand, or by an earlier run). */
-    hold(code: string) {
-      made.push({ id: `promo_fake${made.length + 1}`, code, active: true, request: { code, coupon: coupons[0] ?? '', expiresAt: new Date(0), subscriberId: '' } })
+    lost: 0,
+    finds: [] as string[],
+    findNext: [] as Error[],
+    /** A code that exists already (made by hand with no subscriber, or by an earlier run for one). */
+    hold(code: string, subscriberId = '') {
+      made.push({ id: `promo_fake${made.length + 1}`, code, active: true, request: { code, coupon: coupons[0] ?? '', expiresAt: new Date(0), subscriberId } })
     },
   }
   const codes: PromotionCodes = {
@@ -305,7 +310,17 @@ export function fakePromotionCodes(coupons: readonly string[] = ['fake-welcome-1
       if (made.some((one) => one.active && one.code.toLowerCase() === request.code.toLowerCase())) return { kind: 'taken', why: TAKEN_WHY }
       const id = `promo_fake${made.length + 1}`
       made.push({ id, code: request.code, active: true, request })
+      if (state.lost > 0) {
+        state.lost -= 1
+        throw Object.assign(new Error('The fake Stripe: the answer was lost.'), { name: 'StripeConnectionError', type: 'StripeConnectionError' })
+      }
       return { kind: 'made', id, code: request.code }
+    },
+    async findPromotionCodes(code) {
+      state.finds.push(code)
+      const failing = state.findNext.shift()
+      if (failing) throw failing
+      return made.filter((one) => one.code.toLowerCase() === code.toLowerCase()).map((one): FoundPromotionCode => ({ id: one.id, active: one.active, subscriberId: one.request.subscriberId === '' ? null : one.request.subscriberId }))
     },
     async deactivatePromotionCode(id) {
       off.push(id)

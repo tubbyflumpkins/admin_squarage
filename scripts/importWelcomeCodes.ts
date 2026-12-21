@@ -51,25 +51,38 @@ export function planSummary(plan: ImportPlan): string[] {
 }
 
 export type ImportDeps = {
-  codes: Pick<PromotionCodes, 'createPromotionCode'>
+  /** The making and the look-up of a text, never the switch-off. */
+  codes: Pick<PromotionCodes, 'createPromotionCode' | 'findPromotionCodes'>
   coupon: string
   /** Writes the promotion code's id on the row, only while it still holds that code and no Stripe code. False: the row was not as it was read. */
   keep(id: string, code: string, promotionCodeId: string): Promise<boolean>
 }
-/** `stopped`: why the run ended early (words safe to print), or null. `left`: rows not tried. */
-export type ImportCounts = { made: number; taken: number; notKept: number; left: number; stopped: string | null }
+/**
+ * `made`: made now and kept. `kept`: Stripe already held an active code of the text for this very row (an earlier
+ * run made it and did not get to keep its id); its id is kept now. `takenByOther`: an active code of the text is
+ * another subscriber's, or nobody's. `notKept`: in Stripe, and the id not written (the row changed, or the write
+ * failed). `stopped`: why the run ended early (words safe to print), or null. `left`: rows not tried.
+ */
+export type ImportCounts = { made: number; kept: number; takenByOther: number; notKept: number; left: number; stopped: string | null }
 
 /**
  * Makes each code in Stripe, one at a time, and keeps its id on the row: the same text, the expiry worked out by
  * planImport, the row's id as the code's only metadata, and no limit on its uses (as a new welcome code: admin
- * switches a code off once an order paid with it is recorded, and only a code whose id a row holds). A 400 from
- * Stripe, what it answers a text it already holds active, is counted and left (an order paid with that code
- * records Stripe's id, and the code is not switched off). A refusal ends the run (the coupon, the key's permissions: the next
- * would be refused too), as does Stripe or the database failing; what is left is counted, and a second run takes
- * it up, since a row that holds a Stripe code is skipped. Never throws; nothing of an error's message is kept.
+ * switches a code off once an order paid with it is recorded, and only a code whose id a row holds).
+ *
+ * It converges: run again after any failure and every row ends holding its id or counted for a stated reason. A
+ * 400 with no code (what Stripe answers a text it holds active) is looked up at Stripe by the text:
+ * - an active code whose metadata names this row: an earlier run made it and did not keep its id (the write failed,
+ *   the answer was lost, the process died). Its id is kept now, by the same guarded write;
+ * - an active code that names another row, or none: left and counted (an order paid with it records Stripe's id,
+ *   and the code is not switched off);
+ * - no active code of that text: the 400 was a real refusal, and the run stops there with its kind, since the next
+ *   row would be refused the same way.
+ * Any other refusal ends the run too (the coupon, the key's permissions), as does Stripe or the database failing;
+ * what is left is counted. Never throws; nothing of an error's message is kept.
  */
 export async function runImport(toMake: readonly ToMake[], deps: ImportDeps): Promise<ImportCounts> {
-  const counts: ImportCounts = { made: 0, taken: 0, notKept: 0, left: 0, stopped: null }
+  const counts: ImportCounts = { made: 0, kept: 0, takenByOther: 0, notKept: 0, left: 0, stopped: null }
   for (let at = 0; at < toMake.length; at++) {
     const { id, code, expiresAt } = toMake[at]
     const stop = (why: string, tried: boolean) => {
@@ -84,17 +97,33 @@ export async function runImport(toMake: readonly ToMake[], deps: ImportDeps): Pr
       return stop(`Stripe failed: ${refusalOf(error)}`, false)
     }
     if (answer.kind === 'refused') return stop(`Stripe refused: ${answer.why}`, false)
+    // The id to write on the row, and which count a kept one adds to
+    let promotionCodeId: string
+    let count: 'made' | 'kept' = 'made'
     if (answer.kind === 'taken') {
-      counts.taken += 1
-      continue
-    }
-    // Only the code asked for is this row's
-    if (answer.code.toUpperCase() !== code) {
+      let active: Awaited<ReturnType<PromotionCodes['findPromotionCodes']>>
+      try {
+        active = (await deps.codes.findPromotionCodes(code)).filter((one) => one.active)
+      } catch (error) {
+        return stop(`Stripe failed: ${refusalOf(error)}`, false)
+      }
+      if (active.length === 0) return stop(`Stripe refused: ${answer.why}`, false)
+      const own = active.find((one) => one.subscriberId === id)
+      if (own === undefined) {
+        counts.takenByOther += 1
+        continue
+      }
+      promotionCodeId = own.id
+      count = 'kept'
+    } else if (answer.code.toUpperCase() !== code) {
+      // Only the code asked for is this row's
       counts.notKept += 1
       continue
+    } else {
+      promotionCodeId = answer.id
     }
     try {
-      if (await deps.keep(id, code, answer.id)) counts.made += 1
+      if (await deps.keep(id, code, promotionCodeId)) counts[count] += 1
       else counts.notKept += 1
     } catch {
       counts.notKept += 1
@@ -108,9 +137,10 @@ export async function runImport(toMake: readonly ToMake[], deps: ImportDeps): Pr
 export function importSummary(counts: ImportCounts): string[] {
   return [
     `Made in Stripe and kept: ${counts.made}.`,
-    ...(counts.taken > 0 ? [`Refused by Stripe with a 400, as a text it already holds, and left: ${counts.taken} (an order paid with one records Stripe's id, and the code is not switched off).`] : []),
-    ...(counts.notKept > 0 ? [`Made in Stripe and NOT kept: ${counts.notKept} (the row changed or the write failed; the code works, and an order paid with it records Stripe's id).`] : []),
-    ...(counts.stopped === null ? [] : [`Stopped. ${counts.stopped}`, `Not tried: ${counts.left}. Run again once that is put right: rows that hold a Stripe code are left alone.`]),
+    ...(counts.kept > 0 ? [`Found in Stripe, made for the same subscriber by an earlier run, and kept: ${counts.kept}.`] : []),
+    ...(counts.takenByOther > 0 ? [`Active in Stripe for another subscriber or for none, and left: ${counts.takenByOther} (an order paid with one records Stripe's id, and the code is not switched off).`] : []),
+    ...(counts.notKept > 0 ? [`In Stripe and NOT kept: ${counts.notKept} (the row changed or the write failed). Run again: a code Stripe holds for a row is found and kept.`] : []),
+    ...(counts.stopped === null ? [] : [`Stopped. ${counts.stopped}`, `Not tried: ${counts.left}. Run again once that is put right: a row that holds a Stripe code is left alone, and a code made but not kept is found and kept.`]),
   ]
 }
 

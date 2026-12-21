@@ -415,12 +415,25 @@ export type PromotionCodeRequest = { code: string; coupon: string; expiresAt: Da
  */
 export type PromotionCodeAnswer = { kind: 'made'; id: string; code: string } | { kind: 'taken'; why: string } | { kind: 'refused'; why: string }
 
+/** A promotion code Stripe holds, as the import reads one: its id, whether it is active, and the subscriber row its metadata names (null with none). */
+export type FoundPromotionCode = { id: string; active: boolean; subscriberId: string | null }
+
+/** The most codes of one text that are read: Stripe's page limit. More than that is not decided on (the read throws). */
+const PROMOTION_PAGE = 100
+
 export interface PromotionCodes {
   /**
    * Makes one promotion code. Its metadata is the subscriber row's id and nothing else: never an email. Throws
    * when Stripe cannot be asked (no answer, Stripe failing, a key without the permission) or the request is not one.
    */
   createPromotionCode(request: PromotionCodeRequest): Promise<PromotionCodeAnswer>
+  /**
+   * The promotion codes of a text (Stripe matches it without regard to case), active or not: one read. For the
+   * one-time import only, after a 400 at creation: to tell a code an earlier run made for the same row from a
+   * code of another's. Throws when Stripe cannot be asked, when there are more than one page of them, or when the
+   * text is not a code's.
+   */
+  findPromotionCodes(code: string): Promise<FoundPromotionCode[]>
   /**
    * Switches one promotion code off (`active: false`), by its id. `off`: Stripe answered the code, no longer active.
    * `refused`: Stripe would not (no such code), with the kind of refusal for a log line, never its message. Throws
@@ -432,7 +445,7 @@ export interface PromotionCodes {
 /**
  * Promotion codes through Stripe, or null when STRIPE_SECRET_KEY is unset or does not look like a secret key (as
  * payments()). The key is checked at each call, before it is made: outside production a live one throws there.
- * A restricted key needs Promotion codes: Write (making one and switching one off) and Coupons: Read.
+ * A restricted key needs Promotion codes: Write (making one and switching one off; Write includes the import's read) and Coupons: Read.
  */
 export function promotionCodes(env: Env = process.env): PromotionCodes | null {
   const mode = paymentsMode(env)
@@ -468,6 +481,16 @@ export function promotionCodes(env: Env = process.env): PromotionCodes | null {
       const same = typeof made.code === 'string' && made.code.toLowerCase() === request.code.toLowerCase()
       if (typeof made.id !== 'string' || !PROMOTION_ID.test(made.id) || !same || made.active !== true) return { kind: 'refused', why: 'the answer is not the code asked for' }
       return { kind: 'made', id: made.id, code: made.code }
+    },
+    async findPromotionCodes(code) {
+      if (!PROMOTION_TEXT.test(code)) throw new Error('Not a promotion code text.')
+      const found = await client(env).promotionCodes.list({ code, limit: PROMOTION_PAGE }, { timeout: PROMOTION_TIMEOUT_MS, maxNetworkRetries: PROMOTION_RETRIES })
+      if (found.has_more) throw new Error('More promotion codes than one page.')
+      return found.data.flatMap((one) => {
+        if (typeof one.id !== 'string' || !PROMOTION_ID.test(one.id) || typeof one.code !== 'string' || one.code.toLowerCase() !== code.toLowerCase()) return []
+        const subscriberId = one.metadata?.subscriber_id
+        return [{ id: one.id, active: one.active === true, subscriberId: typeof subscriberId === 'string' && subscriberId !== '' ? subscriberId : null }]
+      })
     },
     async deactivatePromotionCode(id) {
       if (!PROMOTION_ID.test(id)) throw new Error('Not a promotion code id.')

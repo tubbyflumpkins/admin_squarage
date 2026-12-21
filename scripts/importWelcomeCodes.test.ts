@@ -68,7 +68,7 @@ describe('the run, against a stand-in Stripe', () => {
   test('each code is made with its own text, no limit on its uses, its own days left, and the row\'s id as its only metadata; the promotion code\'s id is kept on the row', async () => {
     const { stripe, kept, deps, plan } = setup(THREE)
     const counts = await runImport(plan.toMake, deps)
-    expect(counts).toEqual({ made: 3, taken: 0, notKept: 0, left: 0, stopped: null })
+    expect(counts).toEqual({ made: 3, kept: 0, takenByOther: 0, notKept: 0, left: 0, stopped: null })
     expect(stripe.calls).toEqual([
       { code: 'WELCOME10-AAAAAA', coupon: COUPON, expiresAt: new Date(ago(10).getTime() + 30 * DAY), subscriberId: 'sub-1' },
       { code: 'WELCOME10-BBBBBB', coupon: COUPON, expiresAt: new Date(ago(1).getTime() + 30 * DAY), subscriberId: 'sub-2' },
@@ -77,17 +77,92 @@ describe('the run, against a stand-in Stripe', () => {
     expect(kept).toEqual([['sub-1', 'WELCOME10-AAAAAA', 'promo_fake1'], ['sub-2', 'WELCOME10-BBBBBB', 'promo_fake2'], ['sub-3', 'WELCOME10-CCCCCC', 'promo_fake3']])
   })
 
-  test('a text Stripe already holds is counted and left: nothing is kept for it, and the rest go on', async () => {
+  test('a text Stripe holds active for another subscriber, or for none (made by hand), is counted as taken by another and left: nothing is kept for it, and the rest go on', async () => {
     const { stripe, kept, deps, plan } = setup(THREE)
-    stripe.hold('WELCOME10-BBBBBB')
-    expect(await runImport(plan.toMake, deps)).toEqual({ made: 2, taken: 1, notKept: 0, left: 0, stopped: null })
-    expect(kept.map(([id]) => id)).toEqual(['sub-1', 'sub-3'])
+    stripe.hold('WELCOME10-BBBBBB', 'some-other-row')
+    stripe.hold('welcome10-cccccc')
+    expect(await runImport(plan.toMake, deps)).toEqual({ made: 1, kept: 0, takenByOther: 2, notKept: 0, left: 0, stopped: null })
+    expect(kept.map(([id]) => id)).toEqual(['sub-1'])
+    expect(stripe.finds).toEqual(['WELCOME10-BBBBBB', 'WELCOME10-CCCCCC'])
+  })
+
+  // The run must converge: whatever went wrong, a second run ends with every row holding its id or counted for a reason
+  describe('a second run after a failure', () => {
+    /** The rows as the database holds them after a run: a kept id is on its row. */
+    const after = (rows: SubscriberRow[], kept: [string, string, string][]) => rows.map((one) => ({ ...one, promotionCodeId: kept.find(([id]) => id === one.id)?.[2] ?? one.promotionCodeId }))
+
+    test('the database failed after Stripe made the code: the next run finds the code Stripe holds for that row and keeps its id', async () => {
+      const { stripe, kept, deps } = setup(THREE)
+      deps.keep.mockRejectedValueOnce(new Error('failed query with params WELCOME10-AAAAAA'))
+      expect(await runImport(planImport(THREE, NOW).toMake, deps)).toEqual({ made: 0, kept: 0, takenByOther: 0, notKept: 1, left: 2, stopped: 'The database could not be written.' })
+      const second = await runImport(planImport(after(THREE, kept), NOW).toMake, deps)
+      expect(second).toEqual({ made: 2, kept: 1, takenByOther: 0, notKept: 0, left: 0, stopped: null })
+      expect(kept).toEqual([['sub-1', 'WELCOME10-AAAAAA', 'promo_fake1'], ['sub-2', 'WELCOME10-BBBBBB', 'promo_fake2'], ['sub-3', 'WELCOME10-CCCCCC', 'promo_fake3']])
+      // One code of each text at Stripe: nothing was made twice
+      expect(stripe.made.map((one) => one.code)).toEqual(['WELCOME10-AAAAAA', 'WELCOME10-BBBBBB', 'WELCOME10-CCCCCC'])
+      // And a third run has nothing to do
+      expect(planImport(after(THREE, kept), NOW).toMake).toEqual([])
+    })
+
+    test('Stripe made the code and its answer was lost (a timeout): the run stops, and the next run keeps the code Stripe holds', async () => {
+      const { stripe, kept, deps } = setup(THREE)
+      stripe.lost = 1
+      const first = await runImport(planImport(THREE, NOW).toMake, deps)
+      expect(first).toMatchObject({ made: 0, left: 3 })
+      expect(first.stopped).toMatch(/^Stripe failed: /)
+      expect(await runImport(planImport(after(THREE, kept), NOW).toMake, deps)).toEqual({ made: 2, kept: 1, takenByOther: 0, notKept: 0, left: 0, stopped: null })
+      expect(kept[0]).toEqual(['sub-1', 'WELCOME10-AAAAAA', 'promo_fake1'])
+    })
+
+    test('the row had changed when the id was to be written: counted, and the next run reads the row as it then is', async () => {
+      const { kept, deps } = setup(THREE)
+      deps.keep.mockResolvedValueOnce(false)
+      expect(await runImport(planImport(THREE, NOW).toMake, deps)).toEqual({ made: 2, kept: 0, takenByOther: 0, notKept: 1, left: 0, stopped: null })
+      // Unchanged after all (the write lost a race): found and kept
+      expect(await runImport(planImport(after(THREE, kept), NOW).toMake, deps)).toEqual({ made: 0, kept: 1, takenByOther: 0, notKept: 0, left: 0, stopped: null })
+    })
+  })
+
+  test('a 400 with no active code of that text behind it was a real refusal: the run stops there with its kind, since the next row would fail the same way', async () => {
+    const { stripe, kept, deps, plan } = setup(THREE)
+    const why = 'StripeInvalidRequestError (type invalid_request_error, HTTP 400)'
+    stripe.next.push({ kind: 'made', id: 'promo_fake1', code: 'WELCOME10-AAAAAA' }, { kind: 'taken', why })
+    expect(await runImport(plan.toMake, deps)).toEqual({ made: 1, kept: 0, takenByOther: 0, notKept: 0, left: 2, stopped: `Stripe refused: ${why}` })
+    expect(stripe.finds).toEqual(['WELCOME10-BBBBBB'])
+    expect(stripe.calls).toHaveLength(2)
+    expect(kept).toHaveLength(1)
+  })
+
+  test('a code of that text that was switched off does not count: only an active one can be what the 400 was about', async () => {
+    const { stripe, deps } = setup([row()])
+    stripe.hold('WELCOME10-AAAAAA', 'sub-1')
+    await stripe.codes.deactivatePromotionCode('promo_fake1')
+    stripe.next.push({ kind: 'taken', why: 'x' })
+    expect(await runImport(planImport([row()], NOW).toMake, deps)).toMatchObject({ kept: 0, takenByOther: 0, left: 1, stopped: 'Stripe refused: x' })
+  })
+
+  test('the look-up failing stops the run, with no message of Stripe\'s', async () => {
+    const { stripe, deps, plan } = setup(THREE)
+    stripe.hold('WELCOME10-AAAAAA', 'sub-1')
+    stripe.findNext.push(Object.assign(new Error('No such thing: WELCOME10-AAAAAA for someone@example.com'), { name: 'StripeAPIError', type: 'StripeAPIError', rawType: 'api_error', statusCode: 500 }))
+    expect(await runImport(plan.toMake, deps)).toEqual({ made: 0, kept: 0, takenByOther: 0, notKept: 0, left: 3, stopped: 'Stripe failed: StripeAPIError (type api_error, HTTP 500)' })
+  })
+
+  test('a found code is kept by the same guarded write: a row that changed is not written over, and a failing write stops the run', async () => {
+    const one = setup([row()])
+    one.stripe.hold('WELCOME10-AAAAAA', 'sub-1')
+    one.deps.keep.mockResolvedValueOnce(false)
+    expect(await runImport(one.plan.toMake, one.deps)).toEqual({ made: 0, kept: 0, takenByOther: 0, notKept: 1, left: 0, stopped: null })
+    const two = setup(THREE)
+    two.stripe.hold('WELCOME10-AAAAAA', 'sub-1')
+    two.deps.keep.mockRejectedValueOnce(new Error('failed query'))
+    expect(await runImport(two.plan.toMake, two.deps)).toEqual({ made: 0, kept: 0, takenByOther: 0, notKept: 1, left: 2, stopped: 'The database could not be written.' })
   })
 
   test('a refusal stops the run there (the coupon, the key\'s permissions: the next would be refused too), and says how many are left', async () => {
     const { stripe, kept, deps, plan } = setup(THREE)
     stripe.next.push({ kind: 'made', id: 'promo_fake1', code: 'WELCOME10-AAAAAA' }, { kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code resource_missing, HTTP 400)' })
-    expect(await runImport(plan.toMake, deps)).toEqual({ made: 1, taken: 0, notKept: 0, left: 2, stopped: 'Stripe refused: StripeInvalidRequestError (type invalid_request_error, code resource_missing, HTTP 400)' })
+    expect(await runImport(plan.toMake, deps)).toEqual({ made: 1, kept: 0, takenByOther: 0, notKept: 0, left: 2, stopped: 'Stripe refused: StripeInvalidRequestError (type invalid_request_error, code resource_missing, HTTP 400)' })
     expect(stripe.calls).toHaveLength(2)
     expect(kept).toHaveLength(1)
   })
@@ -104,14 +179,14 @@ describe('the run, against a stand-in Stripe', () => {
   test('a row that changed while its code was made (another code now, or a Stripe code already) is not written over: counted', async () => {
     const { deps, plan } = setup(THREE)
     deps.keep.mockResolvedValueOnce(false)
-    expect(await runImport(plan.toMake, deps)).toEqual({ made: 2, taken: 0, notKept: 1, left: 0, stopped: null })
+    expect(await runImport(plan.toMake, deps)).toEqual({ made: 2, kept: 0, takenByOther: 0, notKept: 1, left: 0, stopped: null })
   })
 
   test('the database failing on a write stops the run: the code made is counted as not kept, and nothing of the error is said', async () => {
     const { deps, plan } = setup(THREE)
     deps.keep.mockRejectedValueOnce(new Error('failed query with params WELCOME10-AAAAAA'))
     const counts = await runImport(plan.toMake, deps)
-    expect(counts).toEqual({ made: 0, taken: 0, notKept: 1, left: 2, stopped: 'The database could not be written.' })
+    expect(counts).toEqual({ made: 0, kept: 0, takenByOther: 0, notKept: 1, left: 2, stopped: 'The database could not be written.' })
   })
 
   test('an answer that is another code than the one asked for is never kept', async () => {
@@ -124,13 +199,18 @@ describe('the run, against a stand-in Stripe', () => {
   test('what a run says: counts only', async () => {
     const { stripe, deps, plan } = setup(THREE)
     stripe.hold('WELCOME10-BBBBBB')
+    stripe.hold('WELCOME10-CCCCCC', 'sub-3')
     const said = importSummary(await runImport(plan.toMake, deps))
-    expect(said).toEqual(['Made in Stripe and kept: 2.', 'Refused by Stripe with a 400, as a text it already holds, and left: 1 (an order paid with one records Stripe\'s id, and the code is not switched off).'])
-    expect(importSummary({ made: 1, taken: 0, notKept: 1, left: 4, stopped: 'Stripe refused: x' })).toEqual([
+    expect(said).toEqual([
       'Made in Stripe and kept: 1.',
-      'Made in Stripe and NOT kept: 1 (the row changed or the write failed; the code works, and an order paid with it records Stripe\'s id).',
+      'Found in Stripe, made for the same subscriber by an earlier run, and kept: 1.',
+      'Active in Stripe for another subscriber or for none, and left: 1 (an order paid with one records Stripe\'s id, and the code is not switched off).',
+    ])
+    expect(importSummary({ made: 1, kept: 0, takenByOther: 0, notKept: 1, left: 4, stopped: 'Stripe refused: x' })).toEqual([
+      'Made in Stripe and kept: 1.',
+      'In Stripe and NOT kept: 1 (the row changed or the write failed). Run again: a code Stripe holds for a row is found and kept.',
       'Stopped. Stripe refused: x',
-      'Not tried: 4. Run again once that is put right: rows that hold a Stripe code are left alone.',
+      'Not tried: 4. Run again once that is put right: a row that holds a Stripe code is left alone, and a code made but not kept is found and kept.',
     ])
     for (const line of said) for (const secret of ['sub-', 'WELCOME10', 'promo_']) expect(line).not.toContain(secret)
   })
