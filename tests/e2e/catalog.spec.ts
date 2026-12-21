@@ -1190,6 +1190,29 @@ test("a shelf's photos are boxed by what they show, and a move inside a box neve
   expect(await shown('E2E small untied')).toEqual({ variant: null, shows: ['birch', 'small'] })
   expect(await shown('E2E being made')).toEqual({ variant: null, shows: [] })
   expect((await slideshowOf(id)).map((p) => p.position)).toEqual([0, 1, 2, 3])
+
+  // The photo's dialog says what its box says: Belongs to starts from what the photo shows, not from its tie to
+  // nothing. Saving the alt text alone keeps that tie and the row's own spelling
+  const rowOf = async (alt: string) => {
+    const row = (await slideshowOf(id)).find((p) => p.alt === alt)
+    return row ? { variant: row.variant, shows: row.shows } : null
+  }
+  await photos.getByRole('button', { name: 'E2E small untied', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Photo' })
+  await expect(dialog.getByLabel('Belongs to').locator('option:checked')).toHaveText('Birch / Small')
+  await dialog.getByLabel('Alt text').fill('E2E small untied, described')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => rowOf('E2E small untied, described')).toEqual({ variant: null, shows: ['birch', 'small'] })
+  await expect(tilesIn('Birch / Small')).toHaveText(['E2E small untied, described'])
+  // Changed there to Every option: tied to nothing before and after, yet it now shows nothing and is in that box
+  await photos.getByRole('button', { name: 'E2E small untied, described', exact: true }).click()
+  await dialog.getByLabel('Belongs to').selectOption({ label: 'Every option' })
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => rowOf('E2E small untied, described')).toEqual({ variant: null, shows: [] })
+  await expect(tilesIn('Every option')).toHaveText(['E2E being made', 'E2E small tied', 'E2E small untied, described'])
+  await expect(box('Birch / Small').getByText('No photos yet. Drag one here.')).toBeVisible()
   expect(errors).toEqual([])
 })
 

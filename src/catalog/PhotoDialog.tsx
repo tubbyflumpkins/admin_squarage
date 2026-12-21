@@ -16,8 +16,9 @@ import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseG
 import { removePhoto, savePhoto } from './actions'
 import type { ProductPhoto, Variant } from './catalog'
 import { everyLabel, swatchOf } from './colours'
+import { boxVariantOf } from './photoOrder'
 import { altNamesOtherValues, variantTitle } from './rules'
-import { WHERE_SHOWN, type WebsitePage } from './website'
+import { WHERE_SHOWN, slideshowPerColour, type WebsitePage } from './website'
 
 type PhotoForm = { alt: string; variantId: string | null; isDimensions: boolean }
 
@@ -27,12 +28,15 @@ const EVERY = 'every'
 /**
  * One photo's fields: its alt text, the option it belongs to (every option or one variant; offered once the
  * product has options, and with none it is saved as every option) and whether it is the dimensions drawing (which belongs to every option: switched on,
- * Belongs to goes back to every option). A splotch of the colour it belongs to sits beside Belongs to. Its place
+ * Belongs to goes back to every option). On a product with a slideshow for each colour, Belongs to starts from
+ * the box the photo is in (`boxVariantOf`: what it shows, as the website files it), not from what it is tied to, so
+ * the dialog and the Photos card say the same. What it belongs to is sent only when it was changed here: saving
+ * the alt text alone keeps what the photo is tied to and shows. A splotch of the colour it belongs to sits beside Belongs to. Its place
  * among the photos is not here: the Photos card moves it, by dragging or its menu. Remove takes two presses and
  * removes the row only. While a field differs from what it opened with, closing asks first.
  */
 function PhotoFields({ photo, optionNames, variants, page, onClose, guard }: { photo: ProductPhoto; optionNames: readonly string[]; variants: readonly Variant[]; page: WebsitePage; onClose: () => void; guard: CloseGuard }) {
-  const [start] = useState<PhotoForm>(() => ({ alt: photo.alt, variantId: photo.variantId, isDimensions: photo.isDimensions }))
+  const [start] = useState<PhotoForm>(() => ({ alt: photo.alt, variantId: slideshowPerColour(page) ? boxVariantOf(photo, variants) : photo.variantId, isDimensions: photo.isDimensions }))
   const [form, setForm] = useState(start)
   const save = useAction(savePhoto, { onDone: onClose })
   const remove = useAction(removePhoto, { onDone: onClose })
@@ -48,9 +52,10 @@ function PhotoFields({ photo, optionNames, variants, page, onClose, guard }: { p
   function submit(e: FormEvent) {
     e.preventDefault()
     clearAll()
-    // A product with no options has no Belongs to: its photos belong to every option, whatever a row still says
-    const variantId = form.isDimensions || optionNames.length === 0 ? null : form.variantId
-    void save.run({ id: photo.id, alt: form.alt, variantId, isDimensions: form.isDimensions })
+    // A product with no options has no Belongs to: its photos belong to every option, whatever a row still says.
+    // Else what it belongs to is sent only when it was changed here
+    const belongs = optionNames.length === 0 ? { variantId: null } : form.isDimensions || form.variantId === start.variantId ? {} : { variantId: form.variantId }
+    void save.run({ id: photo.id, alt: form.alt, ...belongs, isDimensions: form.isDimensions })
   }
   function confirmRemove() {
     clearAll()

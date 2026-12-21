@@ -102,7 +102,8 @@ const addPhotoSchema = z.object({ productId: id, url: z.string().min(1).max(2_00
 const savePhotoSchema = z.object({
   id,
   alt: z.string().trim().max(500, 'Keep the alt text under 500 characters.'),
-  variantId: id.nullable(),
+  // Sent only when what the photo belongs to is being changed: left out, its tie and what it shows are kept
+  variantId: id.nullable().optional(),
   isDimensions: z.boolean(),
 })
 
@@ -645,16 +646,17 @@ export async function addPhoto(input: unknown): Promise<ActionResult<{ id: strin
 }
 
 /**
- * A photo's alt text, the variant it belongs to (null: every option) and whether it is the product's dimensions
- * drawing (at most one: setting it here clears it on the others in the same statement; a drawing belongs to no
- * variant). A variant that is not the photo's product's own, or is gone, is refused: That option is gone.
+ * A photo's alt text, what it belongs to, and whether it is the product's dimensions drawing (at most one: setting
+ * it here clears it on the others in the same statement; a drawing belongs to no variant). `variantId` is sent
+ * only when what it belongs to is being changed (a variant, or null for every option): left out, what the photo is
+ * tied to and what it shows are kept as they are (updatePhoto). A variant that is not the photo's product's own,
+ * or is gone, is refused: That option is gone.
  */
 export async function savePhoto(input: unknown): Promise<ActionResult> {
   try {
     await requireSectionForAction('products')
     const data = savePhotoSchema.parse(input)
-    const variantId = data.isDimensions ? null : data.variantId
-    const written = await lockedWrite(lockProductOfPhoto(data.id), updatePhoto({ id: data.id, alt: data.alt, variantId, isDimensions: data.isDimensions }))
+    const written = await lockedWrite(lockProductOfPhoto(data.id), updatePhoto({ id: data.id, alt: data.alt, isDimensions: data.isDimensions, ...(data.isDimensions || data.variantId === undefined ? {} : { variantId: data.variantId }) }))
     if (!written.locked) return refused(PHOTO_GONE)
     if (written.rows.length === 0) {
       const [still] = await database().select({ id: catalogPhotos.id }).from(catalogPhotos).where(eq(catalogPhotos.id, data.id)).limit(1)

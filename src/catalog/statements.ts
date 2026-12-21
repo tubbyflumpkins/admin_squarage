@@ -233,29 +233,42 @@ export function insertPhoto(photo: PhotoFile): SQL {
 }
 
 /**
- * A photo's alt text, the variant it belongs to (null: every option) and whether it is the dimensions drawing,
- * in one statement. A variant is set only when it belongs to the photo's own product (the schema would take any
- * variant's id), so a variant of another product, or one gone, writes nothing. Made the drawing, it is the
- * product's only one: the others lose it in the same statement. A drawing belongs to no variant (the caller
- * hands null). The option values it shows follow: the drawing shows none, a photo whose variant changes shows the
- * new variant's (none for every option), and one whose variant stays keeps what it has. Returns its id when saved.
+ * A photo's alt text, what it belongs to and whether it is the dimensions drawing, in one statement.
+ *
+ * `variantId` is sent only when what it belongs to is being CHANGED (a variant, or null for every option); left
+ * out, what the photo is tied to and what it shows stay exactly as they are, so saving the alt text never moves a
+ * photo between the website's slideshows. A variant is set only when it belongs to the photo's own product (the
+ * schema would take any variant's id), so a variant of another product, or one gone, writes nothing. Changed, the
+ * photo is tied to that variant (or none) and shows its values (or none); only one already tied so AND already in
+ * that box by what it shows (`inBoxSql`) keeps the values it has.
+ *
+ * Made the drawing, it is the product's only one: the others lose it in the same statement. A drawing belongs to
+ * no variant and shows nothing, whatever is sent. Returns its id when saved.
  */
-export function updatePhoto(photo: { id: string; alt: string; variantId: string | null; isDimensions: boolean }): SQL {
+export function updatePhoto(photo: { id: string; alt: string; variantId?: string | null; isDimensions: boolean }): SQL {
+  const changing = photo.variantId !== undefined
+  const variantId = photo.variantId ?? null
   return sql`
     with ok as (
       select ph.id, ph.product_id from catalog_photos ph
       where ph.id = ${photo.id}
-        and (${photo.variantId}::text is null or exists (select 1 from catalog_variants v where v.id = ${photo.variantId} and v.product_id = ph.product_id))
+        and (not ${changing}::boolean or ${variantId}::text is null or exists (select 1 from catalog_variants v where v.id = ${variantId} and v.product_id = ph.product_id))
     ), cleared as (
       update catalog_photos o set is_dimensions = false, updated_at = now()
       from ok where ${photo.isDimensions}::boolean and o.product_id = ok.product_id and o.id <> ok.id and o.is_dimensions
       returning o.id
     )
-    update catalog_photos p set alt = ${photo.alt}, variant_id = ${photo.variantId}, is_dimensions = ${photo.isDimensions}::boolean,
+    update catalog_photos p set alt = ${photo.alt}, is_dimensions = ${photo.isDimensions}::boolean,
+      variant_id = case
+        when ${photo.isDimensions}::boolean then null
+        when ${changing}::boolean then ${variantId}::text
+        else p.variant_id
+      end,
       option_values = case
         when ${photo.isDimensions}::boolean then '[]'::jsonb
-        when p.variant_id is not distinct from ${photo.variantId}::text then p.option_values
-        else ${valuesOfVariant(photo.variantId)}
+        when not ${changing}::boolean then p.option_values
+        when p.variant_id is not distinct from ${variantId}::text and ${inBoxSql(sql`p.option_values`, sql`p.product_id`, variantId)} then p.option_values
+        else ${valuesOfVariant(variantId)}
       end,
       updated_at = now()
     from ok where p.id = ok.id

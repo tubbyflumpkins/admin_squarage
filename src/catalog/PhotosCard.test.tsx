@@ -103,7 +103,7 @@ test('no store connected: the card says so at once and Add photos is disabled; t
   const dialog = screen.getByRole('dialog', { name: 'Photo' })
   await userEvent.type(within(dialog).getByLabelText('Alt text'), 'The stool')
   await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'The stool', variantId: 'v1', isDimensions: false })
+  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'The stool', isDimensions: false })
 })
 
 test('connected: no word about the store', () => {
@@ -156,7 +156,7 @@ test('uploads paused (the repo backup is on): one line says so and Add photos is
   const dialog = screen.getByRole('dialog', { name: 'Photo' })
   await userEvent.type(within(dialog).getByLabelText('Alt text'), 'The stool')
   await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'The stool', variantId: 'v1', isDimensions: false })
+  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'The stool', isDimensions: false })
 })
 
 test('the alt text says where the website uses it, and the photo shows the option values it is marked with', async () => {
@@ -178,10 +178,32 @@ test('an alt that names a value the photo is not marked as showing warns, and st
   await userEvent.type(within(dialog).getByLabelText('Alt text'), ' by the Natural wall')
   expect(within(dialog).getByText(/names Natural, which this photo is not marked as showing/)).toBeInTheDocument()
   await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'Black stool by the Natural wall', variantId: 'v1', isDimensions: false })
+  expect(savePhoto).toHaveBeenCalledWith({ id: 'ph2', alt: 'Black stool by the Natural wall', isDimensions: false })
 })
 
 // Photos by drag. The order is the product's one order (the website's); the card shows a move at once and saves it.
+test('Belongs to on a product with one slideshow starts from what the photo is tied to, and is sent only when it is changed here', async () => {
+  vi.mocked(savePhoto).mockResolvedValue({ ok: true, data: undefined })
+  card()
+  await userEvent.click(screen.getByRole('button', { name: 'Photo 2' }))
+  let dialog = screen.getByRole('dialog', { name: 'Photo' })
+  expect(within(dialog).getByLabelText('Belongs to')).toHaveValue('v1')
+  await userEvent.selectOptions(within(dialog).getByLabelText('Belongs to'), 'Natural')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(savePhoto).toHaveBeenLastCalledWith({ id: 'ph2', alt: '', variantId: 'v2', isDimensions: false })
+  await userEvent.click(screen.getByRole('button', { name: 'Photo 2' }))
+  dialog = screen.getByRole('dialog', { name: 'Photo' })
+  await userEvent.selectOptions(within(dialog).getByLabelText('Belongs to'), 'Every colour')
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(savePhoto).toHaveBeenLastCalledWith({ id: 'ph2', alt: '', variantId: null, isDimensions: false })
+  // made the drawing: nothing about what it belongs to is sent (the drawing belongs to none, whatever a row says)
+  await userEvent.click(screen.getByRole('button', { name: 'Photo 2' }))
+  dialog = screen.getByRole('dialog', { name: 'Photo' })
+  await userEvent.click(within(dialog).getByRole('switch', { name: 'Dimensions drawing' }))
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(savePhoto).toHaveBeenLastCalledWith({ id: 'ph2', alt: '', isDimensions: true })
+})
+
 describe('one grid (a product the website gives one slideshow)', () => {
   test('a photo dragged onto another goes just before it: shown at once, and saved by the two ids, with no box', async () => {
     let finish: (result: { ok: true; data: undefined }) => void = () => {}
@@ -377,6 +399,31 @@ describe('a box for each colour (a product the website gives a slideshow a colou
     await drag('Birch side', region(/Teal/))
     rerender(cardOf({ page: 'shelf', variants: shelfVariants, photos: placePhotoIn(within_, 'c', { box: { variantId: 'teal' } }, shelfVariants)! }))
     expect(within(screen.getByRole('status')).getByText('Moved Birch side to Teal.')).toBeInTheDocument()
+  })
+
+  test("Belongs to starts from the box the photo is in, by what it shows, not from what it is tied to; the alt text alone sends nothing about it; changed, it is sent", async () => {
+    vi.mocked(savePhoto).mockResolvedValue({ ok: true, data: undefined })
+    // Birch side shows Birch in its own spelling and is tied to nothing: it is in Birch's box all the same
+    const untied = shelfPhotos.map((photo) => (photo.id === 'c' ? { ...photo, variantId: null, optionValues: [' birch'] } : photo))
+    shelf({ photos: untied })
+    expect(tileNames(region('Birch'))).toEqual(['Birch front', 'Birch side'])
+    await userEvent.click(screen.getByRole('button', { name: 'Birch side' }))
+    let dialog = screen.getByRole('dialog', { name: 'Photo' })
+    expect(within(dialog).getByLabelText('Belongs to')).toHaveValue('birch')
+    expect(dialog.querySelector('[data-swatch="image"]')).not.toBeNull()
+    await userEvent.type(within(dialog).getByLabelText('Alt text'), ' again')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    // nothing about what it belongs to: the row keeps its tie to nothing and its own spelling
+    expect(savePhoto).toHaveBeenLastCalledWith({ id: 'c', alt: 'Birch side again', isDimensions: false })
+    await userEvent.click(screen.getByRole('button', { name: 'Birch side' }))
+    dialog = screen.getByRole('dialog', { name: 'Photo' })
+    await userEvent.selectOptions(within(dialog).getByLabelText('Belongs to'), 'Every colour')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    // tied to nothing before and after, yet it is a change: sent, so it leaves Birch's box
+    expect(savePhoto).toHaveBeenLastCalledWith({ id: 'c', alt: 'Birch side', variantId: null, isDimensions: false })
+    // one with every colour that shows a finish alone opens on Every colour
+    await userEvent.click(screen.getByRole('button', { name: 'Being made' }))
+    expect(within(screen.getByRole('dialog', { name: 'Photo' })).getByLabelText('Belongs to')).toHaveValue('every')
   })
 
   test('the drawing does not drag, and nothing is dropped in its box', async () => {

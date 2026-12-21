@@ -753,13 +753,32 @@ describe('savePhoto', () => {
     const [lock, update] = batchSql()
     expect(lock).toBe(LOCK_OF_PHOTO)
     expect(update).toMatch(
-      /^with ok as \( select ph\.id, ph\.product_id from catalog_photos ph where ph\.id = \$\d+ and \(\$\d+::text is null or exists \(select 1 from catalog_variants v where v\.id = \$\d+ and v\.product_id = ph\.product_id\)\) \)/,
+      /^with ok as \( select ph\.id, ph\.product_id from catalog_photos ph where ph\.id = \$\d+ and \(not \$\d+::boolean or \$\d+::text is null or exists \(select 1 from catalog_variants v where v\.id = \$\d+ and v\.product_id = ph\.product_id\)\) \)/,
     )
-    // what it shows follows what it belongs to: none for the drawing, kept while the variant stays, else the new variant's values (none for every option)
-    expect(update).toMatch(
-      /update catalog_photos p set alt = \$\d+, variant_id = \$\d+, is_dimensions = \$\d+::boolean, option_values = case when \$\d+::boolean then '\[\]'::jsonb when p\.variant_id is not distinct from \$\d+::text then p\.option_values else coalesce\(\(select v\.option_values from catalog_variants v where v\.id = \$\d+\), '\[\]'::jsonb\) end, updated_at = now\(\) from ok where p\.id = ok\.id returning p\.id$/,
-    )
-    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'v1', 'The desk from the front', false]))
+    // changed, it is tied to that variant; what it shows is the variant's, kept only when it is tied so already AND in that box by what it shows
+    expect(update).toMatch(/update catalog_photos p set alt = \$\d+, is_dimensions = \$\d+::boolean, variant_id = case when \$\d+::boolean then null when \$\d+::boolean then \$\d+::text else p\.variant_id end, option_values = case when \$\d+::boolean then '\[\]'::jsonb when not \$\d+::boolean then p\.option_values when p\.variant_id is not distinct from \$\d+::text and \(jsonb_array_length\(p\.option_values\) > 0 and coalesce\(\(select \(.*\) from catalog_variants bv where bv\.id = \$\d+\), false\)\) then p\.option_values else coalesce\(\(select v\.option_values from catalog_variants v where v\.id = \$\d+\), '\[\]'::jsonb\) end, updated_at = now\(\) from ok where p\.id = ok\.id returning p\.id$/)
+    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', 'v1', 'The desk from the front', false, true]))
+  })
+
+  test('what it belongs to left out (the alt text alone): what it is tied to and what it shows are kept, whatever they are', async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ id: 'ph1' })]]
+    expect(await savePhoto({ id: 'ph1', alt: 'New words', isDimensions: false })).toEqual({ ok: true, data: undefined })
+    const update = batchSql()[1]
+    // the same statement, its "changing" false: the tie falls to p.variant_id and the values to p.option_values, and no variant is asked for
+    expect(update).toMatch(/when \$\d+::boolean then \$\d+::text else p\.variant_id end/)
+    expect(update).toMatch(/when not \$\d+::boolean then p\.option_values/)
+    const params = batchParams(1)
+    expect(params).toEqual(expect.arrayContaining(['ph1', 'New words', false, null]))
+    expect(params).not.toContain(true)
+    expect(params).not.toContain('v1')
+  })
+
+  test("to every option: null is a change like any other, and a photo tied to nothing that shows a variant's values then shows none (it is not in every option's box)", async () => {
+    fake.results = [[rows({ id: 'p1' }), rows({ id: 'ph1' })]]
+    expect(await savePhoto({ ...photo, variantId: null })).toEqual({ ok: true, data: undefined })
+    const update = batchSql()[1]
+    expect(update).toMatch(/when p\.variant_id is not distinct from \$\d+::text and \(jsonb_array_length\(p\.option_values\) = 0 or not exists \(select 1 from catalog_variants bv where bv\.product_id = p\.product_id and \(.*\)\)\) then p\.option_values else /)
+    expect(batchParams(1)).toEqual(expect.arrayContaining(['ph1', true, null]))
   })
 
   test('the dimensions drawing: set on this one and cleared on the others of its product in the same statement, tied to no variant', async () => {
@@ -769,6 +788,8 @@ describe('savePhoto', () => {
     expect(update).toMatch(
       /cleared as \( update catalog_photos o set is_dimensions = false, updated_at = now\(\) from ok where \$\d+::boolean and o\.product_id = ok\.product_id and o\.id <> ok\.id and o\.is_dimensions returning o\.id \)/,
     )
+    // the drawing's own branches come first: tied to none, showing none, whatever was sent
+    expect(update).toMatch(/variant_id = case when \$\d+::boolean then null /)
     const params = batchParams(1)
     expect(params).not.toContain('v1')
     expect(params).toEqual(expect.arrayContaining([true, null]))
