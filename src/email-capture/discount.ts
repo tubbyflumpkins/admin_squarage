@@ -164,7 +164,8 @@ export function discountCodesKind(env: Env = process.env): 'shopify' | 'stripe' 
 
 export type StripeCodeOptions = {
   /** Stripe's promotion codes, or null with no key (promotionCodes, src/payments/stripe.ts). */
-  codes: () => PromotionCodes | null
+  /** Only the making: the subscribe endpoint can never switch a code off. */
+  codes: () => Pick<PromotionCodes, 'createPromotionCode'> | null
   /** The coupon every code is made under, or null when it is not set (welcomeCoupon). */
   coupon: () => string | null
   now: () => Date
@@ -173,12 +174,14 @@ export type StripeCodeOptions = {
 
 /**
  * The welcome discount as a Stripe promotion code: one per subscriber under the one coupon (10% off, once), its
- * text `WELCOME10-` and six as the Shopify codes, valid 30 days from now, usable once. It takes the subscriber
+ * text `WELCOME10-` and six as the Shopify codes, valid 30 days from now. No limit on its uses is sent: Stripe
+ * counts a use when Pay is pressed, paid or not, so admin switches the code off itself once an order paid with it
+ * is recorded (src/store/paidFulfil.ts). It takes the subscriber
  * row's id and nothing else, so nothing of a person can reach Stripe: the id is the code's only metadata.
  * Resolves to the code and the promotion code's id (stored beside it: the paid webhook finds the code by it), or
  * null when none was made: no coupon set, no key, a refusal, Stripe not answering, an answer that is another
- * code, or no code within 15 seconds for all tries together. A text already taken is tried again with a new one,
- * three tries in all. Never throws. Logs short reasons only: never a code, an id or Stripe's message.
+ * code, or no code within 15 seconds for all tries together. A 400 from Stripe (what it answers a text already
+ * taken, with nothing but words to tell it by) is tried again with a new text, three tries in all. Never throws. Logs short reasons only: never a code, an id or Stripe's message.
  */
 export function makeCreateStripeCode({ codes, coupon, now, newCode = newWelcomeCode }: StripeCodeOptions) {
   return async function createStripeCode(subscriberId: string): Promise<{ code: string; promotionCodeId: string } | null> {
@@ -197,9 +200,9 @@ export function makeCreateStripeCode({ codes, coupon, now, newCode = newWelcomeC
         // The SDK takes no signal: a call under way when the deadline passes ends by its own timeout, and no try is begun after it
         for (let tries = 1; tries <= MAX_TRIES && !signal.aborted; tries++) {
           const code = newCode()
-          const answer = await stripe.createPromotionCode({ code, coupon: under, expiresAt: new Date(now().getTime() + VALID_DAYS * DAY_MS), maxRedemptions: 1, subscriberId })
+          const answer = await stripe.createPromotionCode({ code, coupon: under, expiresAt: new Date(now().getTime() + VALID_DAYS * DAY_MS), subscriberId })
           if (answer.kind === 'taken') {
-            console.error('Stripe discount: refused (taken)')
+            console.error('Stripe discount: refused (a 400: the text may be taken)')
             continue
           }
           if (answer.kind === 'refused') {

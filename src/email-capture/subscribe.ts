@@ -27,7 +27,7 @@ export type SubscribeInput = { body: unknown; apiKey: string | null; ip: string;
 
 export type SubscribeAnswer = { status: number; body: Record<string, unknown> }
 
-/** Stored instead of a code when none was made (by Shopify, or by Stripe), as the old route stores it. */
+/** Stored instead of a code when Shopify made none, as the old route stores it. */
 const PENDING = 'PENDING'
 const UNIQUE_VIOLATION = '23505'
 

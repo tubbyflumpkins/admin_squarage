@@ -56,8 +56,10 @@ export const fakeStripe = {
     const response = await fetch(`${E2E_FAKE_STRIPE}/__fake/apply`, { method: 'POST', body: JSON.stringify({ id, ...over }) })
     return response.ok
   },
-  /** Every promotion code the fake made since the last reset. */
+  /** Every promotion code the fake holds since the last reset: made by the app, or held by a spec. */
   promotions: async () => (await control('promotions')) as FakePromotion[],
+  /** A promotion code that exists already at Stripe, active, with this id: one admin made earlier (its id stored beside a subscriber). */
+  hold: async (id: string, code: string) => void (await control('hold', { id, code })),
   /** A refund or dispute for a payment intent, held until deliverHeld; the charge names `orderId` in its metadata when given. */
   charge: async (over: { type: 'refund' | 'dispute'; intent: string; orderId?: string; amount?: number; refunded?: number }) => (await control('charge', over)) as { event: string },
   /** A session's client secret as the fake holds it (read straight from it, as Stripe's GET answers; recorded as a call). */

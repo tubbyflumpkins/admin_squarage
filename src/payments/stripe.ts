@@ -371,7 +371,10 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
 
 // Promotion codes: the welcome discount (src/email-capture/discount.ts) and the one-time import of the codes already
 // mailed (scripts/import-welcome-codes.ts). A customer types a code on the website's own checkout page and Stripe.js
-// applies it to the session (made with `allow_promotion_codes`, elementsSession.ts): this server only ever makes codes.
+// applies it to the session (made with `allow_promotion_codes`, elementsSession.ts): this server makes codes, and
+// switches its own code off once an order paid with it is recorded (src/store/paidFulfil.ts). A code carries no
+// `max_redemptions`: Stripe counts a use when Pay is pressed, paid or not, so a declined card would use the code up
+// (seen on the sandbox, 2026-12-20).
 
 /** A coupon's id: Stripe's own (letters and digits) or one the owner chose (`squarage-welcome-10`). */
 const COUPON_ID = /^[A-Za-z0-9_-]{1,200}$/
@@ -398,14 +401,16 @@ export function welcomeCoupon(env: Env = process.env): string | null {
 export const PROMOTION_TIMEOUT_MS = 5_000
 export const PROMOTION_RETRIES = 0
 
-/** One promotion code to make: its text, the coupon it is made under, when it stops working, how many times it may be used, and the subscriber's row it is for. */
-export type PromotionCodeRequest = { code: string; coupon: string; expiresAt: Date; maxRedemptions: number; subscriberId: string }
+/** One promotion code to make: its text, the coupon it is made under, when it stops working, and the subscriber's row it is for. */
+export type PromotionCodeRequest = { code: string; coupon: string; expiresAt: Date; subscriberId: string }
 
 /**
  * What Stripe answered. `made`: the code exists and is active, with its id and its text as Stripe keeps it.
- * `taken`: an active code of that text exists already (try another text). `refused`: Stripe would not make it (no
- * such coupon, an expiry it will not take, an answer that is not the code asked for); `why` is for a log line and
- * holds the kind of the refusal, never Stripe's message, the code or anything of a customer's.
+ * `taken`: Stripe answered 400, as it does when an active code of that text exists already: that refusal carries no
+ * code and no param, only words, and the words are never read, so every 400 that names nothing missing is this one
+ * (try another text, a few times at most). `refused`: Stripe would not make it and another text would not help (no
+ * such coupon, an answer that is not the code asked for); `why` is for a log line and holds the kind of the
+ * refusal, never Stripe's message, the code or anything of a customer's.
  */
 export type PromotionCodeAnswer = { kind: 'made'; id: string; code: string } | { kind: 'taken' } | { kind: 'refused'; why: string }
 
@@ -415,12 +420,18 @@ export interface PromotionCodes {
    * when Stripe cannot be asked (no answer, Stripe failing, a key without the permission) or the request is not one.
    */
   createPromotionCode(request: PromotionCodeRequest): Promise<PromotionCodeAnswer>
+  /**
+   * Switches one promotion code off (`active: false`), by its id. `off`: Stripe answered the code, no longer active.
+   * `refused`: Stripe would not (no such code), with the kind of refusal for a log line, never its message. Throws
+   * when Stripe cannot be asked, or the id is not a promotion code's. A code switched off cannot be switched on again.
+   */
+  deactivatePromotionCode(id: string): Promise<{ kind: 'off' } | { kind: 'refused'; why: string }>
 }
 
 /**
  * Promotion codes through Stripe, or null when STRIPE_SECRET_KEY is unset or does not look like a secret key (as
  * payments()). The key is checked at each call, before it is made: outside production a live one throws there.
- * A restricted key needs Promotion codes (write; the read tells a taken code) and Coupons (read).
+ * A restricted key needs Promotion codes: Write (making one and switching one off) and Coupons: Read.
  */
 export function promotionCodes(env: Env = process.env): PromotionCodes | null {
   const mode = paymentsMode(env)
@@ -429,7 +440,7 @@ export function promotionCodes(env: Env = process.env): PromotionCodes | null {
     async createPromotionCode(request) {
       const expiresAt = Math.floor(request.expiresAt.getTime() / 1000)
       const shaped = PROMOTION_TEXT.test(request.code) && COUPON_ID.test(request.coupon) && Number.isInteger(expiresAt) && expiresAt > 0
-        && Number.isInteger(request.maxRedemptions) && request.maxRedemptions >= 1 && request.subscriberId !== '' && request.subscriberId.length <= 255
+        && request.subscriberId !== '' && request.subscriberId.length <= 255
       if (!shaped) throw new Error('Not a promotion code request.')
       const stripe = client(env)
       const quick: Stripe.RequestOptions = { timeout: PROMOTION_TIMEOUT_MS, maxNetworkRetries: PROMOTION_RETRIES }
@@ -437,7 +448,6 @@ export function promotionCodes(env: Env = process.env): PromotionCodes | null {
         promotion: { type: 'coupon', coupon: request.coupon },
         code: request.code,
         expires_at: expiresAt,
-        max_redemptions: request.maxRedemptions,
         // The subscriber's row, by its id alone: never the email, never a name
         metadata: { subscriber_id: request.subscriberId },
       }
@@ -446,22 +456,28 @@ export function promotionCodes(env: Env = process.env): PromotionCodes | null {
         made = await stripe.promotionCodes.create(params, quick)
       } catch (error) {
         if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
-        const why = refusalOf(error)
-        // Something the request names is missing (the coupon): not a taken code, and nothing more to ask
-        if (isMissing(error)) return { kind: 'refused', why }
-        // Stripe documents no code for "an active promotion code of that text exists": ask whether one does, by its
-        // state and never by Stripe's words. The read failing leaves the refusal as it is.
-        try {
-          const found = await stripe.promotionCodes.list({ code: request.code, active: true, limit: 1 }, quick)
-          return found.data.length > 0 ? { kind: 'taken' } : { kind: 'refused', why }
-        } catch {
-          return { kind: 'refused', why }
-        }
+        // Something the request names is missing (the coupon): another text would not help
+        if (isMissing(error) || error.statusCode !== 400) return { kind: 'refused', why: refusalOf(error) }
+        // A 400: what Stripe answers a text that is already an active code, with no code and no param to tell it by.
+        // Its message is never read: the caller tries another text, a few times at most
+        return { kind: 'taken' }
       }
       // Only the code asked for, active, is one to mail (Stripe matches a code's text without regard to case)
       const same = typeof made.code === 'string' && made.code.toLowerCase() === request.code.toLowerCase()
       if (typeof made.id !== 'string' || !PROMOTION_ID.test(made.id) || !same || made.active !== true) return { kind: 'refused', why: 'the answer is not the code asked for' }
       return { kind: 'made', id: made.id, code: made.code }
+    },
+    async deactivatePromotionCode(id) {
+      if (!PROMOTION_ID.test(id)) throw new Error('Not a promotion code id.')
+      const stripe = client(env)
+      let answered: Stripe.PromotionCode
+      try {
+        answered = await stripe.promotionCodes.update(id, { active: false }, { timeout: PROMOTION_TIMEOUT_MS, maxNetworkRetries: PROMOTION_RETRIES })
+      } catch (error) {
+        if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
+        return { kind: 'refused', why: refusalOf(error) }
+      }
+      return answered.active === false ? { kind: 'off' } : { kind: 'refused', why: 'the answer is a code still active' }
     },
   }
 }

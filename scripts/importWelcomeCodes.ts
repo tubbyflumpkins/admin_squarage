@@ -51,7 +51,7 @@ export function planSummary(plan: ImportPlan): string[] {
 }
 
 export type ImportDeps = {
-  codes: PromotionCodes
+  codes: Pick<PromotionCodes, 'createPromotionCode'>
   coupon: string
   /** Writes the promotion code's id on the row, only while it still holds that code and no Stripe code. False: the row was not as it was read. */
   keep(id: string, code: string, promotionCodeId: string): Promise<boolean>
@@ -60,9 +60,11 @@ export type ImportDeps = {
 export type ImportCounts = { made: number; taken: number; notKept: number; left: number; stopped: string | null }
 
 /**
- * Makes each code in Stripe, one at a time, and keeps its id on the row: the same text, one use, the expiry worked
- * out by planImport, the row's id as the code's only metadata. A text Stripe already holds is counted and left (an
- * order paid with it records Stripe's id). A refusal ends the run (the coupon, the key's permissions: the next
+ * Makes each code in Stripe, one at a time, and keeps its id on the row: the same text, the expiry worked out by
+ * planImport, the row's id as the code's only metadata, and no limit on its uses (as a new welcome code: admin
+ * switches a code off once an order paid with it is recorded, and only a code whose id a row holds). A 400 from
+ * Stripe, what it answers a text it already holds active, is counted and left (an order paid with that code
+ * records Stripe's id, and the code is not switched off). A refusal ends the run (the coupon, the key's permissions: the next
  * would be refused too), as does Stripe or the database failing; what is left is counted, and a second run takes
  * it up, since a row that holds a Stripe code is skipped. Never throws; nothing of an error's message is kept.
  */
@@ -77,7 +79,7 @@ export async function runImport(toMake: readonly ToMake[], deps: ImportDeps): Pr
     }
     let answer: Awaited<ReturnType<PromotionCodes['createPromotionCode']>>
     try {
-      answer = await deps.codes.createPromotionCode({ code, coupon: deps.coupon, expiresAt, maxRedemptions: 1, subscriberId: id })
+      answer = await deps.codes.createPromotionCode({ code, coupon: deps.coupon, expiresAt, subscriberId: id })
     } catch (error) {
       return stop(`Stripe failed: ${refusalOf(error)}`, false)
     }
@@ -106,7 +108,7 @@ export async function runImport(toMake: readonly ToMake[], deps: ImportDeps): Pr
 export function importSummary(counts: ImportCounts): string[] {
   return [
     `Made in Stripe and kept: ${counts.made}.`,
-    ...(counts.taken > 0 ? [`Already in Stripe, left as they are: ${counts.taken} (an order paid with one records Stripe's id).`] : []),
+    ...(counts.taken > 0 ? [`Refused by Stripe with a 400, as a text it already holds, and left: ${counts.taken} (an order paid with one records Stripe's id, and the code is not switched off).`] : []),
     ...(counts.notKept > 0 ? [`Made in Stripe and NOT kept: ${counts.notKept} (the row changed or the write failed; the code works, and an order paid with it records Stripe's id).`] : []),
     ...(counts.stopped === null ? [] : [`Stopped. ${counts.stopped}`, `Not tried: ${counts.left}. Run again once that is put right: rows that hold a Stripe code are left alone.`]),
   ]

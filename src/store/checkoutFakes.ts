@@ -275,17 +275,21 @@ export type PromotionCall = PromotionCodeRequest
  * every code it made, refuses a text that is already active as `taken` (without regard to case, as Stripe), and
  * records every request, so a test can say exactly what was asked. `next` queues answers that come first (a refusal,
  * or an Error to throw as a Stripe that could not be asked); `coupons` is what exists: a code under any other is refused.
+ * A code is switched off by its id (`off` lists every id asked for, in order): it stays held, no longer active, and
+ * its text can then be made anew.
  */
 export function fakePromotionCodes(coupons: readonly string[] = ['fake-welcome-10']) {
-  const made: { id: string; code: string; request: PromotionCodeRequest }[] = []
+  const made: { id: string; code: string; active: boolean; request: PromotionCodeRequest }[] = []
+  const off: string[] = []
   const calls: PromotionCall[] = []
   const state = {
     made,
     calls,
+    off,
     next: [] as (PromotionCodeAnswer | Error)[],
     /** A code that exists already (made by hand, or by an earlier run). */
     hold(code: string) {
-      made.push({ id: `promo_fake${made.length + 1}`, code, request: { code, coupon: coupons[0] ?? '', expiresAt: new Date(0), maxRedemptions: 1, subscriberId: '' } })
+      made.push({ id: `promo_fake${made.length + 1}`, code, active: true, request: { code, coupon: coupons[0] ?? '', expiresAt: new Date(0), subscriberId: '' } })
     },
   }
   const codes: PromotionCodes = {
@@ -295,10 +299,17 @@ export function fakePromotionCodes(coupons: readonly string[] = ['fake-welcome-1
       if (queued instanceof Error) throw queued
       if (queued) return queued
       if (!coupons.includes(request.coupon)) return { kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code resource_missing, param promotion[coupon], HTTP 404)' }
-      if (made.some((one) => one.code.toLowerCase() === request.code.toLowerCase())) return { kind: 'taken' }
+      if (made.some((one) => one.active && one.code.toLowerCase() === request.code.toLowerCase())) return { kind: 'taken' }
       const id = `promo_fake${made.length + 1}`
-      made.push({ id, code: request.code, request })
+      made.push({ id, code: request.code, active: true, request })
       return { kind: 'made', id, code: request.code }
+    },
+    async deactivatePromotionCode(id) {
+      off.push(id)
+      const held = made.find((one) => one.id === id)
+      if (!held) return { kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code resource_missing, param promotion_code, HTTP 404)' }
+      held.active = false
+      return { kind: 'off' }
     },
   }
   return Object.assign(state, { codes })

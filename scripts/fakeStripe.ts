@@ -24,8 +24,10 @@
  * - GET /v1/tax/registrations: the active registrations, one California one by default (none when told)
  * - POST /v1/promotion_codes: a promotion code under the one coupon the fake knows (FAKE_COUPON), id `promo_fake<n>`,
  *   with the text, expiry, uses and metadata sent. A coupon it does not know is refused as a missing one (400,
- *   `resource_missing`); a text it already holds, in any case, is refused (400) with no code, as Stripe documents none
- * - GET /v1/promotion_codes?code=…: the codes it holds with that text, in any case (the list the app asks to tell "taken")
+ *   `resource_missing`); a text it already holds ACTIVE, in any case, is refused as Stripe was seen to refuse one: a
+ *   400 with `code: null`, `param: null` and only words
+ * - POST /v1/promotion_codes/:id `active=false`: the code is switched off (it stays held; its text can then be made
+ *   anew); one it does not hold is 404 `resource_missing`; `active=true` on a code switched off is refused (400)
  * A session made with `allow_promotion_codes=true` says so, and only such a session takes a code (/__fake/apply below).
  * A session a code was applied to is discounted as Stripe discounts one: a percentage off the lines, nothing off the
  * shipping, the tax worked out on what is left, `total_details.amount_discount` and `discounts` saying so.
@@ -37,8 +39,11 @@
  *   `id` on the page (Stripe.js's applyPromotionCode; no call of the app carries it): `percentOff` (10 with none) off its
  *   lines, by the promotion code `promotion` (`promo_fakeApplied` with none). Refused (400) on a session not made with
  *   `allow_promotion_codes`, as Stripe refuses it, unless `force` (a session changed outside the app: what the paid
- *   webhook's check is for); 404 for a session it does not hold
- * - GET /__fake/promotions: every promotion code made, `{ id, code, coupon, expiresAt, maxRedemptions, metadata }`
+ *   webhook's check is for); 404 for a session it does not hold. A promotion code the fake holds that was switched
+ *   off is refused too (400), as Stripe refuses it; an id it does not hold is taken as given (a Dashboard code)
+ * - POST /__fake/hold `{ id, code }`: a promotion code that exists already, active, with the id given (a code admin
+ *   made earlier, whose id a spec stored beside a subscriber)
+ * - GET /__fake/promotions: every promotion code held, `{ id, code, coupon, expiresAt, maxRedemptions, active, metadata }`
  * - POST /__fake/answer `{ promotion?: 'ok' | 'error' }` too: `error` makes the next promotion code calls answer 500
  * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret', expire?: 'ok' | 'error', update?: 'ok' | 'error' | 'after', address?: 'ok' | 'refuse',
  *   tax?: 'active' | 'pending' | 'error', registration?: boolean }`: what comes next, until reset (`nosecret`: a session with no client secret;
@@ -104,7 +109,7 @@ type Held = {
 /** The one coupon the fake knows: a promotion code is made only under it. */
 export const FAKE_COUPON = 'fake-welcome-10'
 /** A promotion code the fake made, as GET /__fake/promotions lists it. */
-export type FakePromotion = { id: string; code: string; coupon: string; expiresAt: number | null; maxRedemptions: number | null; metadata: Record<string, string> }
+export type FakePromotion = { id: string; code: string; coupon: string; expiresAt: number | null; maxRedemptions: number | null; active: boolean; metadata: Record<string, string> }
 /** An event the fake delivered: its id and type, the session it is about, and the status its endpoint answered (0: no answer). */
 export type FakeEvent = { id: string; type: string; session: string; status: number }
 /** Where the fake's own events go, the secret they are signed with, their ids' prefix, and when they are delivered. */
@@ -184,8 +189,8 @@ function sessionOf(id: string, held: Held) {
     amount_total: taxed + tax,
     total_details: { amount_discount: discount, amount_shipping: shipping, amount_tax: tax },
     allow_promotion_codes: held.allowsCodes ? true : null,
-    // The coupon and the promotion code as ids, as an event carries them (neither is expanded)
-    discounts: held.discount ? [{ coupon: FAKE_COUPON, promotion_code: held.discount.promotion }] : [],
+    // As an event and an update's answer were seen to carry one (2026-12-20): no coupon, the promotion code as an id
+    discounts: held.discount ? [{ coupon: null, promotion_code: held.discount.promotion }] : [],
     shipping_options: held.options.map((option) => ({ shipping_amount: option.amount, shipping_rate: option.id })),
     // The shipping is taxed too: its share of the tax is in `amount_tax` and in `amount_total`, as Stripe's is (the spike's 6200 gave 636 and 6836)
     shipping_cost: selected ? { amount_subtotal: selected.amount, amount_tax: shippingTax, amount_total: selected.amount + shippingTax, shipping_rate: selected.id } : null,
@@ -440,8 +445,19 @@ async function control(state: State, request: IncomingMessage, path: string, bod
       reply(response, 400, { error: 'the session does not take promotion codes (allow_promotion_codes was not sent); force applies one all the same' })
       return true
     }
+    // As Stripe: a code that was switched off is refused (one the fake does not hold is taken as given: a Dashboard code)
+    if (state.promotions.some((one) => one.id === asked.promotion && !one.active) && asked.force !== true) {
+      reply(response, 400, { error: 'that promotion code was switched off' })
+      return true
+    }
     const percentOff = typeof asked.percentOff === 'number' && asked.percentOff > 0 && asked.percentOff <= 100 ? asked.percentOff : 10
     held.discount = { percentOff, promotion: typeof asked.promotion === 'string' && asked.promotion !== '' ? asked.promotion : 'promo_fakeApplied' }
+  } else if (path === '/__fake/hold') {
+    if (typeof asked.id !== 'string' || !/^promo_[A-Za-z0-9_]+$/.test(asked.id) || typeof asked.code !== 'string' || asked.code === '' || state.promotions.some((one) => one.id === asked.id)) {
+      reply(response, 400, { error: 'id (promo_…, not one held already) and code' })
+      return true
+    }
+    state.promotions.push({ id: asked.id, code: asked.code, coupon: FAKE_COUPON, expiresAt: null, maxRedemptions: null, active: true, metadata: {} })
   } else if (path === '/__fake/deliver') {
     reply(response, 200, { sent: await deliverWaiting(state) })
     return true
@@ -472,33 +488,38 @@ async function control(state: State, request: IncomingMessage, path: string, bod
 /** A promotion code as Stripe answers one (docs.stripe.com/api/promotion_codes/object), the parts the app reads and a few more. */
 function promotionOf(made: FakePromotion) {
   return {
-    id: made.id, object: 'promotion_code', active: true, code: made.code, promotion: { type: 'coupon', coupon: made.coupon }, customer: null,
+    id: made.id, object: 'promotion_code', active: made.active, code: made.code, promotion: { type: 'coupon', coupon: made.coupon }, customer: null,
     expires_at: made.expiresAt, max_redemptions: made.maxRedemptions, times_redeemed: 0, metadata: made.metadata, livemode: false,
   }
 }
 
-/** The promotion code calls: a code made under the one coupon, and the codes of a text listed. */
-function promotions(state: State, request: IncomingMessage, query: URLSearchParams, body: string, response: ServerResponse) {
+/** The promotion code calls: a code made under the one coupon, and a code switched off by its id. */
+function promotions(state: State, request: IncomingMessage, path: string, body: string, response: ServerResponse) {
   const noRetry = { 'stripe-should-retry': 'false' }
   if (state.promotion === 'error') return reply(response, 500, failing, noRetry)
-  if (request.method === 'GET') {
-    const code = (query.get('code') ?? '').toLowerCase()
-    const data = state.promotions.filter((one) => code === '' || one.code.toLowerCase() === code).map(promotionOf)
-    return reply(response, 200, { object: 'list', url: '/v1/promotion_codes', has_more: false, data })
-  }
   if (request.method !== 'POST') return reply(response, 404, { error: { type: 'invalid_request_error', message: 'The fake Stripe has no such route.' } })
   const form = new URLSearchParams(body)
+  if (path !== '/v1/promotion_codes') {
+    // POST /v1/promotion_codes/:id: only `active` is read
+    const held = state.promotions.find((one) => one.id === path.slice('/v1/promotion_codes/'.length))
+    if (!held) return reply(response, 404, { error: { type: 'invalid_request_error', code: 'resource_missing', param: 'promotion_code', message: 'The fake Stripe: no such promotion code.' } })
+    // As Stripe: a code switched off is not switched on again
+    if (form.get('active') === 'true' && !held.active) return reply(response, 400, { error: { type: 'invalid_request_error', code: null, param: null, message: 'The fake Stripe: that code cannot be made active again.' } })
+    if (form.get('active') === 'false') held.active = false
+    return reply(response, 200, promotionOf(held))
+  }
   const coupon = form.get('promotion[coupon]') ?? ''
   const code = form.get('code') ?? ''
   if (form.get('promotion[type]') !== 'coupon' || coupon !== FAKE_COUPON) {
     return reply(response, 400, { error: { type: 'invalid_request_error', code: 'resource_missing', param: 'promotion[coupon]', message: 'The fake Stripe: no such coupon.' } })
   }
-  // As Stripe: one active code of a text per account, whatever its case. Stripe documents no code for this refusal, so the fake sends none
-  if (code === '' || state.promotions.some((one) => one.code.toLowerCase() === code.toLowerCase())) {
-    return reply(response, 400, { error: { type: 'invalid_request_error', param: 'code', message: 'The fake Stripe: that code cannot be made.' } })
+  // As Stripe was seen to (2026-12-20): one ACTIVE code of a text per account, whatever its case, refused with a 400
+  // that carries no code and no param, only words
+  if (code === '' || state.promotions.some((one) => one.active && one.code.toLowerCase() === code.toLowerCase())) {
+    return reply(response, 400, { error: { type: 'invalid_request_error', code: null, param: null, message: 'The fake Stripe: that code cannot be made.' } })
   }
   const whole = (value: string | null) => (value !== null && /^\d+$/.test(value) ? Number(value) : null)
-  const made: FakePromotion = { id: `promo_fake${state.promotions.length + 1}`, code, coupon, expiresAt: whole(form.get('expires_at')), maxRedemptions: whole(form.get('max_redemptions')), metadata: metadataOf(form) }
+  const made: FakePromotion = { id: `promo_fake${state.promotions.length + 1}`, code, coupon, expiresAt: whole(form.get('expires_at')), maxRedemptions: whole(form.get('max_redemptions')), active: true, metadata: metadataOf(form) }
   state.promotions.push(made)
   return reply(response, 200, promotionOf(made))
 }
@@ -506,7 +527,7 @@ function promotions(state: State, request: IncomingMessage, query: URLSearchPara
 /** Answers one Stripe call. */
 async function stripe(state: State, request: IncomingMessage, path: string, query: URLSearchParams, body: string, response: ServerResponse) {
   const noRetry = { 'stripe-should-retry': 'false' }
-  if (path === '/v1/promotion_codes') return promotions(state, request, query, body, response)
+  if (path === '/v1/promotion_codes' || path.startsWith('/v1/promotion_codes/')) return promotions(state, request, path, body, response)
   if (request.method === 'POST' && path === '/v1/checkout/sessions') {
     // As Stripe was seen to: the expiry event of the session just closed lands while its replacement is being made
     if (state.sending?.when === 'at_create') await deliverWaiting(state)
@@ -603,7 +624,7 @@ export function startFakeStripe(port: number): Promise<Server> {
           if (!(await control(state, request, path, body, response))) reply(response, 404, { error: 'no such control' })
           return
         }
-        // A read's query (the promotion codes list) is recorded as its form: a GET has no body
+        // A read's query is recorded as its form: a GET has no body
         state.calls.push({ method: request.method ?? '', path, form: [...new URLSearchParams(body), ...query] })
         const version = request.headers['stripe-version']
         if (typeof version === 'string' && version !== '') state.version = version

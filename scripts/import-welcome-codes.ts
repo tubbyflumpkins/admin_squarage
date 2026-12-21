@@ -1,7 +1,7 @@
 /**
  * One time, when the website's checkout moves from Shopify to Stripe: makes a Stripe promotion code for each
  * welcome code already mailed that is still valid, so a customer who was sent one can still use it. Each gets the
- * same text, one use, and the days it has left (30 from the subscriber's row). The promotion code's id is kept
+ * same text, no limit on its uses, and the days it has left (30 from the subscriber's row). The promotion code's id is kept
  * beside the code (email_subscribers.stripe_promotion_code_id, migration 0007), as a new code's is. A dry run
  * unless `--apply`. The rule and the run: scripts/importWelcomeCodes.ts.
  *

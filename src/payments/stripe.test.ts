@@ -602,10 +602,10 @@ describe('promotion codes (the welcome discount)', () => {
   const CODE = 'WELCOME10-UNIT01'
   const COUPON = 'unit-welcome-10'
   const EXPIRES = new Date('2027-01-07T18:00:00.000Z')
-  const asked = { code: CODE, coupon: COUPON, expiresAt: EXPIRES, maxRedemptions: 1, subscriberId: 'subscriber-row-1' }
-  const promotion = (over: Record<string, unknown> = {}) => ({ id: 'promo_unit1', object: 'promotion_code', active: true, code: CODE, expires_at: 1_799_344_800, max_redemptions: 1, metadata: { subscriber_id: 'subscriber-row-1' }, promotion: { type: 'coupon', coupon: COUPON }, times_redeemed: 0, ...over })
-  const invalid = (over: Record<string, unknown> = {}) => ({ status: 400, body: { error: { type: 'invalid_request_error', message: `An active promotion code with code ${CODE} already exists for someone@squarage.test`, ...over } } })
-  const list = (data: unknown[]) => ({ status: 200, body: { object: 'list', url: '/v1/promotion_codes', has_more: false, data } })
+  const asked = { code: CODE, coupon: COUPON, expiresAt: EXPIRES, subscriberId: 'subscriber-row-1' }
+  const promotion = (over: Record<string, unknown> = {}) => ({ id: 'promo_unit1', object: 'promotion_code', active: true, code: CODE, expires_at: 1_799_344_800, max_redemptions: null, metadata: { subscriber_id: 'subscriber-row-1' }, promotion: { type: 'coupon', coupon: COUPON }, times_redeemed: 0, ...over })
+  // As Stripe answers a text that is already an active code (seen on the sandbox, 2026-12-20): 400, no code, no param, only words
+  const invalid = (over: Record<string, unknown> = {}) => ({ status: 400, body: { error: { type: 'invalid_request_error', code: null, param: null, message: `An active promotion code with \`code: ${CODE}\` already exists.`, ...over } } })
 
   test('no key, or one that is not a key: there is none', () => {
     expect(promotionCodes({})).toBeNull()
@@ -617,7 +617,7 @@ describe('promotion codes (the welcome discount)', () => {
     expect(seen).toEqual([])
   })
 
-  test('one code under the coupon: its text, its expiry in seconds, one redemption, and only the subscriber row\'s id as metadata', async () => {
+  test('one code under the coupon: its text, its expiry in seconds, no limit on its uses (admin switches its own code off once an order is paid with it), and only the subscriber row\'s id as metadata', async () => {
     answer = () => ({ status: 200, body: promotion() })
     expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'made', id: 'promo_unit1', code: CODE })
     expect(seen).toHaveLength(1)
@@ -628,33 +628,30 @@ describe('promotion codes (the welcome discount)', () => {
       'promotion[coupon]': COUPON,
       code: CODE,
       expires_at: String(Math.floor(EXPIRES.getTime() / 1000)),
-      max_redemptions: '1',
       'metadata[subscriber_id]': 'subscriber-row-1',
     })
   })
 
-  test('a code Stripe already has active is `taken`: told by asking Stripe for it, never by the words of the refusal', async () => {
-    answer = (one) => (one.method === 'POST' ? invalid() : list([promotion({ id: 'promo_other' })]))
+  test('a 400 at creation is `taken` (try another text): Stripe gives a taken text no code, only words, and the words are never read; nothing more is asked', async () => {
+    answer = () => invalid()
     expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'taken' })
-    expect(seen.map((one) => one.method)).toEqual(['POST', 'GET'])
-    const read = new URL(seen[1].path, 'http://stripe.test')
-    expect(read.pathname).toBe('/v1/promotion_codes')
-    expect(Object.fromEntries(read.searchParams)).toEqual({ code: CODE, active: 'true', limit: '1' })
+    expect(seen.map((one) => one.method)).toEqual(['POST'])
+    // Whatever the words say, and whatever param is named: the same answer
+    for (const over of [{ message: 'Something else entirely.' }, { message: undefined }, { param: 'expires_at' }, { code: 'parameter_invalid_integer', param: 'expires_at' }]) {
+      seen = []
+      answer = () => invalid(over)
+      expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'taken' })
+      expect(seen).toHaveLength(1)
+    }
   })
 
-  test('any other refusal is `refused`, with its kind for a log line and never Stripe\'s message', async () => {
-    // Refused, and no active code of that text exists: the request itself was wrong
-    answer = (one) => (one.method === 'POST' ? invalid({ param: 'expires_at' }) : list([]))
-    const refused = await promotionCodes(env())!.createPromotionCode(asked)
-    expect(refused).toEqual({ kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, param expires_at, HTTP 400)' })
-    // No such coupon: Stripe names what is missing, and nothing more is asked
-    seen = []
-    answer = () => ({ status: 404, body: { error: { type: 'invalid_request_error', code: 'resource_missing', param: 'promotion[coupon]', message: `No such coupon: ${COUPON}` } } })
-    expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code resource_missing, param promotion[coupon], HTTP 404)' })
-    expect(seen).toHaveLength(1)
-    // The read that would tell a taken code fails: the refusal stands
-    answer = (one) => (one.method === 'POST' ? invalid() : { status: 500, body: { error: { type: 'api_error', message: 'unexpected' } } })
-    expect(await promotionCodes(env())!.createPromotionCode(asked)).toMatchObject({ kind: 'refused' })
+  test('a coupon Stripe does not know is `refused`, with its kind for a log line and never Stripe\'s message: another text would not help', async () => {
+    for (const status of [400, 404]) {
+      seen = []
+      answer = () => ({ status, body: { error: { type: 'invalid_request_error', code: 'resource_missing', param: 'promotion[coupon]', message: `No such coupon: ${COUPON}` } } })
+      expect(await promotionCodes(env())!.createPromotionCode(asked)).toEqual({ kind: 'refused', why: `StripeInvalidRequestError (type invalid_request_error, code resource_missing, param promotion[coupon], HTTP ${status})` })
+      expect(seen).toHaveLength(1)
+    }
   })
 
   test('an answer that is not the code asked for (another text, not active, no id) is `refused`: nothing to mail', async () => {
@@ -675,10 +672,40 @@ describe('promotion codes (the welcome discount)', () => {
   })
 
   test('a request that is not one is refused before any call', async () => {
-    for (const bad of [{ code: '' }, { code: 'has space' }, { coupon: '' }, { maxRedemptions: 0 }, { maxRedemptions: 1.5 }, { subscriberId: '' }, { expiresAt: new Date(Number.NaN) }]) {
+    for (const bad of [{ code: '' }, { code: 'has space' }, { coupon: '' }, { subscriberId: '' }, { expiresAt: new Date(Number.NaN) }]) {
       await expect(promotionCodes(env())!.createPromotionCode({ ...asked, ...bad })).rejects.toThrow('Not a promotion code request')
     }
     expect(seen).toEqual([])
+  })
+
+  describe('switching a code off (after an order was paid with it)', () => {
+    test('one update of that code, `active: false` and nothing else', async () => {
+      answer = () => ({ status: 200, body: promotion({ active: false }) })
+      expect(await promotionCodes(env())!.deactivatePromotionCode('promo_unit1')).toEqual({ kind: 'off' })
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toMatchObject({ method: 'POST', path: '/v1/promotion_codes/promo_unit1', version: STRIPE_API_VERSION })
+      expect(Object.fromEntries(new URLSearchParams(seen[0].body))).toEqual({ active: 'false' })
+    })
+
+    test('Stripe refusing (no such code), or answering a code still active, is `refused`, with the kind of refusal and never Stripe\'s message', async () => {
+      answer = () => ({ status: 404, body: { error: { type: 'invalid_request_error', code: 'resource_missing', param: 'promotion_code', message: 'No such promotion code: promo_unit1' } } })
+      expect(await promotionCodes(env())!.deactivatePromotionCode('promo_unit1')).toEqual({ kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code resource_missing, param promotion_code, HTTP 404)' })
+      answer = () => ({ status: 200, body: promotion({ active: true }) })
+      expect(await promotionCodes(env())!.deactivatePromotionCode('promo_unit1')).toEqual({ kind: 'refused', why: 'the answer is a code still active' })
+    })
+
+    test('Stripe failing throws (the caller tries once more); an id that is not a promotion code\'s is refused before any call', async () => {
+      answer = () => ({ status: 500, body: { error: { type: 'api_error', message: 'unexpected' } } })
+      await expect(promotionCodes(env())!.deactivatePromotionCode('promo_unit1')).rejects.toMatchObject({ type: 'StripeAPIError' })
+      seen = []
+      for (const bad of ['', 'WELCOME10-UNIT01', 'promo_', 'promo_a/b', 'cs_test_1']) await expect(promotionCodes(env())!.deactivatePromotionCode(bad)).rejects.toThrow('Not a promotion code id')
+      expect(seen).toEqual([])
+    })
+
+    test('outside production a live key throws before any call', async () => {
+      await expect(promotionCodes({ STRIPE_SECRET_KEY: 'sk_live_x' })!.deactivatePromotionCode('promo_unit1')).rejects.toThrow('Only a Stripe test key')
+      expect(seen).toEqual([])
+    })
   })
 
   test('each call waits 5 seconds and is not tried again, so three tries fit the subscribe call\'s 15 seconds', () => {

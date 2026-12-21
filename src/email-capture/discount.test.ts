@@ -176,10 +176,11 @@ describe('a Stripe welcome code', () => {
     return { stripe, create }
   }
 
-  test('one code under the coupon: WELCOME10 and six, 30 days from now, one use, the subscriber row\'s id and nothing else of theirs; the promotion code\'s id comes back beside the code', async () => {
+  test('one code under the coupon: WELCOME10 and six, 30 days from now, no limit on its uses, the subscriber row\'s id and nothing else of theirs; the promotion code\'s id comes back beside the code', async () => {
     const { stripe, create } = stripeSetup()
     expect(await create(ROW)).toEqual({ code: 'WELCOME10-AAAAAA', promotionCodeId: 'promo_fake1' })
-    expect(stripe.calls).toEqual([{ code: 'WELCOME10-AAAAAA', coupon: COUPON, expiresAt: new Date('2027-01-07T18:00:00.000Z'), maxRedemptions: 1, subscriberId: ROW }])
+    expect(stripe.calls).toEqual([{ code: 'WELCOME10-AAAAAA', coupon: COUPON, expiresAt: new Date('2027-01-07T18:00:00.000Z'), subscriberId: ROW }])
+    expect(stripe.calls[0]).not.toHaveProperty('maxRedemptions')
     // The email is not an argument at all: nothing of it can reach Stripe
     expect(create.length).toBe(1)
     expect(logs).toBe('')

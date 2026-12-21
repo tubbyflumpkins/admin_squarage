@@ -348,28 +348,60 @@ describe('its own checkout.session.expired events', () => {
 // Discount codes: promotion codes made through the real SDK, and a session a code was applied to
 describe('promotion codes', () => {
   const env = () => ({ STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base })
-  const asked = (over: Partial<PromotionCodeRequest> = {}): PromotionCodeRequest => ({ code: 'WELCOME10-AAAAAA', coupon: FAKE_COUPON, expiresAt: new Date('2027-01-15T12:00:00Z'), maxRedemptions: 1, subscriberId: 'subscriber-row-1', ...over })
+  const asked = (over: Partial<PromotionCodeRequest> = {}): PromotionCodeRequest => ({ code: 'WELCOME10-AAAAAA', coupon: FAKE_COUPON, expiresAt: new Date('2027-01-15T12:00:00Z'), subscriberId: 'subscriber-row-1', ...over })
 
-  test('a code is made under the coupon the fake knows: its id, the text, one use, the expiry and the subscriber id are what was sent', async () => {
+  test('a code is made under the coupon the fake knows: its id, the text, the expiry and the subscriber id are what was sent, with no limit on its uses', async () => {
     const codes = promotionCodes(env())!
     expect(await codes.createPromotionCode(asked())).toEqual({ kind: 'made', id: 'promo_fake1', code: 'WELCOME10-AAAAAA' })
     const [call] = (await control('requests')) as FakeCall[]
     expect(call.path).toBe('/v1/promotion_codes')
     expect(Object.fromEntries(call.form)).toEqual({
-      'promotion[type]': 'coupon', 'promotion[coupon]': FAKE_COUPON, code: 'WELCOME10-AAAAAA', expires_at: String(Date.parse('2027-01-15T12:00:00Z') / 1000), max_redemptions: '1', 'metadata[subscriber_id]': 'subscriber-row-1',
+      'promotion[type]': 'coupon', 'promotion[coupon]': FAKE_COUPON, code: 'WELCOME10-AAAAAA', expires_at: String(Date.parse('2027-01-15T12:00:00Z') / 1000), 'metadata[subscriber_id]': 'subscriber-row-1',
     })
-    expect((await control('promotions')) as FakePromotion[]).toEqual([{ id: 'promo_fake1', code: 'WELCOME10-AAAAAA', coupon: FAKE_COUPON, expiresAt: Date.parse('2027-01-15T12:00:00Z') / 1000, maxRedemptions: 1, metadata: { subscriber_id: 'subscriber-row-1' } }])
+    expect((await control('promotions')) as FakePromotion[]).toEqual([{ id: 'promo_fake1', code: 'WELCOME10-AAAAAA', coupon: FAKE_COUPON, expiresAt: Date.parse('2027-01-15T12:00:00Z') / 1000, maxRedemptions: null, active: true, metadata: { subscriber_id: 'subscriber-row-1' } }])
   })
 
-  test('the same text again, in any case, is taken: refused by the create and found by the read that follows it', async () => {
+  test('the same text again, in any case, is refused as Stripe refuses it (a 400 with no code and no param), which the app reads as taken; nothing more is asked', async () => {
     const codes = promotionCodes(env())!
     await codes.createPromotionCode(asked())
-    expect(await codes.createPromotionCode(asked({ code: 'WELCOME10-AAAAAA', subscriberId: 'subscriber-row-2' }))).toEqual({ kind: 'taken' })
+    expect(await codes.createPromotionCode(asked({ code: 'welcome10-aaaaaa', subscriberId: 'subscriber-row-2' }))).toEqual({ kind: 'taken' })
     const calls = (await control('requests')) as FakeCall[]
-    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(['POST /v1/promotion_codes', 'POST /v1/promotion_codes', 'GET /v1/promotion_codes'])
-    expect(Object.fromEntries(calls[2].form)).toEqual({ code: 'WELCOME10-AAAAAA', active: 'true', limit: '1' })
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(['POST /v1/promotion_codes', 'POST /v1/promotion_codes'])
     expect((await control('promotions')) as FakePromotion[]).toHaveLength(1)
+    const raw = await fetch(`${base}/v1/promotion_codes`, { method: 'POST', body: new URLSearchParams({ 'promotion[type]': 'coupon', 'promotion[coupon]': FAKE_COUPON, code: 'WELCOME10-AAAAAA' }) })
+    expect(raw.status).toBe(400)
+    expect(((await raw.json()) as { error: Record<string, unknown> }).error).toMatchObject({ type: 'invalid_request_error', code: null, param: null })
     expect(await codes.createPromotionCode(asked({ code: 'WELCOME10-BBBBBB', subscriberId: 'subscriber-row-2' }))).toMatchObject({ kind: 'made', id: 'promo_fake2' })
+  })
+
+  test('a code is switched off by its id: it stays listed, no longer active, and its text can be made anew, as at Stripe', async () => {
+    const codes = promotionCodes(env())!
+    await codes.createPromotionCode(asked())
+    expect(await codes.deactivatePromotionCode('promo_fake1')).toEqual({ kind: 'off' })
+    const calls = (await control('requests')) as FakeCall[]
+    expect(`${calls[1].method} ${calls[1].path}`).toBe('POST /v1/promotion_codes/promo_fake1')
+    expect(Object.fromEntries(calls[1].form)).toEqual({ active: 'false' })
+    expect(((await control('promotions')) as FakePromotion[]).map((one) => [one.id, one.active])).toEqual([['promo_fake1', false]])
+    // Again: the same answer
+    expect(await codes.deactivatePromotionCode('promo_fake1')).toEqual({ kind: 'off' })
+    expect(await codes.createPromotionCode(asked({ subscriberId: 'subscriber-row-2' }))).toMatchObject({ kind: 'made', id: 'promo_fake2' })
+  })
+
+  test('a code the fake does not hold cannot be switched off (refused as a missing one), and one switched off cannot be switched on', async () => {
+    const codes = promotionCodes(env())!
+    expect(await codes.deactivatePromotionCode('promo_neverMade1')).toMatchObject({ kind: 'refused' })
+    await codes.createPromotionCode(asked())
+    await codes.deactivatePromotionCode('promo_fake1')
+    const on = await fetch(`${base}/v1/promotion_codes/promo_fake1`, { method: 'POST', body: new URLSearchParams({ active: 'true' }) })
+    expect(on.status).toBe(400)
+  })
+
+  test('a code held from before (one a spec gives the fake, with its own id) is a code like any other: its text is taken, and it can be switched off', async () => {
+    await control('hold', { id: 'promo_e2eHeld1', code: 'WELCOME10-HELD01' })
+    const codes = promotionCodes(env())!
+    expect(await codes.createPromotionCode(asked({ code: 'WELCOME10-HELD01' }))).toEqual({ kind: 'taken' })
+    expect(await codes.deactivatePromotionCode('promo_e2eHeld1')).toEqual({ kind: 'off' })
+    expect((await control('promotions')) as FakePromotion[]).toEqual([{ id: 'promo_e2eHeld1', code: 'WELCOME10-HELD01', coupon: FAKE_COUPON, expiresAt: null, maxRedemptions: null, active: false, metadata: {} }])
   })
 
   test('a coupon the fake does not know is refused as Stripe refuses a missing one, and nothing is made', async () => {
@@ -429,7 +461,7 @@ describe('a session a discount code was applied to', () => {
     const tax = Math.round(10_500 * 0.1025)
     expect(updated).toMatchObject({ subtotalCents: 10_000, discountCents: 1_000, shippingCents: 1_500, taxCents: tax, totalCents: 10_500 + tax })
     const held = await sessionAt(id)
-    expect(held).toMatchObject({ amount_subtotal: 10_000, amount_total: 10_500 + tax, total_details: { amount_discount: 1_000, amount_shipping: 1_500, amount_tax: tax }, discounts: [{ coupon: FAKE_COUPON, promotion_code: 'promo_fakeApplied' }] })
+    expect(held).toMatchObject({ amount_subtotal: 10_000, amount_total: 10_500 + tax, total_details: { amount_discount: 1_000, amount_shipping: 1_500, amount_tax: tax }, discounts: [{ coupon: null, promotion_code: 'promo_fakeApplied' }] })
   })
 
   test('the paid event of a discounted session carries the discount, the promotion code and the lowered total', async () => {
@@ -441,7 +473,7 @@ describe('a session a discount code was applied to', () => {
     await control('deliver', {})
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const object = received[received.length - 1].data.object as Record<string, any>
-    expect(object).toMatchObject({ payment_status: 'paid', amount_subtotal: 10_000, amount_total: 9_000, total_details: { amount_discount: 2_500, amount_shipping: 1_500, amount_tax: 0 }, discounts: [{ coupon: FAKE_COUPON, promotion_code: 'promo_unitGiven1' }] })
+    expect(object).toMatchObject({ payment_status: 'paid', amount_subtotal: 10_000, amount_total: 9_000, total_details: { amount_discount: 2_500, amount_shipping: 1_500, amount_tax: 0 }, discounts: [{ coupon: null, promotion_code: 'promo_unitGiven1' }] })
     expect(object.shipping_cost.amount_subtotal).toBe(1_500)
   })
 
@@ -453,6 +485,17 @@ describe('a session a discount code was applied to', () => {
     expect(await sessionAt(id)).toMatchObject({ amount_total: 10_000, total_details: { amount_discount: 0 }, discounts: [] })
     expect((await apply({ id, force: true })).status).toBe(200)
     expect(await sessionAt(id)).toMatchObject({ amount_total: 9_000, total_details: { amount_discount: 1_000 } })
+  })
+
+  test('a code the fake holds that was switched off is refused on the page, as Stripe refuses it; one it does not hold (any other id) is taken as given', async () => {
+    await control('hold', { id: 'promo_e2eHeld2', code: 'WELCOME10-HELD02' })
+    const first = await made('cart')
+    expect((await apply({ id: first, promotion: 'promo_e2eHeld2' })).status).toBe(200)
+    await promotionCodes({ STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base })!.deactivatePromotionCode('promo_e2eHeld2')
+    const second = await made('cart')
+    expect((await apply({ id: second, promotion: 'promo_e2eHeld2' })).status).toBe(400)
+    expect(await sessionAt(second)).toMatchObject({ total_details: { amount_discount: 0 }, discounts: [] })
+    expect((await apply({ id: second, promotion: 'promo_someOther1' })).status).toBe(200)
   })
 
   test('a session with no code applied says no discount: 0 and an empty list', async () => {

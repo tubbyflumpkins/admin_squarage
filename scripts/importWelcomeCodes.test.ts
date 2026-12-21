@@ -65,14 +65,14 @@ describe('the run, against a stand-in Stripe', () => {
   }
   const THREE = [row(), row({ id: 'sub-2', code: 'WELCOME10-BBBBBB', createdAt: ago(1) }), row({ id: 'sub-3', code: 'WELCOME10-CCCCCC', createdAt: ago(29) })]
 
-  test('each code is made with its own text, one use, its own days left, and the row\'s id as its only metadata; the promotion code\'s id is kept on the row', async () => {
+  test('each code is made with its own text, no limit on its uses, its own days left, and the row\'s id as its only metadata; the promotion code\'s id is kept on the row', async () => {
     const { stripe, kept, deps, plan } = setup(THREE)
     const counts = await runImport(plan.toMake, deps)
     expect(counts).toEqual({ made: 3, taken: 0, notKept: 0, left: 0, stopped: null })
     expect(stripe.calls).toEqual([
-      { code: 'WELCOME10-AAAAAA', coupon: COUPON, expiresAt: new Date(ago(10).getTime() + 30 * DAY), maxRedemptions: 1, subscriberId: 'sub-1' },
-      { code: 'WELCOME10-BBBBBB', coupon: COUPON, expiresAt: new Date(ago(1).getTime() + 30 * DAY), maxRedemptions: 1, subscriberId: 'sub-2' },
-      { code: 'WELCOME10-CCCCCC', coupon: COUPON, expiresAt: new Date(ago(29).getTime() + 30 * DAY), maxRedemptions: 1, subscriberId: 'sub-3' },
+      { code: 'WELCOME10-AAAAAA', coupon: COUPON, expiresAt: new Date(ago(10).getTime() + 30 * DAY), subscriberId: 'sub-1' },
+      { code: 'WELCOME10-BBBBBB', coupon: COUPON, expiresAt: new Date(ago(1).getTime() + 30 * DAY), subscriberId: 'sub-2' },
+      { code: 'WELCOME10-CCCCCC', coupon: COUPON, expiresAt: new Date(ago(29).getTime() + 30 * DAY), subscriberId: 'sub-3' },
     ])
     expect(kept).toEqual([['sub-1', 'WELCOME10-AAAAAA', 'promo_fake1'], ['sub-2', 'WELCOME10-BBBBBB', 'promo_fake2'], ['sub-3', 'WELCOME10-CCCCCC', 'promo_fake3']])
   })
@@ -125,7 +125,7 @@ describe('the run, against a stand-in Stripe', () => {
     const { stripe, deps, plan } = setup(THREE)
     stripe.hold('WELCOME10-BBBBBB')
     const said = importSummary(await runImport(plan.toMake, deps))
-    expect(said).toEqual(['Made in Stripe and kept: 2.', 'Already in Stripe, left as they are: 1 (an order paid with one records Stripe\'s id).'])
+    expect(said).toEqual(['Made in Stripe and kept: 2.', 'Refused by Stripe with a 400, as a text it already holds, and left: 1 (an order paid with one records Stripe\'s id, and the code is not switched off).'])
     expect(importSummary({ made: 1, taken: 0, notKept: 1, left: 4, stopped: 'Stripe refused: x' })).toEqual([
       'Made in Stripe and kept: 1.',
       'Made in Stripe and NOT kept: 1 (the row changed or the write failed; the code works, and an order paid with it records Stripe\'s id).',
