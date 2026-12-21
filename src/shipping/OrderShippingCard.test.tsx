@@ -25,6 +25,8 @@ vi.mock('./shipActions', () => ({
 beforeEach(() => vi.clearAllMocks())
 
 const TODAY = '2026-12-16'
+/** A moment on the card's own today (midday in the studio). Days in these tests are built from it, never from the real clock: the card is drawn with `today={TODAY}`. */
+const TODAY_MIDDAY = `${TODAY}T20:00:00Z`
 const shipTo = { name: 'Pat Q. Customer', address: { line1: '2 Test Ave', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }
 const view = (over: Partial<OrderShippingView> = {}): OrderShippingView => ({
   orderId: 'o1', delivery: 'shipping', paid: true, cancelled: false, refunded: false, state: (over.shipments ?? []).some((one) => one.status !== 'voided') ? 'shipped' : null, labelBeforeChange: false, trackingBeforeChange: false, labelTo: 'Pat Q. Customer', addressProblem: null, liveCount: (over.shipments ?? []).filter((one) => one.status !== 'voided').length, service: 'UPS Ground', shippingCents: 1500,
@@ -375,7 +377,7 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
 
 describe('what the card tells the office (screens review)', () => {
   test('a voided shipment whose email was sent says the customer holds that tracking, and that the refund is only asked; its day and live number are not shown', () => {
-    draw(view({ shipments: [shipment({ status: 'voided', refund: { kind: 'asked', day: new Date().toISOString(), word: null }, email: { state: 'sent', words: 'Emailed', action: null } })] }))
+    draw(view({ shipments: [shipment({ status: 'voided', refund: { kind: 'asked', day: TODAY_MIDDAY, word: null }, email: { state: 'sent', words: 'Emailed', action: null } })] }))
     expect(screen.getByText('The customer was emailed this tracking before the label was voided. Tell them.')).toBeInTheDocument()
     expect(screen.getByText(/refund asked/)).toBeInTheDocument()
     expect(screen.queryByText('Shipped')).toBeNull()
@@ -449,7 +451,7 @@ describe('a voided label\'s refund, by Shippo\'s words (S-N1)', () => {
   const voidedWith = (refund: ShipmentView['refund']) => draw(view({ shipments: [shipment({ status: 'voided', refund })] }))
   // Counted back from the card's own "today" (TODAY, midday in the studio), never from the real clock: counted from the clock, a run three or four days
   // after TODAY put "3 days ago" on TODAY or the day after, the card wrote "today" or "tomorrow", and the test of the written day failed on those days alone
-  const ago = (days: number) => new Date(Date.parse(`${TODAY}T20:00:00Z`) - days * 86_400_000).toISOString()
+  const ago = (days: number) => new Date(Date.parse(TODAY_MIDDAY) - days * 86_400_000).toISOString()
 
   test('a label Shippo shows as still good (the refund never registered) is a warning, never a "word for the refund", and Void label asks again (review 2, m11)', async () => {
     vi.mocked(voidLabel).mockResolvedValue({ ok: true, data: undefined })
@@ -484,8 +486,8 @@ describe('a voided label\'s refund, by Shippo\'s words (S-N1)', () => {
   })
 
   test('asked today reads "refund asked today"', () => {
-    voidedWith({ kind: 'asked', day: new Date().toISOString(), word: null })
-    expect(screen.getByText(/refund asked/)).toBeInTheDocument()
+    voidedWith({ kind: 'asked', day: TODAY_MIDDAY, word: null })
+    expect(screen.getByText(/refund asked today/)).toBeInTheDocument()
   })
 
   test('asked more than 14 days ago and not refunded: Ask Shippo', () => {
