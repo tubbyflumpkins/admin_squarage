@@ -238,9 +238,12 @@ export function stepAfterUnshipment(orderId: string | SQL): SQL {
 }
 
 /**
- * After "Undo delivered" on a label (a shipment marked delivered by a wrong press is `shipped` again): an order
- * that was handed over (delivered, picked up) and now has a live shipment that has not arrived is out again:
- * shipped (a pickup's is ready for pickup; a local delivery has no such step and is built). Its lines go back to
+ * After "Undo delivered" (a shipment marked delivered by a wrong press goes back to what its carrier says: in
+ * transit, returned, failure, or plain `shipped` when the carrier says nothing or the tracking was typed by
+ * hand): an order that was handed over (delivered, picked up) and now has a live shipment that has not arrived is
+ * out again: shipped (a pickup's is ready for pickup; a local delivery has no such step and is built). All four
+ * of those statuses are "out": the customer's tracker has one step for a package that left and has not arrived,
+ * and a package on its way back or stuck is still that (the shipment's own line says which). Its lines go back to
  * ready with it. Every live shipment still arrived (one of two undone and undone back, another tab), or an order
  * not handed over: it stays. Only this press sends it: a label voided or tracking removed never takes a
  * delivered order back while a shipment is left (stepAfterUnshipment). One statement, for a batch that holds the

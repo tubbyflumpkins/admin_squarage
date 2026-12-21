@@ -219,6 +219,29 @@ test('a shipment moves the step forward only: made it is shipped, arrived it is 
   await sql`update shipments set status = 'delivered', delivered_at = now() where id = ${first}`
   expect(await made()).toEqual([{ step: 'delivered' }])
 
+  // whatever the carrier says of the package when the delivery is undone (on its way, coming back, stuck), the order
+  // reads Shipped: one step for a package that left and has not arrived. The shipment keeps the carrier's word.
+  for (const to of ['in_transit', 'returned', 'failure'] as const) {
+    const back = await send(undoDelivered(order.id, first, to))
+    expect([to, back[1], back[2]]).toEqual([to, [{ id: first }], [{ step: 'shipped' }]])
+    expect([to, (await sql`select status, delivered_at from shipments where id = ${first}`)[0]]).toEqual([to, { status: to, delivered_at: null }])
+    expect([to, (await linesOf(order.id)).map((line) => line.state)]).toEqual([to, ['ready']])
+    expect([to, (await stepOfOrder(order.id)).days]).toEqual([to, { shipped: today }])
+    await sql`update shipments set status = 'delivered', delivered_at = now() where id = ${first}`
+    expect([to, await made()]).toEqual([to, [{ step: 'delivered' }]])
+  }
+  // tracking typed by hand (a number, no label) is undone the same way
+  await sql`update shipments set shippo_transaction_id = null, tracking_number = ${`E2E${first.slice(0, 8)}`} where id = ${first}`
+  const byHand = await send(undoDelivered(order.id, first))
+  expect([byHand[1], byHand[2]]).toEqual([[{ id: first }], [{ step: 'shipped' }]])
+  await sql`update shipments set status = 'delivered', delivered_at = now() where id = ${first}`
+  expect(await made()).toEqual([{ step: 'delivered' }])
+  // a row with neither a label nor a number (a hand-over) is not undone, and the order stays where it is
+  await sql`update shipments set tracking_number = null where id = ${first}`
+  expect((await send(undoDelivered(order.id, first, 'in_transit'))).slice(1)).toEqual([[], []])
+  expect((await stepOfOrder(order.id)).step).toBe('delivered')
+  await sql`update shipments set shippo_transaction_id = ${`e2e-${first}`} where id = ${first}`
+
   // a second label on a delivered order does not take it back; voided while the first stands, nothing moves
   await sql`insert into shipments (id, order_id, status) values (${second}, ${order.id}, 'shipped')`
   expect(await made()).toEqual([])
