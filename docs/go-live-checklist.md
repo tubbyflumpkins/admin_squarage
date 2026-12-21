@@ -76,18 +76,18 @@ Names only. "Prod" is Vercel's Production, "Prev" Preview, "Local" a developer's
 | `DATABASE_URL` | Neon, the app and every script | yes | Prod (production), Prev and Local (the copy) | the app cannot start |
 | `NEXTAUTH_SECRET` | sign-in sessions | yes | all | sign-in fails |
 | `NEXTAUTH_URL` | the base of `/pay` links and Stripe's return to `/pay` | no | **missing on Prod today**; Prev, Local | an order holding a pay link fails to render. **Set on Prod with the other variables that are not Stripe (4A step 3)**, before the first order page is checked |
-| `STRIPE_SECRET_KEY` | Stripe | yes | Prod: live restricted key, **not before GO**. Prev and Local: sandbox only | unset: payments off, pay pages closed, the website's start call answers `retry`. In production nothing refuses a test key: a test key there pays nothing |
+| `STRIPE_SECRET_KEY` | Stripe | yes | Prod: live restricted key, **not before GO**. Prev and Local: sandbox only | unset: payments off, pay pages closed, the website's start call answers `retry`. On Production a key that is not a live key is refused before any call ("Only a live Stripe key is used in production."), and a live key is refused everywhere else |
 | `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Stripe.js on `/pay`; sent to the site in the start call's answer | no | Prod `pk_live_`, **not before GO**; Prev, Local `pk_test_` | pay pages closed, Settings says so |
 | `STRIPE_WEBHOOK_SECRET` | the webhook's signature check | yes | Prod: the live endpoint's, **not before GO**; Prev: the preview endpoint's | every delivery answers 500, Stripe retries |
 | `STRIPE_TAX_PICKUP_LOCATION` | a pickup taxed at the studio | no | Prod: live `taxloc_`, **with the Stripe keys** | with the tax switch on: a website pickup is refused (`retry`) |
 | `PAY_LINK_BASE` | optional base for `/pay` links | no | **unset everywhere**, also on the day | invalid: ignored, Settings says so |
 | `STRIPE_API_BASE`, `SHIPPO_API_BASE` | tests' fakes | no | **never deployed** | honoured only with a test key, never in production |
 | `STORE_API_SECRET` | bearer for `/api/store/*` | yes | Prod (= the site's `ADMIN_STORE_SECRET`), Local | unset: 401 to everyone, the site shows no products |
-| `STORE_SITE_URL` | the site's origin: Stripe's return, receipt links in emails | no | Prod `https://www.squarage.com`, Local | unset: the start call answers 503; no order email is built |
+| `STORE_SITE_URL` | the site's origin: Stripe's return, receipt links in emails | no | Prod `https://www.squarage.com`, **set at 4C step 1, not at admin's deploy**; Local | unset: the start call answers 503; no order email is built ("Not sent: the website's order page is not switched on yet."), and the Receipt link card shows no link |
 | `STORE_PHOTO_ORIGIN` | the origin photo addresses in the feed point at while `PHOTO_BACKUP=on` | no | Prod `https://admin.squarage.com` | unset while the backup is on: the feed answers 503 (no products on the site) |
 | `PHOTO_BACKUP` | `on`: photos from the repo backup, uploads paused | no | Prod and Prev, **on today** | off while the store is suspended: photos point at the suspended store |
 | `BLOB_READ_WRITE_TOKEN`, `NEXT_PUBLIC_PHOTO_HOST` | the photo store; the optimizer's host (build time) | token yes | Prod (set) | uploads off; photos full size |
-| `SHIPPO_API_KEY` | carrier rates and labels | yes | Prod `shippo_live_` (regenerated), Local `shippo_test_` | unset: every carrier quote fails, a cart with parcels is `no_rates` |
+| `SHIPPO_API_KEY` | carrier rates and labels | yes | Prod `shippo_live_` (regenerated), **not before the Stripe GO** (4A step 9a); Local `shippo_test_` | unset: every carrier quote fails, a cart with parcels is `no_rates`, and the office reads "Shippo is not set up yet." |
 | `STORE_TEST_FLAT_RATE_CENTS` | dev stand-in rate | no | Local only | always off in production |
 | `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `RESEND_REPLY_TO` | all mail | key yes | Prod (set) | unset key: mail off, confirmations wait |
 | `MAIL_ALLOWED_TO` | outside production, the one address mail may reach | no | Local, Prev | unset: nothing sent outside production; ignored in production |
@@ -97,6 +97,7 @@ Names only. "Prod" is Vercel's Production, "Prev" Preview, "Local" a developer's
 | `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN` | the popup's Shopify code, until `DISCOUNT_CODES=stripe` (2D step 5); not read after | token yes | Prod (set) | no code minted |
 | `DISCOUNT_CODES`, `STRIPE_WELCOME_COUPON` | which code a new subscriber is mailed, and the coupon a Stripe code is made under (section 2D has their table) | no | Prod: the coupon's id before the day, `DISCOUNT_CODES=stripe` only at the site's switch (2D step 5). Prev, Local: `stripe` and the sandbox's coupon | 2D's table |
 | `VERCEL_ENV`, `NODE_ENV` | set by Vercel, never by hand. Production, for the Stripe, Shippo and mail guards alike, is both `production`: a laptop is never production, whatever file it holds. One command reaches live Stripe from a laptop, the import of 2D step 6, and its `--production` flag says so itself | no | Vercel's | |
+| `NEXT_PUBLIC_SHOPIFY_DOMAIN`, `NEXT_PUBLIC_SHOPIFY_STOREFRONT_ACCESS_TOKEN` | read by two scripts only (`scripts/import-shopify.ts`, `scripts/backup-photos.ts`), never by the app | public token | Local only | those two scripts stop |
 | `E2E_DATABASE_URL`, `E2E_ALLOWED_DB_HOST`, `NEXT_DIST_DIR`, `TURBOPACK` | tests and the build | | Local only | `TURBOPACK` set stops the build on purpose |
 
 ### 2B. The site
@@ -172,6 +173,7 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
   Its `Database:` line names production's label and says `Dry run`; `Pending:` lists exactly the expected files; no "Changed since applied" line. Read it to Dylan.
 - [ ] **GO (database).**
 - [ ] 5. **Migrate, apply:** the same with `-- --apply --host <label>`. One `Applied:` line per file, each one transaction. Then the dry run again: `Pending: none`.
+- [ ] 5a. **The schema, read from Production** (read only, pooled): `DATABASE_URL="$(npx neonctl@9.15.5 connection-string <production branch> --project-id <project id> --pooled)" npx tsx --conditions=react-server scripts/verify-schema.ts`. Its first line names production's label. One line per table, exit 0. A column the new code names and the database lacks fails here, before the code is live.
 - [ ] 6. **Store health, first read** (read only, pooled): `DATABASE_URL="$(npx neonctl@9.15.5 connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/check-store-health.ts --production`. Its first line names production's label. On a database with no website order yet every count is 0 (exit 0). This proves the reads work before they matter.
 - [ ] 7. **Shipping set-up from the copy** (only if 1C step 21 chose "on the copy"). Both connections pooled, in the one command:
   `SOURCE_DATABASE_URL="$(npx neonctl@9.15.5 connection-string <copy branch> --project-id <project id> --pooled)" DATABASE_URL="$(npx neonctl@9.15.5 connection-string <production branch> --project-id <project id> --pooled)" npx tsx scripts/copy-shipping-setup.ts --production`
@@ -179,12 +181,12 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 - [ ] 8. **Photo option values** (pooled), dry run, then apply on Dylan's word:
   `DATABASE_URL="$(… <production branch> … --pooled)" npx tsx scripts/backfill-photo-options.ts --production`
   then `... --production --apply --host <label>`, then the dry run once more. It fills every photo still `[]` from its file name and variant; a photo step 7 filled is left as it is. Without it the shelf pages find no finish's photos.
-- [ ] 9. **Order steps backfill** (pooled), dry run with `--list`, then apply:
+- [ ] 9. **Order steps backfill** (pooled), dry run with `--list`, then apply. **Run it in the minutes before the merge (4A step 5), not days ahead:** it writes only orders that have no step, so an order it sets and the old code then moves keeps the step it was given.
   `DATABASE_URL="$(… --pooled)" npx tsx scripts/backfill-order-steps.ts --production --list`
   then `... --production --apply --host <label>`. Sets each old order's step and days, gives every order a receipt link, renames order projects. Prints counts and numbers only.
-- [ ] 10. **After admin's deploy (4A step 6):** the steps backfill's dry run again. It must list nothing; if it lists orders (written by the old code meanwhile), apply once more.
+- [ ] 10. **After admin's deploy (4A step 6):** the steps backfill's dry run again. It must list nothing; if it lists orders (written by the old code meanwhile), apply once more. **What this does not catch:** an order that step 9 gave a step and the old code moved afterwards (marked delivered, say) before the deploy. It has a step, so the backfill leaves it. Look at the orders changed that day and set their step by hand on the order page. **After a rollback and a second roll forward, run step 9 again:** orders the old code made meanwhile have no step and no receipt link.
 
-**Checks after:** Orders shows the carried orders at their steps; an order's Receipt link card shows a link; the Products grid shows each product (and, after step 7 or by hand, no "Shipping not set" on one On the website).
+**Checks after:** Orders shows the carried orders at their steps; an order's Receipt link card says "The website's order page is not switched on yet." (it shows the link from 4C step 1 on); the Products grid shows each product (and, after step 7 or by hand, no "Shipping not set" on one On the website).
 
 ---
 
@@ -200,15 +202,20 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 
 - [ ] 1. **Code ready:** 1A steps 1 to 4 done.
 - [ ] 2. **Tag the live admin:** `admin-v2-pre-storefront-<YYYY-MM-DD>` on `origin/main`, pushed.
-- [ ] 3. **Variables on Production that are not Stripe** (nothing reads them until the code is there): `STORE_API_SECRET`, `STORE_SITE_URL`, `STORE_PHOTO_ORIGIN`, `SHIPPO_API_KEY` (live, regenerated), `STUDIO_TEXT_NUMBER`, `NEXTAUTH_URL` (`https://admin.squarage.com`: an order holding a pay link does not draw without it, and step 7 draws order pages). Leave `PHOTO_BACKUP=on`.
+- [ ] 3. **Variables on Production that are not Stripe** (nothing reads them until the code is there): `STORE_API_SECRET`, `STORE_PHOTO_ORIGIN`, `STUDIO_TEXT_NUMBER`, `NEXTAUTH_URL` (`https://admin.squarage.com`: an order holding a pay link does not draw without it, and step 7 draws order pages). Leave `PHOTO_BACKUP=on`. **Two are left out on purpose:**
+  - **`STORE_SITE_URL` is not set here.** It is set, with a redeploy of admin, at 4C step 1, before the website's GO. Every order email is built around the website's `/order/<token>` page, and the live website has no such page until its switch. So until then **no order email and no receipt link can be sent from admin**, which is what is wanted. What the office sees until then: an order's Receipt link card says "The website's order page is not switched on yet." A pressed email (Shipped, Ready for pickup, the receipt, a step's email) is recorded "Not sent: the website's order page is not switched on yet." It can be sent again after 4C step 1. Tell the other two users.
+  - **`SHIPPO_API_KEY` is not set here.** The live key goes on at the Stripe GO (step 9a). Until then Get label prices says "Shippo is not set up yet." and no label can be bought. Tracking can still be typed by hand.
 - [ ] 4. **The database:** section 3, steps 1 to 9. Every migration applied before step 5: the new code's subscribe endpoint answers 500 on a database that lacks one.
 - [ ] **GO (admin's deploy).**
 - [ ] 5. **Merge `storefront` into `main` and push**, as at the swap: in a throwaway worktree of `origin/main`, `git merge --no-ff storefront` (first parent the old `main`, so the undo is one `git revert -m 1`), push, remove the worktree. Never in `~/code/admin_squarage`. Vercel builds Production (webpack; do not change the build command).
 - [ ] 6. **Section 3, step 10.**
 - [ ] 7. **Checks, signed out and signed in, no Stripe yet:** Orders and an order page draw; the Shipping page draws; Settings, Payments says "Payments are not connected yet."; the Emails tab shows the templates and the wordmark (load `/images/email/wordmark.png` signed out). The feed: `GET /api/store/catalog` with the bearer answers 200 with the products On the website (from the operator's machine, the secret in the environment, never printed). **One photo:** `GET /api/store/photo/<a photo id from the feed>` answers 200 `image/jpeg`, signed out. The route reads the backup from the function's own disk. The build traces all 134 backup files into that function, and `next.config.ts` names them (`outputFileTracingIncludes`, checked by a test). This is the first run on Vercel, so look once.
+  - **Mail from Production.** Emails tab, any template, "Send me a test": it must say "Test sent to you." and the email must arrive. An answer that starts "Held" means admin's functions do not see that they are Production (`VERCEL_ENV` and `NODE_ENV`, which Vercel sets): **stop and roll back.** The same would hold every welcome email now, and refuse the live Stripe and Shippo keys later.
+  - **The popup, the one public thing that is live today.** One sign-up in the website's popup with an address that has never subscribed. The popup says it worked (the call answers 200). The row is on the Emails tab's subscriber list. The welcome email arrives with a `WELCOME10-` code (a Shopify code: `DISCOUNT_CODES` is still unset). No email, or an error in the popup: stop and roll back.
 - [ ] 8. **Settings and products on Production:** 1C step 21 if it is "by hand", and steps 22 to 24 (Ships from typed by Dylan; shipping on every product, by step 3.7 or by hand; local delivery, handling, prices).
 - [ ] **GO (Stripe).**
 - [ ] 9. **Stripe variables on Production only:** `STRIPE_SECRET_KEY` (live restricted), `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_live_`), `STRIPE_WEBHOOK_SECRET` (the live endpoint's), `STRIPE_TAX_PICKUP_LOCATION` (live). `NEXTAUTH_URL` is already set (step 3). `PAY_LINK_BASE` stays unset. No other environment gets a live key, and no server on the production database that is not Production ever gets any Stripe key.
+- [ ] 9a. **The live Shippo key, on Production only:** `SHIPPO_API_KEY` (`shippo_live_`, the regenerated one of 1B step 13). It rides in step 10's redeploy. From that redeploy Get label prices reads real rates and Buy label spends real money, on any paid order that ships and has its address as fields. No other environment gets a live Shippo key.
 - [ ] 10. **Enable the live endpoint** (if made disabled) and **redeploy Production.**
 - [ ] 11. **Read Settings, Payments:** Live mode; no line about a missing signing secret or publishable key; nothing under the tax switch; the tax switch as decided.
 - [ ] 12. **Firewall rate limits** (Dylan, Vercel dashboard): `/pay/*`, `POST /api/store/checkout` and its shipping route, the subscribe endpoint, sign-in. **None on `/api/stripe/webhook`.** The app's own limits are per server instance.
@@ -220,13 +227,15 @@ Production has the swap's four migrations and the product copy of 2026-12-16 (3 
 
 ### C. The site
 
-- [ ] 1. **Variables on Production** (none changes the Shopify build): `ADMIN_STORE_URL`, `ADMIN_STORE_SECRET`. `ADMIN_PHOTO_ORIGIN` unset. `NEXT_PUBLIC_GA_MEASUREMENT_ID` not an empty string. Both Shopify variables kept.
+- [ ] 1. **Admin first: `STORE_SITE_URL` (`https://www.squarage.com`) on admin's Production, and a redeploy of admin.** This is the step that lets admin send order emails and show receipt links, so it comes here, before the website's GO, and not at admin's deploy (4A step 3). Before it: Resend's click tracking and open tracking are off (2D step 4). After it: an order's Receipt link card shows a link, and the link opens a page only once step 3 is done, so send no order email between this step and step 3. This redeploy changes what Instant Rollback reaches (section 6).
+- [ ] 1a. **The site's variables on Production:** `ADMIN_STORE_URL`, `ADMIN_STORE_SECRET`. `ADMIN_PHOTO_ORIGIN` unset. `NEXT_PUBLIC_GA_MEASUREMENT_ID` not an empty string. Both Shopify variables kept.
 - [ ] 2. **The code by the site's ship flow:** `storefront` to `staging`, push, the green preview build, fast-forward `main`, push. With the switch unset this deploys today's site.
 - [ ] **GO (website).**
 - [ ] 3. **Set `NEXT_PUBLIC_CATALOG_SOURCE=admin` on Production and redeploy** without the build cache (the switch is inlined).
 - [ ] 3a. **Discount codes, now (section 2D steps 4 to 6), before any customer is sent a code that does not work:** Resend's click tracking off for the sending domain (2D step 4); `DISCOUNT_CODES=stripe` on admin's Production and a redeploy of admin, then the Emails tab's Welcome sample read (2D step 5); the import of the codes already mailed, its dry run on Production first, the apply on Dylan's go (2D step 6). Until step 5 is done a new subscriber is mailed a Shopify code, which the site's checkout no longer takes.
 - [ ] 4. **Checks, from a phone and a laptop:** `/products` lists admin's products with photos (from admin's `/api/store/photo/…`); a product page's finish switching shows the right slideshow; add to cart; `/checkout` loads Stripe's fields; an address gives carrier prices (and Local delivery for one in range); a Texas address shows no tax; a pickup shows the studio's tax. Pay nothing yet.
 - [ ] 5. **Section 5's website order**, paid with a real welcome code (2D step 7).
+- [ ] 6. **Admin's product page says something false from now: reword it today.** `ON_WEBSITE_EXPLAINED` in admin's `src/catalog/website.ts` ends "The live website still reads Shopify until it moves to admin, so today customers see no change." Take that sentence out (the rest stays true), with the comment above it, run admin's checks, and ship it by admin's flow. The office reads it beside each product's On the website switch. This is a redeploy of admin (section 6).
 
 ### D. Labs' switch
 
