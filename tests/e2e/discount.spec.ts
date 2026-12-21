@@ -13,6 +13,8 @@ import { admin } from './users'
 // Discount codes on the website's own checkout, through the run's server on the tests' own database, Stripe stood
 // in by the run's fake: a cart's session takes a promotion code and its paid order holds Stripe's discount and the
 // code; a custom link's session takes none, and one paid with a discount all the same raises the owner's task.
+// A code admin made (its promotion id beside a subscriber) is switched off at Stripe once its order is recorded,
+// after the webhook's answer; a code admin did not make, and any code on a link, is left as it is.
 // The code is applied at the fake as the customer applies one on the page (Stripe.js): no call of the app carries it.
 //
 // Everything is "E2E discount: …" and deleted after each test: the products and the collection by title, the orders
@@ -58,15 +60,24 @@ async function catalog() {
   return ids
 }
 
-/** A subscriber who was sent a welcome code that admin made in Stripe: the code's text beside the promotion code's id. */
+/** A subscriber who was sent a welcome code that admin made in Stripe: the code's text beside the promotion code's id, and the code held by the fake. */
 async function subscriber() {
   const tag = unique()
   const made = { id: `e2e-discount-${tag}`, code: `WELCOME10-${tag.slice(0, 6).toUpperCase()}`, promotion: `promo_e2eDiscount${tag}` }
   await database()`
     insert into email_subscribers (id, email, source, discount_code, stripe_promotion_code_id, consent_marketing)
     values (${made.id}, ${`e2e-discount-${tag}@example.com`}, ${`${PREFIX}spec`}, ${made.code}, ${made.promotion}, true)`
+  await fakeStripe.hold(made.promotion, made.code)
   return made
 }
+/** Whether the fake's promotion code is still active, and the app's calls that named it. */
+async function codeAt(promotion: string) {
+  const held = (await fakeStripe.promotions()).find((one) => one.id === promotion)
+  const calls = (await fakeStripe.calls()).filter((call) => call.path === `/v1/promotion_codes/${promotion}`)
+  return { active: held?.active, calls: calls.map((call) => [call.method, Object.fromEntries(call.form)]) }
+}
+/** Long enough for the webhook's after-work to have run, where a test says something did NOT happen. */
+const afterWork = () => new Promise((resolve) => setTimeout(resolve, 2_000))
 
 /** Each request from an address of its own, so the limits are never met here. */
 const headers = () => ({ Authorization: `Bearer ${E2E_STORE_API_SECRET}`, 'x-forwarded-for': `e2e-${crypto.randomUUID()}` })
@@ -131,6 +142,12 @@ test("a cart's checkout paid with a welcome code: the order holds Stripe's disco
   expect(order).toMatchObject({ source: 'stripe', paid: true, discount_cents: 2_460, discount_code: welcome.code, shipping_cents: 1_500, tax_cents: 0, stripe_paid_cents: 23_640, outcome: 'paid' })
   expect(await flagTasks(order.project_id)).toEqual([])
 
+  // The code is admin's own: switched off at Stripe after the answer, by one call that says only that
+  await expect.poll(async () => (await codeAt(welcome.promotion)).active).toBe(false)
+  expect((await codeAt(welcome.promotion)).calls).toEqual([['POST', { active: 'false' }]])
+  // The subscriber's row is as it was
+  expect(await database()`select discount_code, stripe_promotion_code_id from email_subscribers where id = ${welcome.id}`).toEqual([{ discount_code: welcome.code, stripe_promotion_code_id: welcome.promotion }])
+
   expect(await statusMoney(request, made.statusToken)).toEqual({ status: 200, state: 'paid', subtotalCents: 24_600, discountCents: 2_460, shippingCents: 1_500, taxCents: 0, totalCents: 23_640 })
 
   // The order page: the discount as a row of its own naming the code, the total after it, and no word that Stripe took another amount
@@ -143,10 +160,11 @@ test("a cart's checkout paid with a welcome code: the order holds Stripe's disco
   await expect(receipt.getByText(/Stripe took/)).toHaveCount(0)
 })
 
-test("a code admin did not make (one from Stripe's Dashboard) works too: a pickup with tax, the order records the promotion code's id, and no amount task is raised", async ({ request, baseURL }) => {
+test("a code admin did not make (one from Stripe's Dashboard) works too: a pickup with tax, the order records the promotion code's id, no amount task is raised, and the code is never switched off", async ({ request, baseURL }) => {
   const ids = await catalog()
   const made = await start(request, { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 2 }] }, 'pickup')
   const promotion = `promo_e2eDiscountDash${unique()}`
+  await fakeStripe.hold(promotion, 'OWNERSCODE')
   expect(await fakeStripe.apply(made.session, { promotion, percentOff: 25 })).toBe(true)
   await fakeStripe.sendsExpired(baseURL, 'held', EVENT_PREFIX)
   // 25% of $246.00 is $61.50; tax $12.34 on what is left
@@ -157,11 +175,14 @@ test("a code admin did not make (one from Stripe's Dashboard) works too: a picku
   expect(order).toMatchObject({ paid: true, discount_cents: 6_150, discount_code: promotion, shipping_cents: 0, tax_cents: 1_234, stripe_paid_cents: 24_600 - 6_150 + 1_234, outcome: 'paid' })
   expect(await flagTasks(order.project_id)).toEqual([])
   expect(await statusMoney(request, made.statusToken)).toMatchObject({ state: 'paid', subtotalCents: 24_600, discountCents: 6_150, shippingCents: 0, taxCents: 1_234, totalCents: 19_684 })
+  await afterWork()
+  expect(await codeAt(promotion)).toEqual({ active: true, calls: [] })
 })
 
-test("a link's checkout takes no code: its session is made without it and refuses one; paid with a discount all the same, the order is made from what Stripe took and the amount task is raised", async ({ request, baseURL }) => {
+test("a link's checkout takes no code: its session is made without it and refuses one; paid with a discount all the same, the order is made from what Stripe took, the amount task is raised, and the code (one of admin's own) is not switched off", async ({ request, baseURL }) => {
   const token = newToken()
   tokens.push(token)
+  const welcome = await subscriber()
   // A console at $1,200.00 with shipping fixed at $18.50
   await insertOption({ prefix: PREFIX, token, priceCents: 120_000, shippingCents: 1_850 })
   const made = await start(request, { kind: 'link', token, option: 1 }, 'ship')
@@ -175,16 +196,18 @@ test("a link's checkout takes no code: its session is made without it and refuse
   expect(offered.totals).toEqual({ subtotalCents: 120_000, discountCents: 0, shippingCents: 1_850, taxCents: 0, totalCents: 121_850 })
 
   // The session discounted outside the app (what the paid check is for)
-  expect(await fakeStripe.apply(made.session, { force: true, percentOff: 10 })).toBe(true)
+  expect(await fakeStripe.apply(made.session, { force: true, percentOff: 10, promotion: welcome.promotion })).toBe(true)
   await fakeStripe.sendsExpired(baseURL, 'held', EVENT_PREFIX)
   await fakeStripe.complete(made.session, { email: EMAIL })
   expect((await fakeStripe.deliverHeld()).map((event) => event.status)).toEqual([200])
 
   const order = await orderOf(made.checkoutId)
   // The order is made, paid, from Stripe's own numbers: $1,200.00 less $120.00, plus $18.50
-  expect(order).toMatchObject({ source: 'custom_link', paid: true, discount_cents: 12_000, discount_code: 'promo_fakeApplied', shipping_cents: 1_850, stripe_paid_cents: 109_850, outcome: 'paid_differs' })
+  expect(order).toMatchObject({ source: 'custom_link', paid: true, discount_cents: 12_000, discount_code: welcome.code, shipping_cents: 1_850, stripe_paid_cents: 109_850, outcome: 'paid_differs' })
   expect(await flagTasks(order.project_id)).toEqual([taskTitle('amount', Number(order.number))])
   expect(taskTitle('amount', Number(order.number)).endsWith(AMOUNT_TASK)).toBe(true)
+  await afterWork()
+  expect(await codeAt(welcome.promotion)).toEqual({ active: true, calls: [] })
 })
 
 test('a link paid with no discount is as it was: paid, no task', async ({ request, baseURL }) => {
