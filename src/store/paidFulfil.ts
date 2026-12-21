@@ -190,21 +190,31 @@ export const CODE_RETRY_PAUSE_MS = 2_000
  * `known`: the read before the batch said it is admin's own; otherwise that read failed and it is asked here.
  * Tried twice, with a short wait between; then one line, naming the promotion code by its id and nothing else,
  * and a task for the owner that names it the same way (the code has no use limit: it is switched off in Stripe by
- * that id). Never throws, the task's write included: the order is recorded, and nothing here can change what
- * Stripe was told. If this work never runs at all (the function ended first), nothing says so.
+ * that id). The task is only for a code known to be admin's own: when whose it is could never be read (a database
+ * without migration 0007, say) it may be a code the owner made in the Dashboard, never admin's to end, so one line
+ * says it was left and no task is raised. Never throws, the task's write included: the order is recorded, and
+ * nothing here can change what Stripe was told. If this work never runs at all (the function ended first), nothing says so.
  */
 async function endOwnCode(promotionCodeId: string, known: boolean, at: { ownerId: string | null; today: Day }, deps: CheckoutWebhookDeps): Promise<void> {
   const log = deps.log ?? ((line: string) => console.error(line))
   const pause = deps.codes!.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  let own = known
   for (let attempt = 1; attempt <= CODE_ATTEMPTS; attempt++) {
     try {
       if (attempt > 1) await pause(CODE_RETRY_PAUSE_MS)
-      if (!known && (await deps.codes!.ownCode(promotionCodeId)) === null) return
+      if (!own) {
+        if ((await deps.codes!.ownCode(promotionCodeId)) === null) return
+        own = true
+      }
       await deps.codes!.switchOff(promotionCodeId)
       return
     } catch {
       // once more, then said
     }
+  }
+  if (!own) {
+    log(`Stripe promotion code ${promotionCodeId}: whose code it is could not be read, so it was left as it is.`)
+    return
   }
   log(`Stripe promotion code ${promotionCodeId}: could not be switched off after its order was paid.`)
   try {

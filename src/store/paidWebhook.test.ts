@@ -559,19 +559,44 @@ describe('a code admin made is switched off after its order is recorded', () => 
     }
   })
 
-  test('failing twice (Stripe, or every read): the event is still answered 200 with its order, the work does not throw, and one line names the promotion code by its id and nothing else', async () => {
-    for (const options of [{ failures: 2 }, { readFailures: 3 }]) {
-      logs = []
-      const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }))
-      const { off, tasks, codes } = codesOf(options)
-      const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
-      expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
-      await expect(answer.later![0]()).resolves.toBeUndefined()
-      expect(off).toHaveLength(options.failures ?? 0)
-      expect(logs).toEqual([PAID_LINE, `Stripe promotion code ${PROMO}: could not be switched off after its order was paid.`])
-      expect(tasks).toHaveLength(1)
-      cleanLogs()
-    }
+  test('Stripe failing twice for a code known to be admin\'s own: the event is still answered 200 with its order, the work does not throw, one line names the promotion code by its id and nothing else, and the task is raised', async () => {
+    const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    const { off, tasks, codes } = codesOf({ failures: 2 })
+    const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
+    expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
+    await expect(answer.later![0]()).resolves.toBeUndefined()
+    expect(off).toHaveLength(2)
+    expect(logs).toEqual([PAID_LINE, `Stripe promotion code ${PROMO}: could not be switched off after its order was paid.`])
+    expect(tasks).toHaveLength(1)
+    cleanLogs()
+  })
+
+  // A database without migration 0007, say: the order is made, and whose code it was is never learned. It may be one
+  // the owner made in the Dashboard, which was never admin's to end: no task tells the owner to switch it off.
+  test('whose code it is could never be read (every read failed): nothing is switched off, NO task is raised, and one line says so by the promotion code\'s id alone', async () => {
+    const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    const { asked, off, steps, tasks, codes } = codesOf({ readFailures: 3 })
+    const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
+    expect(answer).toMatchObject({ status: 200, paidOrderNumber: 41 })
+    await expect(answer.later![0]()).resolves.toBeUndefined()
+    // Once before the batch, then once at each try, the second after the pause
+    expect(asked).toEqual([PROMO, PROMO, PROMO])
+    expect(steps).toEqual(['pause 2000'])
+    expect(off).toEqual([])
+    expect(tasks).toEqual([])
+    expect(logs).toEqual([PAID_LINE, `Stripe promotion code ${PROMO}: whose code it is could not be read, so it was left as it is.`])
+    cleanLogs()
+  })
+
+  test('learned to be admin\'s own only at the second try, and Stripe failing then: it is known now, so the line and the task', async () => {
+    const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }))
+    const { off, tasks, codes } = codesOf({ readFailures: 2, failures: 1 })
+    const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
+    await answer.later![0]()
+    expect(off).toEqual([PROMO])
+    expect(logs).toEqual([PAID_LINE, `Stripe promotion code ${PROMO}: could not be switched off after its order was paid.`])
+    expect(tasks).toHaveLength(1)
+    cleanLogs()
   })
 
   test('an order whose amounts differ was still paid with the code: switched off all the same', async () => {
