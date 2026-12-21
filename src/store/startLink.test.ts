@@ -179,6 +179,11 @@ describe('a new link checkout', () => {
     expect(got.shipping).toEqual({ mode: 'calculated' })
     expect(got).toMatchObject({ shipTo: null, options: [], selectedId: null })
     expect(answer.body).toMatchObject({ publishableKey: 'pk_test_unitPublishable' })
+    // the contact the row was made with: the link's customer by name, never their email; what the request typed wins
+    expect(answer.body).toMatchObject({ contact: { name: 'Link Customer', phone: null } })
+    expect(JSON.stringify(answer.body)).not.toContain('link.customer@example.test')
+    const typed = await ask(withLink(), link({ contact: { name: 'Typed Name', phone: '512-555-0199' } }))
+    expect(typed.body).toMatchObject({ contact: { name: 'Typed Name', phone: '512-555-0199' } })
 
     const row = deps.db.held.get(got.checkoutId)!
     expect(row).toMatchObject({ kind: 'link', status: 'open', shareToken: TOKEN, shareOption: 1, shareFingerprint: linkFingerprint(shelfRow()), subtotalCents: 120_000, delivery: 'ship', shipTo: null, offers: null })

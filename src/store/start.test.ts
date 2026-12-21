@@ -192,6 +192,8 @@ describe('a new checkout', () => {
       changes: [{ variantId: 'v-oak', reason: 'price' }, { variantId: 'v-stool', reason: 'quantity' }, { variantId: 'v-walnut', reason: 'gone' }],
       shipping: { mode: 'calculated' },
       shipTo: null,
+      // the name and phone the row holds, as it holds them (trimmed, an empty one null); never the email
+      contact: { name: CUSTOMER.name, phone: null },
       options: [],
       selectedId: null,
     })
@@ -504,6 +506,28 @@ describe('the same checkout', () => {
     expect(deps.stripe.sessions.get(old)!.status).toBe('expired')
     expect(row()).toMatchObject({ shipTo: null, offers: null, status: 'open' })
     expect(deps.stripe.open()).toEqual([row().sessionId])
+  })
+
+  // A pickup has no shipTo, so a reload would empty the page's Full name: the answer carries what the row holds.
+  test('the answer carries the row\'s own name and phone: after a reload on Pick up, with a change in the same call, and after a replacement; never the email', async () => {
+    const { ask, deps, id, row } = await begun(ONE, { delivery: 'pickup', contact: { name: CUSTOMER.name, email: CUSTOMER.email, phone: CUSTOMER.phone } })
+    // the reload: the page names the checkout and sends no contact
+    const reload = await ask(deps, cart(ONE, { checkoutId: id, delivery: 'pickup' }))
+    expect(reload.body).toMatchObject({ checkoutId: id, shipTo: null, contact: { name: CUSTOMER.name, phone: CUSTOMER.phone } })
+    expect(Object.keys((reload.body as { contact: object }).contact).sort()).toEqual(['name', 'phone'])
+    expect(JSON.stringify(reload.body)).not.toContain(CUSTOMER.email)
+    // a field the same call changes is answered as it is now stored; a field it does not name is kept
+    const changed = await ask(deps, cart(ONE, { checkoutId: id, delivery: 'pickup', contact: { name: 'Another Name' } }))
+    expect(changed.body).toMatchObject({ contact: { name: 'Another Name', phone: CUSTOMER.phone } })
+    expect(row().contact).toMatchObject({ name: 'Another Name', phone: CUSTOMER.phone })
+    // a replacement (the other shape) keeps the row, so it keeps the contact
+    const replaced = await ask(deps, cart(ONE, { checkoutId: id, delivery: 'ship' }))
+    expect(replaced.body).toMatchObject({ delivery: 'ship', shipTo: null, contact: { name: 'Another Name', phone: CUSTOMER.phone } })
+    expect(JSON.stringify(replaced.body)).not.toContain(CUSTOMER.email)
+    // a checkout with no contact at all answers both keys null
+    const bare = await begun()
+    expect((await bare.ask(bare.deps, cart(ONE, { checkoutId: bare.id }))).body).toMatchObject({ contact: { name: null, phone: null } })
+    expect(bare.first).toMatchObject({ contact: { name: null, phone: null } })
   })
 
   test('a changed delivery expires the session and makes one of the other shape on the same row, with a new client secret', async () => {

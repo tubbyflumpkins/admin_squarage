@@ -84,6 +84,15 @@ function shippingAnswer(delivery: Delivery, link: LinkShipping | undefined): { m
 const answerLines = (lines: readonly FrozenLine[]): AnswerLine[] =>
   lines.map((line) => ({ variantId: line.variantId, title: line.title, variantTitle: line.variantTitle, quantity: line.quantity, unitCents: line.unitCents, lineCents: frozenLineCents(line), imageSrc: line.imageSrc }))
 
+/**
+ * The row's own name and phone, for a page that was reloaded: a delivery's name comes back in `shipTo`, a pickup has
+ * none. What this call writes wins over what the row held (a write sets only the fields it names). Never the email:
+ * the page keeps its own copy, and an answer that named one would hand it to whoever holds the checkout's id.
+ */
+type AnswerContact = { name: string | null; phone: string | null }
+const answerContact = (held: { name?: string | null; phone?: string | null }, written: Start['contact'] = {}): AnswerContact =>
+  ({ name: written.name ?? held.name ?? null, phone: written.phone ?? held.phone ?? null })
+
 type View = {
   id: string
   statusToken: string
@@ -93,6 +102,8 @@ type View = {
   delivery: Delivery
   frozen: Frozen
   shipTo: ShipTo | null
+  /** The name and phone the row holds once this call's write is in. Never the email. */
+  contact: AnswerContact
   offers: StoredOffers | null
   selectedId: string | null
   /** A link's shipping; absent for a cart. */
@@ -115,6 +126,7 @@ function started(view: View): Answer {
       changes: view.frozen.changes,
       shipping: shippingAnswer(view.delivery, view.link),
       shipTo: view.shipTo,
+      contact: view.contact,
       options: view.offers?.options.map(publicOption) ?? [],
       selectedId: view.selectedId,
     },
@@ -210,12 +222,13 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       return RETRY
     }
 
+    // What the request gives wins; the link's customer fills the rest (a checkout this call makes only: a reuse never writes the link's name over what the customer typed)
+    const contact: Start['contact'] = start.link ? { ...(start.link.offer.customerName ? { name: start.link.offer.customerName } : {}), ...(start.link.offer.customerEmail ? { email: start.link.offer.customerEmail } : {}), ...start.contact } : start.contact
     let marker: string
     try {
       marker = await deps.rows.insert({
         id: minted.checkoutId, orderId: minted.orderId, projectId: minted.projectId, statusToken: minted.statusToken, lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery,
-        // What the request gives wins; the link's customer fills the rest (a checkout this call makes only: a reuse never writes the link's name over what the customer typed)
-        contact: start.link ? { ...(start.link.offer.customerName ? { name: start.link.offer.customerName } : {}), ...(start.link.offer.customerEmail ? { email: start.link.offer.customerEmail } : {}), ...start.contact } : start.contact,
+        contact,
         expiresAt, ...(start.link ? { link: { token: start.link.token, option: start.link.option, fingerprint: start.link.offer.fingerprint } } : {}),
       })
     } catch (error) {
@@ -234,7 +247,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       await letGo(deps.payments, made.id, minted.checkoutId, deps.log)
       return RETRY
     }
-    return started({ id: minted.checkoutId, statusToken: minted.statusToken, clientSecret: made.clientSecret, publishableKey: deps.publishableKey, expiresAt, delivery: start.delivery, frozen, shipTo: null, offers: null, selectedId: null, link: start.link?.offer.shipping })
+    return started({ id: minted.checkoutId, statusToken: minted.statusToken, clientSecret: made.clientSecret, publishableKey: deps.publishableKey, expiresAt, delivery: start.delivery, frozen, shipTo: null, contact: answerContact(contact), offers: null, selectedId: null, link: start.link?.offer.shipping })
   }
 
   /** The checkout the request names, if it is still one: reused, updated in place, or given a new session. Otherwise a new checkout. */
@@ -301,7 +314,7 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
       return RETRY
     }
     const contact = contactChange(row, start.contact)
-    const view = { id, statusToken, publishableKey: deps.publishableKey, delivery: start.delivery, frozen, link: start.link?.offer.shipping }
+    const view = { id, statusToken, publishableKey: deps.publishableKey, delivery: start.delivery, frozen, contact: answerContact(row.contact, contact), link: start.link?.offer.shipping }
 
     // What cannot be updated in place differs (the delivery shape above all), or the session holds an address the
     // row does not have: a new session on the same row

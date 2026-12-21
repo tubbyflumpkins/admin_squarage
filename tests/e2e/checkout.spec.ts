@@ -207,8 +207,9 @@ test('a cart is priced and frozen, its session made, an address priced, the cart
 
     // the delivery changed to pickup: expired and replaced again, by a session of the pickup shape, on the same row
     const second = row.session as string
-    const pickup = await start(request, { checkoutId, source: { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 1 }, { variantId: ids.birch, quantity: 1 }] }, delivery: 'pickup' })
-    expect(pickup.body).toMatchObject({ checkoutId, statusToken, delivery: 'pickup', shipping: { mode: 'pickup' }, options: [], shipTo: null })
+    const typed = { name: 'Invented Pickup Name', phone: '512-555-0100' }
+    const pickup = await start(request, { checkoutId, source: { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 1 }, { variantId: ids.birch, quantity: 1 }] }, delivery: 'pickup', contact: typed })
+    expect(pickup.body).toMatchObject({ checkoutId, statusToken, delivery: 'pickup', shipping: { mode: 'pickup' }, options: [], shipTo: null, contact: typed })
     expect(pickup.body.clientSecret).not.toBe(none.body.clientSecret)
     calls = await writes()
     expect(calls.map(([what]) => what)).toEqual(['create', 'update', 'update', 'expire', 'create', 'expire', 'create'])
@@ -220,6 +221,10 @@ test('a cart is priced and frozen, its session made, an address priced, the cart
     expect(row.session).not.toBe(second)
     // a pickup has no address to price
     expect(await address(request, checkoutId, TEXAS)).toMatchObject({ status: 409, body: { problem: 'pickup' } })
+    // a reload on Pick up (the page names the checkout and sends no contact): the name and phone come back from the row, never the email
+    const reload = await start(request, { checkoutId, source: { kind: 'cart', lines: [{ variantId: ids.oak, quantity: 1 }, { variantId: ids.birch, quantity: 1 }] }, delivery: 'pickup' })
+    expect(reload.body).toMatchObject({ checkoutId, shipTo: null, contact: typed })
+    expect(JSON.stringify(reload.body)).not.toContain('invented.checkout.customer')
 
     // paid at Stripe before the webhook lands: closed, with the token, because this caller named the checkout
     await fakeStripe.session(row.session as string, 'complete')

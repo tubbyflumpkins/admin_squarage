@@ -119,6 +119,7 @@ POST /api/store/checkout
           changes: Array<{ variantId: string | null, reason: 'gone' | 'price' | 'quantity' }>,
           shipping: { mode: 'calculated' | 'fixed' | 'free' | 'pickup', amountCents?: number },
           shipTo: ShipTo | null,          // what was stored earlier, so a reload can show it
+          contact: { name: string | null, phone: string | null },   // the row's own; never the email
           options: Offer[], selectedId: string | null }
   → 401 { problem: 'unauthorized' }            // the bearer secret
   → 404 { problem: 'not_found' }               // a link only: see below
@@ -130,6 +131,7 @@ POST /api/store/checkout
 - **`unitCents` in the request is a hint, never a price.** It is the price the site showed. Admin prices every line from the catalog and uses the hint only to say "the price changed" (`changes[].reason: 'price'`). A request without it is priced the same.
 - **A link that cannot be paid is 404 `not_found`,** one body for all of: an unknown token, a revoked link or option, an option that does not exist, a currency other than USD, a price that cannot be read. It also ends that link's open checkouts.
 - **`changes[].variantId` is `null` for a link:** a link has no variant. A link's only change is `{ variantId: null, reason: 'price' }`, when its price moved since the checkout was made.
+- **`contact` is the name and phone the checkout's row holds** once this call's write is in, on every 200, for a cart and a link. A reloaded page fills an empty Full name and phone from it: a delivery's name also comes back in `shipTo`, a pickup has no `shipTo`. A new link checkout's name is the link's customer unless the request typed one. It never carries the email.
 - **`closed`'s `statusToken`** is sent only to a request whose `checkoutId` is the checkout that was paid. A caller holding only a link's token gets `closed` with none. A link whose order was cancelled stays `closed`: it cannot be paid again, and a new link is made.
 - **No code and no discount amount in any call.** A cart's session is made with `allow_promotion_codes`, a link's never; the customer's code goes from the page to Stripe.js alone ("Discount codes" below).
 
