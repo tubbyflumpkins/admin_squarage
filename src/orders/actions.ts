@@ -101,13 +101,11 @@ const detailsSchema = z.object({
   state: z.string().trim().max(20, 'Write the two-letter state.'),
   postalCode: z.string().trim().max(20, 'Write a 5 digit ZIP.'),
   // What the form opened with, each field as it showed it: the save is refused when the order no longer reads so.
-  // The Customer form always sends it; a caller that sends none is saved from the order as it is read now
-  opened: z
-    .object({
-      customerName: stored, customerEmail: stored, customerPhone: stored, delivery: stored, channel: stored,
-      shipName: stored, line1: stored, line2: stored, city: stored, state: stored, postalCode: stored,
-    })
-    .optional(),
+  // Required: the form holds every field, so no caller may save without saying what it read
+  opened: z.object({
+    customerName: stored, customerEmail: stored, customerPhone: stored, delivery: stored, channel: stored,
+    shipName: stored, line1: stored, line2: stored, city: stored, state: stored, postalCode: stored,
+  }),
 })
 const moneySchema = z.object({ id, shippingCents: amount, taxCents: amount })
 const addItemSchema = z.object({ orderId: id, title, unitCents })
@@ -201,12 +199,10 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
     const storedAddress = addressFieldsOf(parseShipTo(before.shipTo), before.address ?? '', before.customerName)
     // The form holds every field, so saved over an order that changed while it was open (another tab)
     // it would put the old values back without a word: refused, from what it says it opened with
-    if (data.opened) {
-      const now: Record<keyof typeof data.opened, string> = {
-        customerName: before.customerName, customerEmail: before.customerEmail, customerPhone: before.customerPhone ?? '', delivery: before.delivery, channel: before.channel ?? '', ...storedAddress,
-      }
-      if ((Object.keys(now) as (keyof typeof now)[]).some((key) => data.opened![key] !== now[key])) return fromRead(fail(STALE))
+    const now: Record<keyof typeof data.opened, string> = {
+      customerName: before.customerName, customerEmail: before.customerEmail, customerPhone: before.customerPhone ?? '', delivery: before.delivery, channel: before.channel ?? '', ...storedAddress,
     }
+    if ((Object.keys(now) as (keyof typeof now)[]).some((key) => data.opened[key] !== now[key])) return fromRead(fail(STALE))
     const typed = data.delivery !== 'pickup' && !noAddress(data)
     // A name to ship to, typed with no address to go with it (none typed, none stored as fields): it would be dropped without a word
     if (data.delivery !== 'pickup' && !typed && noAddress(storedAddress) && data.shipName !== '' && data.shipName !== data.customerName) {

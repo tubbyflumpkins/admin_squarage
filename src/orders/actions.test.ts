@@ -5,10 +5,12 @@ import { requireSectionForAction, AccessError } from '@/auth/access'
 import { storedSessionOf } from '@/payments/queries'
 import { payments, type Payments } from '@/payments/stripe'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
+import { parseShipTo } from '@/shipping/labels'
 import {
   addOrderItem, cancelOrder, createOrder, deleteOrder, markOrderPaid, markOrderUnpaid, removeOrderItem, saveOrderDetails, saveOrderMoney,
   saveOrderReceipt, setItemState, setOrderDueDay, setOrderStep, updateOrderItem,
 } from './actions'
+import { addressFieldsOf } from './address'
 import type { BuildItem } from './buildTasks'
 import { getBuildOrder, orderHasShipment, type BuildOrder } from './queries'
 
@@ -238,7 +240,7 @@ test.each([
   ['x'.repeat(201), 'Keep the name under 200 characters.'],
 ])('a customer name of %j is refused: %s', async (customerName, message) => {
   expect(await createOrder({ customerName })).toEqual({ ok: false, message: CHECK, fields: { customerName: message } })
-  expect(await saveOrderDetails({ ...details, customerName })).toEqual({ ok: false, message: CHECK, fields: { customerName: message } })
+  expect(await saveDetails({ ...details, customerName })).toEqual({ ok: false, message: CHECK, fields: { customerName: message } })
   expect(fake.calls).toEqual([])
 })
 
@@ -255,7 +257,7 @@ test.each([
   [{ line1: 'x'.repeat(101) }, 'line1', 'Keep the street under 100 characters.'],
   [{ channel: 'x'.repeat(101) }, 'channel', 'Keep this under 100 characters.'],
 ])('details %j are refused on %s', async (change, field, message) => {
-  expect(await saveOrderDetails({ ...details, ...change })).toEqual({ ok: false, message: CHECK, fields: { [field]: message } })
+  expect(await saveDetails({ ...details, ...change })).toEqual({ ok: false, message: CHECK, fields: { [field]: message } })
   expect(fake.calls).toEqual([])
 })
 
@@ -271,6 +273,23 @@ const detailAnswers = (...rows: Record<string, unknown>[][]) => answers([{ as_re
 const AS_READ =
   "select 1 / (case when (o.customer_name, o.customer_email, coalesce(o.customer_phone, ''), o.delivery::text, o.channel, o.address, o.ship_to::text, o.cancelled_at is not null) is not distinct from ($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::boolean) then 1 else 0 end) as as_read from orders o where o.id = $9"
 const storedDetails = storedRow()
+/**
+ * What the Customer form opened with, for a stored row: every field as the form shows it (the address as its
+ * fields, addressFieldsOf, as the form itself works them out).
+ */
+const openedOf = (row: Record<string, unknown>) => ({
+  customerName: String(row.customerName), customerEmail: String(row.customerEmail), customerPhone: String(row.customerPhone ?? ''), delivery: String(row.delivery), channel: String(row.channel ?? ''),
+  ...addressFieldsOf(parseShipTo(row.shipTo), String(row.address ?? ''), String(row.customerName)),
+})
+/**
+ * A Customer save as its form sends it: with what the form opened with, which is the stored row the test set up
+ * (the first read) unless the test says otherwise. A save with no `opened` is never sent (its own test below).
+ */
+function saveDetails(input: Record<string, unknown>) {
+  const [first] = fake.results
+  const row = (Array.isArray(first) ? (first[0] as Record<string, unknown> | undefined) : undefined) ?? storedDetails[0]
+  return saveOrderDetails({ opened: openedOf('customerName' in row ? row : storedDetails[0]), ...input })
+}
 const SAVE_DETAILS =
   "with saved as (update orders set customer_name = $1, customer_email = $2, customer_phone = nullif($3, ''), delivery = $4, channel = $5, updated_at = now() where id = $6 returning project_id, number, customer_name), named as (update projects set name = 'Order #' || lpad(saved.number::text, greatest(4, length(saved.number::text)), '0') || ' · ' || saved.customer_name, updated_at = now() from saved where projects.id = saved.project_id and projects.name is distinct from 'Order #' || lpad(saved.number::text, greatest(4, length(saved.number::text)), '0') || ' · ' || saved.customer_name returning projects.id) select project_id from saved"
 // The shipping's own statement: the address as data and as text in one update, a paid order marked changed after payment
@@ -292,7 +311,7 @@ function detailsWritten(was: Record<string, unknown>[] = storedDetails) {
 
 test('details save behind the order\'s lock, in one statement that renames the project too; an empty email or phone is fine, and no address typed writes none', async () => {
   fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }])]
-  expect(await saveOrderDetails({ ...details, customerEmail: ' ', customerPhone: ' 512-555-0100 ', channel: 'Flea' })).toEqual({ ok: true, data: undefined })
+  expect(await saveDetails({ ...details, customerEmail: ' ', customerPhone: ' 512-555-0100 ', channel: 'Flea' })).toEqual({ ok: true, data: undefined })
   const { save, more } = detailsWritten()
   expect(save.params).toEqual(['Sarah K.', '', '512-555-0100', 'shipping', 'Flea', 'o1'])
   expect(more).toEqual([])
@@ -303,7 +322,7 @@ test('an address typed is written as data and as text together, by the shipping\
   vi.useFakeTimers({ now: new Date('2026-12-10T20:00:00Z'), toFake: ['Date'] })
   try {
     fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
-    expect(await saveOrderDetails({ ...details, ...AUSTIN })).toEqual({ ok: true, data: undefined })
+    expect(await saveDetails({ ...details, ...AUSTIN })).toEqual({ ok: true, data: undefined })
     const { more } = detailsWritten()
     expect(more).toEqual([
       { text: CHANGE_ADDRESS, params: ['Sam Example', JSON.stringify(AUSTIN_DATA.address), '2026-12-10T20:00:00.000Z', '12 Invented Street\nApt 4\nAustin, TX 78701', 'o1'] },
@@ -315,7 +334,7 @@ test('an address typed is written as data and as text together, by the shipping\
 
 test('with no name typed for the address it goes to the customer; with no second line the data has none', async () => {
   fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
-  expect((await saveOrderDetails({ ...details, ...AUSTIN, shipName: '', line2: '' })).ok).toBe(true)
+  expect((await saveDetails({ ...details, ...AUSTIN, shipName: '', line2: '' })).ok).toBe(true)
   const [change] = detailsWritten().more
   expect(change.params[0]).toBe('Sarah K.')
   expect(change.params[1]).toBe(JSON.stringify({ line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' }))
@@ -327,19 +346,19 @@ test('an address sent back as the form opened with it is not written, nor checke
   const odd = { name: 'Sam Example', address: { line1: '12 Invented Street', city: 'Austin', state: 'Texas', postal_code: '78701' } }
   const oddRow = storedRow({ shipTo: odd, address: '12 Invented Street\nAustin, Texas 78701' })
   fake.results = [oddRow, detailAnswers([{ project_id: 'p1' }])]
-  expect(await saveOrderDetails({ ...details, customerPhone: '512-555-0100', shipName: 'Sam Example', line1: '12 Invented Street', line2: '', city: 'Austin', state: 'Texas', postalCode: '78701' })).toEqual({ ok: true, data: undefined })
+  expect(await saveDetails({ ...details, customerPhone: '512-555-0100', shipName: 'Sam Example', line1: '12 Invented Street', line2: '', city: 'Austin', state: 'Texas', postalCode: '78701' })).toEqual({ ok: true, data: undefined })
   expect(detailsWritten(oddRow).more).toEqual([])
   // an older order's text the form read as an address: sent back untouched, it stays text
   again()
   const textRow = storedRow({ address: '12 Invented Street\nAustin, TX 78701' })
   fake.results = [textRow, detailAnswers([{ project_id: 'p1' }])]
-  expect((await saveOrderDetails({ ...details, shipName: 'Sarah K.', line1: '12 Invented Street', line2: '', city: 'Austin', state: 'TX', postalCode: '78701' })).ok).toBe(true)
+  expect((await saveDetails({ ...details, shipName: 'Sarah K.', line1: '12 Invented Street', line2: '', city: 'Austin', state: 'TX', postalCode: '78701' })).ok).toBe(true)
   expect(detailsWritten(textRow).more).toEqual([])
   // one part changed: written
   again()
   const dataRow = storedRow({ shipTo: AUSTIN_DATA })
   fake.results = [dataRow, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
-  expect((await saveOrderDetails({ ...details, ...AUSTIN, state: 'TX', postalCode: '78702' })).ok).toBe(true)
+  expect((await saveDetails({ ...details, ...AUSTIN, state: 'TX', postalCode: '78702' })).ok).toBe(true)
   expect(detailsWritten(dataRow).more).toHaveLength(1)
 })
 
@@ -351,60 +370,69 @@ test.each([
   [{ line1: '', city: '', state: '' }, { line1: 'Write the street.', city: 'Write the city.', state: 'Write the two-letter state.' }],
 ])('a changed address must be whole: %j is refused on its own fields, and nothing is written', async (change, fields) => {
   fake.results = [storedDetails]
-  expect(await saveOrderDetails({ ...details, ...AUSTIN, ...change })).toEqual({ ok: false, message: CHECK, fields })
+  expect(await saveDetails({ ...details, ...AUSTIN, ...change })).toEqual({ ok: false, message: CHECK, fields })
   expect(transactions() + executed().length).toBe(0)
 })
 
 test('a name to ship to, typed with no address typed or stored, is refused on its field and nothing is written; with a stored address, or the customer\'s own name, it is fine', async () => {
   fake.results = [storedDetails]
-  expect(await saveOrderDetails({ ...details, shipName: 'Front desk' })).toEqual({ ok: false, message: CHECK, fields: { shipName: 'Add the street, city, state and ZIP.' } })
+  expect(await saveDetails({ ...details, shipName: 'Front desk' })).toEqual({ ok: false, message: CHECK, fields: { shipName: 'Add the street, city, state and ZIP.' } })
   expect(transactions() + executed().length).toBe(0)
   // the name follows the customer's: nothing typed for the address at all
   fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }])]
-  expect((await saveOrderDetails({ ...details, customerName: 'Sarah King', shipName: 'Sarah King' })).ok).toBe(true)
+  expect((await saveDetails({ ...details, customerName: 'Sarah King', shipName: 'Sarah King' })).ok).toBe(true)
   // a pickup has no address, so no name is asked about
   again()
   const pickup = storedRow({ delivery: 'pickup' })
   fake.results = [pickup, detailAnswers([{ project_id: 'p1' }])]
-  expect((await saveOrderDetails({ ...details, delivery: 'pickup', shipName: 'Front desk' })).ok).toBe(true)
+  expect((await saveDetails({ ...details, delivery: 'pickup', shipName: 'Front desk' })).ok).toBe(true)
   // an order with an address: the name alone changed is a changed address, written with it
   again()
   const dataRow = storedRow({ shipTo: AUSTIN_DATA })
   fake.results = [dataRow, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
-  expect((await saveOrderDetails({ ...details, ...AUSTIN, state: 'TX', shipName: 'Front desk' })).ok).toBe(true)
+  expect((await saveDetails({ ...details, ...AUSTIN, state: 'TX', shipName: 'Front desk' })).ok).toBe(true)
   expect(detailsWritten(dataRow).more[0].params[0]).toBe('Front desk')
 })
 
 test('a pickup has no address: whatever the form still holds of one is left out', async () => {
   const pickup = storedRow({ delivery: 'pickup' })
   fake.results = [pickup, detailAnswers([{ project_id: 'p1' }])]
-  expect((await saveOrderDetails({ ...details, delivery: 'pickup', ...AUSTIN, state: 'nowhere' })).ok).toBe(true)
+  expect((await saveDetails({ ...details, delivery: 'pickup', ...AUSTIN, state: 'nowhere' })).ok).toBe(true)
   expect(detailsWritten(pickup).more).toEqual([])
 })
 
 test('a cancelled order keeps its address: a changed one is refused before anything is written; the rest still saves', async () => {
   const cancelled = storedRow({ cancelledAt: new Date('2026-12-09T18:00:00Z') })
   fake.results = [cancelled]
-  expect(await saveOrderDetails({ ...details, ...AUSTIN })).toEqual({ ok: false, message: 'This order is cancelled.' })
+  expect(await saveDetails({ ...details, ...AUSTIN })).toEqual({ ok: false, message: 'This order is cancelled.' })
   expect(transactions() + executed().length).toBe(0)
   expect(revalidatePath).toHaveBeenCalled()
   fake.results = [cancelled, detailAnswers([{ project_id: 'p1' }])]
-  expect((await saveOrderDetails({ ...details, channel: 'Flea' })).ok).toBe(true)
+  expect((await saveDetails({ ...details, channel: 'Flea' })).ok).toBe(true)
 })
 
 // What the Customer form opened with, for the stored row of storedDetails: every field as the form showed it
 const OPENED = { customerName: 'Sarah K.', customerEmail: '', customerPhone: '', delivery: 'shipping', channel: '', shipName: 'Sarah K.', line1: '', line2: '', city: '', state: '', postalCode: '' }
 
+test('a Customer save that does not say what its form opened with, or says only part of it, is never sent: nothing is read or written', async () => {
+  fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }])]
+  expect(await saveOrderDetails({ ...details, channel: 'Flea' })).toMatchObject({ ok: false, message: CHECK })
+  const part: Record<string, string> = { ...OPENED }
+  delete part.postalCode
+  expect(await saveOrderDetails({ ...details, channel: 'Flea', opened: part })).toMatchObject({ ok: false, message: CHECK })
+  expect(fake.calls).toEqual([])
+})
+
 test('the form says what it opened with, and a save over an order that still reads so goes ahead', async () => {
   fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }])]
-  expect(await saveOrderDetails({ ...details, channel: 'Flea', opened: OPENED })).toEqual({ ok: true, data: undefined })
+  expect(await saveDetails({ ...details, channel: 'Flea', opened: OPENED })).toEqual({ ok: true, data: undefined })
   detailsWritten()
   // a stored address the form showed as its fields is the same order
   again()
   const row = storedRow({ shipTo: AUSTIN_DATA, customerPhone: '512-555-0100', channel: 'Website' })
   fake.results = [row, detailAnswers([{ project_id: 'p1' }])]
   const opened = { ...OPENED, customerPhone: '512-555-0100', channel: 'Website', shipName: 'Sam Example', line1: '12 Invented Street', line2: 'Apt 4', city: 'Austin', state: 'TX', postalCode: '78701' }
-  expect((await saveOrderDetails({ ...details, customerPhone: '512-555-0100', channel: 'Website', ...AUSTIN, state: 'TX', opened })).ok).toBe(true)
+  expect((await saveDetails({ ...details, customerPhone: '512-555-0100', channel: 'Website', ...AUSTIN, state: 'TX', opened })).ok).toBe(true)
   expect(detailsWritten(row).more).toEqual([])
 })
 
@@ -420,7 +448,7 @@ test.each([
   vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: 'cs_open' })
   fake.results = [storedRow(change)]
   // the form changes only the phone, and would put every other field back as it opened with it
-  expect(await saveOrderDetails({ ...details, customerPhone: '512-555-0199', opened: OPENED })).toEqual({ ok: false, message: 'This order changed. Close this and open it again.' })
+  expect(await saveDetails({ ...details, customerPhone: '512-555-0199', opened: OPENED })).toEqual({ ok: false, message: 'This order changed. Close this and open it again.' })
   expect(transactions() + executed().length).toBe(0)
   expect(storedSessionOf).not.toHaveBeenCalled()
   expect(revalidatePath).toHaveBeenCalled()
@@ -429,20 +457,20 @@ test.each([
 test('the row changed between the read and the write (the check inside the transaction stopped it): it says the order changed, and nothing is written', async () => {
   fake.results = [storedDetails, Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('division by zero'), { code: '22012' }) }))]
   ;(fake.results[1] as Promise<unknown>).catch(() => {})
-  expect(await saveOrderDetails({ ...details, channel: 'Flea', opened: OPENED })).toEqual({ ok: false, message: 'This order changed. Try again.' })
+  expect(await saveDetails({ ...details, channel: 'Flea', opened: OPENED })).toEqual({ ok: false, message: 'This order changed. Try again.' })
   // any other failure is not swallowed as that
   fake.results = [storedDetails, Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('boom'), { code: '08006' }) }))]
   ;(fake.results[1] as Promise<unknown>).catch(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
-  expect(await saveOrderDetails({ ...details, channel: 'Flea', opened: OPENED })).toEqual({ ok: false, message: 'That did not save. Try again.' })
+  expect(await saveDetails({ ...details, channel: 'Flea', opened: OPENED })).toEqual({ ok: false, message: 'That did not save. Try again.' })
 })
 
 test('details for an order that is gone say so, read first or gone by the write', async () => {
   fake.results = [[]]
-  expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
+  expect(await saveDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
   expect(transactions() + executed().length).toBe(0)
   fake.results = [storedDetails, detailAnswers([])]
-  expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
+  expect(await saveDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
 })
 
 test.each([
@@ -1378,7 +1406,7 @@ describe('a refusal from the read refreshes the pages, though nothing is written
 
   test('saveOrderDetails, an order that is gone', async () => {
     fake.results = [[]]
-    expect(await saveOrderDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
+    expect(await saveDetails(details)).toEqual({ ok: false, message: 'That order is gone.' })
     expect(revalidatePath).toHaveBeenCalledTimes(1)
   })
 
@@ -1540,7 +1568,7 @@ describe('the open Stripe session is closed first', () => {
     vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: OPEN })
     const expire = stripe('expired')
     fake.results = [storedDetails, SAVED_DETAILS]
-    expect(await saveOrderDetails({ ...details, ...change })).toEqual({ ok: true, data: undefined })
+    expect(await saveDetails({ ...details, ...change })).toEqual({ ok: true, data: undefined })
     expect(expire).toHaveBeenCalledWith(OPEN)
     expect(transactions()).toBe(1)
     const [lock, ...after] = executed()
@@ -1559,14 +1587,14 @@ describe('the open Stripe session is closed first', () => {
     vi.mocked(storedSessionOf).mockResolvedValue({ sessionId: OPEN })
     stripe(answer)
     fake.results = [storedDetails]
-    expect(await saveOrderDetails({ ...details, customerEmail: 'sarah@example.com' })).toEqual({ ok: false, message })
+    expect(await saveDetails({ ...details, customerEmail: 'sarah@example.com' })).toEqual({ ok: false, message })
     expect(transactions() + executed().length).toBe(0)
   })
 
   test('saveOrderDetails changing the delivery when a session was stored in between says the order changed', async () => {
     fake.results = [storedDetails, Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('division by zero'), { code: '22012' }) }))]
     ;(fake.results[1] as Promise<unknown>).catch(() => {})
-    expect(await saveOrderDetails({ ...details, delivery: 'local_delivery' })).toEqual({ ok: false, message: CHANGED })
+    expect(await saveDetails({ ...details, delivery: 'local_delivery' })).toEqual({ ok: false, message: CHANGED })
   })
 
   test('the writes that change nothing a customer pays leave the session alone: no Stripe, no guard', async () => {
@@ -1574,7 +1602,7 @@ describe('the open Stripe session is closed first', () => {
     const expire = stripe('expired')
     // details with the email and delivery as stored: a name, phone, address or channel change asks Stripe nothing
     fake.results = [storedDetails, detailAnswers([{ project_id: 'p1' }], [{ id: 'o1' }])]
-    expect((await saveOrderDetails({ ...details, customerName: 'Sarah King', customerPhone: '512-555-0100', ...AUSTIN, channel: 'Flea' })).ok).toBe(true)
+    expect((await saveDetails({ ...details, customerName: 'Sarah King', customerPhone: '512-555-0100', ...AUSTIN, channel: 'Flea' })).ok).toBe(true)
     stored(paid())
     fake.results = [answers([{ id: 'o1' }])]
     expect((await markOrderUnpaid({ id: 'o1' })).ok).toBe(true)
