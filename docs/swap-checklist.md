@@ -23,6 +23,7 @@ No secrets, connection strings, database ids, hosts or email addresses go in thi
 - [ ] **The firewall rate limits** (Dylan's, in the Vercel dashboard): the subscribe endpoint and sign-in now, `/pay/*` with payments.
 - [ ] **Everything Stripe** (the unticked Stripe lines below, and the payments skill's "Going live"): keys, the webhook endpoint, payment methods, Stripe Tax, the wallets' domains. A separate decision, on Dylan's word.
 - [ ] **`rebuild` is ahead of `main` again** with payment fixes made after the swap (2026-12-15). They change nothing Production runs today, since payments are off there, and they reach `main` only by a merge on Dylan's word.
+- [ ] **The website's go-live** (the storefront: its variables `STORE_API_SECRET`, `STORE_SITE_URL`, `STORE_PHOTO_ORIGIN`, `SHIPPO_API_KEY`, `STUDIO_TEXT_NUMBER`, migrations `0005` and later, the shipping set-up, Stripe live) is its own list: `docs/go-live-checklist.md`. Nothing of it is in this file.
 - [ ] **Later, on Dylan's word only:** deleting the two snapshots, dropping the old tables, and removing the Production variables the new code does not read (the old admin needs them after a rollback).
 
 ## Before the day (as it was; a ticked line was true or done on 2026-12-15)

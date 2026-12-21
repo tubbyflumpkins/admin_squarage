@@ -11,6 +11,11 @@ import { handleWebhook, MAX_WEBHOOK_BYTES, readRawBody } from '@/payments/webhoo
 // No rate limiter, on purpose: Stripe's retries must never be refused, and a request that is not signed with the
 // secret is refused (400) before it costs a database read.
 
+// The function's limit, in seconds, for the work after the answer (after() runs within it): the confirmation's send
+// (Resend, 10 s at most, src/mail/send.ts) and a link's other sessions expired (Stripe, 10 s and one retry each,
+// src/payments/stripe.ts). 60 is also the most a project not on Fluid compute may set, so the deploy never refuses it.
+export const maxDuration = 60
+
 export async function POST(request: Request) {
   const reader = eventReader()
   if (!reader) return answer((await handleWebhook('', '', null)).status)

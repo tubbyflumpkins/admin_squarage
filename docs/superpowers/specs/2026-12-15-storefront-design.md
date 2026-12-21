@@ -281,7 +281,7 @@ The email is sent after the batch, never inside it; a failure stays `failed` on 
 
 ## Emails
 
-Order confirmation and shipped, sent through Resend with an idempotency key, logged in `order_emails`. Both link to `squarage.com/order/<statusToken>`. The Emails tab renders each template with a sample order, has "Send me a test", and lists sent mail. The header is the Squarage wordmark with "Studio", drawn once as a picture (mail programs do not load the site's fonts). Outside production, mail goes only to one allowed address (`EMAIL_TEST_RECIPIENT`); with none set, nothing is sent.
+Order confirmation and shipped, sent through Resend with an idempotency key, logged in `order_emails`. Both link to `squarage.com/order/<statusToken>`. The Emails tab renders each template with a sample order, has "Send me a test", and lists sent mail. The header is the Squarage wordmark with "Studio", drawn once as a picture (mail programs do not load the site's fonts). Outside production, mail goes only to one allowed address (`MAIL_ALLOWED_TO`, read by `src/mail/guard.ts`); with none set, nothing is sent.
 
 ## Labs
 

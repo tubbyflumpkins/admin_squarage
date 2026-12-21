@@ -16,6 +16,10 @@ import { embeddedStandIn, publishableKey } from '@/payments/stripe'
 
 export const dynamic = 'force-dynamic'
 
+// The function limit, in seconds. The page reads the order and the publishable key (an environment value) and calls
+// no outside service; the form's session is made by ./checkout, with its own limit.
+export const maxDuration = 30
+
 export const metadata: Metadata = {
   title: 'Squarage',
   referrer: 'no-referrer',

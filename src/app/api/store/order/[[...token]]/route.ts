@@ -3,6 +3,8 @@ import type { NextRequest } from 'next/server'
 import { orderStatus } from '@/store/orderStatusLive'
 
 export const dynamic = 'force-dynamic'
+// Seconds. At most one Stripe read of the session (10 s and one retry, src/payments/stripe.ts) after the database's.
+export const maxDuration = 30
 
 /**
  * `/api/store/order/<statusToken>`. An optional catch-all, so every address under /api/store/order (none, or more

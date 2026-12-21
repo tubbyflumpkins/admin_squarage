@@ -31,6 +31,14 @@ import OrderShippingCard from '@/shipping/OrderShippingCard'
 import { getOrderShipping } from '@/shipping/shipQueries'
 import { listOpenTasks } from '@/tasks/queries'
 
+// The function limit, in seconds, for this page and the server actions called from it (Next takes an action's limit
+// from the page segment it is called from). Buying a label reads the rate and the shipment (15 s each), buys (45 s)
+// and lists the labels (15 s) at Shippo (src/shipping/shippo.ts), which can pass 60: the `buying` row is written
+// first, so a cut leaves it for Check again (the buy rule). A pay link closes a Stripe session (10 s and one retry),
+// an email press sends once (Resend, 10 s). 60 is the most a Vercel project not on Fluid compute may set; with Fluid
+// confirmed, 120 would cover the whole buy (docs/go-live-checklist.md).
+export const maxDuration = 60
+
 export const metadata: Metadata = { title: 'Order · Squarage Admin' }
 
 /**

@@ -4,7 +4,7 @@ Squarage's admin (`admin.squarage.com`): the office of a three-person furniture 
 
 ## Where this is
 
-- This folder, `~/code/admin_rebuild`, is the branch `rebuild`. **Since the swap (2026-12-15) this code is the live admin**: `main` is the merge of `rebuild`, and a push to `main` deploys Production, so nothing goes to `main` without Dylan's word. The old admin is the branch `deprecated` (tags `admin-v1`, `admin-v1-2026-12-15`). `~/code/admin_squarage` still holds the old code, and its `.env.local` names production: run nothing there. That folder, `~/code/labs` and `~/code/squarage` are read-only. What the swap still owes is in `docs/swap-checklist.md`.
+- **Since the swap (2026-12-15) this repo's code is the live admin**: `main` is the merge of `rebuild`, and a push to `main` deploys Production, so nothing goes to `main` without Dylan's word. The old admin is the branch `deprecated` (tags `admin-v1`, `admin-v1-2026-12-15`). The website's backend (product feed, checkout, Stripe, shipping, the customer's emails) is built on `storefront` and branches off it, each in a worktree folder of its own: `git branch --show-current` says where you are, not the folder's name. `~/code/admin_squarage` still holds the old code, and its `.env.local` names production: run nothing there. That folder, `~/code/labs` and `~/code/squarage` are read-only. What the swap still owes is in `docs/swap-checklist.md`; the website's go-live is `docs/go-live-checklist.md`.
 - Stages: 1 foundation and kit, 2 office tools, 3 orders and schedule, 4 products, 5 Stripe, each in the spec.
 
 ## Stack and commands

@@ -5,6 +5,11 @@ import { checkout, liveCheckoutDeps, type CheckoutAnswer } from '@/payments/chec
 import { payLimits } from '@/payments/limits'
 import { PROBLEM_WORDS } from '@/payments/payWords'
 
+// The function limit, in seconds: up to four Stripe calls in turn (the open session read, an old one expired, a new one
+// made, one let go), each 10 s and one retry (src/payments/stripe.ts). A cut leaves at most a session Stripe expires
+// by itself. 60 is the most a project not on Fluid compute may set.
+export const maxDuration = 60
+
 // POST /pay/<token>/checkout, from the customer's page as it loads (PayForm). It answers JSON: `{ clientSecret }`
 // to mount Stripe's embedded form with, or `{ problem }` with the words the page shows. 200 either way, the same
 // for any token that finds no order (never a word of why), and 429 with the words over a limit: five a minute

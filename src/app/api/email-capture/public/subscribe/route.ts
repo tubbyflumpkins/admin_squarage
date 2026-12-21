@@ -6,6 +6,10 @@ import { clientIp, readJsonBody } from '@/email-capture/request'
 import { handleSubscribe } from '@/email-capture/subscribe'
 import { sendWelcomeEmail } from '@/email-capture/welcomeEmail'
 
+// The function limit, in seconds: the welcome code (15 s in all, src/email-capture/discount.ts), then the welcome
+// email (Resend, 10 s, src/mail/send.ts).
+export const maxDuration = 30
+
 // The website's popup calls this; its address, request and answers are the old admin's (the email-capture skill)
 
 export async function OPTIONS(request: NextRequest) {

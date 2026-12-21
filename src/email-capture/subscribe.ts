@@ -1,6 +1,6 @@
 import 'server-only'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { emailSubscribers } from '@/db/schema'
 import { createRateLimit } from '@/lib/rateLimit'
@@ -26,6 +26,12 @@ export type SubscribeDeps = {
 export type SubscribeInput = { body: unknown; apiKey: string | null; ip: string; userAgent: string | undefined }
 
 export type SubscribeAnswer = { status: number; body: Record<string, unknown> }
+
+/**
+ * The stored address is the one typed when the row was made: matched trimmed and without case (the typed one is
+ * both already, checkEmail), so an old row stored with capitals or spaces is found and never doubled. No row rewritten.
+ */
+const sameAddress = (email: string) => eq(sql`lower(btrim(${emailSubscribers.email}))`, email)
 
 /** Stored instead of a code when Shopify made none, as the old route stores it. */
 const PENDING = 'PENDING'
@@ -96,7 +102,7 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
     const [existing] = await db
       .select({ consentMarketing: emailSubscribers.consentMarketing, discountCode: emailSubscribers.discountCode })
       .from(emailSubscribers)
-      .where(eq(emailSubscribers.email, email))
+      .where(sameAddress(email))
       .limit(1)
 
     if (existing) {
@@ -112,7 +118,7 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
             userAgent: input.userAgent,
             updatedAt: now,
           })
-          .where(eq(emailSubscribers.email, email))
+          .where(sameAddress(email))
         return answer(200, {
           success: true,
           message: consentMarketing ? "Welcome back! You've been resubscribed to our newsletter." : "You've been unsubscribed from our newsletter.",

@@ -10,6 +10,12 @@ import CustomLinksCard from '@/payments/CustomLinksCard'
 import { listCustomLinks } from '@/payments/linkQueries'
 import { labsOrdersAddress } from '@/payments/links'
 
+// The function limit, in seconds, for this page and its server actions (Next takes an action's limit from the page
+// segment it is called from): the step dialogs add tracking and send the shipped or pickup email (Shippo reads 15 s,
+// Resend 10 s), the customer links card closes a Stripe session (10 s and one retry). 60 is the most a Vercel project
+// not on Fluid compute may set.
+export const maxDuration = 60
+
 export const metadata: Metadata = { title: 'Orders · Squarage Admin' }
 
 /** A tab's address: Open is the page itself. */
