@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { E2E_STRIPE_ENV, E2E_STRIPE_KEY, E2E_WEBHOOK_SECRET } from './e2eEnv'
 import { secretLines, secretScan, secretsIn } from './secretScan'
 
@@ -97,4 +99,13 @@ test('the scan names the file and the line, never the value; a binary file is pa
 test('this repo, tracked and staged: no file holds a value that looks like a secret of any of these kinds', async () => {
   const { repoFindings } = await import('./secretScan')
   expect(repoFindings()).toEqual([])
+})
+
+// The final review's M10: only `.env*.local` was ignored, so a plain `.env` or a `vercel env pull .env.production`
+// could be committed. The scan reads tracked files only, so what must never be tracked has to be ignored by name.
+test('git ignores every settings file by name (.env, .env.production, .env.local, a pulled copy), and not an example file of names only', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const ignored = (name: string) => spawnSync('git', ['check-ignore', '-q', '--no-index', name], { cwd: root }).status === 0
+  for (const name of ['.env', '.env.local', '.env.production', '.env.production.local', '.env.development', '.env.vercel', '.env.backup']) expect(ignored(name), name).toBe(true)
+  expect(ignored('.env.example')).toBe(false)
 })
