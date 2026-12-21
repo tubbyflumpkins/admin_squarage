@@ -1,6 +1,6 @@
 ---
 name: projects
-description: Use when changing projects (the list, a project's page, its links or notes), showing a project's cards on another page (an order's page in stage 3), or deleting or closing a project
+description: Use when changing projects (the list, a project's page, its links or notes), showing a project's cards on another page (no page does today: since the orders redesign an order's page shows no Links, Notes or to-do list, and an order's project page opens the order), or deleting or closing a project
 ---
 
 # Projects
@@ -30,7 +30,7 @@ tests/e2e/projects.spec.ts
 
 ## Using the cards elsewhere
 
-The cards are separate so a second page (an order's, in stage 3) lays out the same ones with more on top. Their props are a contract:
+The cards are separate so a second page can lay out the same ones with more on top (an order's page did in stage 3; since the orders redesign it shows no Links, Notes or to-do list, and an order's project page opens the order, so the project page is their only user). Their props are a contract:
 
 - `ProjectTasks`: `projectId`, `rows` (`listOpenTasks({ viewer, projectId })`), `doneCount` (`countDoneTasks(projectId)`), `today`, `people`, `projects`, `canOpenOrders` (`canSee(user.role, 'orders')`). No hooks: a server page renders it.
 - `ProjectLinks`: `projectId`, `links` (from `getProject`). `ProjectNotes`: `projectId`, `notes`. `ProjectEvents`: `rows` (`listUpcomingEvents({ viewer, projectId, from: today, limit: 5 })`), `today`.
