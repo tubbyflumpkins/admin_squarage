@@ -447,7 +447,9 @@ describe('what the card tells the office (screens review)', () => {
 
 describe('a voided label\'s refund, by Shippo\'s words (S-N1)', () => {
   const voidedWith = (refund: ShipmentView['refund']) => draw(view({ shipments: [shipment({ status: 'voided', refund })] }))
-  const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+  // Counted back from the card's own "today" (TODAY, midday in the studio), never from the real clock: counted from the clock, a run three or four days
+  // after TODAY put "3 days ago" on TODAY or the day after, the card wrote "today" or "tomorrow", and the test of the written day failed on those days alone
+  const ago = (days: number) => new Date(Date.parse(`${TODAY}T20:00:00Z`) - days * 86_400_000).toISOString()
 
   test('a label Shippo shows as still good (the refund never registered) is a warning, never a "word for the refund", and Void label asks again (review 2, m11)', async () => {
     vi.mocked(voidLabel).mockResolvedValue({ ok: true, data: undefined })
