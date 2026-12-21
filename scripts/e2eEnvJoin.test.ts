@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { E2E_CAPTURE_KEY, E2E_FAKE_SHIPPO, E2E_NO_PUBLISHABLE_PORT, keylessServerEnv, mainServerEnv } from './e2eEnv'
+import { E2E_ALLOWED_ORIGINS, E2E_CAPTURE_KEY, E2E_FAKE_SHIPPO, E2E_NO_PUBLISHABLE_PORT, keylessServerEnv, mainServerEnv } from './e2eEnv'
 import { FAKE_COUPON } from './fakeStripe'
 
 // The environments the run's servers are started with (scripts/e2e-server.ts builds them with these two functions):
@@ -25,20 +25,42 @@ test('each is at its own port and the tests\' database', () => {
   expect(keyless.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).toBe('')
 })
 
-// Welcome codes made at Stripe are checked on the second server alone (tests/e2e/discount.spec.ts): the main one
-// is told nothing about them, so no other spec's server changes.
-test('the second server makes welcome codes at the fake Stripe, under the fake\'s coupon, behind an invented key; the main server is told none of it', () => {
-  expect(keyless.DISCOUNT_CODES).toBe('stripe')
-  expect(keyless.STRIPE_WELCOME_COUPON).toBe(FAKE_COUPON)
-  expect(keyless.EMAIL_CAPTURE_API_KEY).toBe(E2E_CAPTURE_KEY)
+// The email capture's settings never come from the machine (its .env.local may hold DISCOUNT_CODES=stripe, a coupon,
+// a capture key, origins and the shop's own names): the main server makes no Stripe code and reaches no shop, and
+// welcome codes made at Stripe are checked on the second server alone (tests/e2e/discount.spec.ts).
+const held = {
+  ...machine,
+  DISCOUNT_CODES: 'stripe',
+  STRIPE_WELCOME_COUPON: 'machine-coupon',
+  EMAIL_CAPTURE_API_KEY: 'machine-capture-key',
+  ALLOWED_ORIGINS: 'http://127.0.0.1:3000,https://machine.example',
+  SHOPIFY_SHOP_DOMAIN: 'machine-shop.example',
+  SHOPIFY_ADMIN_ACCESS_TOKEN: 'machine-shop-token',
+}
+
+test('the main server, whatever the machine holds: Shopify codes (DISCOUNT_CODES blank) with no shop to ask, no coupon, an invented capture key and invented origins', () => {
+  for (const base of [machine, held]) {
+    const env = mainServerEnv(base, 'postgres://tests.invalid/db', '.next-e2e', 3101)
+    expect(env.DISCOUNT_CODES).toBe('')
+    expect(env.STRIPE_WELCOME_COUPON).toBe('')
+    expect(env.SHOPIFY_SHOP_DOMAIN).toBe('')
+    expect(env.SHOPIFY_ADMIN_ACCESS_TOKEN).toBe('')
+    expect(env.EMAIL_CAPTURE_API_KEY).toBe(E2E_CAPTURE_KEY)
+    expect(env.ALLOWED_ORIGINS).toBe(E2E_ALLOWED_ORIGINS)
+    expect(JSON.stringify(env)).not.toMatch(/machine-coupon|machine-capture-key|machine\.example|machine-shop/)
+  }
   expect(E2E_CAPTURE_KEY).toMatch(/^e2e-/)
-  // Whatever the machine holds reaches the main server as it did, and never the second
-  const held = { ...machine, DISCOUNT_CODES: 'shopify', STRIPE_WELCOME_COUPON: 'machine-coupon', EMAIL_CAPTURE_API_KEY: 'machine-capture-key' }
-  const mainOf = mainServerEnv(held, 'postgres://tests.invalid/db', '.next-e2e', 3101)
-  expect([mainOf.DISCOUNT_CODES, mainOf.STRIPE_WELCOME_COUPON, mainOf.EMAIL_CAPTURE_API_KEY]).toEqual(['shopify', 'machine-coupon', 'machine-capture-key'])
-  expect([main.DISCOUNT_CODES, main.STRIPE_WELCOME_COUPON, main.EMAIL_CAPTURE_API_KEY]).toEqual([undefined, undefined, undefined])
-  const secondOf = keylessServerEnv(mainOf, E2E_NO_PUBLISHABLE_PORT)
-  expect([secondOf.DISCOUNT_CODES, secondOf.STRIPE_WELCOME_COUPON, secondOf.EMAIL_CAPTURE_API_KEY]).toEqual(['stripe', FAKE_COUPON, E2E_CAPTURE_KEY])
-  // Its mail stays off, so the welcome email of a spec's subscriber goes nowhere
-  expect(secondOf.RESEND_API_KEY).toBe('')
+  // The origins a spec can ask with: plain web origins that resolve nowhere, the first of them the one echoed to a stranger
+  expect(E2E_ALLOWED_ORIGINS.split(',')).toEqual(['https://site.e2e.invalid', 'https://www.site.e2e.invalid'])
+})
+
+test('the second server makes welcome codes at the fake Stripe, under the fake\'s coupon; everything else of the capture is the main server\'s, and none of it the machine\'s', () => {
+  for (const base of [machine, held]) {
+    const second = keylessServerEnv(mainServerEnv(base, 'postgres://tests.invalid/db', '.next-e2e', 3101), E2E_NO_PUBLISHABLE_PORT)
+    expect([second.DISCOUNT_CODES, second.STRIPE_WELCOME_COUPON, second.EMAIL_CAPTURE_API_KEY]).toEqual(['stripe', FAKE_COUPON, E2E_CAPTURE_KEY])
+    expect([second.ALLOWED_ORIGINS, second.SHOPIFY_SHOP_DOMAIN, second.SHOPIFY_ADMIN_ACCESS_TOKEN]).toEqual([E2E_ALLOWED_ORIGINS, '', ''])
+    // Its mail stays off, so the welcome email of a spec's subscriber goes nowhere
+    expect(second.RESEND_API_KEY).toBe('')
+    expect(JSON.stringify(second)).not.toMatch(/machine-coupon|machine-capture-key|machine\.example|machine-shop/)
+  }
 })

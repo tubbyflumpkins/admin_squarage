@@ -67,7 +67,7 @@ One known difference from the old route: a body that is not JSON, or is `null`, 
 
 ## Traps
 
-- Never send a valid key to a running server in a test or by hand: it writes a row, and can make a Shopify discount and send an email. The one exception is the e2e run's **second** server (`E2E_CODES_ENV`, `scripts/e2eEnv.ts`): its key is invented, its codes are made at the fake Stripe, its mail is off, and `tests/e2e/discount.spec.ts` deletes its rows.
+- Never send a valid key to a running server in a test or by hand: it writes a row, and can make a Shopify discount and send an email. The one exception is the e2e run, whose capture settings are pinned and never the machine's (`E2E_CAPTURE_ENV`, `scripts/e2eEnv.ts`): the key and the origins are invented, the Shopify names are blank so no shop can be reached, mail is off, the main server makes no code at all (`DISCOUNT_CODES` blank, a subscriber is stored `PENDING`) and the **second** server makes its codes at the fake Stripe (`E2E_CODES_ENV`); `tests/e2e/discount.spec.ts` deletes the rows. A new name the capture reads gets a pin there too.
 - The validator refuses `example.com` and the other test domains (as disposable). A local check through `handleSubscribe` needs a reserved domain it accepts, such as `squarage.example`, and must delete its rows.
 - The Shopify Admin API version is the old one (`2024-10`), retired: Shopify serves its oldest supported version instead. `customerSelection` is deprecated there; check the mutation before Shopify removes it.
 

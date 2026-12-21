@@ -57,6 +57,10 @@ test('the templates: each one rendered with the invented order, at phone and des
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Emails' })).toBeVisible()
   const frame = page.locator('iframe')
   await expect(frame).toHaveAttribute('srcdoc', /Welcome to Squarage/)
+  // The run's main server makes Shopify codes whatever this machine's own settings say (scripts/e2eEnv.ts), so the
+  // welcome sample shows the old link; the fragment form is checked on the second server (discount.spec.ts)
+  await expect(frame).toHaveAttribute('srcdoc', /href="https:\/\/squarage\.com\/collections\?discount=WELCOME10-SAMPLE"/)
+  await expect(frame).not.toHaveAttribute('srcdoc', /#discount=/)
   const before = Number((await database()`select count(*)::int as n from order_emails`)[0].n)
 
   await page.getByRole('group', { name: 'Email' }).getByRole('button', { name: 'Order confirmation' }).click()

@@ -68,23 +68,37 @@ export const E2E_FAKE_SHIPPO = `http://127.0.0.1:${E2E_FAKE_SHIPPO_PORT}`
 export const E2E_SHIPPO_KEY = 'shippo_test_' + 'e2eInventedNotARealKey'
 export const E2E_SHIPPO_ENV = { SHIPPO_API_KEY: E2E_SHIPPO_KEY, SHIPPO_API_BASE: E2E_FAKE_SHIPPO }
 
-// Welcome codes made at Stripe (DISCOUNT_CODES=stripe) are checked on the second server alone, so the main server's
-// settings, and every spec of it, stay as they were: an invented key for the popup's endpoint (the main server's is
-// the machine's, which no spec knows, so nothing is ever written through it), `stripe`, and the one coupon the fake
-// Stripe knows (FAKE_COUPON, scripts/fakeStripe.ts; e2eEnvJoin.test.ts holds the two equal). Its mail is off like
-// the main server's, so the welcome email of a spec's subscriber goes nowhere (tests/e2e/discount.spec.ts).
+// The email capture (the website's popup: src/email-capture) pinned the same way, so a run never depends on this
+// machine's .env.local, which may hold DISCOUNT_CODES=stripe, a coupon, a capture key, origins and the shop's names.
+// The main server makes Shopify codes (DISCOUNT_CODES blank) with no shop to ask, so a code is never made and no
+// shop is ever reached; its capture key is invented, and so are the origins its CORS answers with (`.invalid`
+// never resolves; tests/e2e/email-capture.spec.ts asks with these). Blank is set, not left out: Next's reading of
+// .env.local keeps a variable already set.
 export const E2E_CAPTURE_KEY = 'e2e-capture-' + 'invented-not-a-real-key'
-export const E2E_CODES_ENV = { DISCOUNT_CODES: 'stripe', STRIPE_WELCOME_COUPON: 'fake-welcome-10', EMAIL_CAPTURE_API_KEY: E2E_CAPTURE_KEY }
+export const E2E_ALLOWED_ORIGINS = `${E2E_STORE_SITE_URL},https://www.site.e2e.invalid`
+export const E2E_CAPTURE_ENV = {
+  DISCOUNT_CODES: '',
+  STRIPE_WELCOME_COUPON: '',
+  EMAIL_CAPTURE_API_KEY: E2E_CAPTURE_KEY,
+  ALLOWED_ORIGINS: E2E_ALLOWED_ORIGINS,
+  SHOPIFY_SHOP_DOMAIN: '',
+  SHOPIFY_ADMIN_ACCESS_TOKEN: '',
+}
+// Welcome codes made at Stripe (DISCOUNT_CODES=stripe) are checked on the second server alone, over the main
+// server's capture settings: `stripe`, and the one coupon the fake Stripe knows (FAKE_COUPON, scripts/fakeStripe.ts;
+// e2eEnvJoin.test.ts holds the two equal). Its mail is off like the main server's, so the welcome email of a spec's
+// subscriber goes nowhere (tests/e2e/discount.spec.ts).
+export const E2E_CODES_ENV = { DISCOUNT_CODES: 'stripe', STRIPE_WELCOME_COUPON: 'fake-welcome-10' }
 
 /** The second server's own: the repo backup on, photo addresses on its own origin (the store spec's), and no rate source (the checkout spec's). */
 export const E2E_BACKUP_ENV = { PHOTO_BACKUP: 'on', STORE_PHOTO_ORIGIN: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`, STORE_TEST_FLAT_RATE_CENTS: '' }
 
 /**
  * The environment the run's main server (and its build) is started with: the process's own, then the run's invented
- * store, Stripe and Shippo values over it (so no key of the machine's reaches a server), the tests' database, the build folder, the port.
+ * store, Stripe, Shippo and email-capture values over it (so no key or switch of the machine's reaches a server), the tests' database, the build folder, the port.
  */
 export function mainServerEnv(base: NodeJS.ProcessEnv, databaseUrl: string, distDir: string, port: number): NodeJS.ProcessEnv {
-  return { ...base, ...E2E_STORE_ENV, ...E2E_STRIPE_ENV, ...E2E_SHIPPO_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: distDir, NEXTAUTH_URL: `http://127.0.0.1:${port}` }
+  return { ...base, ...E2E_STORE_ENV, ...E2E_STRIPE_ENV, ...E2E_SHIPPO_ENV, ...E2E_CAPTURE_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: distDir, NEXTAUTH_URL: `http://127.0.0.1:${port}` }
 }
 
 /** The second server's: the main one's, with the repo backup on, no flat rate, no publishable key and welcome codes made at Stripe, at its own port. */

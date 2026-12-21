@@ -276,6 +276,18 @@ test('the popup\'s endpoint under DISCOUNT_CODES=stripe: a new subscriber\'s cod
   expect(after).toMatchObject({ discount_code: answer.discountCode, stripe_promotion_code_id: made.id, consent_marketing: false })
 })
 
+test('the run\'s main server makes no Stripe code, whatever this machine\'s own settings say: its popup endpoint is on Shopify codes with no shop to ask, so the subscriber is stored PENDING and Stripe is never called', async ({ request }) => {
+  const email = `${SUBSCRIBER_PREFIX}${unique()}@squarage.test`
+  const response = await request.post('/api/email-capture/public/subscribe', { headers: { 'X-API-Key': E2E_CAPTURE_KEY }, data: { email, consentMarketing: true } })
+  expect(response.status()).toBe(200)
+  // PENDING is never answered as a code
+  expect(await response.json()).toEqual({ success: true, message: 'Successfully subscribed to newsletter' })
+  const rows = await database()`select discount_code, stripe_promotion_code_id from email_subscribers where email = ${email}`
+  expect(rows).toEqual([{ discount_code: 'PENDING', stripe_promotion_code_id: null }])
+  expect(await fakeStripe.promotions()).toEqual([])
+  expect((await fakeStripe.calls()).filter((call) => call.path.startsWith('/v1/promotion_codes'))).toEqual([])
+})
+
 test('the Emails tab\'s welcome sample follows DISCOUNT_CODES: on the server that makes Stripe codes it shows the fragment link on www, as a subscriber would be sent', async ({ page, context }) => {
   await context.addCookies([await sessionCookie(admin, CODES_SERVER)])
   await page.goto(`${CODES_SERVER}/emails`)
