@@ -250,9 +250,9 @@ Admin's own limits are counters in memory, per server instance, each a number a 
 | start call | 30 per customer address (`X-Store-Client-IP`, else the caller); 20 per link token |
 | shipping call | 12 per checkout and 30 per customer address |
 | order status | 120 per customer address |
-| catalog feed | 120 per caller |
+| catalog feed | 120 per caller, right secret or wrong (it has no counter of its own for wrong secrets) |
 | photo | 1200 per caller |
-| any of the bearer routes | 30 wrong secrets per caller |
+| the checkout and order routes (start, shipping, order status) | 30 wrong secrets per caller |
 
 They hold one instance to a number, not the whole deployment. **The limit that holds the whole deployment is a firewall rule, not a database counter** (the plan's counter was dropped). The rules, as the go-live checklist sets them (4A step 12):
 
