@@ -262,19 +262,32 @@ describe('7, 8, 9. an existing subscriber', () => {
   })
 
   test('a row stored with capitals or spaces (the old admin) is found and updated, never a second subscriber', async () => {
-    fake.results = [[{ consentMarketing: false, discountCode: 'WELCOME10-OLD111' }]]
+    fake.results = [[{ id: 'subscriber-old-1', consentMarketing: false, discountCode: 'WELCOME10-OLD111' }]]
     await call({ email: EMAIL, consentMarketing: true })
     const dialect = new PgDialect()
-    const wheres = fake.calls
-      .filter((c) => c.chain.includes('where'))
-      .map((c) => dialect.sqlToQuery(c.args[c.chain.indexOf('where')][0] as SQL))
-    // The lookup and the update: both compare the stored address trimmed and lower-cased with the typed one, made the same way
-    expect(wheres).toHaveLength(2)
-    for (const where of wheres) {
-      expect(where.sql).toBe('lower(btrim("email_subscribers"."email")) = $1')
-      expect(where.params).toEqual([EMAIL])
-    }
+    const lookup = fake.calls[0]
+    const found = dialect.sqlToQuery(lookup.args[lookup.chain.indexOf('where')][0] as SQL)
+    // The lookup compares the stored address trimmed and lower-cased with the typed one, made the same way
+    expect(found.sql).toBe('lower(btrim("email_subscribers"."email")) = $1')
+    expect(found.params).toEqual([EMAIL])
     expect(writes().map((w) => w.chain[0])).toEqual(['update'])
+  })
+
+  test('two rows of one address (stored before addresses were matched without case): the oldest is the one read, and the update changes that row alone', async () => {
+    fake.results = [[{ id: 'subscriber-old-1', consentMarketing: false, discountCode: 'WELCOME10-OLD111' }]]
+    await call({ email: EMAIL, consentMarketing: true })
+    const dialect = new PgDialect()
+    const lookup = fake.calls[0]
+    // A stated order, oldest first, and one row: which row answers is never the database's choice
+    expect(lookup.chain).toEqual(['select', 'from', 'where', 'orderBy', 'limit'])
+    expect(lookup.args[lookup.chain.indexOf('orderBy')].map((one) => dialect.sqlToQuery(one as SQL).sql)).toEqual(['"email_subscribers"."created_at" asc', '"email_subscribers"."id" asc'])
+    expect(lookup.args[lookup.chain.indexOf('limit')]).toEqual([1])
+    expect(Object.keys(lookup.args[0][0] as object)).toContain('id')
+    // The update names the row it read by its id: never every row of that address
+    const update = writes()[0]
+    const where = dialect.sqlToQuery(update.args[update.chain.indexOf('where')][0] as SQL)
+    expect(where.sql).toBe('"email_subscribers"."id" = $1')
+    expect(where.params).toEqual(['subscriber-old-1'])
   })
 
   test("consent turned off: unsubscribed, the timestamp cleared, the body's code and source kept", async () => {

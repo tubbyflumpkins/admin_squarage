@@ -1,6 +1,6 @@
 import 'server-only'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { eq, sql } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { emailSubscribers } from '@/db/schema'
 import { createRateLimit } from '@/lib/rateLimit'
@@ -30,6 +30,8 @@ export type SubscribeAnswer = { status: number; body: Record<string, unknown> }
 /**
  * The stored address is the one typed when the row was made: matched trimmed and without case (the typed one is
  * both already, checkEmail), so an old row stored with capitals or spaces is found and never doubled. No row rewritten.
+ * Two old rows may match one address (stored when only the exact text was unique): the lookup takes the oldest, and
+ * a write names that row by its id, so the other is never changed.
  */
 const sameAddress = (email: string) => eq(sql`lower(btrim(${emailSubscribers.email}))`, email)
 
@@ -100,9 +102,10 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
     if (!db) return refused(500, 'Database connection error')
 
     const [existing] = await db
-      .select({ consentMarketing: emailSubscribers.consentMarketing, discountCode: emailSubscribers.discountCode, stripePromotionCodeId: emailSubscribers.stripePromotionCodeId })
+      .select({ id: emailSubscribers.id, consentMarketing: emailSubscribers.consentMarketing, discountCode: emailSubscribers.discountCode, stripePromotionCodeId: emailSubscribers.stripePromotionCodeId })
       .from(emailSubscribers)
       .where(sameAddress(email))
+      .orderBy(asc(emailSubscribers.createdAt), asc(emailSubscribers.id))
       .limit(1)
 
     if (existing) {
@@ -120,7 +123,7 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
             userAgent: input.userAgent,
             updatedAt: now,
           })
-          .where(sameAddress(email))
+          .where(eq(emailSubscribers.id, existing.id))
         return answer(200, {
           success: true,
           message: consentMarketing ? "Welcome back! You've been resubscribed to our newsletter." : "You've been unsubscribed from our newsletter.",
