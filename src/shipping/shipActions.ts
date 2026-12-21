@@ -371,16 +371,25 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
         // record. Without this the card went on offering Void label for a label already asked, and "Void again to finish" could never finish.
         const before = stored.refundWords.length === ids.length ? stored.refundWords : ids.map(() => stored.refundWord ?? '')
         const words = ids.map((id, at) => learned.get(id) ?? before[at])
-        const { settled, refundWord, refundWords } = refundRecordOf(words)
+        const made = refundRecordOf(words)
+        // A LABEL STILL BEING MADE (re-review 3, T1) is on no record yet, and with no box count on record nothing but Void label reads Shippo's list
+        // again. So while one is, the record keeps the word that says a label still stands (Void label stays on the card, and the server takes the
+        // press), and is never called final. The words of each label are still what this press learned
+        const { settled, refundWord, refundWords } = unfinished > 0 ? { settled: false, refundWord: recorded.refundWord, refundWords: made.differ ? [...words] : [] } : made
         const remembered = reencode(stored, { transactionIds: ids, refunded: [...new Set([...stored.refunded, ...done])], settled, refundWord, refundWords, ...(accepted.size > 0 ? { askedAt: new Date().toISOString() } : {}) })
         if (remembered !== null && remembered !== shipment.labelUrl) await database().execute(rememberRefunded(shipment.id, remembered, true))
         revalidateOffice()
-        // Pressing Void again helps only where a label gave no answer or is still being made; a refusal is Shippo's answer, and is looked at in Shippo
+        // WHAT TO PRESS NEXT IS SAID FROM THE RECORD JUST WRITTEN. Void label is on the card only while a label is still good, so "Void again" is said
+        // only then; a label that gave no answer where none is left still good is read again by Check refund. A label still being made says its own
+        // "Void again in a minute." (the record above keeps Void label for it). A refusal is Shippo's answer, and is looked at in Shippo
+        const stillGood = refundWord !== null && refundMeaning(refundWord) === 'standing'
         const again = unanswered.size > 0 || unfinished > 0
+        const next = unanswered.size === 0 ? '' : stillGood ? 'Void again to finish. ' : ''
+        const tail = refusedAny && !again ? ' Look at it in Shippo.' : unanswered.size > 0 && !stillGood ? ' Press Check refund to read it again.' : ''
         // Of the labels that needed asking this press: every one Shippo did not already show as given back or as being given back (re-review 3, T2)
         const asked = ids.filter((id) => !done.has(id) || accepted.has(id)).length
-        const said = total > 1 ? `Refund asked for ${accepted.size} of ${asked} labels. ${again ? 'Void again to finish. ' : ''}` : ''
-        return fail(`${said}${trouble.join(' ')}${refusedAny && !again ? ' Look at it in Shippo.' : ''}`.trim())
+        const said = total > 1 && asked > 0 ? `Refund asked for ${accepted.size} of ${asked} labels. ${next}` : ''
+        return fail(`${said}${trouble.join(' ')}${tail}`.trim())
       }
       revalidateOffice()
       const said = total > 1 ? `${done.size} of ${total} labels refunded. Void again to finish. ` : ''
