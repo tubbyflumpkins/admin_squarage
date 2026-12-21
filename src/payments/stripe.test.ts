@@ -112,8 +112,30 @@ describe('mode and key', () => {
     expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, VERCEL_ENV: 'production', NODE_ENV: 'development', STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toMatchObject({ host: '127.0.0.1', port: 4242 })
   })
 
-  test('in production any key is taken, and the API version is pinned', () => {
+  // The final review's M6: a test key on Production would send real customers' details to the sandbox and take no money
+  test('in production a key that is not a live key throws before any call, as Shippo\'s guard does', async () => {
+    const production = { VERCEL_ENV: 'production', NODE_ENV: 'production' }
+    for (const key of [TEST_KEY, 'sk_test_x', 'rk_test_x']) {
+      expect(() => clientOptions({ STRIPE_SECRET_KEY: key, ...production })).toThrow('Only a live Stripe key is used in production.')
+      const client = payments({ STRIPE_SECRET_KEY: key, ...production, STRIPE_API_BASE: base })!
+      await expect(client.createSession(sessionRequest(order, settings, at))).rejects.toThrow('Only a live Stripe key is used in production.')
+      await expect(client.expireSession('cs_test_abc123')).rejects.toThrow('Only a live Stripe key is used in production.')
+    }
+    // anything else that is not a live key, asked of clientOptions directly (payments() is off for it already)
+    for (const key of ['', 'pk_live_x', 'whatever']) expect(() => clientOptions({ STRIPE_SECRET_KEY: key, ...production })).toThrow('Only a live Stripe key is used in production.')
+    expect(seen).toEqual([])
+    // the words never hold the key
+    try {
+      clientOptions({ STRIPE_SECRET_KEY: `${TEST_KEY}Unsaid`, ...production })
+      throw new Error('not refused')
+    } catch (error) {
+      expect(String(error)).toBe('Error: Only a live Stripe key is used in production.')
+    }
+  })
+
+  test('in production a live key is taken, and the API version is pinned', () => {
     expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production', NODE_ENV: 'production' })).toEqual({ key: 'sk_live_x', options: { apiVersion: STRIPE_API_VERSION, ...LIMITS } })
+    expect(clientOptions({ STRIPE_SECRET_KEY: 'rk_live_x', VERCEL_ENV: 'production', NODE_ENV: 'production' }).key).toBe('rk_live_x')
     expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY })).toEqual({ key: TEST_KEY, options: { apiVersion: STRIPE_API_VERSION, ...LIMITS } })
     expect(STRIPE_API_VERSION).toBe('2026-11-18.endive')
   })
@@ -133,7 +155,8 @@ describe('STRIPE_API_BASE, the browser tests’ stand-in', () => {
 
   test('ignored in production, with a live key, and for any other address', () => {
     const ignored = (more: Record<string, string>) => expect(clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, ...more }).options).toEqual({ apiVersion: STRIPE_API_VERSION, ...LIMITS })
-    ignored({ STRIPE_API_BASE: 'http://127.0.0.1:4242', VERCEL_ENV: 'production', NODE_ENV: 'production' })
+    // (a test key in production is refused whole, above: the base address is never reached)
+    expect(() => clientOptions({ STRIPE_SECRET_KEY: TEST_KEY, STRIPE_API_BASE: 'http://127.0.0.1:4242', VERCEL_ENV: 'production', NODE_ENV: 'production' })).toThrow('Only a live Stripe key')
     expect(clientOptions({ STRIPE_SECRET_KEY: 'sk_live_x', VERCEL_ENV: 'production', NODE_ENV: 'production', STRIPE_API_BASE: 'http://127.0.0.1:4242' }).options).toEqual({ apiVersion: STRIPE_API_VERSION, ...LIMITS })
     for (const STRIPE_API_BASE of ['', 'https://127.0.0.1:4242', 'http://localhost:4242', 'http://evil.example:80', 'http://127.0.0.1', 'http://127.0.0.1:4242/v1', 'http://127.0.0.1:99999', 'http://user@127.0.0.1:4242']) {
       ignored({ STRIPE_API_BASE })

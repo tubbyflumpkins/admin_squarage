@@ -172,8 +172,9 @@ export function paymentsMode(env: Env = process.env): PaymentsMode {
 }
 
 /**
- * The key and the SDK's options. Outside production only a test key is taken: anything else throws, before any
- * call. Production is isProduction (VERCEL_ENV and NODE_ENV both): a laptop holding Production's settings file is
+ * The key and the SDK's options. Outside production only a test key is taken, and in production only a live one
+ * (sk_live_, rk_live_; the final review's M6: a test key there would send real customers' details to the sandbox
+ * and take no money): anything else throws, before any call, in words that never hold the key. Production is isProduction (VERCEL_ENV and NODE_ENV both): a laptop holding Production's settings file is
  * outside it, so its live key throws here. STRIPE_API_BASE (an http://127.0.0.1:<port> address) points the SDK at
  * the browser tests' fake, but only with a test key and never in production; otherwise it is ignored.
  */
@@ -182,6 +183,7 @@ export function clientOptions(env: Env = process.env): { key: string; options: S
   const production = isProduction(env)
   const test = TEST_KEY.test(key)
   if (!test && !production) throw new Error('Only a Stripe test key is used outside production.')
+  if (production && !LIVE_KEY.test(key)) throw new Error('Only a live Stripe key is used in production.')
   const options: Stripe.StripeConfig = { apiVersion: STRIPE_API_VERSION, timeout: STRIPE_TIMEOUT_MS, maxNetworkRetries: STRIPE_RETRIES }
   const local = test && !production ? LOCAL_BASE.exec(env.STRIPE_API_BASE?.trim() ?? '') : null
   const port = local ? Number(local[1]) : 0
