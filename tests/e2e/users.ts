@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs'
 import type { SessionUser } from '@/auth/roles'
 import { databaseLabel, pendingMigrations } from '../../scripts/migrations'
 import { e2eDatabase, e2eDatabaseAddress } from './database'
+import { checkDeadProxyPort } from './deadProxy'
 
 // The session reads the user's row on every request, so a minted session needs a real row. These two are
 // made before the run and deleted after it, pass or fail. Their password is random and never kept. They go
@@ -23,8 +24,12 @@ async function refuseWhileMigrationsPending(): Promise<void> {
   throw new Error(`The tests' database ${label} has migrations pending (${pending.join(', ')}). Apply them first: npm run migrate -- --e2e --apply --host ${label}`)
 }
 
-/** Playwright's global setup: the tests' database checked up to date, the two users in, and a teardown that takes them out. */
+/**
+ * Playwright's global setup: the dead proxy's port checked closed (else the browser could reach outside hosts),
+ * the tests' database checked up to date, the two users in, and a teardown that takes them out.
+ */
 export default async function setup(): Promise<() => Promise<void>> {
+  await checkDeadProxyPort()
   await refuseWhileMigrationsPending()
   const sql = e2eDatabase()
   const ids = [admin.id, creator.id]
