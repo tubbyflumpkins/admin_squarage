@@ -452,7 +452,14 @@ describe('a new subscriber with Stripe codes', () => {
     expect(d.createStripeCode).toHaveBeenCalledExactlyOnceWith(row.id)
     expect(d.createDiscountCode).not.toHaveBeenCalled()
     expect(row).toMatchObject({ email: EMAIL, discountCode: CODE, stripePromotionCodeId: PROMOTION, consentMarketing: true })
-    expect(d.sendWelcomeEmail).toHaveBeenCalledExactlyOnceWith(EMAIL, CODE)
+    // A code made at Stripe is mailed with its link's code in the fragment (welcomeEmail.ts)
+    expect(d.sendWelcomeEmail).toHaveBeenCalledExactlyOnceWith(EMAIL, CODE, 'fragment')
+  })
+
+  test('a Shopify code (createStripeCode not handed in) is mailed by the call it always was: two arguments, so the link is the query it always was', async () => {
+    const d = deps()
+    await call({ email: EMAIL, consentMarketing: true }, d)
+    expect(vi.mocked(d.sendWelcomeEmail).mock.calls).toEqual([[EMAIL, CODE]])
   })
 
   test.each([

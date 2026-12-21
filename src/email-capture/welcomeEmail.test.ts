@@ -29,6 +29,45 @@ test('whatever is put in is escaped: no markup, no way out of the link', () => {
   expect(escapeHtml(`<a href="x">'&'</a>`)).toBe('&lt;a href=&quot;x&quot;&gt;&#x27;&amp;&#x27;&lt;/a&gt;')
 })
 
+// A code made at Stripe (DISCOUNT_CODES=stripe) rides in the link's fragment: a fragment never reaches a server, a
+// Referer or the page's data. A Shopify code keeps the query, and its email is byte for byte what it was.
+describe('the link of a Stripe code: the code in the fragment', () => {
+  test('`#discount=<code>` in place of `?discount=<code>`, and nothing else of the email differs', () => {
+    const html = welcomeEmailHtml(CODE, 'fragment')
+    expect(html).toContain(`href="https://squarage.com/collections#discount=${CODE}"`)
+    expect(html).not.toContain('?discount=')
+    expect(html.split(CODE)).toHaveLength(3)
+    expect(html).toBe(welcomeEmailHtml(CODE).replace(`collections?discount=${CODE}`, `collections#discount=${CODE}`))
+  })
+
+  test('with no form named, or `query`, the email is the old one: the query, and the old digest', () => {
+    expect(welcomeEmailHtml(CODE, 'query')).toBe(welcomeEmailHtml(CODE))
+    expect(welcomeEmailHtml(CODE)).toContain(`href="https://squarage.com/collections?discount=${CODE}"`)
+    expect(welcomeEmailHtml(CODE)).not.toContain('#discount=')
+    expect(createHash('sha256').update(welcomeEmailHtml('WELCOME10-QQQQQQ', 'query')).digest('hex')).toBe('726efacb2b9c9b37604489ad4c7d9677633ff3f6debbb0aa8ba56ed8501a30f2')
+  })
+
+  test('whatever is put in is escaped there too', () => {
+    const html = welcomeEmailHtml(`"><script>alert('x')</script>&#`, 'fragment')
+    expect(html).not.toContain('<script>')
+    expect(html).toContain('#discount=%22%3E%3Cscript%3Ealert(&#x27;x&#x27;)%3C%2Fscript%3E%26%23"')
+  })
+
+  test('the send carries the form it is asked for, and the query when asked for none', async () => {
+    const sent = async (...form: ['fragment'] | []) => {
+      const send = vi.fn(() => Promise.resolve({ data: { id: 'r1' }, error: null }))
+      await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, ...PRODUCTION }, mailer: vi.fn(() => ({ emails: { send } }) as never) })(TO, CODE, ...form)
+      return (send.mock.calls[0] as unknown as [{ html: string }, { idempotencyKey: string }])
+    }
+    const [stripe, stripeOptions] = await sent('fragment')
+    expect(stripe.html).toBe(welcomeEmailHtml(CODE, 'fragment'))
+    const [shopify, shopifyOptions] = await sent()
+    expect(shopify.html).toBe(welcomeEmailHtml(CODE))
+    // The same key either way: one code is one email
+    expect([stripeOptions.idempotencyKey, shopifyOptions.idempotencyKey]).toEqual([`welcome-email/${CODE}`, `welcome-email/${CODE}`])
+  })
+})
+
 describe('sendWelcomeEmail', () => {
   let logs = ''
   beforeEach(() => {

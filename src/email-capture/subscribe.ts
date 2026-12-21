@@ -5,6 +5,7 @@ import { db } from '@/db'
 import { emailSubscribers } from '@/db/schema'
 import { createRateLimit } from '@/lib/rateLimit'
 import { checkEmail } from './validate'
+import type { WelcomeLink } from './welcomeEmail'
 
 /** The outside calls, handed in so tests never reach Shopify, Stripe or Resend. */
 export type SubscribeDeps = {
@@ -15,7 +16,8 @@ export type SubscribeDeps = {
    * code's id it answers is stored beside the code. Left out, everything here is as it was before Stripe codes.
    */
   createStripeCode?(subscriberId: string): Promise<{ code: string; promotionCodeId: string } | null>
-  sendWelcomeEmail(to: string, code: string): Promise<void>
+  /** `link` is named only for a code made at Stripe (`fragment`); a Shopify code's call is the two arguments it always was. */
+  sendWelcomeEmail(to: string, code: string, link?: WelcomeLink): Promise<void>
   now(): Date
 }
 
@@ -179,7 +181,9 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
 
     if (consentMarketing && discountCode && discountCode !== PENDING) {
       try {
-        await deps.sendWelcomeEmail(email, discountCode)
+        // A code made at Stripe rides in the link's fragment, which never reaches a server; a Shopify code's email is as it was
+        if (promotionCodeId === null) await deps.sendWelcomeEmail(email, discountCode)
+        else await deps.sendWelcomeEmail(email, discountCode, 'fragment')
       } catch {
         console.error('Email capture: the welcome email was not sent')
       }
