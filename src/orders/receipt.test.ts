@@ -114,3 +114,32 @@ test('the card shows each line with how many at what price, from stock said quie
     ],
   })
 })
+
+// A discount (a code on the website's checkout): Stripe's figure, shown and never edited
+
+test('a discounted order shows the discount as a row of its own between the subtotal and the shipping, and the total is after it', () => {
+  expect(receiptView({ ...order, discountCents: 9_900 }).totals).toEqual([
+    { label: 'Subtotal', amount: '$990.00' },
+    { label: 'Discount', amount: '-$99.00' },
+    { label: 'Shipping', amount: '$45.00' },
+    { label: 'Tax', amount: '$71.25' },
+    { label: 'Total', amount: '$1,007.25', strong: true },
+  ])
+})
+
+test('the code is named when the order holds one: its text, or the Stripe promotion code id for one made in the Dashboard', () => {
+  expect(receiptView({ ...order, discountCents: 9_900, discountCode: 'INVENTED10-AAAAAA' }).totals[1]).toEqual({ label: 'Discount (INVENTED10-AAAAAA)', amount: '-$99.00' })
+  expect(receiptView({ ...order, discountCents: 9_900, discountCode: 'promo_invented1' }).totals[1]).toEqual({ label: 'Discount (promo_invented1)', amount: '-$99.00' })
+  expect(receiptView({ ...order, discountCents: 9_900, discountCode: '  ' }).totals[1].label).toBe('Discount')
+})
+
+test('an order with no discount has no such row, with a code or without', () => {
+  for (const more of [{}, { discountCents: 0 }, { discountCents: 0, discountCode: 'INVENTED10-AAAAAA' }, { discountCode: null }]) {
+    expect(receiptView({ ...order, ...more }).totals.map((row) => row.label)).toEqual(['Subtotal', 'Shipping', 'Tax', 'Total'])
+  }
+})
+
+test('the form adds up after the order\'s discount, so a save that changes nothing is the total Stripe took', () => {
+  expect(draftTotals(draftOf(order), 9_900)).toEqual({ subtotalCents: 99_000, shippingCents: 4_500, taxCents: 7_125, totalCents: 100_725 })
+  expect(draftTotals(draftOf(order), 0)).toEqual(draftTotals(draftOf(order)))
+})

@@ -192,3 +192,10 @@ test("Home's month: a clearing order adds nothing, a refunded one adds what was 
   const lines = [clearing, part, whole].flatMap(countedLines)
   expect(monthSales(lines, '2026-12-10')).toEqual({ revenueCents: 90_000, orders: 1 })
 })
+
+test('a discount comes off the lines, shared by their size, as a refund does: the studio never had it', () => {
+  expect(countedLines({ ...counted, stripePaidCents: 98_000, discountCents: 10_000 }).map((l) => l.cents)).toEqual([54_000, 36_000])
+  expect(countedLines({ ...counted, stripePaidCents: 98_000, discountCents: 10_000, refundedCents: 9_000 }).map((l) => l.cents)).toEqual([48_600, 32_400])
+  expect(countedLines({ ...counted, discountCents: 0 })).toEqual(countedLines(counted))
+  expect(numbersFor(2026, countedLines({ ...counted, stripePaidCents: 98_000, discountCents: 10_000 }), []).revenueCents).toBe(90_000)
+})

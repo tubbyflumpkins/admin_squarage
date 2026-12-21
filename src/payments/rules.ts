@@ -36,7 +36,8 @@ export function linkProblem(order: LinkOrder, settings: { tax: boolean }): strin
   if (order.paymentPendingAt !== null) return LINK_CLEARING
   if (stripeHolds(order)) return LINK_STRIPE_HOLDS
   if (order.items.length === 0) return LINK_NO_ITEMS
-  const { totalCents } = totalsOf(order)
+  // What the pay page charges: the lines, shipping and tax. A discount is never read here (only these three are handed over)
+  const { totalCents } = totalsOf({ items: order.items, shippingCents: order.shippingCents, taxCents: order.taxCents })
   if (totalCents < MIN_CHARGE_CENTS) return LINK_UNDER_MINIMUM
   if (totalCents > MAX_ORDER_CENTS) return TOO_MUCH
   if (totalCents > LINK_MAX_CENTS) return LINK_TOO_LARGE
@@ -85,11 +86,12 @@ export function strayPayment(
 /**
  * On an order Stripe paid (and not cancelled), what Stripe took when it is not the order's total: Stripe took
  * another amount (the webhook pays the order all the same, as the money was taken: outcome `paid_differs`), or
- * the order changed after it was paid. Null when they agree, or when the payment is not the order's own (then it
+ * the order changed after it was paid. The total is after the order's discount, so a website order paid with a
+ * discount code agrees. Null when they agree, or when the payment is not the order's own (then it
  * is a stray payment, above). Said in red on the Money card, beside the stray payment's line.
  */
 export function stripeDifference(
-  order: Pick<Order, 'paidVia' | 'cancelled' | 'stripePaidCents' | 'shippingCents' | 'taxCents'> & { items: readonly Pick<OrderItem, 'quantity' | 'unitCents'>[] },
+  order: Pick<Order, 'paidVia' | 'cancelled' | 'stripePaidCents' | 'shippingCents' | 'taxCents' | 'discountCents'> & { items: readonly Pick<OrderItem, 'quantity' | 'unitCents'>[] },
 ): { takenCents: number; totalCents: number } | null {
   if (order.paidVia !== 'stripe' || order.cancelled || order.stripePaidCents === null) return null
   const { totalCents } = totalsOf(order)

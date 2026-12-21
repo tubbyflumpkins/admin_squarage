@@ -133,3 +133,23 @@ test('stripeKeepsOrder: a bank payment clearing, a payment that has taken nothin
   expect(stripeKeepsOrder({ ...none, stripePaidCents: 100 })).toBe(true)
   expect(stripeKeepsOrder({ ...none, stripePaidCents: 100, refundedCents: 100 })).toBe(false)
 })
+
+describe('a discounted order (a code on the website\'s checkout)', () => {
+  // Lines $500, 10% off, shipping $15, no tax: Stripe took $465
+  const discounted = { paidVia: 'stripe', cancelled: false, stripePaidCents: 46_500, items: [{ quantity: 2, unitCents: 25_000 }], shippingCents: 1_500, taxCents: 0, discountCents: 5_000 } as const
+
+  test('Stripe took the total after the discount: nothing to say, the order is not marked as differing', () => {
+    expect(stripeDifference(discounted)).toBeNull()
+  })
+
+  test('without the discount the same payment would differ: the discount is what makes them agree', () => {
+    expect(stripeDifference({ ...discounted, discountCents: 0 })).toEqual({ takenCents: 46_500, totalCents: 51_500 })
+    expect(stripeDifference({ ...discounted, stripePaidCents: 51_500 })).toEqual({ takenCents: 51_500, totalCents: 46_500 })
+  })
+
+  test('a payment link is for the lines, shipping and tax as the pay page charges them: a discount is not read there', () => {
+    const unpaid = { ...open, items: [{ quantity: 1, unitCents: 40 }], shippingCents: 10, discountCents: 45 }
+    // 50 cents is the least Stripe charges: with the discount read it would be under it
+    expect(linkProblem(unpaid, off)).toBeNull()
+  })
+})

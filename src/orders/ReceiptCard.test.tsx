@@ -374,3 +374,26 @@ test('with nothing changed, Cancel closes at once', async () => {
   await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByRole('dialog')).toBeNull()
 })
+
+// A discounted website order: Stripe took the total after the discount
+
+test('a discounted order shows the discount and its code, the total after it, and no word that Stripe took another amount', () => {
+  // $960.50 of lines, $96.05 off, $80 shipping: $944.45
+  render(card({ order: order({ paidDay: '2026-12-05', paidVia: 'stripe', stripePaidCents: 94_445, stripePaidAt: new Date('2026-12-05T18:00:00Z'), discountCents: 9_605, discountCode: 'INVENTED10-AAAAAA' }) }))
+  expect(screen.getAllByRole('term').map((term) => term.textContent)).toEqual(['Subtotal', 'Discount (INVENTED10-AAAAAA)', 'Shipping', 'Tax', 'Total'])
+  expect(screen.getAllByRole('definition').map((sum) => sum.textContent)).toEqual(['$960.50', '-$96.05', '$80.00', '$0.00', '$944.45'])
+  expect(screen.queryByText(/Stripe took/)).toBeNull()
+})
+
+test('the form of a discounted order says the discount and adds up after it; opened and left alone it warns of nothing', async () => {
+  const dialog = await openForm({ order: order({ paidDay: '2026-12-05', paidVia: 'stripe', stripePaidCents: 94_445, stripePaidAt: new Date('2026-12-05T18:00:00Z'), discountCents: 9_605 }) })
+  expect(within(dialog).getByText('Subtotal $960.50')).toBeInTheDocument()
+  expect(within(dialog).getByText('Discount -$96.05')).toBeInTheDocument()
+  expect(within(dialog).getByText('Total $944.45')).toBeInTheDocument()
+  expect(within(dialog).queryByText(/Stripe took/)).toBeNull()
+})
+
+test('the form of an order with no discount has no discount line', async () => {
+  const dialog = await openForm()
+  expect(within(dialog).queryByText(/Discount/)).toBeNull()
+})

@@ -52,6 +52,13 @@ export type Order = {
   channel: string
   shippingCents: number
   taxCents: number
+  /**
+   * What Stripe took off for a discount code on the website's checkout, and the code: its text, or the Stripe
+   * promotion code id for a code admin did not make. Only a website order has them: absent, or 0 and null, is none.
+   * Never edited here: the total is after it (totalsOf).
+   */
+  discountCents?: number
+  discountCode?: string | null
   placedDay: Day
   paidDay: Day | null
   paidVia: PaidVia | null

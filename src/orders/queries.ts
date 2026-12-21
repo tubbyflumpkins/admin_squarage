@@ -41,6 +41,8 @@ async function readOrders(orderId?: string): Promise<Order[]> {
         channel: orders.channel,
         shippingCents: orders.shippingCents,
         taxCents: orders.taxCents,
+        discountCents: orders.discountCents,
+        discountCode: orders.discountCode,
         placedDay: orders.placedDay,
         paidDay: orders.paidDay,
         paidVia: orders.paidVia,
@@ -252,7 +254,7 @@ const COUNTED = () => and(isNotNull(orders.paidDay), isNull(orders.cancelledAt))
 /**
  * Every line of a paid order that is not cancelled, for Numbers: its order's paid day, its collection, where the
  * order came from, and its total (quantity times price each; shipping and tax are not revenue), less its share
- * of what Stripe refunded. An order refunded in full adds no line (countedLines decides, per order).
+ * of the order's discount and of what Stripe refunded. An order refunded in full adds no line (countedLines decides, per order).
  */
 export async function listPaidLines(): Promise<PaidLine[]> {
   const rows = await database()
@@ -268,6 +270,7 @@ export async function listPaidLines(): Promise<PaidLine[]> {
       paymentPendingAt: orders.paymentPendingAt,
       stripePaidCents: orders.stripePaidCents,
       refundedCents: orders.refundedCents,
+      discountCents: orders.discountCents,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))

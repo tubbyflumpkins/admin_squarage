@@ -29,7 +29,7 @@ export type DraftLine = {
 /** The whole receipt as its form holds it: the lines in their order, the stored lines taken out, shipping and tax. */
 export type Draft = { lines: DraftLine[]; removed: string[]; shippingCents: number | null; taxCents: number | null }
 
-type ReceiptOrder = Pick<Order, 'shippingCents' | 'taxCents'> & { items: readonly OrderItem[] }
+type ReceiptOrder = Pick<Order, 'shippingCents' | 'taxCents' | 'discountCents' | 'discountCode'> & { items: readonly OrderItem[] }
 
 /** The form as it opens: the order's lines as they are stored, nothing removed. */
 export function draftOf(order: ReceiptOrder): Draft {
@@ -88,14 +88,18 @@ export function withoutLine(draft: Draft, key: string): Draft {
   return { ...draft, lines: draft.lines.filter((one) => one.key !== key), removed: line.id === null ? draft.removed : [...draft.removed, line.id] }
 }
 
-/** What the form adds up to, an empty number counted as nothing. */
-export function draftTotals(draft: Draft): ReturnType<typeof totalsOf> {
+/** What the form adds up to, an empty number counted as nothing, less the order's discount (`discountCents`: the form never changes it). */
+export function draftTotals(draft: Draft, discountCents = 0): ReturnType<typeof totalsOf> {
   return totalsOf({
     items: draft.lines.map((line) => ({ quantity: line.quantity ?? 0, unitCents: line.unitCents ?? 0 })),
     shippingCents: draft.shippingCents ?? 0,
     taxCents: draft.taxCents ?? 0,
+    discountCents,
   })
 }
+
+/** A discount as a receipt writes it: "-$50.00". */
+export const discountAmount = (cents: number): string => `-${money(cents)}`
 
 /** Whether two states of the form are the same receipt: what closing without saving would lose. */
 export function sameDraft(a: Draft, b: Draft): boolean {
@@ -144,9 +148,14 @@ export function stripeWarning(order: Pick<Order, 'paidVia' | 'cancelled' | 'stri
   return `Stripe took ${money(order.stripePaidCents)}. This makes the total ${money(totalCents)}. Nothing is charged or refunded here.`
 }
 
-/** The receipt as the card shows it (the kit's Receipt): each line with how many at what price, then the sums. */
+/**
+ * The receipt as the card shows it (the kit's Receipt): each line with how many at what price, then the sums. A
+ * discount is a row of its own under the subtotal, naming its code when the order holds one, and the total is after it.
+ */
 export function receiptView(order: ReceiptOrder): { lines: ReceiptLine[]; totals: ReceiptTotal[] } {
   const totals = totalsOf(order)
+  const discountCents = order.discountCents ?? 0
+  const code = (order.discountCode ?? '').trim()
   return {
     lines: order.items.map((item) => ({
       key: item.id,
@@ -156,6 +165,7 @@ export function receiptView(order: ReceiptOrder): { lines: ReceiptLine[]; totals
     })),
     totals: [
       { label: 'Subtotal', amount: money(totals.subtotalCents) },
+      ...(discountCents > 0 ? [{ label: code === '' ? 'Discount' : `Discount (${code})`, amount: discountAmount(discountCents) }] : []),
       { label: 'Shipping', amount: money(totals.shippingCents) },
       { label: 'Tax', amount: money(totals.taxCents) },
       { label: 'Total', amount: money(totals.totalCents), strong: true },

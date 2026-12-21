@@ -27,12 +27,12 @@ import { saveOrderReceipt } from './actions'
 import { collectionChoices, type Order } from './order'
 import PaidDialog from './PaidDialog'
 import PayLinkLine, { type PayLink } from './PayLinkLine'
-import { draftOf, draftTotals, pickedLine, receiptInput, receiptView, sameDraft, stripeWarning, typedLine, withoutLine, type Draft, type DraftLine } from './receipt'
+import { discountAmount, draftOf, draftTotals, pickedLine, receiptInput, receiptView, sameDraft, stripeWarning, typedLine, withoutLine, type Draft, type DraftLine } from './receipt'
 import { paidLine } from './rules'
 
 type ReceiptOrder = Pick<
   Order,
-  | 'id' | 'items' | 'shippingCents' | 'taxCents' | 'paidDay' | 'paidVia' | 'cancelled'
+  | 'id' | 'items' | 'shippingCents' | 'taxCents' | 'discountCents' | 'discountCode' | 'paidDay' | 'paidVia' | 'cancelled'
   | 'paymentPendingAt' | 'stripePaidCents' | 'stripePaidAt' | 'refundedCents'
 >
 
@@ -105,7 +105,9 @@ function ReceiptForm({
     )
   }
 
-  const totals = draftTotals(draft)
+  // The order's discount (a code on the website's checkout) is Stripe's: said, never a field, and the total is after it
+  const discountCents = order.discountCents ?? 0
+  const totals = draftTotals(draft, discountCents)
   const warning = stripeWarning(order, totals.totalCents)
   const lastOfPaid = order.paidDay !== null && draft.lines.length === 1
   const fields = save.fields
@@ -159,6 +161,11 @@ function ReceiptForm({
             <Text as="span" size="sm" tone="muted" numeric>
               Subtotal {money(totals.subtotalCents)}
             </Text>
+            {discountCents > 0 && (
+              <Text as="span" size="sm" tone="muted" numeric>
+                Discount {discountAmount(discountCents)}
+              </Text>
+            )}
             <Text as="span" weight="bold" numeric>
               Total {money(totals.totalCents)}
             </Text>
