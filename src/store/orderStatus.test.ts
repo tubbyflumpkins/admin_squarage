@@ -457,12 +457,29 @@ describe('the call', () => {
     expect(readSession).not.toHaveBeenCalled()
   })
 
-  test('the cache: a burst, even all at once, makes one read of Stripe; a call five seconds later makes a second', async () => {
+  test('"open" is never served from memory: a burst all at once makes one read of Stripe, and the next call reads it again', async () => {
+    const { ask, readSession } = harness(open(), 'open')
+    const burst = await Promise.all(Array.from({ length: 4 }, () => ask()))
+    for (const one of burst) expect(one.body).toEqual({ state: 'open' })
+    expect(readSession).toHaveBeenCalledTimes(1)
+    // the same instant, the read over: Stripe is asked again
+    expect((await ask()).body).toEqual({ state: 'open' })
+    expect(readSession).toHaveBeenCalledTimes(2)
+  })
+
+  test('an "open" read a moment before the payment is not what the next call is told', async () => {
+    const { ask, deps } = harness(open(), 'open')
+    expect((await ask()).body).toEqual({ state: 'open' })
+    const paid = { ...deps, payments: { readSession: vi.fn(async () => ({ status: 'complete' })) } as unknown as CheckoutPayments }
+    expect((await ask({}, paid)).body).toEqual({ state: 'confirming' })
+  })
+
+  test('"confirming" is kept as before: one read of Stripe for five seconds of calls, a second after', async () => {
     let now = NOW
-    const { ask, readSession, deps } = harness(open(), 'open')
+    const { ask, readSession, deps } = harness(open(), 'complete')
     const using = { ...deps, now: () => now }
     const burst = await Promise.all(Array.from({ length: 4 }, () => ask({}, using)))
-    for (const one of burst) expect(one.body).toEqual({ state: 'open' })
+    for (const one of burst) expect(one.body).toEqual({ state: 'confirming' })
     await ask({}, using)
     expect(readSession).toHaveBeenCalledTimes(1)
     now = new Date(NOW.getTime() + 4_999)
@@ -471,6 +488,21 @@ describe('the call', () => {
     now = new Date(NOW.getTime() + 5_000)
     await ask({}, using)
     expect(readSession).toHaveBeenCalledTimes(2)
+  })
+
+  test('a page that polls an open session reads Stripe no more often than the call\'s own limit lets it call', async () => {
+    let now = NOW
+    const { ask, readSession, deps } = harness(open(), 'open', 120)
+    const using = { ...deps, now: () => now }
+    const said: number[] = []
+    // four calls a second for a minute, one after the other, from one customer address
+    for (let i = 0; i < 240; i++) {
+      now = new Date(NOW.getTime() + i * 250)
+      said.push((await ask({}, using)).status)
+    }
+    expect(said.filter((status) => status === 200)).toHaveLength(120)
+    expect(said.filter((status) => status === 429)).toHaveLength(120)
+    expect(readSession).toHaveBeenCalledTimes(120)
   })
 
   test('the cache is per checkout', async () => {
@@ -515,14 +547,56 @@ describe('the call', () => {
 describe('the session cache', () => {
   test('bounded: the oldest goes past the most it holds', async () => {
     const cache = createSessionCache(5_000, 3)
-    for (let i = 0; i < 10; i++) await cache.read(`k${i}`, 1000 + i, async () => 'open')
+    for (let i = 0; i < 10; i++) await cache.read(`k${i}`, 1000 + i, async () => 'confirming')
     expect(cache.size()).toBe(3)
   })
 
   test('entries older than the time are dropped as the next read comes', async () => {
     const cache = createSessionCache(5_000, 100)
-    await cache.read('a', 0, async () => 'open')
-    await cache.read('b', 6_000, async () => 'open')
+    await cache.read('a', 0, async () => 'confirming')
+    await cache.read('b', 6_000, async () => 'confirming')
     expect(cache.size()).toBe(1)
+  })
+
+  test('"open" is dropped as soon as it is read; "confirming" stays', async () => {
+    const cache = createSessionCache(5_000, 100)
+    await cache.read('a', 0, async () => 'open')
+    expect(cache.size()).toBe(0)
+    await cache.read('b', 0, async () => 'confirming')
+    expect(cache.size()).toBe(1)
+  })
+
+  test('two calls during one read make one read, also when it answers "open"; the call after it reads again', async () => {
+    const cache = createSessionCache(5_000, 100)
+    let answer!: (state: 'open' | 'confirming') => void
+    const load = vi.fn(() => new Promise<'open' | 'confirming'>((resolve) => (answer = resolve)))
+    const first = cache.read('a', 0, load)
+    const second = cache.read('a', 10, load)
+    expect(load).toHaveBeenCalledTimes(1)
+    answer('open')
+    expect(await Promise.all([first, second])).toEqual(['open', 'open'])
+    const third = cache.read('a', 20, load)
+    expect(load).toHaveBeenCalledTimes(2)
+    answer('confirming')
+    expect(await third).toBe('confirming')
+    // kept now: no third read inside the five seconds
+    expect(await cache.read('a', 30, load)).toBe('confirming')
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  test('an "open" that answers after a newer read began does not drop the newer one', async () => {
+    const cache = createSessionCache(1_000, 100)
+    const answers: ((state: 'open' | 'confirming') => void)[] = []
+    const load = vi.fn(() => new Promise<'open' | 'confirming'>((resolve) => answers.push(resolve)))
+    const slow = cache.read('a', 0, load)
+    // past the time, the first read still out: a second read begins and answers "confirming"
+    const next = cache.read('a', 2_000, load)
+    answers[1]('confirming')
+    expect(await next).toBe('confirming')
+    answers[0]('open')
+    expect(await slow).toBe('open')
+    expect(cache.size()).toBe(1)
+    expect(await cache.read('a', 2_100, load)).toBe('confirming')
+    expect(load).toHaveBeenCalledTimes(2)
   })
 })

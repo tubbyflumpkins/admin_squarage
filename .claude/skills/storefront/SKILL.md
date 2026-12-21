@@ -44,7 +44,7 @@ src/store/paidWebhook.ts     binds it to the real database and the guard's Postg
 src/store/checkoutRowParse.ts the row's type and tolerant reading (no server-only)
 src/store/link.ts            pure: a labs link as the checkout reads it: planLink (ok / closed / not_found), the option's frozen lines and shipping, linkFingerprint, linkUnchanged, the LinkStore seam
 src/store/linkRows.ts        pure: the SQL that reads a link (shared_designs, read only) and a row as it answers; linkRead.ts binds it to the database (server-only)
-src/store/orderStatus.ts     pure + handler: the order's state, the answer's shape, the five-second session cache
+src/store/orderStatus.ts     pure + handler: the order's state, the answer's shape, the session cache (`confirming` five seconds, `open` never)
 src/store/orderStatusLive.ts the real database and Stripe behind it; src/app/api/store/order/[[...token]]/route.ts is thin
 ```
 
@@ -112,7 +112,7 @@ src/store/orderStatusLive.ts the real database and Stripe behind it; src/app/api
 
 **An order that is not paid** is answered only to a caller that sends `X-Store-Order-Version: 2` (exactly `2`; `VERSION_HEADER`, `ASKS_UNPAID`): `state: 'unpaid'`, `payment.status: 'unpaid'`, `totalCents` the total due. Any other caller gets the 404 as before, so a page built before this never shows an unpaid order as paid. Everything else is the same with or without the header. The contract is written out in the spec, "The order answer since the orders redesign".
 
-A checkout with no order: the row `completed` is `confirming`; the row ended or past `expires_at` is `expired`, unless Stripe says its session is complete (a payment in the last moments: `confirming`); a checkout ended or past its time for more than a day is `expired` with no Stripe read; else Stripe is asked for the session's status (`complete` is `confirming`, anything else `open`), cached five seconds per checkout and, for a burst, once (the cache keeps the pending read: plain data, nothing on `globalThis`). A Stripe failure, or payments off, is 503 `{ problem: 'retry' }`. This call makes and changes nothing.
+A checkout with no order: the row `completed` is `confirming`; the row ended or past `expires_at` is `expired`, unless Stripe says its session is complete (a payment in the last moments: `confirming`); a checkout ended or past its time for more than a day is `expired` with no Stripe read; else Stripe is asked for the session's status (`complete` is `confirming`, anything else `open`). `confirming` is kept five seconds per checkout. `open` is never kept: it is the one word that can stop being true, and one served from memory told a done page that a payment just made had not finished. Calls that arrive during a read share it, whatever it answers, so a burst asks once (the cache keeps the pending read: plain data, nothing on `globalThis`). What bounds the reads of a session that stays open is the call's own limit (120 a minute per customer address, ahead of the database and Stripe) and the shared read. A Stripe failure, or payments off, is 503 `{ problem: 'retry' }`. This call makes and changes nothing.
 
 ## A custom link's checkout (task A5)
 

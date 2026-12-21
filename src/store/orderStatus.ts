@@ -25,7 +25,7 @@ import { frozenOrderTitle } from './freeze'
 //   receipt page never gets that word, so it never shows an unpaid order as paid.
 // - A checkout with no order: `expired` (the row is ended, or its time is up, and its session was not paid in its
 //   last moments), `confirming` (the row is completed, or Stripe says the session is complete), else `open`.
-//   Stripe is asked for the session's status at most about once in five seconds per checkout (a cache).
+//   Stripe's "confirming" is kept about five seconds per checkout; "open" is read again on every call (a cache).
 
 /** The states of an order, as the website shows them. A caller that asks for version 2 may also be told `unpaid` (CustomerState). */
 export const ORDER_STATES = ['paid', 'shipped', 'delivered', 'refunded', 'cancelled'] as const
@@ -216,10 +216,14 @@ const TTL_MS = 5_000
 const MAX_ENTRIES = 500
 
 /**
- * Stripe's answer for a checkout, kept about five seconds so a page polling every second asks Stripe about once in
- * five (and a burst of calls at once asks it once: the pending read is what is kept). Bounded: the oldest entry
- * goes past 500. Plain data only (a time and a promise of a word): nothing here is a handler or a closure over a
- * module that a reload could leave stale. A failed read is not kept.
+ * Stripe's answer for a checkout. "confirming" is kept about five seconds: it never goes back, so a done page
+ * polling a paid session asks Stripe about once in five. "open" is never kept: it is the one word that can stop
+ * being true (the customer pays), and an "open" served from memory told a done page that a payment just made had
+ * not finished. Calls that arrive while a read is out share that one read, whatever it answers, so a burst still
+ * asks Stripe once. What bounds the reads of a session that stays open: the call's own limit, which runs before
+ * the database and Stripe (calls per customer address, in orderStatusLive.ts), and the one read shared by calls
+ * at once. Bounded: the oldest entry goes past 500. Plain data only (a time and a promise of a word): nothing
+ * here is a handler or a closure over a module that a reload could leave stale. A failed read is not kept.
  */
 export function createSessionCache(ttlMs = TTL_MS, maxEntries = MAX_ENTRIES) {
   const kept = new Map<string, { at: number; pending: Promise<SessionState> }>()
@@ -232,9 +236,12 @@ export function createSessionCache(ttlMs = TTL_MS, maxEntries = MAX_ENTRIES) {
       while (kept.size >= maxEntries) kept.delete(kept.keys().next().value as string)
       const pending = load()
       kept.set(key, { at: nowMs, pending })
-      pending.catch(() => {
+      const drop = () => {
         if (kept.get(key)?.pending === pending) kept.delete(key)
-      })
+      }
+      pending.then((state) => {
+        if (state === 'open') drop()
+      }, drop)
       return pending
     },
     size: () => kept.size,

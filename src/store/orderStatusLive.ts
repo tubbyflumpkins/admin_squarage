@@ -9,7 +9,7 @@ import { stepDaysOf } from '@/orders/steps'
 import { VERSION_HEADER, createSessionCache, createStatusHandler, type Found, type OrderView, type StatusDeps, type StatusReads } from './orderStatus'
 
 // The order-status call as this server runs it: the real database and Stripe behind the handler of orderStatus.ts.
-// The route is thin. The limits and the five-second cache are this module's own (plain data and counters; no
+// The route is thin. The limits and the session cache are this module's own (plain data and counters; no
 // handler is kept anywhere that a reload could leave stale).
 
 const MINUTE = 60_000
