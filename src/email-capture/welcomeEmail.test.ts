@@ -32,18 +32,30 @@ test('whatever is put in is escaped: no markup, no way out of the link', () => {
 // A code made at Stripe (DISCOUNT_CODES=stripe) rides in the link's fragment: a fragment never reaches a server, a
 // Referer or the page's data. A Shopify code keeps the query, and its email is byte for byte what it was.
 describe('the link of a Stripe code: the code in the fragment', () => {
-  test('`#discount=<code>` in place of `?discount=<code>`, and nothing else of the email differs', () => {
+  test('`#discount=<code>` in place of `?discount=<code>`, on the site\'s canonical host (www), and nothing else of the email differs but the footer\'s Website link, on www too', () => {
     const html = welcomeEmailHtml(CODE, 'fragment')
-    expect(html).toContain(`href="https://squarage.com/collections#discount=${CODE}"`)
+    expect(html).toContain(`href="https://www.squarage.com/collections#discount=${CODE}"`)
     expect(html).not.toContain('?discount=')
     expect(html.split(CODE)).toHaveLength(3)
-    expect(html).toBe(welcomeEmailHtml(CODE).replace(`collections?discount=${CODE}`, `collections#discount=${CODE}`))
+    // No link to the bare host is left: it only redirects to www, and the site's rule is that every absolute address uses www
+    expect(html).not.toContain('href="https://squarage.com')
+    expect(html).toBe(
+      welcomeEmailHtml(CODE)
+        .replace(`href="https://squarage.com/collections?discount=${CODE}"`, `href="https://www.squarage.com/collections#discount=${CODE}"`)
+        .replace('href="https://squarage.com"', 'href="https://www.squarage.com"'),
+    )
+    // The logo and Instagram are where they were
+    expect(html).toContain('https://admin.squarage.com/images/logo_main.png')
+    expect(html).toContain('href="https://instagram.com/squarage"')
   })
 
   test('with no form named, or `query`, the email is the old one: the query, and the old digest', () => {
     expect(welcomeEmailHtml(CODE, 'query')).toBe(welcomeEmailHtml(CODE))
     expect(welcomeEmailHtml(CODE)).toContain(`href="https://squarage.com/collections?discount=${CODE}"`)
     expect(welcomeEmailHtml(CODE)).not.toContain('#discount=')
+    // A Shopify code's email keeps the old template's host, in both of its links
+    expect(welcomeEmailHtml(CODE)).not.toContain('www.squarage.com')
+    expect(welcomeEmailHtml(CODE)).toContain('href="https://squarage.com"')
     expect(createHash('sha256').update(welcomeEmailHtml('WELCOME10-QQQQQQ', 'query')).digest('hex')).toBe('726efacb2b9c9b37604489ad4c7d9677633ff3f6debbb0aa8ba56ed8501a30f2')
   })
 
