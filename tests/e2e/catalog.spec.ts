@@ -993,7 +993,7 @@ test("a photo for each colour: the options list shows the photo the website swit
   // Choose photo: the product's photos but the drawing, each with what it belongs to now
   await list.getByRole('button', { name: 'Choose photo for Blue' }).click()
   const chooser = page.getByRole('dialog', { name: 'Photo for Blue' })
-  await expect(chooser.getByText('The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none.')).toBeVisible()
+  await expect(chooser.getByText('The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none. There is no Undo here. To go back, choose the old photo again for each colour that changed.')).toBeVisible()
   await expect(chooser.getByRole('group', { name: 'Photos' }).getByRole('button')).toHaveText(['E2E main viewEvery colour', 'E2E in blackBlack'])
   await expect(chooser.getByRole('button', { name: 'No photo' })).toHaveCount(0)
   await chooser.getByRole('button', { name: 'E2E main view' }).click()

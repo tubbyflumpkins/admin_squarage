@@ -100,11 +100,15 @@ export const HELD_BY_WEBSITE: Readonly<Record<WebsitePage, string>> = {
     'The website keeps the rest itself: the title Mateo Chair, the three style names, the nine colours, the gallery photos, the dimensions drawings, the Details, Responsible Design and Care sections, the questions and the badges.',
 }
 
-/** What the website does with the photo chosen for a colour, for the page that draws the product. */
+/**
+ * What the website does with the photo chosen for a colour, for the page that draws the product. Where a colour has
+ * one photo (a table, a chair) the choice is a tie, not a move of the photos' order, and has no Undo: the words say
+ * so and how to go back. A shelf's choice is a move, and the card offers Undo after it.
+ */
 export const COLOUR_PHOTO_USE: Readonly<Record<WebsitePage, string>> = {
-  table: 'The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none.',
+  table: 'The page switches to this photo when the colour is picked. The cart shows it too. A photo taken from another colour leaves that colour with none. There is no Undo here. To go back, choose the old photo again for each colour that changed.',
   shelf: "It becomes the first photo of this one's slideshow. The cart shows it too.",
-  chair: "The chair's page draws the chair itself. This photo is for the cart. A photo taken from another colour leaves that colour with none.",
+  chair: "The chair's page draws the chair itself. This photo is for the cart. A photo taken from another colour leaves that colour with none. There is no Undo here. To go back, choose the old photo again for each colour that changed.",
 }
 
 /**
