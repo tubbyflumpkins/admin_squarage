@@ -1064,7 +1064,9 @@ test.describe('giving a label back, tracking, by hand', () => {
     // nothing has read the list yet: the record only knows it holds one of two
     await expect(shipping.getByText('1 of 2 labels read. The rest were paid for too. Read them again.')).toBeVisible()
     await shipping.getByRole('button', { name: 'Read labels again' }).click()
-    await expect(shipping.getByText('Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. Look at it in Shippo.')).toBeVisible()
+    await expect(shipping.getByText('Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. To ship it, buy another label for that box alone.')).toBeVisible()
+    // the way to do that is on the card (re-review 2, S7)
+    await expect(shipping.getByRole('button', { name: 'Buy another label' })).toBeVisible()
     await expect(shipping.getByText(/were paid for/)).toHaveCount(0)
     expect(JSON.parse(String((await shipmentsOf(order.id))[0].label_url))).toMatchObject({ boxes: 2, failed: 1 })
     await shot(page, 'card-label-failed')

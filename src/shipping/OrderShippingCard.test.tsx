@@ -390,7 +390,7 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
 
   test('the other label failed at Shippo: the card says that box has no label, never that it was paid for; a voided one says it quietly and has no Check refund once refunded (re-review R5)', () => {
     const { unmount } = draw(view({ shipments: [shipment({ short: { read: 1, boxes: 2, failed: 1, missing: 0 } })] }))
-    expect(screen.getByText('Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. Look at it in Shippo.')).toBeInTheDocument()
+    expect(screen.getByText('Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. To ship it, buy another label for that box alone.')).toBeInTheDocument()
     expect(screen.queryByText(/were paid for/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Read labels again' })).toBeInTheDocument()
     unmount()

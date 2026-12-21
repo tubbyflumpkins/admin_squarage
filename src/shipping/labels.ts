@@ -333,6 +333,13 @@ export function labelsShort(stored: StoredLabels): ShortLabels | null {
 export const restFailedWords = (short: ShortLabels): string => `Shippo made ${short.read} of ${short.boxes} labels. It lists the ${short.boxes - short.read === 1 ? 'other' : 'others'} as failed.`
 
 /**
+ * What to do about a box whose label failed at Shippo, said with restFailedWords on a live shipment: it has no label, and the way to ship it is
+ * another label for that box alone (the card's Buy another label, with the boxes cut down to it). Not said of a voided shipment: nothing is shipping.
+ */
+export const failedBoxNext = (short: ShortLabels): string =>
+  short.boxes - short.read === 1 ? 'That box has no label. To ship it, buy another label for that box alone.' : 'Those boxes have no label. To ship them, buy another label for those boxes alone.'
+
+/**
  * Said of a voided shipment whose list was short of its boxes, with a label not accounted for: how many labels Shippo listed, of the ones that can
  * exist. A box Shippo lists as failed has no label, so it is said by itself and never counted as a label that was not listed.
  */

@@ -635,7 +635,7 @@ describe('several boxes saved with fewer labels than boxes: every act reads Ship
     const failedList = [tx({ id: 'tx-1' }), tx({ id: 'tx-2', state: 'failed', word: 'ERROR' })]
     live.rows = [short(), [{ id: 's1' }]]
     vi.mocked(listLabelsOf).mockResolvedValue(failedList)
-    expect(await readShipmentLabels({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo made 1 of 2 labels. It lists the other as failed. Look at it in Shippo.' })
+    expect(await readShipmentLabels({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Shippo made 1 of 2 labels. It lists the other as failed. That box has no label. To ship it, buy another label for that box alone.' })
     expect(text(live.executed[1])).toMatch(/failed[^,}]*1/)
     // Refresh tracking on a record that knows it: the tracking goes on, and the list is not asked for again
     const known = JSON.stringify({ labels: ['https://l.test/1.pdf'], transactions: ['tx-1'], boxes: 2, failed: 1 })

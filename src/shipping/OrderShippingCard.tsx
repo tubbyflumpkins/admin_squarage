@@ -19,7 +19,7 @@ import Toggle from '@/kit/Toggle'
 import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
 import { dayOfInstant, formatDay, type Day } from '@/kit/days'
-import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, listedWords, restFailedWords, statusWord } from './labels'
+import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, failedBoxNext, listedWords, restFailedWords, statusWord } from './labels'
 import {
   addTrackingByHand,
   buyShippingLabel,
@@ -467,7 +467,7 @@ function ShipmentBlock({ shipment, today }: { shipment: ShipmentView; today: Day
           <span className="flex flex-col gap-2">
             <span>
               {shipment.short.missing === 0
-                ? `${restFailedWords(shipment.short)} ${shipment.short.boxes - shipment.short.read === 1 ? 'That box has' : 'Those boxes have'} no label. Look at it in Shippo.`
+                ? `${restFailedWords(shipment.short)} ${failedBoxNext(shipment.short)}`
                 : `${shipment.short.read} of ${shipment.short.boxes} labels read.${shipment.short.failed > 0 ? ` Shippo lists ${shipment.short.failed} as failed.` : ''} The rest were paid for too. Read them again.`}
             </span>
             <span>

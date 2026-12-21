@@ -9,7 +9,7 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, REFUND_ASKED_WORD, reencode, refundEach, refundMeaning, refundRecordOf, restFailedWords, orderMark, plainName, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
+import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, REFUND_ASKED_WORD, failedBoxNext, reencode, refundEach, refundMeaning, refundRecordOf, restFailedWords, orderMark, plainName, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
@@ -539,7 +539,7 @@ export async function readShipmentLabels(input: unknown): Promise<ActionResult<{
     }
     revalidateOffice()
     const still = labelsShort(read)
-    if (still !== null) return fail(still.missing === 0 ? `${restFailedWords(still)} Look at it in Shippo.` : `Shippo lists ${still.read} of ${still.boxes} labels. Try again in a minute, or look in Shippo.`)
+    if (still !== null) return fail(still.missing === 0 ? `${restFailedWords(still)} ${failedBoxNext(still)}` : `Shippo lists ${still.read} of ${still.boxes} labels. Try again in a minute, or look in Shippo.`)
     return ok({ message: read === stored ? 'Every label is here.' : shortWords(read).words })
   } catch (error) {
     return failureOf(error)

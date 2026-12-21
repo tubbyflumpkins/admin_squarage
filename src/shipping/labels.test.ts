@@ -17,6 +17,7 @@ import {
   refundMeaning,
   refundViewOf,
   reencode,
+  failedBoxNext,
   labelNotice,
   listedWords,
   labelsShort,
@@ -232,6 +233,10 @@ describe('fewer labels on record than boxes, and what Shippo\'s own list adds (r
     expect(labelsShort(three)).toEqual({ read: 1, boxes: 3, failed: 1, missing: 1 })
     // the one not listed turns up: two failed of three would read "the others"
     expect(restFailedWords({ read: 1, boxes: 3, failed: 2, missing: 0 })).toBe('Shippo made 1 of 3 labels. It lists the others as failed.')
+    // and what to do next about a box with no label, in plain words (re-review 2, S7)
+    expect(failedBoxNext({ read: 1, boxes: 2, failed: 1, missing: 0 })).toBe('That box has no label. To ship it, buy another label for that box alone.')
+    expect(failedBoxNext({ read: 1, boxes: 3, failed: 2, missing: 0 })).toBe('Those boxes have no label. To ship them, buy another label for those boxes alone.')
+    expect(failedBoxNext({ read: 1, boxes: 2, failed: 1, missing: 0 })).not.toMatch(/\u2014|\u2013/)
     // how many labels Shippo listed, of the ones that can exist: a failed box is said by itself, never counted as a label not listed (re-review 2, S5)
     expect(listedWords({ read: 1, boxes: 2, failed: 0, missing: 1 })).toBe('Shippo listed 1 of 2 labels for this shipment.')
     expect(listedWords({ read: 1, boxes: 3, failed: 1, missing: 1 })).toBe('Shippo listed 1 of 2 labels for this shipment. It lists 1 more as failed.')
