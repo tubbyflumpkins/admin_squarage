@@ -77,6 +77,10 @@ Boxes start from the order's lines (each line's product or variant set-up times 
 
 Queued per shipment (`order_emails.shipment_id`), when ticked, in the buy statement; sent after the response by `sendRow`, under the mail guard (outside production only `MAIL_ALLOWED_TO`: others show `Held`). Never built for a `voided` or `buying` shipment (`buildOrderEmail`), and "Send now" refuses one.
 
+## Carrying the set-up to production
+
+`scripts/copy-shipping-setup.ts` (rules `scripts/copyShippingSetup.ts`) copies from the copy to production, matched by id: each product's shipping with its variants' overrides (a product whole, only while the target's product and all its variants hold none; a product with overrides only when its variants are the same ones on both), photos' `option_values` into photos still `[]` (only the target product's own values), and the settings `local_delivery` and `shipping_handling` where the target has no row. **Never `ship_from`** (the studio's name, address, phone and email): the owner types it on production. Dry run unless `--production --apply --host <label>`; both connections from `neonctl` substitutions in the command (`SOURCE_DATABASE_URL`, `DATABASE_URL`), no file read; refuses one database as both; `--e2e` reads the copy into the tests' database, both from `.env.local`. Prints handles, Boxes or Freight, ids of rows with no match, counts; never a value. On 2026-12-20 the copy held no shipping set-up at all (every product "Shipping not set", no local delivery or handling row): set it on the copy first, or type it on production.
+
 ## Left for go-live
 
 Shippo's tracking webhook needs a public address (not built: Refresh tracking is by hand). A live Shippo account must have UPS and USPS activated (the test account had UPS "not yet registered"). The studio's email goes in Settings (Ships from).
