@@ -350,6 +350,9 @@ function Unsettled({ shipment }: { shipment: ShipmentView }) {
           {old && <ConfirmButton stayMs={CONFIRM_STAYS_MS} label="Release this attempt" confirmLabel="Release it for good?" busy={release.busy} onConfirm={() => void release.run({ shipmentId: shipment.id })} />}
         </span>
         {old && <span>Only do this if no label arrived. If one shows up later in Shippo, void it there.</span>}
+        {/* Nothing in the code can keep this rule (the row does not hold which Shippo key made the attempt), so it is said where the button is pressed:
+            the check before a release asks THIS machine's Shippo account, and a copy of the office on a test key would find nothing and release a real purchase */}
+        {old && <span>Release it only on the machine that tried to buy this label. Another machine may ask a different Shippo account and find nothing.</span>}
         {(check.message ?? release.message) && <span>{check.message ?? release.message}</span>}
       </span>
     </Notice>

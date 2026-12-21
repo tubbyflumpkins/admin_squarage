@@ -378,6 +378,8 @@ test.describe('buying a label', () => {
 
     // the list cannot be read: the owner's press releases nothing
     await fakeShippo.list('error')
+    // the rule no code keeps is said beside the button (re-review 2, S8)
+    await expect(old.getByText('Release it only on the machine that tried to buy this label. Another machine may ask a different Shippo account and find nothing.')).toBeVisible()
     await old.getByRole('button', { name: 'Release this attempt' }).click()
     await old.getByRole('button', { name: 'Release it for good?' }).click()
     await expect(old.getByText('We could not confirm this label. Check again.').first()).toBeVisible()

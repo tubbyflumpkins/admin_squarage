@@ -358,12 +358,15 @@ describe('what the card holds back and says (I1, I2, I3, I4, I5, M1, C1)', () =>
     expect(screen.getByText(/It can be released from /)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Release it/ })).toBeNull()
+    expect(screen.queryByText(/only on the machine/)).toBeNull()
   })
 
   test('30 minutes on, the owner\'s Release is offered with its warning, and takes two presses', async () => {
     vi.mocked(releaseLabelAttempt).mockResolvedValue({ ok: true, data: { message: 'Released. You can get label prices again.' } })
     draw(view({ unsettled: shipment({ id: 'b1', status: 'buying', throughShippo: false, labelUrls: [], createdMs: Date.now() - 31 * 60_000 }) }))
     expect(screen.getByText('Only do this if no label arrived. If one shows up later in Shippo, void it there.')).toBeInTheDocument()
+    // the rule nothing else keeps, said where the button is pressed: only where the label was bought (re-review 2, S8)
+    expect(screen.getByText('Release it only on the machine that tried to buy this label. Another machine may ask a different Shippo account and find nothing.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Release this attempt' }))
     expect(releaseLabelAttempt).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Release it for good?' }))
