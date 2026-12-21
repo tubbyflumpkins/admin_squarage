@@ -471,8 +471,3 @@ export function waitedWords(days: number): string {
 /** How many days the Delivered list reaches back. */
 export const DELIVERED_LATELY_DAYS = 30
 
-/** The service word a hand-over's shipment row holds (a local delivery or a pickup done, markHandedOff), and what its button said while the order page had one. */
-export const HANDOFF: Record<'local_delivery' | 'pickup', { button: string; service: string }> = {
-  local_delivery: { button: 'Mark delivered', service: LOCAL_DELIVERY_LABEL },
-  pickup: { button: 'Mark picked up', service: 'Pickup' },
-}

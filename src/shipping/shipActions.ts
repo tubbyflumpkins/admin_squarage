@@ -9,12 +9,12 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { NOT_SET_UP as MAIL_NOT_SET_UP } from '@/mail/orderMail'
 import { sendRow } from '@/mail/orderMailLive'
 import { NOT_NOW, USPS, buyLabel, checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
-import { HANDOFF, LABEL_STANDS, MAX_LABEL_BOXES, REFUND_ASKED_WORD, failedBoxNext, reencode, refundEach, refundMeaning, refundRecordOf, restFailedWords, orderMark, plainName, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
+import { LABEL_STANDS, MAX_LABEL_BOXES, REFUND_ASKED_WORD, failedBoxNext, reencode, refundEach, refundMeaning, refundRecordOf, restFailedWords, orderMark, plainName, byHandSchema, byPrice, chosenService, decodeLabels, defaultRate, labelAddressProblem, labelsShort, parseShipTo, serviceInForce, trackedStatus, withShippoList, type PriceRow, type StoredLabels } from './labels'
 import { productShippingSchema } from './productShipping'
 import { getShippingSettings } from '@/settings/queries'
 import { database, batch, ensureShippedEmail, liveBuyDeps, sendAfterResponse } from './shipLive'
 import { boxInputOf, boxProblems, type BoxText } from './shippingSetup'
-import { addByHandBatch, deliverShipment, handOffBatch, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, undoDelivered, voidShipment, withOrderStep } from './shipStatements'
+import { addByHandBatch, deliverShipment, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, trackShipment, undoDelivered, voidShipment, withOrderStep } from './shipStatements'
 import { PURCHASE_MARK_PREFIX, SHIPPO_TIMEOUT_MS, ShippoError, failureClass, getTransaction, listLabelsOf, purchaseMark, quoteLabel, refundLabel, type Transaction } from './shippo'
 
 // The office's shipping actions, on the order page and the Shipping page. Orders section only. Buying a label spends the studio's money:
@@ -614,31 +614,6 @@ export async function addTrackingByHand(input: unknown): Promise<ActionResult> {
     if (Number(answer?.added) !== 1) return fail('Tracking with that number is added already, or one was added a moment ago. Look at the shipments first.')
     if (Number(answer?.queued) === 1) sendAfterResponse(emailId)
     return ok()
-  } catch (error) {
-    return failureOf(error)
-  }
-}
-
-const handOffSchema = z.object({ orderId: id })
-
-/**
- * "Mark delivered" / "Mark picked up": a local delivery or a pickup is done. One shipment row with no label, no carrier and no email.
- * No page calls this since the order page's Shipping card was trimmed: a local delivery or a pickup has no card, and is handed over on
- * its Status row (the order's step). The rows it made before are still shown, with their Undo delivered (removeShipment).
- */
-export async function markHandedOff(input: unknown): Promise<ActionResult> {
-  try {
-    await requireSectionForAction('orders')
-    const data = handOffSchema.parse(input)
-    const order = await readOrder(data.orderId)
-    if (!order) return fail(GONE)
-    if (order.delivery !== 'local_delivery' && order.delivery !== 'pickup') return fail('Only a local delivery or a pickup is marked this way.')
-    // Behind the order's row lock: of two presses at once the second finds the first's row. The insert's answer is the batch's second
-    const answers = await batch(handOffBatch({ id: crypto.randomUUID(), orderId: data.orderId, delivery: order.delivery, service: HANDOFF[order.delivery].service }))
-    const rows = answers[1].rows
-    revalidateOffice()
-    if (rows.length > 0) return ok()
-    return fail(order.paid && !order.cancelled ? 'That is marked already.' : 'This order is not paid, or is cancelled.')
   } catch (error) {
     return failureOf(error)
   }

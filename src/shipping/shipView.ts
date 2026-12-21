@@ -143,6 +143,8 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     releasedFound: row.status === 'voided' && stored.released !== null && stored.found && stored.refunded.length < stored.transactionIds.length,
     removed: row.status === 'voided' && stored.released === null && stored.transactionIds.length === 0,
     refund: row.status !== 'voided' || stored.transactionIds.length === 0 ? null : refundViewOf(stored, now, row.shippedDay),
+    // 'Local delivery' / 'Pickup' with no carrier: a row the old hand-over button made (nothing makes one now; a local delivery or a pickup
+    // is handed over on the order's Status row). It is still read here, so its Undo delivered stays
     removable: stored.transactionIds.length > 0 || stored.urls.length > 0 || row.status === 'buying' ? null : row.carrier === null && (row.service === 'Local delivery' || row.service === 'Pickup') ? 'Undo delivered' : 'Remove tracking',
     undoDelivered: row.status === 'delivered' && (row.shippoTransactionId !== null || row.trackingNumber !== null) && stored.released === null,
     email: emailLineOf(email, hasAddress, row.status, now),

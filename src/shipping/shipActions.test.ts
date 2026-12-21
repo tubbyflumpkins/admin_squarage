@@ -5,7 +5,7 @@ import { getTransaction, listLabelsOf, refundLabel, quoteLabel, ShippoError, SHI
 import { checkPurchase, checkReleased, releaseUnconfirmed } from './buy'
 import { decodeLabels, refundViewOf } from './labels'
 import {
-  addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel,
+  addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel,
 } from './shipActions'
 
 vi.mock('@/auth/access', () => {
@@ -63,7 +63,6 @@ const everyAction: [string, (input: unknown) => Promise<unknown>, unknown][] = [
   ['markShipmentDelivered', markShipmentDelivered, { shipmentId: 's1' }],
   ['undoShipmentDelivered', undoShipmentDelivered, { shipmentId: 's1' }],
   ['addTrackingByHand', addTrackingByHand, { orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false }],
-  ['markHandedOff', markHandedOff, { orderId: 'o1' }],
   ['sendShippedNow', sendShippedNow, { shipmentId: 's1' }],
 ]
 
@@ -91,27 +90,6 @@ describe('by hand, and the deliveries with no label', () => {
     live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: null, checkout_id: null }]]
     expect(await addTrackingByHand({ orderId: 'o1', carrier: 'X', trackingNumber: '1', trackingUrl: 'https://x.test/1', emailCustomer: false })).toEqual({ ok: false, message: 'Tracking can be added to a paid order that ships by carrier.' })
     expect(live.executed).toHaveLength(1)
-  })
-
-  test('a carrier order has no hand-off button path: Mark delivered for a shipping order is refused, nothing written', async () => {
-    live.rows = [[{ delivery: 'shipping', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'UPS Ground', checkout_id: null }]]
-    expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: false, message: 'Only a local delivery or a pickup is marked this way.' })
-    expect(live.executed).toHaveLength(1)
-  })
-
-  test('a local delivery is marked with its own words, behind the order\'s lock (two presses at once make one row); marked again, it says so (review 2, m12)', async () => {
-    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }]]
-    live.batchAnswers = [[{ rows: [] }, { rows: [{ id: 's9' }] }, { rows: [{ step: 'delivered' }] }]]
-    expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: true, data: undefined })
-    // one batch (one transaction): the order's row locked, the insert (its answer decides, at index 1), then the order's step, last; nothing written outside it
-    expect(live.batches).toHaveLength(1)
-    expect(live.batches[0]).toHaveLength(3)
-    expect(JSON.stringify((live.batches[0] as unknown[])[0])).toContain('for update')
-    expect(live.executed).toHaveLength(1)
-    live.rows = [[{ delivery: 'local_delivery', paid: true, cancelled: false, customer_name: 'P', ship_to: null, shipping_service: 'Local delivery', checkout_id: null }]]
-    live.batchAnswers = [[{ rows: [] }, { rows: [] }, { rows: [] }]]
-    expect(await markHandedOff({ orderId: 'o1' })).toEqual({ ok: false, message: 'That is marked already.' })
-    expect(live.batches.map((one) => (one as unknown[]).length)).toEqual([3, 3])
   })
 })
 

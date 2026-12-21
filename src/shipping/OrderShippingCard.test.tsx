@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
 import OrderShippingCard from './OrderShippingCard'
-import { addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markHandedOff, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel } from './shipActions'
+import { addTrackingByHand, buyShippingLabel, checkLabelPurchase, getLabelPrices, markShipmentDelivered, readShipmentLabels, refreshTracking, releaseLabelAttempt, removeShipment, sendShippedNow, undoShipmentDelivered, voidLabel } from './shipActions'
 import type { OrderShippingView, ShipmentView } from './shipView'
 
 vi.mock('./shipActions', () => ({
@@ -10,7 +10,6 @@ vi.mock('./shipActions', () => ({
   buyShippingLabel: vi.fn(),
   checkLabelPurchase: vi.fn(),
   getLabelPrices: vi.fn(),
-  markHandedOff: vi.fn(),
   markShipmentDelivered: vi.fn(),
   readShipmentLabels: vi.fn(),
   refreshTracking: vi.fn(),
@@ -263,7 +262,6 @@ describe('what an order may do', () => {
       const { unmount } = draw(view({ delivery, service: null }))
       expect(screen.queryAllByRole('button')).toEqual([])
       expect(screen.queryByText('Label to')).toBeNull()
-      expect(markHandedOff).not.toHaveBeenCalled()
       unmount()
     }
   })

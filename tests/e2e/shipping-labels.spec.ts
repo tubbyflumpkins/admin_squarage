@@ -1422,7 +1422,6 @@ test.describe('who may', () => {
       ['getLabelPrices', { orderId: order.id, boxes: [{ length: '10', width: '10', height: '10', weight: '5' }] }],
       ['buyShippingLabel', { orderId: order.id, rateId: 'x', expectedCents: 1, boxes: [E2E_BOX], known: 0, emailCustomer: true }],
       ['addTrackingByHand', { orderId: order.id, carrier: 'X', trackingNumber: '1', trackingUrl: '', emailCustomer: false }],
-      ['markHandedOff', { orderId: order.id }],
       ['readShipmentLabels', { shipmentId: 'x' }],
       ['voidLabel', { shipmentId: 'x' }],
       ['undoShipmentDelivered', { shipmentId: 'x' }],

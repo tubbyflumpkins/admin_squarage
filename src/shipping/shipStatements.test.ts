@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { COOLDOWN_SECONDS, JS_TRIM, addByHand, buyable, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, handOff, handOffBatch, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
+import { COOLDOWN_SECONDS, JS_TRIM, addByHand, buyable, addByHandBatch, addressIs, keepReleased, recordFound, refundedInFull, rememberLabels, rememberRefunded, rememberSettled, removeHandShipment, beginBuying, changeAddress, completeBought, deliverShipment, keepPending, queueShippedEmail, releaseBuying, trackShipment, undoDelivered, voidShipment } from './shipStatements'
 
 // The SQL each write sends, read as text and parameters: what a statement may touch, in which order, and under which guard.
 
@@ -215,23 +215,6 @@ describe('giving a label back, and the rest', () => {
     // the label's eligibility and the by-hand add both stand on it
     expect(q(buyable).sql).toContain(`and not ${q(refundedInFull).sql}`)
     expect(q(rememberSettled('s1', '{}')).sql).toContain("status = 'voided'")
-  })
-
-  test('a local delivery or a pickup done: one delivered row, no label, only while the order has no live shipment, and no email row at all', () => {
-    const { sql, params } = q(handOff({ id: 's1', orderId: 'o1', delivery: 'pickup', service: 'Pickup' }))
-    expect(sql).toContain("'delivered'")
-    expect(sql).toContain('o.delivery = $')
-    expect(params).toContain('pickup')
-    expect(sql).toContain("s.status not in ('voided', 'buying')")
-    expect(sql).not.toContain('order_emails')
-    expect(sql).not.toContain('label_url')
-    // behind the order's row lock, as a buy and tracking by hand are: the second of two presses at once finds the first's row (review 2, m12)
-    // the order's step follows in a third statement, last (shipSteps.test.ts)
-    const both = handOffBatch({ id: 's1', orderId: 'o1', delivery: 'pickup', service: 'Pickup' })
-    expect(both).toHaveLength(3)
-    expect(q(both[0]).sql).toBe('select id from orders where id = $1 for update')
-    expect(q(both[0]).params).toEqual(['o1'])
-    expect(q(both[1]).sql).toBe(sql)
   })
 
   test('the address is written as data and as text in ONE statement, and a paid order is marked changed', () => {
