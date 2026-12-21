@@ -871,6 +871,24 @@ describe('a voided shipment whose label still stands at Shippo: the refund never
     expect(live.executed).toHaveLength(1)
   })
 
+  test('"Refund asked for X of Y labels": Y is the labels that needed asking at this press, so a refund already under way before it is not counted (re-review 3, T2)', async () => {
+    // label 1's refund was asked before and is pending at Shippo; label 2 still stands and Shippo refuses it
+    const kept = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2'], boxes: 2, refunded: ['tx-1', 'tx-2'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDPENDING', 'SUCCESS'] })
+    const pending = tx({ id: 'tx-1', state: 'refunded', word: 'REFUNDPENDING' })
+    live.rows = [voided(kept), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([pending, tx({ id: 'tx-2' })])
+    vi.mocked(getTransaction).mockImplementation(async (id) => (id === 'tx-1' ? pending : tx({ id })))
+    vi.mocked(refundLabel).mockResolvedValue({ kind: 'refused', messages: [] })
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Refund asked for 0 of 1 labels. Label 2: Shippo refused the refund. The label may have been used. Look at it in Shippo.' })
+    expect(vi.mocked(refundLabel).mock.calls.map((call) => call[0])).toEqual(['tx-2'])
+    // and one accepted beside one already pending is 1 of 2 only when both needed asking: here label 3 is accepted, label 2 refused, label 1 was pending
+    const three = JSON.stringify({ labels: [], transactions: ['tx-1', 'tx-2', 'tx-3'], boxes: 3, refunded: ['tx-1', 'tx-2', 'tx-3'], askedAt: '2026-12-15T10:00:00.000Z', refundWord: 'SUCCESS', refundWords: ['REFUNDPENDING', 'SUCCESS', 'SUCCESS'] })
+    live.rows = [voided(three), [{ id: 's1' }]]
+    vi.mocked(listLabelsOf).mockResolvedValue([pending, tx({ id: 'tx-2' }), tx({ id: 'tx-3' })])
+    vi.mocked(refundLabel).mockImplementation(async (id) => (id === 'tx-2' ? { kind: 'refused', messages: [] } : { kind: 'accepted' }))
+    expect(await voidLabel({ shipmentId: 's1' })).toEqual({ ok: false, message: 'Refund asked for 1 of 2 labels. Label 2: Shippo refused the refund. The label may have been used. Look at it in Shippo.' })
+  })
+
   test('any other voided shipment is voided already: Shippo is not asked', async () => {
     for (const label of [null, asked(), asked({ refundWord: 'REFUNDREJECTED' })]) {
       live.rows = [voided(label)]

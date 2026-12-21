@@ -323,7 +323,8 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
     // What this press learned of each label, by Shippo's own word (or the word for a refund just accepted), and which labels gave no answer at all
     const learned = new Map<string, string>()
     const unanswered = new Set<string>()
-    let accepted = 0
+    // The labels whose refund Shippo accepted at THIS press (a refund already under way before it carries the same word, and is not one of these)
+    const accepted = new Set<string>()
     let refusedAny = false
     // The file of each label read this press, for the record of a partial void: only the labels that still stand are left to print
     const files = new Map<string, string | null>()
@@ -344,7 +345,7 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
           trouble.push(`${total > 1 ? `Label ${at + 1}: ` : ''}${asked.messages.length > 0 ? asked.messages.join(' ') : 'Shippo refused the refund. The label may have been used.'}`)
         } else {
           done.add(transactionId)
-          accepted += 1
+          accepted.add(transactionId)
           learned.set(transactionId, REFUND_ASKED_WORD)
         }
       } catch (error) {
@@ -371,14 +372,14 @@ export async function voidLabel(input: unknown): Promise<ActionResult> {
         const before = stored.refundWords.length === ids.length ? stored.refundWords : ids.map(() => stored.refundWord ?? '')
         const words = ids.map((id, at) => learned.get(id) ?? before[at])
         const { settled, refundWord, refundWords } = refundRecordOf(words)
-        const remembered = reencode(stored, { transactionIds: ids, refunded: [...new Set([...stored.refunded, ...done])], settled, refundWord, refundWords, ...(accepted > 0 ? { askedAt: new Date().toISOString() } : {}) })
+        const remembered = reencode(stored, { transactionIds: ids, refunded: [...new Set([...stored.refunded, ...done])], settled, refundWord, refundWords, ...(accepted.size > 0 ? { askedAt: new Date().toISOString() } : {}) })
         if (remembered !== null && remembered !== shipment.labelUrl) await database().execute(rememberRefunded(shipment.id, remembered, true))
         revalidateOffice()
         // Pressing Void again helps only where a label gave no answer or is still being made; a refusal is Shippo's answer, and is looked at in Shippo
         const again = unanswered.size > 0 || unfinished > 0
-        // Of the labels that needed asking this press (every one Shippo did not already show as given back)
-        const asked = ids.filter((id) => !done.has(id) || learned.get(id) === REFUND_ASKED_WORD).length
-        const said = total > 1 ? `Refund asked for ${accepted} of ${asked} labels. ${again ? 'Void again to finish. ' : ''}` : ''
+        // Of the labels that needed asking this press: every one Shippo did not already show as given back or as being given back (re-review 3, T2)
+        const asked = ids.filter((id) => !done.has(id) || accepted.has(id)).length
+        const said = total > 1 ? `Refund asked for ${accepted.size} of ${asked} labels. ${again ? 'Void again to finish. ' : ''}` : ''
         return fail(`${said}${trouble.join(' ')}${refusedAny && !again ? ' Look at it in Shippo.' : ''}`.trim())
       }
       revalidateOffice()
