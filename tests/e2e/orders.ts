@@ -119,11 +119,12 @@ export function errorsOf(page: Page): string[] {
     const from = message.location().url
     // The page's own stream log is said from a script this helper put in: it has no address of the site's
     if (!message.text().startsWith('[stream log]') && from && new URL(from).origin !== new URL(page.url()).origin) return
-    errors.push(message.text())
+    // A console line or an error's text can name an address: a token page's path is a bearer, so only its route's words are kept (safePaths)
+    errors.push(safePaths(message.text()))
     evidence(message.text())
   })
   page.on('pageerror', (error) => {
-    errors.push(error.message)
+    errors.push(safePaths(error.message))
     // Where it was thrown: a frame at the page's own address is a script written into the page (React's stream scripts).
     // The address keeps its route's words only: a token page's path is a bearer (safePaths)
     if (HYDRATION.test(error.message)) errors.push(`[thrown at] ${(error.stack ?? '').split('\n').slice(1, 4).map((line) => safePaths(line.trim().replace(/https?:\/\/[^/\s)]+/g, ''))).join(' | ')}`)

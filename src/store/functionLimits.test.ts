@@ -42,9 +42,10 @@ function resolveImport(from: string, spec: string): string | null {
 
 /**
  * A whole type-only statement, which brings no code: `type` then braces, `* as X`, `*` or one default name, then
- * `from`. Never a type declaration (`export type X = …`): what follows one is still read.
+ * `from`. Never a type declaration (`export type X = …`): what follows one is still read. A default name needs a
+ * space after `type`: `import typeGuards from …` is a default import of code whose name starts with those letters.
  */
-const TYPE_ONLY = /^\s*(?:import|export)\s+type\s*(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+)\s*from\s+(['"])[^'"]+\1;?/gm
+const TYPE_ONLY = /^\s*(?:import|export)\s+type(?:\s*\{[^}]*\}|\s*\*(?:\s+as\s+\w+)?|\s+\w+)\s*from\s+(['"])[^'"]+\1;?/gm
 /** Every way a file names another: `from`, `import(…)`, a bare `import`, `require(…)`. */
 const SPECIFIER = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)(['"])([^'"]+)\1/g
 
@@ -104,9 +105,14 @@ test('the scan reads every way of importing, and skips type-only statements', ()
     'export type X = { a: string }',
     "export { y } from './afterTypeDeclaration'",
     "import type * as T from './typeNamespace'",
+    "import type Default from './typeDefault'",
+    "import type{ E } from './typeNoSpaceBraces'",
+    // A default import whose NAME starts with `type` brings code: `type` is the keyword only with a space (or a brace or star) after it
+    "import typeGuards from './nameStartsWithType'",
+    "export typeof from './alsoCode'",
   ].join('\n')
   const found = [...sample.replace(TYPE_ONLY, '').matchAll(SPECIFIER)].map((m) => m[2])
-  expect(found).toEqual(['./named', './sideEffect', './lazy', './required', './reexport', './afterTypeDeclaration'])
+  expect(found).toEqual(['./named', './sideEffect', './lazy', './required', './reexport', './afterTypeDeclaration', './nameStartsWithType', './alsoCode'])
 })
 
 test('no layout, template or default file reaches Stripe, Shippo or Resend', () => {
