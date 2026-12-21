@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import { E2E_FAKE_STRIPE, E2E_WEBHOOK_SECRET } from '../../scripts/e2eEnv'
-import type { FakeCall, FakeEvent } from '../../scripts/fakeStripe'
+import type { FakeCall, FakeEvent, FakePromotion } from '../../scripts/fakeStripe'
 
 // The fake Stripe the run's server talks to (scripts/fakeStripe.ts, started by scripts/e2e-server.ts). A spec
 // reads what it was sent and sets what it answers next. One worker: the specs take it one at a time.
@@ -17,7 +17,7 @@ export const fakeStripe = {
   /** Every Stripe call since the last reset. */
   calls: async () => (await control('requests')) as FakeCall[],
   /** What the next calls answer, until reset. */
-  answer: (next: { create?: 'ok' | 'error' | 'nosecret'; expire?: 'ok' | 'error'; update?: 'ok' | 'error' | 'after'; address?: 'ok' | 'refuse'; read?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean }) => control('answer', next),
+  answer: (next: { create?: 'ok' | 'error' | 'nosecret'; expire?: 'ok' | 'error'; update?: 'ok' | 'error' | 'after'; address?: 'ok' | 'refuse'; read?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean; promotion?: 'ok' | 'error' }) => control('answer', next),
   /** A session the fake holds, made by it or invented. */
   session: (id: string, status: 'open' | 'complete' | 'expired') => control('sessions', { id, status }),
   /**
@@ -47,6 +47,17 @@ export const fakeStripe = {
    */
   complete: async (id: string, over: { broken?: string[]; paymentStatus?: string; type?: string; rate?: 'second' | 'none'; taxCents?: number; email?: string | null; name?: string; intent?: string; subtotalCents?: number; shippingCents?: number; currency?: string } = {}) =>
     (await control('complete', { id, ...over })) as { event: string; intent: string },
+  /**
+   * The customer applies a discount code to the open session `id` on the page (/__fake/apply; no call of the app carries it):
+   * `percentOff` off its lines (10 with none), by the promotion code `promotion`. Answers whether the session took it: a
+   * session not made to take codes (a link's) refuses, as Stripe does, unless `force` (a session changed outside the app).
+   */
+  apply: async (id: string, over: { promotion?: string; percentOff?: number; force?: boolean } = {}): Promise<boolean> => {
+    const response = await fetch(`${E2E_FAKE_STRIPE}/__fake/apply`, { method: 'POST', body: JSON.stringify({ id, ...over }) })
+    return response.ok
+  },
+  /** Every promotion code the fake made since the last reset. */
+  promotions: async () => (await control('promotions')) as FakePromotion[],
   /** A refund or dispute for a payment intent, held until deliverHeld; the charge names `orderId` in its metadata when given. */
   charge: async (over: { type: 'refund' | 'dispute'; intent: string; orderId?: string; amount?: number; refunded?: number }) => (await control('charge', over)) as { event: string },
   /** A session's client secret as the fake holds it (read straight from it, as Stripe's GET answers; recorded as a call). */

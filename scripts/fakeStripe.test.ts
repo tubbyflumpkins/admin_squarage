@@ -4,10 +4,10 @@ import type { AddressInfo } from 'node:net'
 import { fingerprinted } from '@/payments/fingerprint'
 import { sessionRequest } from '@/payments/session'
 import { elementsSessionRequest, linesPart, shippingPart, type ElementsUpdate } from '@/payments/elementsSession'
-import { checkoutPayments, eventReader, payments, SessionNotOpen, STRIPE_API_VERSION, taxReadiness, type CheckoutPayments, type Payments, type StripeEvent } from '@/payments/stripe'
+import { checkoutPayments, eventReader, payments, promotionCodes, SessionNotOpen, STRIPE_API_VERSION, taxReadiness, type CheckoutPayments, type Payments, type PromotionCodeRequest, type StripeEvent } from '@/payments/stripe'
 import { linesHash } from '@/store/linesHash'
 import { E2E_STRIPE_KEY, E2E_WEBHOOK_SECRET } from './e2eEnv'
-import { startFakeStripe, type FakeCall, type FakeEvent } from './fakeStripe'
+import { FAKE_COUPON, startFakeStripe, type FakeCall, type FakeEvent, type FakePromotion } from './fakeStripe'
 
 vi.mock('@/db', () => ({ db: null }))
 
@@ -342,5 +342,128 @@ describe('its own checkout.session.expired events', () => {
       await control('answer', { read: 'error' })
       await expect(stripe.readSession(id)).rejects.toBeDefined()
     })
+  })
+})
+
+// Discount codes: promotion codes made through the real SDK, and a session a code was applied to
+describe('promotion codes', () => {
+  const env = () => ({ STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base })
+  const asked = (over: Partial<PromotionCodeRequest> = {}): PromotionCodeRequest => ({ code: 'WELCOME10-AAAAAA', coupon: FAKE_COUPON, expiresAt: new Date('2027-01-15T12:00:00Z'), maxRedemptions: 1, subscriberId: 'subscriber-row-1', ...over })
+
+  test('a code is made under the coupon the fake knows: its id, the text, one use, the expiry and the subscriber id are what was sent', async () => {
+    const codes = promotionCodes(env())!
+    expect(await codes.createPromotionCode(asked())).toEqual({ kind: 'made', id: 'promo_fake1', code: 'WELCOME10-AAAAAA' })
+    const [call] = (await control('requests')) as FakeCall[]
+    expect(call.path).toBe('/v1/promotion_codes')
+    expect(Object.fromEntries(call.form)).toEqual({
+      'promotion[type]': 'coupon', 'promotion[coupon]': FAKE_COUPON, code: 'WELCOME10-AAAAAA', expires_at: String(Date.parse('2027-01-15T12:00:00Z') / 1000), max_redemptions: '1', 'metadata[subscriber_id]': 'subscriber-row-1',
+    })
+    expect((await control('promotions')) as FakePromotion[]).toEqual([{ id: 'promo_fake1', code: 'WELCOME10-AAAAAA', coupon: FAKE_COUPON, expiresAt: Date.parse('2027-01-15T12:00:00Z') / 1000, maxRedemptions: 1, metadata: { subscriber_id: 'subscriber-row-1' } }])
+  })
+
+  test('the same text again, in any case, is taken: refused by the create and found by the read that follows it', async () => {
+    const codes = promotionCodes(env())!
+    await codes.createPromotionCode(asked())
+    expect(await codes.createPromotionCode(asked({ code: 'WELCOME10-AAAAAA', subscriberId: 'subscriber-row-2' }))).toEqual({ kind: 'taken' })
+    const calls = (await control('requests')) as FakeCall[]
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(['POST /v1/promotion_codes', 'POST /v1/promotion_codes', 'GET /v1/promotion_codes'])
+    expect(Object.fromEntries(calls[2].form)).toEqual({ code: 'WELCOME10-AAAAAA', active: 'true', limit: '1' })
+    expect((await control('promotions')) as FakePromotion[]).toHaveLength(1)
+    expect(await codes.createPromotionCode(asked({ code: 'WELCOME10-BBBBBB', subscriberId: 'subscriber-row-2' }))).toMatchObject({ kind: 'made', id: 'promo_fake2' })
+  })
+
+  test('a coupon the fake does not know is refused as Stripe refuses a missing one, and nothing is made', async () => {
+    const answer = await promotionCodes(env())!.createPromotionCode(asked({ coupon: 'some-other-coupon' }))
+    expect(answer.kind).toBe('refused')
+    expect((await control('promotions')) as FakePromotion[]).toEqual([])
+    expect(((await control('requests')) as FakeCall[]).map((call) => call.method)).toEqual(['POST'])
+  })
+
+  test('told to fail, the create answers 500 and the call throws', async () => {
+    await control('answer', { promotion: 'error' })
+    await expect(promotionCodes(env())!.createPromotionCode(asked())).rejects.toBeDefined()
+    expect((await control('promotions')) as FakePromotion[]).toEqual([])
+  })
+
+  test('reset forgets every code', async () => {
+    await promotionCodes(env())!.createPromotionCode(asked())
+    await control('reset', {})
+    expect((await control('promotions')) as FakePromotion[]).toEqual([])
+    expect(await promotionCodes(env())!.createPromotionCode(asked())).toMatchObject({ kind: 'made', id: 'promo_fake1' })
+  })
+})
+
+describe('a session a discount code was applied to', () => {
+  let received: StripeEvent[] = []
+  let sink: Server
+  let to: string
+  beforeAll(async () => {
+    sink = createServer((request, response) => {
+      let body = ''
+      request.on('data', (chunk) => (body += chunk))
+      request.on('end', () => {
+        received.push(eventReader({ STRIPE_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET })!.read(body, request.headers['stripe-signature'] as string))
+        response.writeHead(200).end('{}')
+      })
+    })
+    await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', () => resolve()))
+    to = `http://127.0.0.1:${(sink.address() as AddressInfo).port}/api/stripe/webhook`
+  })
+  afterAll(() => new Promise<void>((resolve) => sink.close(() => resolve())))
+  beforeEach(() => {
+    received = []
+  })
+
+  const checkout = { checkoutId: 'checkout-1', orderId: 'order-1', statusToken: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345', lines: [{ variantId: 'variant-1', productId: 'product-1', title: 'Pin', variantTitle: 'Default Title', quantity: 10, unitCents: 1_000 }], expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000), delivery: 'ship' as const }
+  const CA = { name: 'Pat Invented', address: { line1: '1 Invented Way', city: 'Los Angeles', state: 'CA', postal_code: '90012', country: 'US' as const } }
+  const made = async (kind: 'cart' | 'link') => (await store.createSession(elementsSessionRequest({ ...checkout, kind }, { tax: true, pickupLocation: null }, { siteUrl: 'http://127.0.0.1:3199' }))).id
+  const sessionAt = async (id: string) => (await (await fetch(`${base}/v1/checkout/sessions/${id}`)).json()) as Record<string, never>
+  const apply = (body: unknown) => fetch(`${base}/__fake/apply`, { method: 'POST', body: JSON.stringify(body) })
+
+  test("a cart's session takes a code, as the customer applying one on the page: 10% off the lines, nothing off the shipping, the tax on what is left; the update's answer says so", async () => {
+    const id = await made('cart')
+    expect((await sessionAt(id)).allow_promotion_codes).toBe(true)
+    expect((await apply({ id })).status).toBe(200)
+    const updated = await store.updateSession(id, shippingPart(CA, [{ kind: 'carrier', label: 'Standard', amountCents: 1500 }], { tax: true }))
+    // 10,000 of lines, 1,000 off, 1,500 of shipping: tax on 10,500
+    const tax = Math.round(10_500 * 0.1025)
+    expect(updated).toMatchObject({ subtotalCents: 10_000, discountCents: 1_000, shippingCents: 1_500, taxCents: tax, totalCents: 10_500 + tax })
+    const held = await sessionAt(id)
+    expect(held).toMatchObject({ amount_subtotal: 10_000, amount_total: 10_500 + tax, total_details: { amount_discount: 1_000, amount_shipping: 1_500, amount_tax: tax }, discounts: [{ coupon: FAKE_COUPON, promotion_code: 'promo_fakeApplied' }] })
+  })
+
+  test('the paid event of a discounted session carries the discount, the promotion code and the lowered total', async () => {
+    await control('events', { to, secret: E2E_WEBHOOK_SECRET, prefix: 'evt_unitFake', when: 'held' })
+    const id = await made('cart')
+    await store.updateSession(id, shippingPart({ ...CA, address: { ...CA.address, state: 'TX', city: 'Austin', postal_code: '78701' } }, [{ kind: 'carrier', label: 'Standard', amountCents: 1500 }], { tax: true }))
+    await apply({ id, promotion: 'promo_unitGiven1', percentOff: 25 })
+    await control('complete', { id })
+    await control('deliver', {})
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const object = received[received.length - 1].data.object as Record<string, any>
+    expect(object).toMatchObject({ payment_status: 'paid', amount_subtotal: 10_000, amount_total: 9_000, total_details: { amount_discount: 2_500, amount_shipping: 1_500, amount_tax: 0 }, discounts: [{ coupon: FAKE_COUPON, promotion_code: 'promo_unitGiven1' }] })
+    expect(object.shipping_cost.amount_subtotal).toBe(1_500)
+  })
+
+  test("a link's session takes none: the apply is refused as Stripe refuses it, and the session stays as it was; told to force it (a session changed outside the app), it is discounted all the same", async () => {
+    const id = await made('link')
+    expect((await sessionAt(id)).allow_promotion_codes).toBeNull()
+    const refused = await apply({ id })
+    expect(refused.status).toBe(400)
+    expect(await sessionAt(id)).toMatchObject({ amount_total: 10_000, total_details: { amount_discount: 0 }, discounts: [] })
+    expect((await apply({ id, force: true })).status).toBe(200)
+    expect(await sessionAt(id)).toMatchObject({ amount_total: 9_000, total_details: { amount_discount: 1_000 } })
+  })
+
+  test('a session with no code applied says no discount: 0 and an empty list', async () => {
+    const id = await made('cart')
+    expect(await sessionAt(id)).toMatchObject({ total_details: { amount_discount: 0 }, discounts: [] })
+  })
+
+  test('a code is applied only to an open session the fake holds', async () => {
+    expect((await apply({ id: 'cs_test_e2eInventedNever' })).status).toBe(404)
+    const id = await made('cart')
+    await control('sessions', { id, status: 'complete' })
+    expect((await apply({ id })).status).toBe(400)
   })
 })
