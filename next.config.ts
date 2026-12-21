@@ -42,6 +42,13 @@ const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || '.next',
   poweredByHeader: false,
   images: { remotePatterns: photoPatterns(PHOTO_HOST) },
+  // The store's photo route (/api/store/photo/<id>) reads public/photo-backup/ from the function's disk while
+  // PHOTO_BACKUP=on. On Vercel a file is there only if the build traced it into the function. The tracer finds the
+  // folder today by following join(process.cwd(), 'public', …); this names it so a change to the route cannot
+  // drop it unseen (src/store/photoTracing.test.ts). Keys are route globs, so the brackets are escaped.
+  outputFileTracingIncludes: {
+    '/api/store/photo/\\[id\\]': ['./public/photo-backup/**/*'],
+  },
   async headers() {
     return [
       { source: '/:path*', headers: SECURITY_HEADERS },
