@@ -40,8 +40,11 @@ function resolveImport(from: string, spec: string): string | null {
   return null
 }
 
-/** A whole type-only statement (`import type …` or `export type … from`), which brings no code. */
-const TYPE_ONLY = /^\s*(?:import|export)\s+type\s[^;]*?from\s+(['"])[^'"]+\1;?/gm
+/**
+ * A whole type-only statement, which brings no code: `type` then braces, `* as X`, `*` or one default name, then
+ * `from`. Never a type declaration (`export type X = …`): what follows one is still read.
+ */
+const TYPE_ONLY = /^\s*(?:import|export)\s+type\s*(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+)\s*from\s+(['"])[^'"]+\1;?/gm
 /** Every way a file names another: `from`, `import(…)`, a bare `import`, `require(…)`. */
 const SPECIFIER = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)(['"])([^'"]+)\1/g
 
@@ -97,9 +100,13 @@ test('the scan reads every way of importing, and skips type-only statements', ()
     "const lazy = await import('./lazy')",
     "const old = require(\"./required\")",
     "export { d } from './reexport'",
+    // A type declaration is not a type-only import: what follows it is still read
+    'export type X = { a: string }',
+    "export { y } from './afterTypeDeclaration'",
+    "import type * as T from './typeNamespace'",
   ].join('\n')
   const found = [...sample.replace(TYPE_ONLY, '').matchAll(SPECIFIER)].map((m) => m[2])
-  expect(found).toEqual(['./named', './sideEffect', './lazy', './required', './reexport'])
+  expect(found).toEqual(['./named', './sideEffect', './lazy', './required', './reexport', './afterTypeDeclaration'])
 })
 
 test('no layout, template or default file reaches Stripe, Shippo or Resend', () => {
