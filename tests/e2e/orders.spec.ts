@@ -7,10 +7,9 @@ import { paidLine, stateAfterStock } from '@/orders/rules'
 import { addLine, cancelOrderRow, lockOrder, newOrderRows, orderWrite, payOrder, reconcileBuildTasks, saveLine, unpayOrder } from '@/orders/statements'
 import { newOrderPaid } from '@/payments/statements'
 import { Client } from '@neondatabase/serverless'
-import { actionAnswer } from './actionAnswer'
 import { LINKS_PREFIX, deleteCollectionsNamed, deleteE2ELinks, deleteProductsNamed, e2eDatabase as database, e2eDatabaseAddress, insertE2ELink } from './database'
 import {
-  CHAIRS_TASK, CHUCK_TASK, PREFIX, SHAPES, addShapedLines, addTwoLines, card, errorsOf, expectSettled, linesOf, makeOrder, ownRows,
+  CHAIRS_TASK, CHUCK_TASK, PREFIX, SHAPES, addShapedLines, addTwoLines, callAction, card, errorsOf, expectSettled, linesOf, makeOrder, ownRows,
   paidOf, putSetting, readNumbers, readSetting, send, storedOrder, tasksIn, type StoredOrder,
 } from './orders'
 import { sessionCookie } from './session'
@@ -252,21 +251,21 @@ test('a creator sees nothing of an order but a to-do and its label as plain text
 
   // Called straight, as the page's own code would: each is refused and nothing changes
   const at = `/orders/${order.id}`
-  expect(await actionAnswer(page, baseURL, at, 'orders/actions.ts', 'saveOrderDetails', { id: order.id, customerName: `${PREFIX}taken`, customerEmail: '', customerPhone: '', delivery: 'pickup', channel: '', shipName: '', line1: 'x', line2: '', city: '', state: '', postalCode: '' })).toContain('You cannot do that.')
-  expect(await actionAnswer(page, baseURL, at, 'orders/actions.ts', 'deleteOrder', { id: order.id })).toContain('You cannot do that.')
-  expect(await actionAnswer(page, baseURL, at, 'projects/actions.ts', 'saveProjectNotes', { id: order.projectId, notes: 'Read by a creator' })).toContain('Not allowed.')
-  expect(await actionAnswer(page, baseURL, '/', 'tasks/actions.ts', 'addTask', { title: `${PREFIX}slipped in`, projectId: order.projectId })).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, at, 'orders/actions.ts', 'saveOrderDetails', { id: order.id, customerName: `${PREFIX}taken`, customerEmail: '', customerPhone: '', delivery: 'pickup', channel: '', shipName: '', line1: 'x', line2: '', city: '', state: '', postalCode: '' })).toContain('You cannot do that.')
+  expect(await callAction(page, baseURL, at, 'orders/actions.ts', 'deleteOrder', { id: order.id })).toContain('You cannot do that.')
+  expect(await callAction(page, baseURL, at, 'projects/actions.ts', 'saveProjectNotes', { id: order.projectId, notes: 'Read by a creator' })).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/', 'tasks/actions.ts', 'addTask', { title: `${PREFIX}slipped in`, projectId: order.projectId })).toContain('Not allowed.')
   const change = { id: buildId, title: `${PREFIX}renamed`, ownerId: null, dueDay: null, notes: '', projectId: order.projectId, repeat: null }
-  expect(await actionAnswer(page, baseURL, '/', 'tasks/actions.ts', 'updateTask', change)).toContain('Not allowed.')
-  expect(await actionAnswer(page, baseURL, '/', 'tasks/actions.ts', 'updateTask', { ...change, projectId: null })).toContain('Not allowed.')
-  expect(await actionAnswer(page, baseURL, '/', 'tasks/actions.ts', 'deleteTask', { id: buildId })).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/', 'tasks/actions.ts', 'updateTask', change)).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/', 'tasks/actions.ts', 'updateTask', { ...change, projectId: null })).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/', 'tasks/actions.ts', 'deleteTask', { id: buildId })).toContain('Not allowed.')
   const newEvent = {
     title: `${PREFIX}slipped in`, startDay: today, endDay: today, allDay: true, startTime: null, endTime: null,
     location: '', notes: '', repeat: null, repeatUntil: null, projectId: order.projectId,
   }
-  expect(await actionAnswer(page, baseURL, '/calendar', 'calendar/actions.ts', 'saveEvent', newEvent)).toContain('Not allowed.')
-  expect(await actionAnswer(page, baseURL, '/calendar', 'calendar/actions.ts', 'saveEvent', { ...newEvent, id: eventId, title: eventTitle, projectId: null })).toContain('Not allowed.')
-  expect(await actionAnswer(page, baseURL, '/calendar', 'calendar/actions.ts', 'deleteEvent', { id: eventId })).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/calendar', 'calendar/actions.ts', 'saveEvent', newEvent)).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/calendar', 'calendar/actions.ts', 'saveEvent', { ...newEvent, id: eventId, title: eventTitle, projectId: null })).toContain('Not allowed.')
+  expect(await callAction(page, baseURL, '/calendar', 'calendar/actions.ts', 'deleteEvent', { id: eventId })).toContain('Not allowed.')
   const [after] = await database()`select o.customer_name, o.delivery, o.address, p.name, p.notes from orders o join projects p on p.id = o.project_id where o.id = ${order.id}`
   expect(after).toEqual({ customer_name: name, delivery: 'shipping', address: '', name: label, notes: '' })
   expect(await database()`select title, notes from tasks where project_id = ${order.projectId}`).toEqual([{ title: buildTitle, notes: taskNotes }])
@@ -283,8 +282,8 @@ test('a creator sees nothing of an order but a to-do and its label as plain text
   await context.clearCookies()
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const projectPage = `/projects/${order.projectId}`
-  expect(await actionAnswer(page, baseURL, projectPage, 'projects/actions.ts', 'renameProject', { id: order.projectId, name: `${PREFIX}renamed` })).toContain('This belongs to an order.')
-  expect(await actionAnswer(page, baseURL, projectPage, 'projects/actions.ts', 'deleteProject', { id: order.projectId })).toContain('This belongs to an order.')
+  expect(await callAction(page, baseURL, projectPage, 'projects/actions.ts', 'renameProject', { id: order.projectId, name: `${PREFIX}renamed` })).toContain('This belongs to an order.')
+  expect(await callAction(page, baseURL, projectPage, 'projects/actions.ts', 'deleteProject', { id: order.projectId })).toContain('This belongs to an order.')
   expect((await database()`select name from projects where id = ${order.projectId}`)[0]?.name).toBe(label)
 
   // An admin opening the project's address lands on the order
@@ -369,9 +368,9 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   await expect(task).toBeHidden()
   const at = `/orders/${order.id}`
   const chuckTask = String(made[0].task)
-  expect(await actionAnswer(page, baseURL, at, 'tasks/actions.ts', 'deleteTask', { id: chuckTask })).toContain("This is an order's build task. Mark the item From stock on the order.")
+  expect(await callAction(page, baseURL, at, 'tasks/actions.ts', 'deleteTask', { id: chuckTask })).toContain("This is an order's build task. Mark the item From stock on the order.")
   const moved = { id: chuckTask, title: CHUCK_TASK, ownerId: creator.id, dueDay, notes: '', projectId: null, repeat: 'weekly' }
-  expect(await actionAnswer(page, baseURL, at, 'tasks/actions.ts', 'updateTask', moved)).toContain('"ok":true')
+  expect(await callAction(page, baseURL, at, 'tasks/actions.ts', 'updateTask', moved)).toContain('"ok":true')
   expect(await database()`select project_id, repeat from tasks where id = ${chuckTask}`).toEqual([{ project_id: order.projectId, repeat: null }])
 
   // The due day changed in place: both open tasks move with it
@@ -513,7 +512,7 @@ test('marked paid twice at once, an order gets one build task for each line; lin
   await putSetting('lead_time_days', '30')
   await putSetting('build_owner_id', null)
   const at = `/orders/${order.id}`
-  const act = (name: string, input: unknown) => actionAnswer(page, baseURL, at, 'orders/actions.ts', name, input)
+  const act = (name: string, input: unknown) => callAction(page, baseURL, at, 'orders/actions.ts', name, input)
 
   // A day after today is refused, and nothing is paid
   expect(await act('markOrderPaid', { id: order.id, paidDay: addDays(today, 1), paidVia: 'cash' })).toContain('Pick today or a day before it.')
@@ -827,7 +826,7 @@ test('a line picked from a product keeps its title, collection and price: the pr
     await expect(form).toBeHidden()
     expect(await readNumbers(page)).toEqual(paid)
   }
-  const catalog = (name: string, input: unknown) => actionAnswer(page, baseURL, '/products', 'catalog/actions.ts', name, input)
+  const catalog = (name: string, input: unknown) => callAction(page, baseURL, '/products', 'catalog/actions.ts', name, input)
   const details = { id: product.id, handle: product.handle, collectionId: collection.id, description: '', sizeText: '', productType: '', tags: '' }
   expect(await catalog('saveProductDetails', { ...details, title: `${CATALOG}Chuck renamed ${tag}` })).toContain('"ok":true')
   await unchanged(true)
@@ -843,12 +842,12 @@ test('a line picked from a product keeps its title, collection and price: the pr
   // What a form opening now would hold: the save is refused when the order is no longer this (the next test)
   const opened = { lines: kept.map((line) => ({ id: line.id, title: line.title, collection: line.collection, quantity: line.quantity, unitCents: line.unitCents, fromStock: line.fromStock })), shippingCents: 0, taxCents: 0, paid: true }
   const late = { id: null, variantId: yellow, title: `${PREFIX}Late pick`, collection: '', quantity: 1, unitCents: 100, fromStock: true }
-  const again = await actionAnswer(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, late], removed: [], shippingCents: 0, taxCents: 0, opened })
+  const again = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, late], removed: [], shippingCents: 0, taxCents: 0, opened })
   expect(again).toContain('"ok":true')
   expect((await lines())[2]).toEqual({ title: late.title, collection: '', quantity: 1, cents: 100, product: null, variant: null })
   // A line that is no longer the order's stops the whole save: nothing is written
   const never = crypto.randomUUID()
-  const gone = await actionAnswer(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, { ...kept[0], id: never, title: `${PREFIX}Never` }], removed: [], shippingCents: 9_900, taxCents: 0, opened: { ...opened, lines: [...opened.lines, { ...opened.lines[0], id: never }] } })
+  const gone = await callAction(page, baseURL, `/orders/${order.id}`, 'orders/actions.ts', 'saveOrderReceipt', { id: order.id, lines: [...kept, { ...kept[0], id: never, title: `${PREFIX}Never` }], removed: [], shippingCents: 9_900, taxCents: 0, opened: { ...opened, lines: [...opened.lines, { ...opened.lines[0], id: never }] } })
   expect(gone).toContain('An item on this order was removed. Close this and open it again.')
   expect(await lines()).toHaveLength(3)
   expect((await database()`select shipping_cents from orders where id = ${order.id}`)[0].shipping_cents).toBe(0)
@@ -1099,7 +1098,7 @@ test.describe("labs' customer links", () => {
         crypto.randomUUID(), `${LINKS_PREFIX}held`, projectId, token,
       ])
       const pid = Number((await holder.query('select pg_backend_pid() as pid')).rows[0].pid)
-      const press = () => actionAnswer(page, baseURL, '/orders', 'payments/actions.ts', 'addLinkToOrders', { token }, { data: true })
+      const press = () => callAction(page, baseURL, '/orders', 'payments/actions.ts', 'addLinkToOrders', { token }, { data: true })
       const presses = Promise.all([press(), press()])
       const waiting = async () =>
         Number((await database()`select count(*)::int as n from pg_stat_activity a where a.wait_event_type = 'Lock' and (

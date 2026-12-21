@@ -7,6 +7,7 @@ import { shortMonth, todayInStudio, type Day } from '@/kit/days'
 import { parseMoney } from '@/kit/money'
 import { buildTaskTitle, planBuildTasks, type BuildItem } from '@/orders/buildTasks'
 import { ITEM_STATES, orderLabel } from '@/orders/order'
+import { answerOf } from '../../scripts/e2eAnswer'
 import { deleteEventsTitled, deleteOrdersNamed, deleteTasksTitled, e2eDatabase as database, e2eDatabaseAddress } from './database'
 
 // What the specs that make orders share (orders.spec.ts, schedule.spec.ts). Not a spec itself.
@@ -95,11 +96,17 @@ export const card = (page: Page, title: string) => page.locator('section', { has
 
 /**
  * Calls a server action the way the page's own code does (a POST to a page with the action's id in
- * `Next-Action`), as whoever the context's cookie names, and hands back the answer's text. The id is read from
- * the build the run is serving (scripts/e2e-server.ts builds into .next-e2e), by its file (as the manifest names it,
- * relative to src/) and its export name.
+ * `Next-Action`), as whoever the context's cookie names, and hands back the action's own answer and nothing
+ * else: `{"ok":…,"message":…,"fields":…}` as text, so `toContain('"ok":true')` and `toContain('That order is gone.')`
+ * read as they look. With `{ data: true }` the answer's `data` too: only where it holds nothing but the test's own
+ * values. The id is read from the build the run is serving (scripts/e2e-server.ts builds into .next-e2e), by its
+ * file (as the manifest names it, relative to src/) and its export name.
+ *
+ * Never the whole text the server sent: that carries the page the action was posted to, drawn again, with the
+ * tests' database's real rows, and a failed assertion prints what it was given (scripts/e2eAnswer.ts). A text
+ * that cannot be read as an answer comes back as `{"unread":true,"length":n}`.
  */
-export async function callAction(page: Page, baseURL: string | undefined, at: string, file: string, name: string, input: unknown): Promise<string> {
+export async function callAction(page: Page, baseURL: string | undefined, at: string, file: string, name: string, input: unknown, keep: { data?: boolean } = {}): Promise<string> {
   const manifest = JSON.parse(readFileSync('.next-e2e/server/server-reference-manifest.json', 'utf8')) as {
     node: Record<string, { filename?: string; exportedName?: string }>
   }
@@ -110,7 +117,7 @@ export async function callAction(page: Page, baseURL: string | undefined, at: st
     data: JSON.stringify([input]),
     maxRedirects: 0,
   })
-  return response.text()
+  return answerOf(await response.text(), keep)
 }
 
 /**

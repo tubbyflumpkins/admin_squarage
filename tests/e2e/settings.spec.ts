@@ -384,7 +384,8 @@ test.describe('with JavaScript off', () => {
     expect(response.request().url()).not.toContain('?')
     expect(new URL(page.url()).search).toBe('')
     expect(response.status()).toBe(200)
-    expect(await response.text()).not.toContain(FAKE)
+    // a yes or no, never the page's text: a failed assertion prints what it was given
+    expect((await response.text()).includes(FAKE)).toBe(false)
   }
 
   test('the sign-in form posts: no password in the address', async ({ page }) => {

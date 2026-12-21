@@ -5,8 +5,9 @@
  * (revalidateOffice) it carries the page it was posted to, drawn again, with every row that page shows. The
  * tests' database is a branch of the studio's copy, so those rows hold real names (labs' customer links on
  * Orders, for one). An assertion on the whole text prints all of it when it fails, into the run's log and
- * test-results/. So a spec asserts on this instead: `ok`, the `message`, the `fields`, and the `data` only when
- * the spec asks for it (and knows it holds nothing but the test's own values).
+ * test-results/. So callAction (tests/e2e/orders.ts) hands back this and never the text: `ok`, the `message`,
+ * the `fields`, and the `data` only when the spec asks for it (and knows it holds nothing but the test's own
+ * values).
  *
  * The text is React's flight format: one row a line, `<id>:<json>`. Row 0 is the action's envelope, and its `a`
  * names the row that holds the answer (`"$@1"`). Anything that does not read that way is `{"unread":true}` with

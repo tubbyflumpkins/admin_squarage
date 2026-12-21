@@ -8,9 +8,8 @@ import { SHIPMENT_STATUSES } from '@/shipping/labels'
 import { refundedInFull as shippingRefunded, undoDelivered } from '@/shipping/shipStatements'
 import { refundedAll } from '@/orders/customer'
 import { STEPS_FOR, lineStateFor, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
-import { actionAnswer } from './actionAnswer'
 import { e2eDatabase as database } from './database'
-import { PREFIX, addTwoLines, card, errorsOf, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
+import { PREFIX, addTwoLines, callAction, card, errorsOf, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
 import { sessionCookie } from './session'
 import { admin } from './users'
 
@@ -20,8 +19,8 @@ import { admin } from './users'
 // that project's tasks after each test).
 ownRows()
 
-const orderAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => actionAnswer(page, baseURL, '/orders', 'orders/actions.ts', name, input)
-const taskAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => actionAnswer(page, baseURL, '/', 'tasks/actions.ts', name, input)
+const orderAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => callAction(page, baseURL, '/orders', 'orders/actions.ts', name, input)
+const taskAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => callAction(page, baseURL, '/', 'tasks/actions.ts', name, input)
 
 type Line = { fromStock: boolean; state: ItemState; task: 'open' | 'done' | null }
 const DAYS_BEFORE = { in_production: '2026-12-02', built: '2026-12-03', shipped: '2026-12-04', ready_for_pickup: '2026-12-04', delivered: '2026-12-05' }

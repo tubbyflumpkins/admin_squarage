@@ -4,10 +4,9 @@ import { planBuildTasks } from '@/orders/buildTasks'
 import { ITEM_STATES, orderNumber } from '@/orders/order'
 import { stateAfterTask, stateProblem, taskAfterState } from '@/orders/rules'
 import { lockOrder, orderWrite, payOrder, reconcileBuildTasks, setLineState } from '@/orders/statements'
-import { actionAnswer } from './actionAnswer'
 import { e2eDatabase as database } from './database'
 import {
-  CHAIRS_TASK, CHUCK_TASK, PREFIX, addShapedLines, addTwoLines, card, errorsOf, expectSettled, holdOrder, linesOf, makeOrder, ownRows,
+  CHAIRS_TASK, CHUCK_TASK, PREFIX, addShapedLines, addTwoLines, callAction, card, errorsOf, expectSettled, holdOrder, linesOf, makeOrder, ownRows,
   send, storedOrder, tasksIn, whileOrderLocked,
 } from './orders'
 import { sessionCookie } from './session'
@@ -36,8 +35,8 @@ async function paidOrder(name: string, opts: { ownerId?: string | null; paidDay?
 }
 
 /** An order action and a task action, called the way the pages call them, as whoever the context's cookie names. */
-const orderAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => actionAnswer(page, baseURL, '/orders/schedule', 'orders/actions.ts', name, input)
-const taskAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => actionAnswer(page, baseURL, '/', 'tasks/actions.ts', name, input)
+const orderAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => callAction(page, baseURL, '/orders/schedule', 'orders/actions.ts', name, input)
+const taskAct = (page: Page, baseURL: string | undefined, name: string, input: unknown) => callAction(page, baseURL, '/', 'tasks/actions.ts', name, input)
 
 /** A group of the Schedule's list, and a line's row in it. */
 const group = (page: Page, label: 'To make' | 'Delivered') => page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: label, exact: true }) })
