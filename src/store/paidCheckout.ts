@@ -80,6 +80,11 @@ export type PaidFacts = {
   discounted: boolean
   /** The Stripe promotion code the discount came by (`promo_…`), or null: no discount, a coupon with no code, or an entry that cannot be read. */
   promotionCodeId: string | null
+  /**
+   * Whether the session says it was made to take promotion codes (`allow_promotion_codes` exactly true): a cart's
+   * is, a link's never (elementsSession.ts). Read only where no checkout row can say whose session it was.
+   */
+  takesCodes: boolean
   /** What Stripe took for shipping, before tax: the chosen rate's amount, else total_details.amount_shipping, else 0. */
   shippingCents: number
   /** Whether the session carries a chosen shipping rate at all. */
@@ -213,6 +218,7 @@ export function checkoutEffectOf(event: StripeEvent): CheckoutEffect {
       discountCents,
       discounted: discounts.entries > 0 || discountCents > 0,
       promotionCodeId: discounts.promotionCodeId,
+      takesCodes: raw.allow_promotion_codes === true,
       shippingCents: shipping,
       hasShippingCost: cost !== null,
       rateId: rate,

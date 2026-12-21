@@ -108,15 +108,18 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
     const found = await deps.readCheckout(checkoutId)
     let batch: EventBatch
     let others: string[] = []
-    // The promotion code a CART was paid with, when it is admin's own or could not be told (a link takes no code: one
-    // paid with a discount raises its task, and its code is left alone)
-    let paidWith: string | null = null
+    // Whether the payment is a CART's: the row says so, and where no row can be read the session does (only a cart's
+    // session is made to take codes). A link takes no code: one paid with a discount raises its task, and its code is left alone
+    let cart: boolean
     if (found === 'none') {
       batch = unknownCheckoutBatch(record, checkoutId, facts.paymentIntentId, at)
+      cart = facts.takesCodes
     } else if (found === 'unreadable' || found.row.orderId === null || found.row.lines.length === 0 || (found.row.kind === 'link' && (found.row.shareToken === null || found.row.shareOption === null))) {
       batch = unusableCheckoutBatch(record, checkoutId, facts.paymentIntentId, at)
+      cart = found === 'unreadable' ? facts.takesCodes : found.row.kind === 'cart'
     } else {
       const { row } = found
+      cart = row.kind === 'cart'
       // A link's checkout: the link as it is NOW against what it was when the checkout was made, and the sessions to end after
       let linkChanged = false
       let linkName = ''
@@ -128,7 +131,6 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
         linkName = linkCustomerName(rows, row.shareOption!)
         others = await links.openSessions(row.shareToken!, row.id)
       }
-      if (row.kind === 'cart' && own !== null) paidWith = facts.promotionCodeId
       const flags = checkPaid(row, facts, linkChanged)
       const ids = { projectId: found.projectId ?? randomUUID(), lineIds: row.lines.map(() => randomUUID()), emailId: randomUUID() }
       batch = paidCheckoutBatch(record, { row, marker: row.marker }, facts, flags, orderRecordOf(row, facts, flags, linkName, codeText), at, ids)
@@ -142,10 +144,12 @@ export async function fulfilCheckoutEvent(event: StripeEvent, checkoutId: string
         if (deps.defer) deps.defer(work)
         else await work()
       }
-      // The order is recorded: the code it was paid with is switched off if it is one admin made, after the answer, best effort
-      // (never for an event recorded already: its first delivery did this)
-      if (paidWith !== null && deps.codes && (ran.handled === 'paid' || ran.handled === 'paid_differs')) {
-        const promotionCodeId = paidWith
+      // The payment is recorded: the code a cart was paid with is switched off if it is one admin made (or the read could
+      // not tell), after the answer, best effort. Whatever the event came to: an order, a second payment of one
+      // (paid_twice), a payment with no checkout or no usable row; each used the code. Never for an event recorded
+      // already (its first delivery did this), which is what keeps a retry from doing anything twice
+      if (cart && own !== null && facts.promotionCodeId !== null && deps.codes && ran.handled !== 'duplicate') {
+        const promotionCodeId = facts.promotionCodeId
         const work = () => endOwnCode(promotionCodeId, own !== 'unread', { ownerId: at.ownerId, today: at.today }, deps)
         if (deps.defer) deps.defer(work)
         else await work()

@@ -323,7 +323,7 @@ describe('the glue', () => {
 describe('the checks, for a link', () => {
   const facts = (over: Partial<PaidFacts> = {}): PaidFacts => ({
     sessionId: 'cs_test_linkPaid', checkoutId: 'checkout-link', orderId: 'order-link', paymentIntentId: 'pi_linkPaid', currency: 'usd', totalCents: 138_500, subtotalCents: 120_000, linesHash: null, taxCents: 0,
-    amountsReadable: true, discountCents: 0, discounted: false, promotionCodeId: null, shippingCents: 18_500, hasShippingCost: true, rateId: FIXED.id, email: EMAIL,
+    amountsReadable: true, discountCents: 0, discounted: false, promotionCodeId: null, takesCodes: false, shippingCents: 18_500, hasShippingCost: true, rateId: FIXED.id, email: EMAIL,
     shipTo: { name: 'Pat Invented', address: { line1: STREET, city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }, ...over,
   })
 
@@ -400,6 +400,22 @@ describe('a link paid with a discount', () => {
     expect(answer.later).toHaveLength(1)
     for (const work of answer.later ?? []) await work()
     expect([asked, off]).toEqual([['promo_unitLink1'], []])
+  })
+
+  test('nor does a link\'s second payment, a link\'s row that cannot be used, or a link\'s session that says it takes codes', async () => {
+    const codesOf = (off: string[]) => ({ ownCode: async () => ({ code: 'WELCOME10-UNIT01' }), switchOff: async (id: string) => void off.push(id), raiseTask: async () => {}, pause: async () => {} })
+    const flagged = body('checkout.session.completed', { ...discounted(), allow_promotion_codes: true })
+    for (const stood of [
+      stand({ row: row(), projectId: 'project-link' }, { outcome: 'paid_twice' }),
+      stand({ row: row({ shareToken: null }), projectId: 'project-link' }, { outcome: 'unreadable_checkout' }),
+      stand({ row: row({ lines: [] }), projectId: 'project-link' }, { outcome: 'unreadable_checkout' }),
+    ]) {
+      const off: string[] = []
+      const answer = await post({ ...stood.deps, codes: codesOf(off) }, flagged)
+      expect(answer.status).toBe(200)
+      for (const work of answer.later ?? []) await work()
+      expect(off).toEqual([])
+    }
   })
 
   test('a link paid with none: the same statements in the same places, a discount of 0 and no code, and no email_subscribers read at all', async () => {

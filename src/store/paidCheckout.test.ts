@@ -48,6 +48,7 @@ const facts = (over: Partial<PaidFacts> = {}): PaidFacts => ({
   discountCents: 0,
   discounted: false,
   promotionCodeId: null,
+  takesCodes: true,
   shippingCents: 1500,
   hasShippingCost: true,
   rateId: STANDARD.id,
@@ -340,7 +341,7 @@ describe('reading an event', () => {
     expect(effect).toEqual({
       kind: 'paid',
       facts: {
-        sessionId: 'cs_test_current', checkoutId: 'checkout-1', orderId: 'order-1', paymentIntentId: 'pi_invented', currency: 'usd', totalCents: 51_700, subtotalCents: 50_000, linesHash: null, taxCents: 200, amountsReadable: true, discountCents: 0, discounted: false, promotionCodeId: null,
+        sessionId: 'cs_test_current', checkoutId: 'checkout-1', orderId: 'order-1', paymentIntentId: 'pi_invented', currency: 'usd', totalCents: 51_700, subtotalCents: 50_000, linesHash: null, taxCents: 200, amountsReadable: true, discountCents: 0, discounted: false, promotionCodeId: null, takesCodes: false,
         shippingCents: 1500, hasShippingCost: true, rateId: 'shr_standard', email: 'Buyer.Invented@Example.com',
         shipTo: { name: 'Pat Invented', address: { line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } },
       },
@@ -583,6 +584,11 @@ describe('a discount', () => {
       if (found.kind !== 'paid') throw new Error(`not paid: ${found.kind}`)
       return found.facts
     }
+
+    test('whether the session was made to take codes (a cart\'s is, a link\'s never): `allow_promotion_codes` exactly true', () => {
+      expect(read({ allow_promotion_codes: true }).takesCodes).toBe(true)
+      for (const not of [null, false, undefined, 'true', 1]) expect(read({ allow_promotion_codes: not }).takesCodes).toBe(false)
+    })
 
     test('Stripe\'s discount and the promotion code\'s id; the subtotal is before the discount and the total after it', () => {
       expect(read()).toMatchObject({ discountCents: 5_000, discounted: true, promotionCodeId: 'promo_invented1', subtotalCents: 50_000, totalCents: 46_500, shippingCents: 1500 })

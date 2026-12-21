@@ -582,6 +582,56 @@ describe('a code admin made is switched off after its order is recorded', () => 
     expect(off).toEqual([PROMO])
   })
 
+  // Every first handling of a paid CART payment that used the code ends the code, whether or not it made an order of its own
+  describe('a payment that made no order of its own', () => {
+    const outcomeOf = (outcome: string) => (statements: SQL[]) => { const at = recordAtOf(statements); return statements.map((_, i) => (i === at ? [{ outcome }] : i === statements.length - 1 ? [{ number: 41 }] : [])) }
+    const flagged = (over: Record<string, unknown> = {}) => body('checkout.session.completed', discounted({ allow_promotion_codes: true, ...over }))
+
+    test('a second payment for an order already paid (paid_twice), or the other event of one payment (already_paid): switched off', async () => {
+      for (const outcome of ['paid_twice', 'already_paid']) {
+        const { deps } = stand(() => ({ row: row(), projectId: 'project-unit' }), outcomeOf(outcome))
+        const { off, codes } = codesOf()
+        const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
+        expect(answer.status).toBe(200)
+        for (const work of answer.later ?? []) await work()
+        expect(off, outcome).toEqual([PROMO])
+      }
+    })
+
+    test('a checkout that does not exist, or a row that cannot be read: no row says whose session it was, so the session does (only a cart\'s is made to take codes)', async () => {
+      for (const found of ['none', 'unreadable'] as const) {
+        for (const takes of [true, false]) {
+          const { deps } = stand(() => found, outcomeOf(found === 'none' ? 'no_checkout' : 'unreadable_checkout'))
+          const { off, codes } = codesOf()
+          const answer = await post({ ...deps, codes }, takes ? flagged() : body('checkout.session.completed', discounted()))
+          expect(answer.status).toBe(200)
+          for (const work of answer.later ?? []) await work()
+          expect(off, `${found} ${takes}`).toEqual(takes ? [PROMO] : [])
+        }
+      }
+    })
+
+    test('a cart\'s row that cannot be used (no lines, no order id): switched off, by the row\'s own kind', async () => {
+      for (const over of [{ lines: [] }, { orderId: null }]) {
+        const { deps } = stand(() => ({ row: row(over), projectId: 'project-unit' }), outcomeOf('unreadable_checkout'))
+        const { off, codes } = codesOf()
+        const answer = await post({ ...deps, codes }, body('checkout.session.completed', discounted()))
+        for (const work of answer.later ?? []) await work()
+        expect(off).toEqual([PROMO])
+      }
+    })
+
+    test('such an event delivered again (recorded already) does nothing', async () => {
+      const { deps } = stand(() => 'none' as const, () => {
+        throw Object.assign(new Error('x'), { code: '22012' })
+      })
+      const { off, codes } = codesOf()
+      const answer = await post({ ...deps, codes }, flagged())
+      expect(answer.later).toBeUndefined()
+      expect(off).toEqual([])
+    })
+  })
+
   test('no discount, a discount with no promotion code, or an event already recorded: nothing is handed over and nothing is switched off', async () => {
     const duplicate = (): unknown[][] => {
       throw Object.assign(new Error('x'), { code: '22012' })
