@@ -230,12 +230,18 @@ export type Replaced = { ok: true; clientSecret: string; expiresAt: Date } | { o
  * cannot become a delivery, nor the other way), a session no longer built as one is built now (its fingerprint),
  * or an address that can no longer be priced. The order is the row, then Stripe, then Stripe's answer stored:
  *
- * 1. The row, compare-and-set: the new lines and delivery, the stored address and offers cleared, a new 4 hours.
- *    Lost: `retry`, and nothing was asked of Stripe (so a row never gets two sessions).
- * 2. The old session is expired. Paid meanwhile: the row is put back as it was (the payment was for those lines)
- *    and the answer is `closed`. Stripe not answering: the row is put back, `retry`.
- * 3. The new session is made, and its id stored on the row (compare-and-set again). Not made: the row is marked
- *    expired, so the next start call begins a new checkout. Not stored: the new session is expired.
+ * 1. The row is CLAIMED, compare-and-set, and nothing more: its marker moves and it gets a new 4 hours (the renewal
+ *    is what tells the expiry event of step 2 from Stripe's own clock: checkoutExpiredBatch). Its lines, delivery,
+ *    address and offers stay what the old session was made for. Lost: `retry`, and nothing was asked of Stripe (so a
+ *    row never gets two sessions).
+ * 2. The old session is expired. Paid meanwhile: the answer is `closed`, and the payment's order is made from the
+ *    row as it is, which is what was paid for (a payment can land while Stripe is being asked; were the new lines on
+ *    the row already, its order would list a cart nobody paid for). The row is put back as the caller read it
+ *    (its 4 hours; and its lines, where the caller had written the new ones before coming here). Stripe not
+ *    answering: the same put back, `retry`.
+ * 3. The new session is made, and stored on the row in ONE write (compare-and-set again) with everything that goes
+ *    with it: the new lines and delivery, the contact, the address and offers cleared. Not made: the row is marked
+ *    expired as it is, so the next start call begins a new checkout. Not stored: the new session is expired.
  */
 export async function replaceSession(
   row: CheckoutRow & { sessionId: string; orderId: string; statusToken: string },
@@ -254,7 +260,8 @@ export async function replaceSession(
     return { ok: false, answer: RETRY }
   }
 
-  const claimed = await tryChange(rows, row.id, row.marker, { lines: next.lines, subtotalCents: next.subtotalCents, delivery: next.delivery, contact: next.contact, shipTo: null, offers: null, expiresAt }, log, 'the checkout could not be saved')
+  // Step 1 writes only what claims the row. What the NEW session is for is written with its id, in step 3
+  const claimed = await tryChange(rows, row.id, row.marker, { expiresAt }, log, 'the checkout could not be saved')
   if (claimed === null) return { ok: false, answer: RETRY }
   const putBack = () => tryChange(rows, row.id, claimed, { lines: row.lines, subtotalCents: row.subtotalCents, delivery: row.delivery, shipTo: row.shipTo, offers: row.offers, expiresAt: row.expiresAt }, log, 'the checkout could not be put back')
 
@@ -280,7 +287,7 @@ export async function replaceSession(
     await tryChange(rows, row.id, claimed, { status: 'expired' }, log, 'the checkout could not be ended')
     return { ok: false, answer: RETRY }
   }
-  const kept = await tryChange(rows, row.id, claimed, { sessionId: made.id }, log, 'the session could not be kept')
+  const kept = await tryChange(rows, row.id, claimed, { lines: next.lines, subtotalCents: next.subtotalCents, delivery: next.delivery, contact: next.contact, shipTo: null, offers: null, sessionId: made.id }, log, 'the session could not be kept')
   if (kept === null) {
     await letGo(stripe, made.id, row.id, log)
     return { ok: false, answer: RETRY }

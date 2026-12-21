@@ -941,6 +941,73 @@ describe('closed', () => {
   })
 })
 
+// A replacement is three steps (the row claimed, the old session expired, the new one made and stored), with a call to
+// Stripe between the first two. A payment on the OLD session can land in that window, and its order is made from
+// what the row holds at that moment: so until the new session is stored, the row holds what the old session was for
+describe('the window while a session is being replaced', () => {
+  /** A checkout with an address and offers, and a spy on the row as it is when Stripe is asked to expire the old session. */
+  async function replacing() {
+    const tools = await begun()
+    await tools.address(tools.deps, tools.id)
+    const before = structuredClone(tools.row())
+    tools.deps.db.calls.length = 0
+    const seen: { row: ReturnType<typeof tools.row> | null } = { row: null }
+    const expire = tools.deps.stripe.payments.expireSession
+    return { ...tools, before, seen, expire }
+  }
+  const held = (row: { lines: unknown; subtotalCents: number; delivery: string; shipTo: unknown; offers: unknown; sessionId: string | null; status: string }) =>
+    ({ lines: row.lines, subtotalCents: row.subtotalCents, delivery: row.delivery, shipTo: row.shipTo, offers: row.offers, sessionId: row.sessionId, status: row.status })
+
+  test('when the old session is expired the row still holds the old lines, delivery, address, offers and session: only its marker and its four hours have moved; the new ones are written with the new session', async () => {
+    const { ask, deps, id, row, before, seen, expire } = await replacing()
+    deps.stripe.payments.expireSession = async (sessionId) => {
+      seen.row = structuredClone(row())
+      return expire(sessionId)
+    }
+    const answer = await ask(deps, cart([{ variantId: 'v-oak', quantity: 9 }], { checkoutId: id, delivery: 'pickup' }))
+    expect(answer.status).toBe(200)
+    expect(held(seen.row!)).toEqual(held(before))
+    expect(seen.row!.marker).not.toBe(before.marker)
+    expect(seen.row!.expiresAt.getTime()).toBeGreaterThanOrEqual(before.expiresAt.getTime())
+    // and at the end the row is what it always was after a replacement: the new cart, no address, no offers, the new session
+    const created = deps.stripe.of('create')[0]
+    expect(row()).toMatchObject({ delivery: 'pickup', subtotalCents: 180_000, shipTo: null, offers: null, sessionId: created.id, status: 'open' })
+    expect(row().lines[0].quantity).toBe(9)
+    // one write claims, one stores: the new lines travel with the new session id, in ONE write
+    const changes = deps.db.calls.filter((call) => call.op === 'change').map((call) => Object.entries(call.change!).filter(([, value]) => value !== undefined).map(([key]) => key).sort())
+    expect(changes).toEqual([['expiresAt'], ['delivery', 'lines', 'offers', 'sessionId', 'shipTo', 'subtotalCents'].sort()])
+  })
+
+  test('a payment that lands in the window (the webhook completes the row before Stripe answers the expire): the row it reads holds the lines it paid for, the answer is closed, and nothing of the new cart is ever on the row', async () => {
+    const { ask, deps, first, id, row, before, seen } = await replacing()
+    const session = deps.stripe.sessions.get(before.sessionId!)!
+    deps.stripe.payments.expireSession = async () => {
+      // The webhook's batch: it reads the row as it is NOW, makes the order from it and completes it
+      seen.row = structuredClone(row())
+      session.status = 'complete'
+      deps.db.touch(id, { status: 'completed' })
+      return 'complete'
+    }
+    expect(await ask(deps, cart([{ variantId: 'v-oak', quantity: 9 }], { checkoutId: id, delivery: 'pickup' }))).toEqual({ status: 409, body: { problem: 'closed', statusToken: first.statusToken } })
+    expect(held(seen.row!)).toEqual(held(before))
+    expect(held(row())).toEqual({ ...held(before), status: 'completed' })
+    expect(deps.stripe.of('create')).toEqual([])
+  })
+
+  test('the shipping call\'s replacement (no rates for a new address) keeps the same rule: the row holds the address that can be paid to until the new session is stored', async () => {
+    const { deps, id, row, before, seen, expire, address } = await replacing()
+    deps.stripe.payments.expireSession = async (sessionId) => {
+      seen.row = structuredClone(row())
+      return expire(sessionId)
+    }
+    deps.quote.rates = { quote: async () => 'no_rates' }
+    await address(deps, id)
+    expect(held(seen.row!)).toEqual(held(before))
+    expect(row()).toMatchObject({ shipTo: null, offers: null, status: 'open' })
+    expect(row().sessionId).not.toBe(before.sessionId)
+  })
+})
+
 describe('Stripe failing', () => {
   test('the read fails: 503, nothing changes', async () => {
     const { ask, deps, id, row } = await begun()
