@@ -37,7 +37,7 @@ scripts/fakeShippo.ts        tests only: a fake Shippo (modes: ok, error, slow, 
 scripts/buildZipCentres.ts   rebuilds californiaZips.ts from the Census file
 src/shipping/ShippingCard.tsx and its setup files, src/settings/ shipping cards   the screens ("Setting shipping")
 src/app/api/store/checkout/route.ts, .../[checkoutId]/shipping/route.ts   thin; each starts // public:
-src/store/paidCheckout.ts    pure: what a checkout's session event says, the checks (row against paid session), the order's fields, the task words
+src/store/paidCheckout.ts    pure: what a checkout's session event says (Stripe's discount and promotion code among it), the checks (row against paid session), the order's fields, the task words
 src/store/paidStatements.ts  the SQL of one paid checkout (one batch), an expiry, a payment for no checkout
 src/store/paidFulfil.ts      the glue for an event naming a checkout (no database: a spec can drive it): read the row, check, send, read again if it changed
 src/store/paidWebhook.ts     binds it to the real database and the guard's Postgres code
@@ -82,7 +82,7 @@ src/store/orderStatusLive.ts the real database and Stripe behind it; src/app/api
 
 | Flag | When | Task |
 |---|---|---|
-| `amount` | `amount_total - tax` is not the frozen subtotal + the stored offer named by `shipping_cost.shipping_rate` (0 for a pickup); an offer that cannot be found; currency not `usd` | Order #N was paid an amount that does not match its checkout. Check it before building. |
+| `amount` | `amount_total - tax` is not the frozen subtotal, less Stripe's discount, + the stored offer named by `shipping_cost.shipping_rate` (0 for a pickup); an offer that cannot be found; currency not `usd`; a discount above the subtotal or on a session whose subtotal is not ours; any discount on a link's session ("Discount codes" below) | Order #N was paid an amount that does not match its checkout. Check it before building. |
 | `delivery_choice` | rate id is a stored offer but Stripe took another shipping amount | Order #N was paid without a known delivery choice. Check what was charged for shipping. |
 | `delivery` | `ship`: rate id not among the stored `offers`, `offers` null ("address in flight"), no shipping taken, no row address, session address differs from `ship_to` (trimmed, case-insensitive, empty line 2 equal to none); `pickup`: shipping taken or an address on the session | Order #N: the paid delivery does not match the checkout. Check the address and shipping before building. The order then takes Stripe's address and shipping amount. |
 | `lines` | Stripe's `amount_subtotal` is not the row's `subtotal_cents` (or absent) | Order #N: the paid amount does not match the checkout's lines. |
@@ -168,6 +168,28 @@ A labs link (`/custom/<token>`) pays through the same checkout: the site's `/che
 - **Settings, Shipping** (`ShipFromCard`, `LocalDeliveryCard`, `HandlingCard`, each saved alone through A3's writers). Ships from has no default and says "Not set" until saved. Local delivery: on or off, a distance in whole miles, a fee (0 is Free); it says the rule as `priceShipping` has it (an address in the ship-from's state, within the distance of the ship-from ZIP, in a straight line) and says plainly when there is no ship-from or its ZIP is not in the California table. Handling is added once to each carrier price, not to local delivery or freight.
 - **Tests**: `shippingSetup.test.ts`, `shippingDraft.test.ts`, `setupActions.test.ts`, `ShippingCard.test.tsx`, `ProductGrid.test.tsx`, `settings/ShippingCards.test.tsx`; the browser spec is `tests/e2e/shipping-setup.spec.ts` (products it makes are titled `E2E shipping-setup: `; it puts the three settings back as found).
 
+## Discount codes
+
+A customer types a code on the website's checkout page and Stripe.js applies it to the session (`applyPromotionCode`). **No call of this server carries a code or a discount amount**: the discount is always Stripe's own figure, read back from Stripe.
+
+- **Only a cart takes one.** `elementsSessionRequest` sends `allow_promotion_codes: true` for `kind: 'cart'` and leaves the key out for a link (so Stripe refuses a code there). It never sends `discounts`. The flag is in the fingerprint, so a cart's session open when this shipped is replaced at its next start call.
+- **The shipping answer's `totals`** carry Stripe's `discountCents` (0 with none): `subtotalCents` is before the discount, `totalCents` after it. Stored with the offers, never compared.
+- **The paid check** (`amountMatches`, `paidCheckout.ts`): `amount_total - tax = subtotal - discount + the delivery offer`, with `0 <= discount <= subtotal` and the session's `amount_subtotal` equal to the row's. The discount is `total_details.amount_discount`; the code is `discounts[].promotion_code`, read as an id or as an object. With no discount the check is exactly what it was. **Any discount on a link's session**, even one that took nothing off, fails it: the order is still made from what Stripe took, outcome `paid_differs`, with the `amount` task.
+- **The order** holds `discount_cents` (Stripe's figure) and `discount_code`: the code's text when admin made it (found by `email_subscribers.stripe_promotion_code_id`), else the Stripe promotion code id (a code made in the Dashboard also works). Both are written by the order's own insert: no statement was added to the batch, so `recordAt` and `numberAt` are where they were. An order with no promotion code never reads `email_subscribers`.
+- **The office's money** is after the discount (`totalsOf` takes the order's `discountCents`): the Receipt card (a "Discount (CODE)" row, never a field), the list's total, Numbers' revenue and `stripeDifference`, so a discounted order is not said to differ from what Stripe took. The status answer and the emails already took it off. **A payment link (`/pay`) never reads a discount**: it charges lines, shipping and tax (`linkProblem` hands `totalsOf` only those).
+- **Welcome codes** are made by the email-capture endpoint behind `DISCOUNT_CODES` (the `email-capture` skill): `shopify` when unset (exactly the old path), `stripe` for one promotion code per subscriber under `STRIPE_WELCOME_COUPON`.
+- **Tests**: `scripts/fakeStripe.ts` makes promotion codes (`POST` and `GET /v1/promotion_codes`, one coupon: `FAKE_COUPON`) and discounts a session a code was applied to (`/__fake/apply`: refused on a session made without `allow_promotion_codes` unless `force`); `fakePromotionCodes` and `state.applyCode` in `checkoutFakes.ts` are the units' stand-ins; `tests/e2e/discount.spec.ts` is the browser run.
+
+**Going live with Stripe codes**, in this order:
+
+1. **Migration `0007` first, then the code.** The schema declares `email_subscribers.stripe_promotion_code_id`, and drizzle names every declared column in an insert: this code on a database without the column fails every new subscribe (500), and fails a paid order that used a code. The migration alone changes nothing for the code running before it.
+2. In the live Stripe account make the coupon (10% off, applies to items, duration once; do not limit it to first-time customers) and put its id in `STRIPE_WELCOME_COUPON` on Production. The sandbox's coupon id goes on Preview and in `.env.local`: a coupon of the other mode is unknown to Stripe and every subscriber is stored `PENDING`.
+3. A restricted key (`rk_…`) also needs **Promotion Codes: write** (and read: telling a taken code from another refusal lists codes by text). A plain secret key needs nothing more.
+4. Set `DISCOUNT_CODES=stripe` on Production only when the website's checkout is Stripe's: a Stripe code does not work in Shopify's checkout, nor a Shopify code in Stripe's.
+5. Then, once: `scripts/import-welcome-codes.ts` gives each welcome code mailed in the last 30 days a Stripe code of the same text, one use, with the days it has left. A dry run prints counts only. `--apply --host <label>` writes; production needs `--production` with `DATABASE_URL`, `STRIPE_SECRET_KEY` (live) and `STRIPE_WELCOME_COUPON` all in the command's own environment, and a live key is refused anywhere else (`keyRule`, `scripts/importWelcomeCodes.ts`). It cannot tell a code already used in Shopify: that code works once more. **Built 2026-12-20, run by nobody yet.**
+
+Never logged: a code, a promotion code id beside an email, a coupon id. A promotion code's only metadata is the subscriber row's id.
+
 ## Answers
 
 Start: 200 with every field of the design's answer plus `publishableKey`; 401 `unauthorized`; 404 `not_found` (a link only: unknown, revoked, not payable, no such option, all one body); 422 `invalid` (the body, a cart under 50 cents or past an order's limit, a shelf link asked as `pickup`) or `empty`; 409 `closed`; 429 and 503 `retry`. Shipping: 200 `{ options, selectedId, totals }` or `no_rates`; 422 `address` with `fields`; 409 `pickup`, `expired`, `closed`. `STORE_SITE_URL` unset is 503 with one log line naming it. A pickup with the tax switch on and no `STRIPE_TAX_PICKUP_LOCATION` is refused with `retry`; with it off a pickup session has no tax details at all. The site's server must send `X-Store-Client-IP` (the customer's address) on every call: without it every customer shares one bucket, the site's own address, so 30 starts and 30 shipping calls a minute are shared by all of them. The page must also post the address again after any `retry` from either call. Limits (in memory, per instance): 30 starts a minute per customer address (`X-Store-Client-IP`, else the caller), 20 link starts a minute per link token (known or not), 12 shipping calls a minute per checkout and 30 per address, 30 wrong secrets a minute per caller.
@@ -184,7 +206,7 @@ A key, a client secret, a status token (the status call never logs one; the webh
 
 ## Environment
 
-`STORE_API_SECRET` (the bearer secret, shared with the feed), `STORE_SITE_URL` (the site's origin: the session's return address is `<origin>/checkout/done?t=<status token>`), `STORE_TEST_FLAT_RATE_CENTS` (development only), `SHIPPO_API_KEY` (a `shippo_test_` key outside production, `shippo_live_` in it; `SHIPPO_API_BASE` is the fake's address, tests only), `STORE_PHOTO_ORIGIN` and `PHOTO_BACKUP` (a frozen line's photo, as the feed), and the payments skill's Stripe variables (the publishable key is sent to the site in the start call's answer).
+`DISCOUNT_CODES` (`shopify` or `stripe`; unset is `shopify`) and `STRIPE_WELCOME_COUPON` (the coupon's id; "Discount codes" above). `STORE_API_SECRET` (the bearer secret, shared with the feed), `STORE_SITE_URL` (the site's origin: the session's return address is `<origin>/checkout/done?t=<status token>`), `STORE_TEST_FLAT_RATE_CENTS` (development only), `SHIPPO_API_KEY` (a `shippo_test_` key outside production, `shippo_live_` in it; `SHIPPO_API_BASE` is the fake's address, tests only), `STORE_PHOTO_ORIGIN` and `PHOTO_BACKUP` (a frozen line's photo, as the feed), and the payments skill's Stripe variables (the publishable key is sent to the site in the start call's answer).
 
 ## Tests
 

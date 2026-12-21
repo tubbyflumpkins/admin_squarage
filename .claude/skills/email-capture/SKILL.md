@@ -1,6 +1,6 @@
 ---
 name: email-capture
-description: Use when touching the public subscribe endpoint the website's welcome-code popup calls (/api/email-capture/public/subscribe), its CORS, rate limit or key, the welcome discount made in Shopify, the welcome email sent through Resend, or the email_subscribers table
+description: Use when touching the public subscribe endpoint the website's welcome-code popup calls (/api/email-capture/public/subscribe), its CORS, rate limit or key, the welcome discount made in Shopify or (DISCOUNT_CODES=stripe) as a Stripe promotion code, the welcome email sent through Resend, or the email_subscribers table
 ---
 
 # Email capture
@@ -17,7 +17,7 @@ src/email-capture/request.ts       readJsonBody (8 KB cap; not JSON, too large o
 src/lib/rateLimit.ts               createRateLimit: 5 a minute per IP, fixed window, bounded to 10,000 IPs (shared with the pay page)
 src/email-capture/cors.ts          allowedOrigins, corsHeaders: the old headers and origins
 src/email-capture/subscribe.ts     handleSubscribe(input, deps): every branch of the old route; keyMatches
-src/email-capture/discount.ts      createDiscountCode: the welcome discount in Shopify (makeCreateDiscountCode for tests)
+src/email-capture/discount.ts      createDiscountCode: the welcome discount in Shopify (makeCreateDiscountCode for tests); createStripeCode: the same as a Stripe promotion code (makeCreateStripeCode); discountCodesKind, discountDeps: which one the route hands in
 src/email-capture/deadline.ts      withDeadline: a signal that aborts, and an answer by then whatever the call does
 src/email-capture/welcomeEmail.email.ts  the welcome email's HTML, as the old admin renders it (an email template: the kit rule skips it)
 src/email-capture/welcomeEmail.ts  subject, sender, welcomeEmailHtml (escapes the code); sendWelcomeEmail through Resend
@@ -54,12 +54,13 @@ One known difference from the old route: a body that is not JSON, or is `null`, 
 - **Outside calls are injected** (`deps`), so tests never reach Shopify or Resend. Missing credentials, a refusal or a deadline (Shopify 15 s for all tries, Resend 10 s) behave as a failed call: `PENDING` stored, or no email. They never throw, and the answer never waits past the deadlines.
 - **Logs** carry a short reason only: never an address, the key, a code, a token or an error's message.
 - **The rate limit is in memory, per running instance**, as the old one was: on Vercel each instance counts on its own. A firewall rule is the place for a hard limit.
-- **The table** `email_subscribers` is the old admin's, used in place; its shape never changes, and rows are written as the old route wrote them.
+- **Which code** (`DISCOUNT_CODES`, read at each request): unset, empty or anything but the exact word `stripe` is **`shopify`**, and the route then hands in the Shopify maker alone: the call is exactly what it always was (no existing test changed when Stripe was added). With `stripe` the route also hands in `createStripeCode`, used in its place: one promotion code under `STRIPE_WELCOME_COUPON` (`src/payments/stripe.ts`'s `createPromotionCode`, the only way to Stripe), text `WELCOME10-` and six, three tries on a text already taken ("taken" is told by asking Stripe for the code, never by an error's words), 15 s for all tries, 30 days from now, one use, and **the subscriber row's id as its only metadata, never the email** (the maker is not given the email at all). The promotion code's id is stored beside the code. No coupon set, no key, a coupon Stripe does not know, a refusal or no answer in time: `PENDING`, as with Shopify. A `PENDING` subscriber is left alone: no code is made for them later.
+- **The table** `email_subscribers` is the old admin's, used in place, and rows are written as the old route wrote them. One column was added (migration `0007`, on the lead's ruling of 2026-12-20): `stripe_promotion_code_id`, null on every row but one that holds a Stripe code, unique where set. The paid webhook finds a code's text by it (the storefront skill, "Discount codes"). Because the schema declares it, **this code needs migration `0007` on its database**: without the column every new subscribe fails. Labs reads this database too and does not know the column, which is nullable and has no default to trip it.
 - **Nothing else of the email system is rebuilt**: no queue, no `email_sends` row, no templates table.
 
 ## Environment (names only)
 
-`EMAIL_CAPTURE_API_KEY` (the website's `NEXT_PUBLIC_EMAIL_API_KEY`), `ALLOWED_ORIGINS` (comma-separated, not trimmed; unset means the old defaults, which do not include the website's www address), `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `RESEND_REPLY_TO`, and `DATABASE_URL`. Copy their values from the old admin's Vercel project at the swap; none exists locally, and none is to be added there.
+`EMAIL_CAPTURE_API_KEY` (the website's `NEXT_PUBLIC_EMAIL_API_KEY`), `ALLOWED_ORIGINS` (comma-separated, not trimmed; unset means the old defaults, which do not include the website's www address), `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN`, `DISCOUNT_CODES` (`shopify` or `stripe`; unset is `shopify`), `STRIPE_WELCOME_COUPON` (the coupon's id, of the same Stripe mode as `STRIPE_SECRET_KEY`; only read with `stripe`), `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `RESEND_REPLY_TO`, and `DATABASE_URL`. Copy their values from the old admin's Vercel project at the swap; none exists locally, and none is to be added there.
 
 ## Traps
 
@@ -71,6 +72,6 @@ Carried over from the old contract on purpose (the owner's decision: changing th
 
 - learn whether any address is subscribed, and read its stored discount code (a stored `PENDING` comes back as the code);
 - create subscriber rows, one per new address, at 5 a minute per IP per instance, without end;
-- mint Shopify codes at that rate (10% off, once per customer, usable by any customer for 30 days);
+- mint Shopify codes at that rate (10% off, once per customer, usable by any customer for 30 days), or with `DISCOUNT_CODES=stripe` Stripe promotion codes (10% off, one use each, 30 days);
 - trigger one welcome email to an address of their choosing;
 - store any 50-character string as a subscriber's `discount_code` (the body's `discountCode`).
