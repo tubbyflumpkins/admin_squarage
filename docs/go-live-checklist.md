@@ -93,7 +93,7 @@ Names only. "Prod" is Vercel's Production, "Prev" Preview, "Local" a developer's
 | `MAIL_ALLOWED_TO` | outside production, the one address mail may reach | no | Local, Prev | unset: nothing sent outside production; ignored in production |
 | `STUDIO_TEXT_NUMBER` | the number in the Ready for pickup email | no (never written in the repo) | Prod | unset: "Reply to this email to pick a time." |
 | `LABS_URL` | Open labs link on Orders | no | Prod (set) | the link is not shown |
-| `EMAIL_CAPTURE_API_KEY`, `ALLOWED_ORIGINS` | the welcome popup's endpoint | key yes | Prod (set) | 401; without the www origin the popup fails |
+| `EMAIL_CAPTURE_API_KEY`, `ALLOWED_ORIGINS` | the welcome popup's endpoint | key yes | Prod (set) | 401; a list that is set and lacks the www origin fails the popup (unset, the default names `https://www.squarage.com`) |
 | `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN` | the popup's Shopify code, until `DISCOUNT_CODES=stripe` (2D step 5); not read after | token yes | Prod (set) | no code minted |
 | `DISCOUNT_CODES`, `STRIPE_WELCOME_COUPON` | which code a new subscriber is mailed, and the coupon a Stripe code is made under (section 2D has their table) | no | Prod: the coupon's id before the day, `DISCOUNT_CODES=stripe` only at the site's switch (2D step 5). Prev, Local: `stripe` and the sandbox's coupon | 2D's table |
 | `VERCEL_ENV`, `NODE_ENV` | set by Vercel, never by hand. Production, for the Stripe, Shippo and mail guards alike, is both `production`: a laptop is never production, whatever file it holds. One command reaches live Stripe from a laptop, the import of 2D step 6, and its `--production` flag says so itself | no | Vercel's | |
