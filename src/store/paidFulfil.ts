@@ -62,7 +62,11 @@ export type CheckoutWebhookDeps = {
   codes?: CodeWebhook
   /** Hands work to run after the webhook's answer has gone (the route schedules it with `after`); when absent it is run before the answer. */
   defer?: (work: () => Promise<void>) => void
-  /** One line of the log, never holding a customer field, a token or a whole id (console.error when left out). */
+  /**
+   * One line of the log, never holding a customer field or a token, and no whole id but one: a promotion code that
+   * could not be switched off is named by its whole id (`promo_…`), which is what Stripe's Dashboard finds it by
+   * and says nothing of a customer (console.error when left out).
+   */
   log?: (line: string) => void
   /** Whether a failed write is the guard's (the row changed since it was read): the code `22P02`. */
   isChanged: (error: unknown) => boolean
