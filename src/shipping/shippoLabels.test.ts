@@ -2,6 +2,7 @@
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { startFakeShippo } from '../../scripts/fakeShippo'
+import { MAX_LABEL_BOXES } from './labels'
 import {
   ShippoError,
   findPurchase,
@@ -252,18 +253,58 @@ describe('a rate tied to its order, and what Shippo holds for it (C1, I2)', () =
     expect((await getTransactionWithSiblings(bought.transactions[0].id, opts())).map((t) => t.id).sort()).toEqual(bought.transactions.map((t) => t.id).sort())
   })
 
-  test('only a rate\'s own transactions count, whatever the list returns (a filter that were ignored)', async () => {
+  test('the rate\'s list is not taken on trust: a row of another rate, a row that names no rate, a row that cannot be read or a list with more pages THROWS, never a shorter list that looks whole (re-review R1)', async () => {
     const rate = await priced()
     const foreign = { object_id: 'tx-other', status: 'SUCCESS', rate: 'rate_of_another_order', metadata: '', tracking_number: 'T', label_url: 'https://l.test/x.pdf' }
     const mine = { object_id: 'tx-mine', status: 'SUCCESS', rate: rate.rateId, metadata: '', tracking_number: 'T2', label_url: 'https://l.test/y.pdf' }
-    const fake = (async () => Response.json({ results: [foreign, mine], next: null })) as unknown as typeof fetch
-    const listed = await listRateTransactions(rate.rateId, { env: { SHIPPO_API_KEY: TEST }, fetch: fake })
-    expect(listed.map((t) => t.id)).toEqual(['tx-mine'])
-    // and none of another order's labels is pulled in as a sibling
+    const answering = (body: unknown) => ({ env: { SHIPPO_API_KEY: TEST }, fetch: (async () => Response.json(body)) as unknown as typeof fetch })
+    // whole and this rate's: taken (a row's rate as an object is read too)
+    expect((await listRateTransactions(rate.rateId, answering({ results: [mine, { ...mine, object_id: 'tx-2', rate: { object_id: rate.rateId } }], next: null }))).map((t) => t.id)).toEqual(['tx-mine', 'tx-2'])
+    expect(await listRateTransactions(rate.rateId, answering({ results: [], next: null }))).toEqual([])
+    // the filter ignored: another rate's row is in the answer
+    await expect(listRateTransactions(rate.rateId, answering({ results: [foreign, mine], next: null }))).rejects.toMatchObject({ kind: 'malformed' })
+    // the page size ignored: there is a next page
+    await expect(listRateTransactions(rate.rateId, answering({ results: [mine], next: 'https://api.goshippo.com/transactions/?page=2' }))).rejects.toMatchObject({ kind: 'malformed' })
+    // a row that does not say whose it is, and a row with no id
+    await expect(listRateTransactions(rate.rateId, answering({ results: [mine, { object_id: 'tx-3', status: 'SUCCESS' }] }))).rejects.toMatchObject({ kind: 'malformed' })
+    await expect(listRateTransactions(rate.rateId, answering({ results: [mine, { status: 'SUCCESS', rate: rate.rateId }] }))).rejects.toMatchObject({ kind: 'malformed' })
+    // the request asks for a page that holds every label a shipment can have (20 boxes)
+    const asked: string[] = []
+    await listRateTransactions(rate.rateId, { env: { SHIPPO_API_KEY: TEST }, fetch: (async (url: string) => (asked.push(String(url)), Response.json({ results: [] }))) as unknown as typeof fetch })
+    expect(Number(new URL(asked[0]).searchParams.get('results'))).toBeGreaterThanOrEqual(MAX_LABEL_BOXES)
+    // and where the read is best effort (the purchase, a recovery), a list that cannot be trusted adds nothing: none of another order's labels is pulled in
     const first = { ...mine, object_id: 'tx-first' }
     const sibling = (async (url: string) => (String(url).includes('?rate=') ? Response.json({ results: [foreign, first] }) : Response.json(first))) as unknown as typeof fetch
     const all = await getTransactionWithSiblings('tx-first', { env: { SHIPPO_API_KEY: TEST }, fetch: sibling })
     expect(all.map((t) => t.id)).toEqual(['tx-first'])
+  })
+
+  test('the read of the other labels at a purchase or a recovery never takes a label that carries ANOTHER shipment\'s mark; Shippo\'s siblings carry none and are taken (re-review R3)', async () => {
+    const rate = await priced()
+    const row = (id: string, metadata: string) => ({ object_id: id, status: 'SUCCESS', rate: rate.rateId, metadata, tracking_number: `T-${id}`, label_url: `https://l.test/${id}.pdf` })
+    const first = row('tx-first', 'squarage-shipment:s-mine')
+    const listed = [first, row('tx-sibling', ''), row('tx-theirs', 'squarage-shipment:s-other'), row('tx-mine-too', 'squarage-shipment:s-mine')]
+    const answering = (async (url: string) => (String(url).includes('?rate=') ? Response.json({ results: listed }) : Response.json(first))) as unknown as typeof fetch
+    const all = await getTransactionWithSiblings('tx-first', { env: { SHIPPO_API_KEY: TEST }, fetch: answering })
+    expect(all.map((t) => t.id)).toEqual(['tx-first', 'tx-sibling', 'tx-mine-too'])
+  })
+
+  test.each(['nofilter', 'smallpages'] as const)('the fake answering as a Shippo that ignored %s: the check before a buy, the void\'s read and the read after a purchase all refuse or keep what is in hand (re-review R1)', async (mode) => {
+    // another order's label is in the account
+    const other = await priced()
+    await purchaseLabel({ rateId: other.rateId, shipmentId: 's-other', parcelCount: 1 }, opts())
+    const rate = await priced(two)
+    const bought = await purchaseLabel({ rateId: rate.rateId, shipmentId: 's-two', parcelCount: 2 }, opts())
+    if (bought.kind !== 'bought') throw new Error('not bought')
+    expect(bought.transactions).toHaveLength(2)
+    await control('list', { mode })
+    await expect(listRateTransactions(rate.rateId, opts())).rejects.toMatchObject({ kind: 'malformed' })
+    await expect(listLabelsOf(bought.transactions[0].id, opts())).rejects.toMatchObject({ kind: 'malformed' })
+    // a purchase made while the list answers this way keeps the one label in hand (the record is then short, and says so)
+    const next = await priced(two)
+    if (mode === 'nofilter') await expect(listRateTransactions(next.rateId, opts()), 'a fresh rate looks used: the buy is refused, not made twice').rejects.toMatchObject({ kind: 'malformed' })
+    const again = await purchaseLabel({ rateId: next.rateId, shipmentId: 's-three', parcelCount: 2 }, opts())
+    expect(again.kind === 'bought' && again.transactions.length).toBe(1)
   })
 
   test('a 408 and a 409 do not say nothing was made: the purchase throws, the row would stay', async () => {

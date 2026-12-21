@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
+import { BAR_FITS_FROM } from '@/shell/nav'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
@@ -70,6 +71,9 @@ test('in a narrow window the bar scrolls sideways inside itself: the page is no 
   // the part of the bar that scrolls: the logo and the sections
   const scrolls = nav.locator('xpath=..')
   expect(await scrolls.evaluate((el) => el.scrollWidth > el.clientWidth), 'the bar is wider than the window here').toBe(true)
+  // it scrolls sideways only: never up and down, whatever hangs below the logo's box (re-review R9)
+  expect(await scrolls.evaluate((el) => getComputedStyle(el).overflowY)).toBe('hidden')
+  expect(await scrolls.evaluate((el) => { el.scrollTop = 50; return el.scrollTop })).toBe(0)
   await expect(last).not.toBeInViewport()
   await last.evaluate((el) => el.scrollIntoView({ inline: 'end', block: 'nearest' }))
   // (not a ratio of 1: a scroll position is a whole pixel and the link's edge is not)
@@ -79,10 +83,17 @@ test('in a narrow window the bar scrolls sideways inside itself: the page is no 
   await page.screenshot({ path: `${SHOTS}/bar-390-scrolled.png` })
   await last.click()
   await expect(page).toHaveURL(/\/emails$/)
-  // and at a desktop width nothing scrolls: every section shows at once
+  // and at a desktop width nothing scrolls and nothing is clipped: every section shows at once, and the logo's tiles can roll in from the window's edge
   await page.setViewportSize({ width: 1280, height: 900 })
   await page.goto('/')
   expect(await page.getByRole('navigation', { name: 'Sections' }).locator('xpath=..').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  expect(await page.getByRole('navigation', { name: 'Sections' }).locator('xpath=..').evaluate((el) => `${getComputedStyle(el).overflowX} ${getComputedStyle(el).overflowY}`)).toBe('visible visible')
+  // the bar fits from the width where it stops scrolling: one pixel above the switch nothing is wider than its box
+  await page.setViewportSize({ width: BAR_FITS_FROM, height: 900 })
+  expect(await page.getByRole('navigation', { name: 'Sections' }).locator('xpath=..').evaluate((el) => `${getComputedStyle(el).overflowX} ${el.scrollWidth <= el.clientWidth}`)).toBe('visible true')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await page.setViewportSize({ width: BAR_FITS_FROM - 1, height: 900 })
+  expect(await page.getByRole('navigation', { name: 'Sections' }).locator('xpath=..').evaluate((el) => getComputedStyle(el).overflowX)).toBe('auto')
   await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Emails' })).toBeInViewport({ ratio: 1 })
 })
 
