@@ -541,8 +541,9 @@ const RATE_LIST_MAX_PAGES = 5
  *
  * A LIST IN PAGES IS FOLLOWED, A FEW PAGES AT MOST (re-review 2, S1). When an answer names a `next` page (the page size asked was not honoured), the
  * next page is asked for by its number, in a request built here: the address Shippo hands back is NEVER fetched (the key must go to Shippo's own host
- * and nowhere else). Every page is held to the same rule, a failed page fails the whole read, and a row seen twice (the list moved between two asks)
- * counts once. A list still not whole after RATE_LIST_MAX_PAGES pages is `malformed`, as loudly as before: without the following, a Shippo that pages
+ * and nowhere else). Every page is held to the same rule, a failed page fails the whole read, and a row seen twice REFUSES THE READ as `malformed`
+ * (re-review 3, T3): a repeat means the list moved between two asks, so a row may have slipped between the pages unseen, and the press is simply tried
+ * again. (It also ends a Shippo that ignores `page` at the second ask.) A list still not whole after RATE_LIST_MAX_PAGES pages is `malformed`, as loudly as before: without the following, a Shippo that pages
  * at 5 would leave a shipment of 6 boxes or more that nothing here could ever void.
  */
 export async function listRateTransactions(rateId: string, options: QuoteOptions = {}): Promise<Transaction[]> {
@@ -559,7 +560,8 @@ export async function listRateTransactions(rateId: string, options: QuoteOptions
     const rows = transactionsOf(json)
     if (rows.length !== answer.results.length || rows.some((one) => one.rateId !== rateId)) throw new ShippoError('malformed', status)
     for (const one of rows) {
-      if (seen.has(one.id)) continue
+      // A row seen before: the list moved between two asks (or `page` was not honoured), and a row may have slipped between the pages unseen
+      if (seen.has(one.id)) throw new ShippoError('malformed', status)
       seen.add(one.id)
       all.push(one)
     }
