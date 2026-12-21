@@ -127,11 +127,34 @@ No Stripe key lives on the site: the publishable key comes from admin's start ca
 | `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN` | draft orders in Shopify mode | token yes | Prod: **keep** (the rollback) | |
 | `SENDER_TOKEN` | the AltMill sender's bearer | yes | Prod (unchanged) | |
 
-### 2D. Discount codes (steps to be filled at the join)
+### 2D. Discount codes
 
-Another builder is adding discount codes on its own branch. What is known now: a migration **`0007_discount_codes.sql`** and two settings, **`DISCOUNT_CODES`** and **`STRIPE_WELCOME_COUPON`**. When that branch joins `storefront`, this section gets: what each setting holds and where it is set (Prod, Prev, Local), what the migration adds and why it is safe for the live code, any Stripe Dashboard object to make (the coupon) and with which key, the order against the steps below (the migration rides in section 3 step 5 with the others, before the code reaches `main`, whatever `DISCOUNT_CODES` says: section 3), the checks, and its undo row in section 6. Until then the welcome popup keeps minting Shopify codes that the new `/checkout` cannot take.
+A welcome code is a Stripe promotion code, 10% off the items (nothing off shipping), valid 30 days, one per subscriber. Admin makes it when the website's popup subscribes someone, and mails it. The customer types it on the site's checkout; Stripe applies it. The detail is in admin's storefront skill ("Discount codes") and its email-capture skill.
 
-Known already: any active promotion code on the live Stripe account works on a cart's checkout (1B step 19), and a code that brings an order to $0 makes no order (1B step 20).
+| Name | What for | Secret | Where | Missing or wrong |
+|---|---|---|---|---|
+| `DISCOUNT_CODES` | which code a new subscriber gets: `shopify` (also when unset) or `stripe` | no | Prod: **unset until the site's switch**, then `stripe` (step 5 below). Prev and Local: `stripe` | `stripe` while the site still checks out in Shopify: the code mailed does not work there. Unset after the switch: a Shopify code is mailed, which does not work in Stripe's checkout |
+| `STRIPE_WELCOME_COUPON` | the id of the coupon every welcome code is made under; read only with `stripe` | no | Prod: the live account's coupon. Prev and Local: the sandbox's | unset, or a coupon of the other Stripe mode: no code is made, the subscriber is stored `PENDING` and gets no welcome email |
+
+**The migration.** `0007_discount_codes.sql` adds one nullable column to `email_subscribers` and one index over the rows that hold it. It writes no row and changes nothing for the code running before it. **It goes on Production before the discount-codes code reaches `main`, whatever `DISCOUNT_CODES` says**: with the code and without the column, every new sign-up from the popup answers an error, also in Shopify mode. It rides in section 3 step 5 with the others.
+
+**The steps**, in this order. Steps 1 to 3 can be done any day before; 4 to 7 belong to the site's switch (section 4C).
+
+- [ ] 1. **Migration `0007` is on Production** (section 3 step 5), before admin's deploy (4A).
+- [ ] 2. **The coupon on the live Stripe account.** In the live Dashboard make a coupon with the id `squarage-welcome-10`: 10% off, duration once, not limited to first-time customers. It exists in the sandbox only. Put its id in `STRIPE_WELCOME_COUPON` on Production.
+- [ ] 3. **The live key's permissions.** If Production's Stripe key is a restricted key, it also needs **Promotion codes: Write** (making a code and switching one off) and **Coupons: Read**. A plain secret key needs nothing more. Without them every subscriber is stored `PENDING` and no code is switched off.
+- [ ] 4. **Resend: click tracking is off for the sending domain** (in Resend, the sending domain's own settings). The welcome email's link carries the code after a `#`, which never reaches a server. With click tracking on, Resend rewrites the link and the whole of it passes through Resend.
+- [ ] 5. **At the site's switch (4C step 3), not before:** set `DISCOUNT_CODES=stripe` on admin's Production and redeploy. From then a new subscriber is mailed a Stripe code, and the Emails tab's Welcome sample shows the link as it is sent (`https://www.squarage.com/collections#discount=…`). Check it there.
+- [ ] 6. **The codes already mailed, once.** Welcome codes mailed in the last 30 days were made in Shopify and do not work in Stripe's checkout. `scripts/import-welcome-codes.ts` gives each a Stripe code of the same text for the days it has left. First the dry run, which prints counts only and writes nothing: read its counts to Dylan. **Then, on his go only,** the same command with `--apply --host <label>` and `--production`, with the database's address, the live key and the live coupon's id given in the command's own environment (the script's first lines say how; it refuses a test key on production and a live key anywhere else). If a run stops part way, run it again: it keeps what the first run made. It cannot tell a code that was already used in Shopify: that code works once more.
+- [ ] 7. **One real code, as part of section 5's website order:** subscribe in the popup with an address of Dylan's own, open the welcome email, follow its link, and see the code on the checkout with 10% off the items. After the order is paid the code reads inactive in the live Dashboard (admin switches its own code off; allow a minute).
+
+**Rules from the day on.**
+- **No code may bring an order to $0** (1B step 20). Admin's own codes cannot. A code made by hand in the Dashboard works on a cart too (1B step 19), so none is ever made at 100% off or for an amount as large as an order. There is no $0 order path: such a payment makes no order, only the "payment could not be read" to-do, and the order is typed by hand.
+- **A custom link's checkout takes no code.** A link paid with a discount all the same makes its order from what Stripe took and raises the "amount does not match" to-do.
+- **An order paid with a code gets no payment link.** The order page says why: a link would charge the full price.
+- **A to-do "A discount code could not be switched off after a payment used it…"** names a promotion code by its id: switch that code off in the Dashboard. A welcome code has no use limit of its own.
+
+**Undo.** Unset `DISCOUNT_CODES` on Production and redeploy: new subscribers get Shopify codes again. Codes already made in Stripe stay there and keep working in Stripe's checkout until they expire or are used. The migration stays; it is additive.
 
 ---
 
