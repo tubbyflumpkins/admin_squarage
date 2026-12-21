@@ -4,6 +4,7 @@ import { CONFIRM_REFRESH_LIMIT_MS, CONFIRM_REFRESH_MS } from './ConfirmingRefres
 import PayPage from './PayPage'
 import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, PAY_SHOW_FORM, TAX_AT_CHECKOUT } from './payWords'
 import { payViewOf, type PayOrder, type PayView } from './view'
+import { hydrationProblems } from '@/lib/hydrates'
 
 // The confirming page asks the server again through its action (ConfirmingRefresh, confirming.ts): stood in, so a
 // test counts the asks and says what each one answers. The token is the route's, as Next's useParams gives it
@@ -333,4 +334,10 @@ describe('the page asks again while it says it is confirming', () => {
     }
     expect(asks()).toBe(0)
   })
+})
+
+test('drawn by the server on one day and zone and by the browser on another: the customer\'s page is the same, no hydration error', async () => {
+  const { words, problems } = await hydrationProblems(() => <PayPage view={open} note={null} form={FORM} pagePath={PATH} />)
+  expect(problems).toEqual([])
+  expect(words).toContain('The payment form')
 })

@@ -2,7 +2,7 @@ import { dayOfInstant, type Day } from '@/kit/days'
 import type { Delivery } from '@/orders/order'
 import { HELD_PREFIX } from '@/mail/marks'
 import { stateOf } from '@/mail/states'
-import { decodeLabels, isLive, labelNotice, labelsShort, refundViewOf, shipStateOf, type RefundView, type ShortLabels, type ChosenService, type ShipState, type StoredShipTo } from './labels'
+import { RELEASE_AFTER_MS, decodeLabels, isLive, labelNotice, labelsShort, refundViewOf, shipStateOf, type RefundView, type ShortLabels, type ChosenService, type ShipState, type StoredShipTo } from './labels'
 
 // What the order page's Shipping card and the Shipping page are given: plain data, built from rows here (pure, so a
 // test builds it from invented rows). Never a status token, a payment, a Shippo id or a key.
@@ -29,6 +29,8 @@ export type ShipmentView = {
   short: ShortLabels | null
   /** When the row was made (ms): a `buying` row can be released 30 minutes on */
   createdMs: number
+  /** Whether those 30 minutes had passed when the row was read (the server's clock). The card's first draw uses this, never the browser's clock */
+  releasable: boolean
   /** For a voided shipment: the refund was asked (Shippo may take days to settle it) or Shippo's word says it is final; null otherwise */
   refund: RefundView | null
   /** The owner released this attempt (a kept record): the day, and Shippo's word if a transaction was kept */
@@ -139,6 +141,7 @@ export function shipmentViewOf(row: ShipmentRow, email: EmailRow, hasAddress: bo
     labelNotice: labelNotice(stored),
     short: labelsShort(stored),
     createdMs: row.createdAt.getTime(),
+    releasable: now.getTime() - row.createdAt.getTime() >= RELEASE_AFTER_MS,
     released: stored.released === null ? null : { day: dayOfInstant(new Date(stored.released.at)), word: stored.released.word ?? null },
     releasedFound: row.status === 'voided' && stored.released !== null && stored.found && stored.refunded.length < stored.transactionIds.length,
     removed: row.status === 'voided' && stored.released === null && stored.transactionIds.length === 0,

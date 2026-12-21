@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
 import ConfirmButton from '@/kit/ConfirmButton'
@@ -18,7 +18,7 @@ import TextLink from '@/kit/TextLink'
 import Toggle from '@/kit/Toggle'
 import { useToast } from '@/kit/Toast'
 import { useAction } from '@/lib/useAction'
-import { dayOfInstant, formatDay, type Day } from '@/kit/days'
+import { dayOfInstant, formatDay, formatTime, timeOfInstant, type Day } from '@/kit/days'
 import { LABEL_STANDS, MAX_LABEL_BOXES, RELEASE_AFTER_MS, failedBoxNext, listedWords, restFailedWords, statusWord } from './labels'
 import {
   addTrackingByHand,
@@ -119,7 +119,7 @@ export default function OrderShippingCard({ view, today }: { view: OrderShipping
 
         {view.labelBeforeChange && <Notice tone="danger">A label was bought for the old address. Void it and buy again.</Notice>}
         {!view.labelBeforeChange && view.trackingBeforeChange && <Notice tone="neutral">This tracking was added before the address changed.</Notice>}
-        {view.unsettled && <Unsettled shipment={view.unsettled} />}
+        {view.unsettled && <Unsettled key={view.unsettled.id} shipment={view.unsettled} />}
         {live.length > 0 && shipments}
         {buying}
         {!canShip && carrier && (
@@ -333,14 +333,24 @@ function Unsettled({ shipment }: { shipment: ShipmentView }) {
   const check = useAction(checkLabelPurchase, { onDone: (data) => toast.show(data.message) })
   const release = useAction(releaseLabelAttempt, { onDone: (data) => toast.show(data.message) })
   const releasableAt = shipment.createdMs + RELEASE_AFTER_MS
-  const old = Date.now() >= releasableAt
+  // The first draw is what the server read (`releasable`), on the server and in the browser alike: the browser's clock is never read while
+  // drawing, or the page the server sent and the one the browser makes of it could hold different elements (a hydration error). The clock is
+  // read after, by a timer that offers the release when its time comes without a reload
+  const [due, setDue] = useState(false)
+  useEffect(() => {
+    if (shipment.releasable) return
+    const timer = setTimeout(() => setDue(true), Math.max(0, releasableAt - Date.now()))
+    return () => clearTimeout(timer)
+  }, [shipment.releasable, releasableAt])
+  const old = shipment.releasable || due
   return (
     <Notice tone="danger">
       <span className="flex flex-col gap-2">
         <span>We could not confirm this label. Check again.</span>
         {!old && (
           <span>
-            It can be released from {new Date(releasableAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' })}.
+            {/* The studio's time in the kit's own words ("3:05pm"): the same on any machine, whatever its zone or locale */}
+            It can be released from {formatTime(timeOfInstant(new Date(releasableAt)))}.
           </span>
         )}
         <span className="flex flex-wrap items-center gap-3">
