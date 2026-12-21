@@ -88,6 +88,7 @@ const payRow = z.object({
   pending_ms: z.coerce.number().nullable(),
   stripe_paid_cents: z.coerce.number().int().nullable(),
   refunded_cents: z.coerce.number().int().nullable(),
+  discount_cents: z.coerce.number().int(),
   stripe_session_id: z.string().nullable(),
   marker: z.string(),
   items: z.string(),
@@ -107,7 +108,7 @@ export async function readPayOrder(token: string): Promise<PayRead | null> {
     select o.id, o.number, o.customer_email, o.delivery, o.shipping_cents, o.tax_cents, o.paid_day::text as paid_day,
       o.paid_via, o.cancelled_at is not null as cancelled,
       (extract(epoch from o.payment_pending_at) * 1000)::float8 as pending_ms,
-      o.stripe_paid_cents, o.refunded_cents, o.stripe_session_id, o.updated_at::text as marker,
+      o.stripe_paid_cents, o.refunded_cents, o.discount_cents, o.stripe_session_id, o.updated_at::text as marker,
       coalesce((
         select json_agg(json_build_object('title', i.title, 'quantity', i.quantity, 'unitCents', i.unit_cents) order by i.position, i.created_at)
         from order_items i where i.order_id = o.id
@@ -131,6 +132,7 @@ export async function readPayOrder(token: string): Promise<PayRead | null> {
       paymentPendingAt: row.pending_ms === null ? null : new Date(row.pending_ms),
       stripePaidCents: row.stripe_paid_cents,
       refundedCents: row.refunded_cents,
+      discountCents: row.discount_cents,
       items: payItems.parse(JSON.parse(row.items)),
     },
     marker: row.marker,
