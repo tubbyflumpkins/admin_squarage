@@ -319,12 +319,24 @@ describe('a rate tied to its order, and what Shippo holds for it (C1, I2)', () =
     asked.length = 0
     await expect(listRateTransactions(rate.rateId, through(paging(40)))).rejects.toMatchObject({ kind: 'malformed' })
     expect(asked).toHaveLength(5)
-    // a page that repeats rows already read (the list moved between two asks) adds each row once
+    // a page that repeats a row already read means the list moved between two asks, and a row may have slipped between the pages unseen: the whole
+    // read is refused (the press is tried again), never counted once and carried on (re-review 3, T3)
     const moved = (async (url: string) => {
       const page = Number(new URL(String(url)).searchParams.get('page') ?? 1)
       return Response.json(page === 1 ? { results: [row(1), row(2)], next: 'x' } : { results: [row(2), row(3)], next: null })
     }) as unknown as typeof fetch
-    expect((await listRateTransactions(rate.rateId, through(moved))).map((t) => t.id)).toEqual(['tx-1', 'tx-2', 'tx-3'])
+    await expect(listRateTransactions(rate.rateId, through(moved))).rejects.toMatchObject({ kind: 'malformed' })
+    // a Shippo that ignores `page` hands back the same rows: refused at the second ask, not after the limit
+    asked.length = 0
+    const deaf = (async (url: string) => {
+      asked.push(new URL(String(url)))
+      return Response.json({ results: [row(1), row(2)], next: 'x' })
+    }) as unknown as typeof fetch
+    await expect(listRateTransactions(rate.rateId, through(deaf))).rejects.toMatchObject({ kind: 'malformed' })
+    expect(asked).toHaveLength(2)
+    // the same row twice on one page is no list of labels either
+    const twice = (async () => Response.json({ results: [row(1), row(1)], next: null })) as unknown as typeof fetch
+    await expect(listRateTransactions(rate.rateId, through(twice))).rejects.toMatchObject({ kind: 'malformed' })
     // a later page that fails, or holds another rate's row, fails the whole read
     const second = (answer: () => Response) => (async (url: string) => (new URL(String(url)).searchParams.get('page') === '2' ? answer() : Response.json({ results: [row(1)], next: 'x' }))) as unknown as typeof fetch
     await expect(listRateTransactions(rate.rateId, through(second(() => new Response('{}', { status: 500 }))))).rejects.toMatchObject({ kind: 'server' })
