@@ -58,6 +58,7 @@ src/lib/url.ts                             safeHttpUrl: a typed address, only if
 src/lib/useAction.ts                       useAction and callAction: how a client component calls a server action (below)
 src/lib/rateLimit.ts                       createRateLimit: a fixed-window count per key, in memory, per server instance (email capture, the pay link)
 src/lib/revalidate.ts                      revalidateOffice: the one revalidate call every action makes after a write (server only)
+src/lib/hydrates.ts                        for tests only: hydrationProblems draws an element as the server does, then hydrates it with another clock and time zone, and answers what React reported (below)
 src/lib/useCloseGuard.ts                   useGuardedClose, useCloseGuard and useHoldOpen: a dialog with unsaved changes asks before it closes; a confirm stays open while it runs
 src/kit/                                   every visual part (see the kit skill); COPIED.md; demos/
 src/shell/nav.ts                           the bar's items by role, which one is current
@@ -80,6 +81,7 @@ tests/e2e/database.ts                      e2eDatabaseAddress, e2eDatabase (the 
 tests/e2e/orders.ts                        what the orders and schedule specs share: their prefix and clean-up, an order made in the database, an action called as the page calls it (callAction: its own answer, never the page that came back with it), a transaction sent bare, a row held locked, an order's or a product's (holdRow, whileRowLocked; the orders skill)
 scripts/e2eDatabase.ts                     e2eDatabaseUrl: the tests' own database, only if E2E_ALLOWED_DB_HOST names it exactly and it is not the copy
 scripts/e2eAnswer.ts                       answerOf: picks that answer out of the text a Next-Action POST answers; unread text is never handed back
+scripts/e2eTags.ts                         tagsOnly: the shape of a page (tag names, React's stream ids, hidden), never its text; what errorsOf (tests/e2e/orders.ts) prints with a hydration error, with the page's own stream log and where the error was thrown
 scripts/e2e.ts                             npm run e2e: Playwright (arguments passed on), then .next-e2e removed however the run ended
 scripts/e2e-server.ts                      Playwright's server (node --import tsx): a production build into .next-e2e, next start on 127.0.0.1:3101 (killed outright on stop), the folder removed after; stops by itself if Playwright dies
 scripts/e2eEnv.ts                          what that server is told about the photo store: none (BLOB_READ_WRITE_TOKEN ''), an invented host, the repo backup off (PHOTO_BACKUP ''), whatever .env.local holds; and Stripe: an invented test key and STRIPE_API_BASE at the fake on 127.0.0.1:3102; and Shippo: an invented test key and SHIPPO_API_BASE at the fake on 127.0.0.1:3104
@@ -166,6 +168,14 @@ One way, in `src/lib/useAction.ts`. No component keeps its own busy or message s
 - **A quick action on a row** that reports a failure as a toast (checking a task off, a link's Remove or Move up, Mark done, a role change) uses `callAction(action, input)`, which never rejects (a throw becomes the same fixed failure): `const result = await callAction(completeTask, { id }); if (!result.ok) toast.show(result.message, 'danger')`. It has no in-flight rule, so two rows can be acted on in quick succession, as before.
 - **Asking before acting.** Inside a dialog, a destructive press is the kit's `ConfirmButton` ("Delete", then "Delete for good?"; Escape, a press elsewhere or four seconds puts it back), its `busy` the action's, and the action's failure in the dialog's `Notice`. From a row's Menu, it is a small confirm dialog with words and one press (see The shape of a tool, item 3).
 - **After the write**, the action calls `revalidateOffice()` (`src/lib/revalidate.ts`): `revalidatePath('/', 'layout')`, every office page read afresh and the calling page refreshed with the new data. No action keeps a list of the pages it touches. The stuck-update fix in Next's React (Development, above) is what makes that refresh land; do not work around it here.
+
+## A page is drawn twice: nothing reads the clock or the zone while drawing
+
+The server draws a page and the browser draws it again over the server's HTML. The two run on different machines, at different moments, in different time zones. A client component that reads `Date.now()`, `new Date()`, the machine's zone or locale (`toLocaleDateString`, `toLocaleTimeString`, an `Intl` format with no `timeZone`), `window` or storage **while drawing** can make other words or other elements on each side: React reports a hydration error (418) and throws the server's HTML away.
+
+- Today and "now" are read once, on the server, in the page (`todayInStudio()`, `new Date()`), and handed down as props. A component never reads its own clock while drawing; if it must follow the clock (the Shipping card's release notice), its first draw is what the server read and a timer in an effect moves it on.
+- Days and times are written by `src/kit/days.ts` only (`formatDay`, `formatTime(timeOfInstant(at))`, `dayOfInstant`): the studio's zone is fixed there, so the words are the same on any machine.
+- `hydrationProblems(() => element)` (`src/lib/hydrates.ts`) is the check: it draws the element on a "server" a little before midnight UTC in the far east, hydrates it in a "browser" a moment later in the far west (another calendar day), and answers every problem React reported. The order page's cards (Status, Customer, Receipt link, Receipt, Shipping) and the pay page each have a test that expects none. A new client component that shows a day or a time gets one.
 
 ## The database
 

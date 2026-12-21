@@ -4,6 +4,7 @@ import type { ComponentProps } from 'react'
 import { ToastProvider } from '@/kit/Toast'
 import { emailOrder } from './emailActions'
 import ReceiptLinkCard from './ReceiptLinkCard'
+import { hydrationProblems } from '@/lib/hydrates'
 
 vi.mock('./emailActions', () => ({ emailOrder: vi.fn() }))
 afterEach(() => vi.clearAllMocks())
@@ -81,4 +82,15 @@ test('what the order has mailed about itself is listed, each line leading to the
   card({ sent: ['Confirmation sent 12/5', 'Receipt last emailed 12/17'] })
   expect(screen.getByRole('link', { name: 'Confirmation sent 12/5' })).toHaveAttribute('href', '/emails')
   expect(screen.getByRole('link', { name: 'Receipt last emailed 12/17' })).toHaveAttribute('href', '/emails')
+})
+
+test('drawn by the server on one day and zone and by the browser on another: the same page, no hydration error', async () => {
+  const drawn = () => (
+    <ToastProvider>
+      <ReceiptLinkCard orderId="o1" link={{ address: ADDRESS }} hasEmail mayEmail sent={['Receipt sent Dec 9.']} />
+    </ToastProvider>
+  )
+  const { words, problems } = await hydrationProblems(drawn)
+  expect(problems).toEqual([])
+  expect(words).toContain('Receipt sent Dec 9.')
 })

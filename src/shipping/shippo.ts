@@ -525,26 +525,49 @@ export async function getShipment(id: string, options: QuoteOptions = {}): Promi
 
 /** The page asked of a rate's list: more than any shipment has labels (20 boxes), and what Shippo's documentation gives as the most a page holds. Its default is 5. */
 const RATE_LIST_PAGE = 100
+/**
+ * How many pages of a rate's list are read before it is refused. One is expected (the page asked holds 100). If Shippo pages at its default of 5
+ * whatever is asked, the 20 labels a shipment can have are 4 pages; one more is room, and past it the list is not a shipment's.
+ */
+const RATE_LIST_MAX_PAGES = 5
 
 /**
  * Every transaction of a rate, in any state: a rate that has one has been bought (or tried). Throws ShippoError.
  *
  * THE LIST IS NOT TAKEN ON TRUST. A void gives back the labels this returns and then calls the shipment voided, and the check before a buy reads "no
  * transaction" as "not bought": an answer that is short and looks whole would lose a paid label or buy one twice. So the answer must be the whole list
- * of this rate and nothing else, or it is `malformed`: a `next` page (the page size was not honoured), a row of another rate or one that names no
- * rate (the `rate` filter was not applied), a row with no id. Every caller refuses on a failed read.
+ * of this rate and nothing else, or it is `malformed`: a row of another rate or one that names no rate (the `rate` filter was not applied), a row with
+ * no id. Every caller refuses on a failed read.
+ *
+ * A LIST IN PAGES IS FOLLOWED, A FEW PAGES AT MOST (re-review 2, S1). When an answer names a `next` page (the page size asked was not honoured), the
+ * next page is asked for by its number, in a request built here: the address Shippo hands back is NEVER fetched (the key must go to Shippo's own host
+ * and nowhere else). Every page is held to the same rule, a failed page fails the whole read, and a row seen twice REFUSES THE READ as `malformed`
+ * (re-review 3, T3): a repeat means the list moved between two asks, so a row may have slipped between the pages unseen, and the press is simply tried
+ * again. (It also ends a Shippo that ignores `page` at the second ask.) A list still not whole after RATE_LIST_MAX_PAGES pages is `malformed`, as loudly as before: without the following, a Shippo that pages
+ * at 5 would leave a shipment of 6 boxes or more that nothing here could ever void.
  */
 export async function listRateTransactions(rateId: string, options: QuoteOptions = {}): Promise<Transaction[]> {
-  const { status, json } = await send({ method: 'GET', path: `/transactions/?rate=${encodeURIComponent(rateId)}&results=${RATE_LIST_PAGE}`, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
-  const problem = statusProblem(status)
-  if (problem) throw problem
-  if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
-  const answer = record(json)
-  if (!Array.isArray(answer?.results)) throw new ShippoError('malformed', status)
-  if (typeof answer.next === 'string' && answer.next !== '') throw new ShippoError('malformed', status)
-  const all = transactionsOf(json)
-  if (all.length !== answer.results.length || all.some((one) => one.rateId !== rateId)) throw new ShippoError('malformed', status)
-  return all
+  const all: Transaction[] = []
+  const seen = new Set<string>()
+  for (let page = 1; page <= RATE_LIST_MAX_PAGES; page += 1) {
+    const path = `/transactions/?rate=${encodeURIComponent(rateId)}&results=${RATE_LIST_PAGE}${page === 1 ? '' : `&page=${page}`}`
+    const { status, json } = await send({ method: 'GET', path, timeoutMs: options.timeoutMs ?? SHIPPO_READ_TIMEOUT_MS }, options)
+    const problem = statusProblem(status)
+    if (problem) throw problem
+    if (status < 200 || status >= 300) throw new ShippoError('rejected', status)
+    const answer = record(json)
+    if (!Array.isArray(answer?.results)) throw new ShippoError('malformed', status)
+    const rows = transactionsOf(json)
+    if (rows.length !== answer.results.length || rows.some((one) => one.rateId !== rateId)) throw new ShippoError('malformed', status)
+    for (const one of rows) {
+      // A row seen before: the list moved between two asks (or `page` was not honoured), and a row may have slipped between the pages unseen
+      if (seen.has(one.id)) throw new ShippoError('malformed', status)
+      seen.add(one.id)
+      all.push(one)
+    }
+    if (typeof answer.next !== 'string' || answer.next === '') return all
+  }
+  throw new ShippoError('malformed')
 }
 
 /**

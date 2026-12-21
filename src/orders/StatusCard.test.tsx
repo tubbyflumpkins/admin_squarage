@@ -6,6 +6,7 @@ import { addTrackingByHand } from '@/shipping/shipActions'
 import { setOrderDueDay, setOrderStep } from './actions'
 import { emailOrder } from './emailActions'
 import StatusCard, { type StepMail } from './StatusCard'
+import { hydrationProblems } from '@/lib/hydrates'
 
 vi.mock('./actions', () => ({ setOrderStep: vi.fn(), setOrderDueDay: vi.fn() }))
 vi.mock('./emailActions', () => ({ emailOrder: vi.fn() }))
@@ -279,4 +280,11 @@ describe('the email about the step the order is at', () => {
     none(order({ step: 'built' }), offer({ kind: 'in_production' }))
     none(order(), null)
   })
+})
+
+test('drawn by the server on one day and zone and by the browser on another: the same page, no hydration error, the days as the server said them', async () => {
+  const { words, problems } = await hydrationProblems(() => card(order({ step: 'in_production', stepDays: { in_production: '2026-12-08' }, dueDay: '2026-12-19' })))
+  expect(problems).toEqual([])
+  expect(words).toContain('Dec 8')
+  expect(words).toContain('Dec 19')
 })

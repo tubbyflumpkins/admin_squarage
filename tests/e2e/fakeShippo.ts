@@ -24,12 +24,14 @@ export const fakeShippo = {
   refund: (mode: 'ok' | 'refused' | 'error' | 'refunderror' | 'refusesecond' | 'lost') => control('refund', { mode }),
   /** A purchase dropped in 'late' mode reaches Shippo's books now. */
   land: () => control('land', {}),
-  /** How the list of transactions is answered: ok, error (every list), short or siblingserror (only the list of a rate that has labels), nofilter or smallpages (a Shippo that ignored the rate filter or the page size): see scripts/fakeShippo.ts. */
+  /** How the list of transactions is answered: ok, error (every list), short or siblingserror (only the list of a rate that has labels), nofilter, smallpages or pagesof5 (a Shippo that ignored the rate filter, or the page size: a row a page, or 5 a page): see scripts/fakeShippo.ts. */
   list: (mode: FakeListMode) => control('list', { mode }),
   /** Labels still being made (WAITING) are made now. */
   finish: () => control('finish', {}),
   /** Refunds that were asked are final now (REFUNDPENDING becomes REFUNDED). */
   settle: () => control('settle', {}),
+  /** The carrier rejected that transaction's refund: its word is REFUNDREJECTED, and a second ask for it is refused. */
+  reject: (id: string) => control('reject', { id }),
   /** The tracking word the labels carry now: TRANSIT, DELIVERED, ... */
   track: (status: string) => control('track', { status }),
   /** Every label call so far: `{ method, path, body }`. */

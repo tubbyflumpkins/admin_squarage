@@ -74,6 +74,13 @@ test('the receipt: paid by hand, it says the day and how, and the total is the l
   for (const part of ['Shelf (Quantity 2) $500.00', 'Subtotal: $500.00', 'Shipping (Standard): $40.00', 'Tax: $10.00', 'Total: $550.00', 'Paid Dec 5, 2026 in cash.']) expect(mail.text).toContain(part)
 })
 
+test('the receipt of an order paid by transfer says it in the words of the customer\'s order page: "by bank transfer"', () => {
+  const mail = built('receipt', { paidVia: 'transfer' })
+  expect(mail.text).toContain('Paid Dec 5, 2026 by bank transfer.')
+  expect(mail.html).toContain('Paid Dec 5, 2026 by bank transfer.')
+  expect(mail.text).not.toContain('by transfer')
+})
+
 test('the receipt: paid by Stripe, the total is what Stripe took, said as paid online; a part refund has its line, a full one never reaches here', () => {
   const stripe = built('receipt', { paidVia: 'stripe', paidCents: 55_100 })
   expect(stripe.text).toContain('Total: $551.00')

@@ -99,7 +99,8 @@ export function receiptDay(day: string | null): string {
   return month === undefined ? '' : `${month} ${Number(parts[3])}, ${Number(parts[1])}`
 }
 
-const HOW_WORDS: Record<PaidHow, string> = { cash: ' in cash', transfer: ' by transfer', online: ' online' }
+// The same words as the website's order page (its lib/orderReceipt.ts): a customer reads one sentence in both places
+const HOW_WORDS: Record<PaidHow, string> = { cash: ' in cash', transfer: ' by bank transfer', online: ' online' }
 
 /** The money in a few words, as the receipt email says it: "Paid Dec 5, 2026 in cash", "Refunded", "Not paid yet". */
 export function paymentWords(payment: CustomerPayment): string {
