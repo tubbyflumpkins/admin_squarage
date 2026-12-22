@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { getSessionUser, redirectToLogin } from '@/auth/access'
 import { ToastProvider } from '@/kit/Toast'
 import Navigation from '@/shell/Navigation'
@@ -11,7 +12,12 @@ export default async function OfficeLayout({ children }: { children: React.React
   return (
     <ToastProvider>
       <Navigation user={user} />
-      <main className="mx-auto max-w-[1400px] px-6 py-8">{children}</main>
+      {/* The Suspense is for React's replay bug before 19.3 (Next 15.5 bundles 19.2): when <main>'s own child is not
+          ready while the page hydrates, React retries <main>, cannot find it again, and redraws the whole page (#418).
+          With the Suspense as its child, <main> never waits. Remove it on Next 16.2 or later. */}
+      <main className="mx-auto max-w-[1400px] px-6 py-8">
+        <Suspense>{children}</Suspense>
+      </main>
     </ToastProvider>
   )
 }
