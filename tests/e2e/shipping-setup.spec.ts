@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
-import { deleteProductsNamed, e2eDatabase as database } from './database'
+import { guardedProductOf, planFill, statementsFor, type FillRows } from '../../scripts/fillShipping'
+import { fillDatabase } from '../../scripts/fillShippingDatabase'
+import { deleteProductsNamed, e2eDatabase as database, e2eDatabaseAddress } from './database'
 import { sessionCookie } from './session'
 import { admin } from './users'
 
@@ -247,4 +249,51 @@ test('Settings: each of the three cards saves on its own and is still there afte
     ['ship_from', { name: 'Test Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555-0100' }],
     ['shipping_handling', { cents: 725 }],
   ])
+})
+
+test("the fill script's batch on a real database: the app's own write between two guards, a setting only where none is, and a product someone set meanwhile stops all of it", async () => {
+  const one = await makeProduct('Fill one')
+  const two = await makeProduct('Fill two')
+  const sized = await makeProduct('Fill by size')
+  const ids = [one.id, two.id, sized.id]
+  await database()`update catalog_products set size_text = '10 x 20 x 30 in' where id = any(${ids})`
+  await database()`update catalog_variants set weight_lb = 12 where product_id = any(${[one.id, two.id]})`
+  await database()`update catalog_variants set weight_lb = 5 where id = ${sized.small}`
+  await database()`update catalog_variants set weight_lb = 9 where id = ${sized.large}`
+  await database()`delete from settings where key = any(${KEYS})`
+  await database()`insert into settings (key, value, updated_at) values ('shipping_handling', '{"cents":725}', now())`
+
+  // The real batch function, planned from this test's own products only
+  const deps = fillDatabase(e2eDatabaseAddress())
+  const read = async (): Promise<FillRows> => {
+    const all = await deps.read()
+    return { products: all.products.filter((p) => ids.includes(p.id)), variants: all.variants.filter((v) => ids.includes(v.productId)), settings: all.settings }
+  }
+  const box = (weightLb: number) => ({ kind: 'parcel', boxes: [{ lengthIn: 12, widthIn: 22, heightIn: 32, weightLb }] })
+  const settingsNow = async () => Object.fromEntries((await database()`select key, value from settings where key = any(${KEYS})`).map((row) => [String(row.key), String(row.value)]))
+
+  // Someone saves a Shipping card between the plan and the batch: the batch stops, names the product, and writes nothing at all
+  const stale = statementsFor(planFill(await read()))
+  await database()`update catalog_products set shipping = '{"kind":"freight","priceCents":25000}'::jsonb where id = ${two.id}`
+  const failure = await deps.write(stale).then(() => null, (error: unknown) => error)
+  expect(guardedProductOf(failure)).toBe(two.id)
+  expect((await stored(one.id)).product).toBeNull()
+  expect((await stored(sized.id)).product).toBeNull()
+  expect(await settingsNow()).toEqual({ shipping_handling: '{"cents":725}' })
+
+  // Planned again: the one that is set is left alone, the others are written, the setting with a row is kept
+  const plan = planFill(await read())
+  expect(plan.products.map((p) => p.outcome).sort()).toEqual(['fill', 'fill', 'kept'])
+  const statements = statementsFor(plan)
+  const counts = await deps.write(statements)
+  expect(statements.map((s, at) => (s.kind === 'write' || s.kind === 'setting' ? counts[at] : null)).filter((n) => n !== null)).toEqual([1, 1, 1])
+  expect(await stored(one.id)).toEqual({ product: box(12), variants: [{ size: 'Small', shipping: null }, { size: 'Large', shipping: null }] })
+  expect(await stored(sized.id)).toEqual({ product: box(5), variants: [{ size: 'Small', shipping: box(5) }, { size: 'Large', shipping: box(9) }] })
+  expect((await stored(two.id)).product).toEqual({ kind: 'freight', priceCents: 25000 })
+  expect(await settingsNow()).toEqual({ shipping_handling: '{"cents":725}', local_delivery: '{"enabled":true,"radiusMiles":10,"feeCents":0}' })
+
+  // Again: nothing is left to write
+  const after = planFill(await read())
+  expect(after.products.map((p) => p.outcome).sort()).toEqual(['kept', 'same', 'same'])
+  expect(statementsFor(after)).toEqual([])
 })
