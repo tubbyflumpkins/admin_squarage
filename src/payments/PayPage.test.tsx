@@ -40,11 +40,11 @@ const open: PayView = {
 
 const form = () => screen.queryByText('The payment form')
 
-test('an open order: the tiles, Order #N as the one h1, each line, shipping, tax, the total, and the payment form under the card; no button', () => {
+test('an open order: the small logo, Order #N as the one h1, each line, shipping, tax, the total, and the payment form under the card; no button', () => {
   const { container } = render(<PayPage view={open} note={null} form={FORM} pagePath={PATH} />)
-  expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument()
-  // The studio's name, written out beside the mark
-  expect(screen.getByText('Squarage')).toBeVisible()
+  // The studio's small logo: its name once, as one picture; no tiles, and the name not written again beside it
+  expect(screen.getAllByRole('img').map((picture) => picture.getAttribute('aria-label'))).toEqual(['Squarage Studio'])
+  expect(screen.queryByText('Squarage')).toBeNull()
   expect(screen.queryByText('Admin')).toBeNull()
   expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['Order #1042'])
   const lines = screen.getAllByRole('listitem').map((item) => item.textContent)

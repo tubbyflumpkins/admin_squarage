@@ -14,6 +14,7 @@ import { shortMonth } from '../days'
 import { formatMoney } from '../money'
 import Loading from '../Loading'
 import Logo from '../Logo'
+import Wordmark from '../Wordmark'
 import Notice from '../Notice'
 import PersonChip from '../PersonChip'
 import Receipt from '../Receipt'
@@ -58,8 +59,8 @@ export default function DisplayDemo() {
           <div className="flex flex-col gap-3">
             <Logo instanceId="kit" />
             <Text size="sm" tone="muted">Labs&apos; logo. It rolls in once a page load, then &quot;Admin&quot; fades in. With reduced motion it shows at once.</Text>
-            <Logo instanceId="kit-studio" still word="Squarage" />
-            <Text size="sm" tone="muted">With the studio&apos;s name in place of &quot;Admin&quot;: the pages a customer opens.</Text>
+            <Wordmark />
+            <Text size="sm" tone="muted">Wordmark: the studio&apos;s Small logo from labs&apos; brand assets, one line and no tiles. The pages a customer opens.</Text>
           </div>
         </Card>
       </Part>

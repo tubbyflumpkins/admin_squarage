@@ -101,7 +101,15 @@ test('an open link: the order, then the payment form under it by itself (no butt
   await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer')
 
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(order.number)}`)
-  await expect(page.getByRole('img', { name: 'Squarage' })).toBeVisible()
+  // The studio's small logo: one picture, 320 px wide with its height from its own shape, in the brand green; no tiles
+  const logo = page.getByRole('img', { name: 'Squarage Studio' })
+  await expect(logo).toBeVisible()
+  await expect(page.getByRole('img')).toHaveCount(1)
+  const logoBox = (await logo.boundingBox())!
+  expect(Math.round(logoBox.width)).toBe(320)
+  expect(logoBox.height).toBeGreaterThan(30)
+  expect(logoBox.height).toBeLessThan(33)
+  expect(await logo.evaluate((svg) => getComputedStyle(svg).fill)).toBe('rgb(74, 155, 78)')
   await expect(page.getByRole('listitem')).toHaveText([`${PAY}Chuck$450.00`, `${PAY}Mateo chair4 × $200.00$800.00`])
   await expect(page.getByRole('definition')).toHaveText(['$125.00', '$0.00', '$1,375.00'])
   // The form area, mounted by itself: no Pay button, no form to post, no jump to another site
@@ -603,10 +611,12 @@ test('on a phone, 390px wide: nothing scrolls sideways and the form is under the
   await open(page, `/pay/${token}`)
   const form = standIn(page)
   await expect(form).toBeVisible()
-  // The studio's name is on screen too
-  const name = (await page.getByText('Squarage', { exact: true }).boundingBox())!
-  expect(name.x).toBeGreaterThanOrEqual(0)
-  expect(name.x + name.width).toBeLessThanOrEqual(390)
+  // The studio's small logo is on screen too, inside the column and centred in it
+  const name = (await page.getByRole('img', { name: 'Squarage Studio' }).boundingBox())!
+  expect(name.x).toBeGreaterThanOrEqual(16)
+  expect(name.x + name.width).toBeLessThanOrEqual(390 - 16)
+  expect(name.height).toBeGreaterThan(20)
+  expect(Math.abs(name.x + name.width / 2 - 195)).toBeLessThanOrEqual(1)
   const width = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }))
   expect(width.scroll).toBeLessThanOrEqual(width.client)
   await form.scrollIntoViewIfNeeded()

@@ -1,19 +1,19 @@
 import type { ReactNode } from 'react'
 import Card from '@/kit/Card'
-import Logo from '@/kit/Logo'
 import { formatMoney } from '@/kit/money'
 import Notice from '@/kit/Notice'
 import PageHeader from '@/kit/PageHeader'
 import Receipt from '@/kit/Receipt'
 import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
+import Wordmark from '@/kit/Wordmark'
 import { orderNumber } from '@/orders/order'
 import ConfirmingRefresh from './ConfirmingRefresh'
 import type { PayNote } from './payment'
 import { PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_PAID, PAY_REFUNDED, PAY_RETRY, PAY_SHOW_FORM, TAX_AT_CHECKOUT } from './payWords'
 import type { PayView } from './view'
 
-// The customer's page (/pay/[token]): the studio's tiles, the order, and under it Stripe's payment form (the page
+// The customer's page (/pay/[token]): the studio's small logo, the order, and under it Stripe's payment form (the page
 // hands it in as `form`: PayForm, which only the route's page imports). Outside the office: no bar, no session.
 // Server-safe (no hooks): the page, its not-found and its error boundary all draw it. It shows nothing of the
 // customer: a link can be forwarded. Phone first: one column, narrow enough for 390 px. While it says a payment is
@@ -22,7 +22,7 @@ import type { PayView } from './view'
 const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 
 /**
- * The frame of every customer page: the tiles above one card, narrow enough for a phone, centred on a desktop.
+ * The frame of every customer page: the studio's small logo above one card, narrow enough for a phone, centred on a desktop.
  * `after`: what sits under the card on the page's own background (the payment form, branded to match it).
  */
 export function PayFrame({ title, children, after }: { title: string; children: ReactNode; after?: ReactNode }) {
@@ -30,7 +30,7 @@ export function PayFrame({ title, children, after }: { title: string; children: 
     <main className="flex min-h-screen justify-center px-4 py-10 sm:py-16">
       <div className="flex w-full max-w-md flex-col gap-8">
         <div className="flex justify-center">
-          <Logo instanceId="pay" still word="Squarage" />
+          <Wordmark />
         </div>
         <Card>
           <PageHeader title={title} />
