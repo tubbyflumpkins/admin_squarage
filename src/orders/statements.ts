@@ -312,6 +312,8 @@ export function linesOf(except?: string): SQL {
  * on the order this statement paid; and when the order was moved past placed while it was not paid, every line
  * takes the state its step means (lineTargetOf), so no build task is made for work already done. Answers `paid`: 1 when this call
  * paid it, 0 when it took nothing (a second press, another tab). The build tasks are the reconcile's.
+ * The lines' rule is lineStateWhenPaid (steps.ts) in SQL: change both together (the Orders list reads it to know
+ * whether a payment could be taken back; the browser spec holds the two equal).
  * `onlyIf`, a condition of the caller's added to the WHERE: the Stripe webhook's, that its event was recorded
  * as one that pays (src/payments/statements.ts). Marking paid by hand has none.
  */
