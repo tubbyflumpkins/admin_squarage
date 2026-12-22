@@ -237,7 +237,7 @@ The office can email this page's link to the customer (the receipt email, and th
 
 ### Paying an office order on the site (ruled 2026-12-21)
 
-Dylan: "payments should all be made on squarage.com. i dont want anyone to even see admin.squarage.com even exsits". A payment link for an order typed in the office reads `https://www.squarage.com/pay/<token>` and is paid on the website's own page, with Stripe's card fields, as a custom link is. This section is the contract between the site's server and admin. **Status: the contract. It is marked "as built" when the code is in.**
+Dylan: "payments should all be made on squarage.com. i dont want anyone to even see admin.squarage.com even exsits". A payment link for an order typed in the office reads `https://www.squarage.com/pay/<token>` and is paid on the website's own page, with Stripe's card fields, as a custom link is. This section is the contract between the site's server and admin. **Status: as built in admin on `storefront-pay` (2026-12-21), against a stand-in for Stripe only: no real Stripe call was made. The site's page is the site's to build.**
 
 **What it is, in one paragraph.** The order already exists in admin, with its lines, its typed delivery amount and its one pay token. Nothing is frozen into a `checkouts` row and no second order is ever made: the site asks admin for the order's **one Stripe session**, in the website's shape (`ui_mode: 'elements'`), which admin keeps on the order exactly as `/pay` keeps its own. The payment is recorded by the `/pay` path of the webhook, on the order's own id. So every money rule of `/pay` holds unchanged: the amount is the order's, one order has one session, a second payment is `paid_twice` with its refund task, and anything the office changes on the order closes the session first.
 
@@ -259,7 +259,7 @@ POST /api/store/checkout
           subtotalCents,               // the lines only
           taxCents: number | null,     // see "Tax" below
           shipping: { mode: 'fixed', amountCents, label: 'Shipping' | 'Local delivery' }   // amountCents may be 0
-                  | { mode: 'pickup' },
+                  | { mode: 'pickup', amountCents },   // the order's typed amount: 0 unless the office typed one
           changes: [], shipTo: null, contact: { name: null, phone: null }, options: [], selectedId: null }
   → 401 { problem: 'unauthorized' }
   → 404 { problem: 'not_found' }                     // this link pays nothing: see below
@@ -296,6 +296,8 @@ POST /api/store/checkout/order/shipping
 
 - **An order that is delivered always needs this call before it can be paid**, with the tax switch on or off: the session is made with no address and no delivery option, and only this server can set them (`permissions.update_shipping_details: 'server_only'`), so the card fields cannot confirm until it has answered 200. It is what Stripe's own form on `/pay` asks for today, and with the tax switch on it is the address Stripe Tax taxes by. `shipping.mode` in the start answer says which shape the page is: `fixed` asks for the name and address, `pickup` asks for nothing and never calls this.
 - **Exactly one option, never `no_rates`.** The amount is the order's typed delivery amount (it may be 0), never priced by a carrier. `kind` is `local_delivery` for a local delivery and `fixed` for a shipment. One Stripe update carries the address and the option together; `id` is Stripe's rate id for this answer and changes with each call.
+- **The page turns Pay on only after this call answered 200 in this page load.** After a reload the session may still hold the address and option of an earlier load, and Stripe's card form alone would say it can confirm; the start answer gives no address back, so the page asks for it again and sends it again before Pay. (The same holds for a second tab.)
+- **409 `expired`** also when the office changed the order after the session was made (its lines, tax or delivery amount): nothing is written to a session of the order as it was. Call start again and show the order anew.
 - `phone` is accepted and not kept. The name and address go to the Stripe session and nowhere else before payment. When the payment lands, the address fills the order's own only where the office typed none (as `/pay`).
 - `totals` are Stripe's own numbers for the session, with the typed tax moved to its own figure (see "Tax").
 
@@ -309,14 +311,14 @@ GET /api/store/order/<statusToken>        // unchanged, with one addition for a 
 #### What the session is
 
 - **The return address** is `<STORE_SITE_URL>/checkout/done?t=<statusToken>&kind=order`. `kind=order` is a plain word so the done page can tell an office order's return without keeping a mark: it never empties a cart for it. `t` is the order's status token, the same one `/order/<token>` takes. No address of admin is in it.
-- **The lines** are the order's lines as typed (title, quantity, price each). The delivery charge is the order's typed amount. A pickup is one $0 "Pickup" option and no address, taxed at the studio's tax location.
+- **The lines** are the order's lines as typed (title, quantity, price each). The delivery charge is the order's typed amount. A pickup is one "Pickup" option at the order's typed delivery amount ($0 unless the office typed one; `shipping.amountCents`), set when the session is made, and no address; with the tax switch on it is taxed at the studio's tax location.
 - **Tax.** `taxCents: null` means the Stripe Tax switch is on: Stripe works the tax out from the address (or the studio's location for a pickup), the page reads it from Stripe as a link's page does, and the order's typed tax is not charged. A number means the switch is off: that typed amount is charged as a line of the session named "Sales tax" (only when above 0), so **Stripe's own subtotal is `subtotalCents + taxCents`**. Show it as the Tax row. The rule the page pays by is then: the card form's total = `subtotalCents + taxCents` + the delivery option drawn. `totals.taxCents` in the shipping answer is that same typed amount, and `totals.subtotalCents` the lines only, so both answers agree.
 - **The delivery charge's tax code** is the taxed one (`txcd_92010000`): the office typed the amount, so it is never known to be a carrier's cost (`deliveryTaxCode`).
 - **The email** is asked for on the page and set with Stripe.js, as a link's checkout does. Admin puts no email on the session and gives none in an answer, even when the office typed one on the order. When the payment lands, the email fills the order's own only where the office typed none (as `/pay`).
 - **Link is off** (`wallet_options.link.display: 'never'`), as on the site's other sessions.
 - **No discount code:** the session is made without `allow_promotion_codes`. An order that holds a discount has no pay link at all.
 - **Bank debit is offered when the Stripe account offers it**, as on `/pay` today: `/pay` sends no list of payment methods and excludes none, so the account's settings decide (cards, wallets, and US bank account when it is switched on there). The website's cart and link sessions exclude `us_bank_account`; this one does not. A bank payment completes as not yet paid: the done page reads `confirming`, the order says "Payment clearing" in the office, and it is paid (or fails, with a task) days later. **Not proven in the site's card form.** If the site should not offer it, it is one constant in admin.
-- **Metadata:** `order_id` only (and the request's fingerprint). Never `checkout_id`: that key is what sends a session's events down the website checkout's path, and this one must take `/pay`'s.
+- **Metadata:** `order_id`, `delivery_cents` (the typed delivery amount, there only so the request's fingerprint moves when the office changes it: a delivery's session holds no option when it is made) and the request's fingerprint. Never `checkout_id`: that key is what sends a session's events down the website checkout's path, and this one must take `/pay`'s.
 - **Purchase.** The site's server-side Purchase route asks the status call and will read this order as `paid` once it is. Whether a typed order paid by link is a Purchase for Meta and GA is the site's call; admin sends no event.
 
 #### What differs from a link's checkout
@@ -327,7 +329,7 @@ GET /api/store/order/<statusToken>        // unchanged, with one addition for a 
 | Kept in admin | a `checkouts` row, frozen lines, the address and offers | nothing new: the session id on the order, as `/pay` |
 | The order | made by the webhook when paid | exists already; the same id is paid |
 | Shipping call | `/api/store/checkout/<checkoutId>/shipping` | `/api/store/checkout/order/shipping`, token in the body |
-| Options | priced, fixed or free; up to five | one, the typed amount; or a pickup |
+| Options | priced, fixed or free; up to five | one, the typed amount; or a pickup (its amount in the start answer) |
 | Reload | `shipTo` and `options` come back | always empty; the address is typed again |
 | `closed` | `statusToken` only to the paying checkout | always with `statusToken` |
 | New refusal | | 409 `confirming` |
@@ -339,8 +341,9 @@ GET /api/store/order/<statusToken>        // unchanged, with one addition for a 
 #### Admin's own `/pay/<token>`
 
 - `PAY_LINK_BASE` unset: everything is as it was. The link is admin's `/pay/<token>`, the page shows Stripe's embedded form, the return address is admin's.
-- `PAY_LINK_BASE` set to an origin (the site's): "Copy payment link" gives `<PAY_LINK_BASE>/pay/<token>` (it already did), and admin's own `/pay/<token>` answers with a redirect (307) to that address, for every token, known or not, with nothing of the query kept. Its form route makes no session. One exception, so a site that still forwards `/pay/*` to admin cannot loop: a request that arrived through the base's own host is served as before.
-- **Set `PAY_LINK_BASE` only once the site's `/pay/<token>` page is live.** A session of the old shape still open at that moment is closed and replaced by the first start call (its fingerprint is not the new shape's), so an order never has two.
+- `PAY_LINK_BASE` set to an origin (the site's): "Copy payment link" gives `<PAY_LINK_BASE>/pay/<token>` (it already did), and admin's own `/pay/<token>` answers with a redirect (307) to that address, for every token of the right shape (22 url-safe characters), known or not, with nothing of the query kept. A token of any other shape is never put into an address: admin's own not-found page. Its form route makes no session (it answers its "This order changed. Reload the page." words; the reload is the redirect). One exception, so a site that still forwards `/pay/*` to admin cannot loop: a request that arrived through the base's own host is served as before.
+- **Set `PAY_LINK_BASE` only once the site's `/pay/<token>` page is live.** A session of the old shape still open at that moment is closed and replaced by the first start call (its fingerprint is not the new shape's), so an order never has two. The same the other way round if the base is ever unset again.
+- **The site's `/pay/<anything>` must be a page of the site's own**, a not-found one for a token admin answers 404 for. It must never forward or redirect to admin.
 
 #### Rate limits
 
