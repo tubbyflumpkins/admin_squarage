@@ -101,7 +101,11 @@ export function mainServerEnv(base: NodeJS.ProcessEnv, databaseUrl: string, dist
   return { ...base, ...E2E_STORE_ENV, ...E2E_STRIPE_ENV, ...E2E_SHIPPO_ENV, ...E2E_CAPTURE_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: distDir, NEXTAUTH_URL: `http://127.0.0.1:${port}` }
 }
 
-/** The second server's: the main one's, with the repo backup on, no flat rate, no publishable key and welcome codes made at Stripe, at its own port. */
+/**
+ * The second server's: the main one's, with the repo backup on, no flat rate, no publishable key and welcome codes made at Stripe, at its own port.
+ * And the pay link base SET, to the run's invented site (the main server's is blank): on this server a pay link reads
+ * the site's address and its own /pay/<token> answers with a redirect there (tests/e2e/pay-on-site.spec.ts).
+ */
 export function keylessServerEnv(main: NodeJS.ProcessEnv, port: number): NodeJS.ProcessEnv {
-  return { ...main, ...E2E_BACKUP_ENV, ...E2E_CODES_ENV, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${port}` }
+  return { ...main, ...E2E_BACKUP_ENV, ...E2E_CODES_ENV, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', PAY_LINK_BASE: E2E_STORE_SITE_URL, NEXTAUTH_URL: `http://127.0.0.1:${port}` }
 }

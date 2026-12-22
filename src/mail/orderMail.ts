@@ -3,6 +3,8 @@ import { stepOf } from '@/orders/steps'
 import { answerLines } from '@/store/orderStatus'
 import type { MailMessage, MailResult } from './send'
 import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, receiptEmail, shippedEmail, type RenderedEmail } from './orderEmails.email'
+import { orderPageOn } from './orderPage'
+import { emailPhoto, wordmarkOf } from './pictures'
 
 // The sender of order_emails rows. One row, one send: the row is CLAIMED in one statement that returns it (two
 // senders can never both take it), the template is built from the order as it is now, the message goes through
@@ -84,6 +86,8 @@ export type MailDeps = {
   now: () => Date
   /** The studio's number for texts as an email shows it (textNumberOf of STUDIO_TEXT_NUMBER), or null: the ready-for-pickup email names it */
   textNumber?: string | null
+  /** The origin this app's own photo addresses are built on (photoOriginOf), or null: a line's photo there is shown from the website instead (emailPhoto) */
+  photoOrigin?: string | null
 }
 
 export type SendOutcome =
@@ -112,17 +116,27 @@ export const NOT_AT_STEP = 'Not sent: the order is not at that step now.'
  * - the money is the customer's (src/orders/customer.ts, the status answer's own rules): a Stripe payment on an
  *   order paid another way is not its total and not its refund.
  */
-export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteUrl: string | null, textNumber: string | null = null): { email: RenderedEmail } | { problem: string } {
+export function buildOrderEmail(
+  kind: EmailRow['kind'],
+  facts: OrderFacts,
+  siteUrl: string | null,
+  textNumber: string | null = null,
+  photoOrigin: string | null = null,
+): { email: RenderedEmail } | { problem: string } {
   if (kind === null) return { problem: 'Not sent: this kind of email is not known here.' }
   const money = { paidDay: facts.paidDay ?? null, paidVia: facts.paidVia ?? null, paidCents: facts.paidCents, refundedCents: facts.refundedCents }
   // (facts read by older code say nothing of how the order was paid: Stripe's money then counts, as it always did)
   if (refundedAll(money)) return { problem: 'Not sent: the order was refunded in full.' }
   if (facts.cancelled) return { problem: 'Not sent: the order was cancelled.' }
-  if (siteUrl === null) return { problem: "Not sent: the website's order page is not switched on yet." }
+  // The same test the webhook asks before it queues an office order's confirmation (orderPage.ts)
+  if (!orderPageOn(siteUrl)) return { problem: "Not sent: the website's order page is not switched on yet." }
   if (facts.statusToken === null) return { problem: 'Not sent: the order has no page to link to.' }
   const link = orderUrl(siteUrl, facts.statusToken)
-  const lines = answerLines({ lines: facts.lines, frozen: facts.frozen })
-  const whose = { number: facts.number, customerName: facts.customerName, orderUrl: link }
+  // A photo on this app's own photo route is shown from the website's path for it: never this app's host (pictures.ts)
+  const lines = answerLines({ lines: facts.lines, frozen: facts.frozen }).map((line) => ({ ...line, imageSrc: emailPhoto(line.imageSrc, siteUrl, photoOrigin) }))
+  // The wordmark loads from the website, as the order's page does: never from this app's host (pictures.ts)
+  const wordmarkUrl = wordmarkOf(siteUrl)
+  const whose = { number: facts.number, customerName: facts.customerName, orderUrl: link, wordmarkUrl }
   if (kind === 'in_production' || kind === 'built' || kind === 'ready_for_pickup') {
     // The delivery changed after the press: a shipped order is never told to come and get it
     if (kind === 'ready_for_pickup' && facts.delivery !== 'pickup') return { problem: 'Not sent: the order is not a pickup.' }
@@ -137,7 +151,7 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
     if (facts.shipment.status === 'voided') return { problem: 'Not sent: the label was voided.' }
     if (facts.shipment.status === 'buying') return { problem: 'Not sent: the label is not confirmed yet.' }
     const { carrier, trackingNumber, trackingUrl } = facts.shipment
-    return { email: shippedEmail({ number: facts.number, customerName: facts.customerName, carrier, trackingNumber, trackingUrl, lines, orderUrl: link }) }
+    return { email: shippedEmail({ number: facts.number, customerName: facts.customerName, carrier, trackingNumber, trackingUrl, lines, orderUrl: link, wordmarkUrl }) }
   }
   const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
   // What Stripe took when Stripe was paid for the order, else the lines, shipping and tax less the discount: the status answer's own total
@@ -175,6 +189,7 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
       delivery: facts.delivery,
       shipTo: facts.delivery === 'pickup' || facts.address.trim() === '' ? null : { name: facts.shipToName ?? facts.customerName, address: facts.address },
       orderUrl: link,
+      wordmarkUrl,
     }),
   }
 }
@@ -190,7 +205,7 @@ export async function sendOrderEmail(id: string, deps: MailDeps): Promise<SendOu
     row = await deps.store.claim(id, deps.now())
     if (row === null) return { kind: 'taken' }
     const facts = await deps.store.load(row)
-    const built = facts === null ? { problem: 'Not sent: the order is gone.' } : buildOrderEmail(row.kind, facts, deps.siteUrl, deps.textNumber ?? null)
+    const built = facts === null ? { problem: 'Not sent: the order is gone.' } : buildOrderEmail(row.kind, facts, deps.siteUrl, deps.textNumber ?? null, deps.photoOrigin ?? null)
     if ('problem' in built) {
       await deps.store.record(row.id, row.mark, { status: 'failed', error: built.problem })
       return { kind: 'not_sent', reason: built.problem }

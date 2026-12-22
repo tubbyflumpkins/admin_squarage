@@ -1,4 +1,5 @@
 import 'server-only'
+import { pictureOrigin, WELCOME_LOGO_PATH } from '@/mail/pictures'
 import { makeSendMail, type SendMailOptions } from '@/mail/send'
 import { AFTER_LINK, BEFORE_CODE, BETWEEN } from './welcomeEmail.email'
 
@@ -30,18 +31,28 @@ const QUERY_LINK = 'href="https://www.squarage.com/products?discount='
 const FRAGMENT_LINK = 'href="https://www.squarage.com/products#discount='
 const BARE_SITE = 'href="https://squarage.com"'
 const CANONICAL_SITE = 'href="https://www.squarage.com"'
+// The logo as the old admin's rendering names it, twice (the picture, and the head's preload of it)
+const OLD_LOGO = 'https://admin.squarage.com/images/logo_main.png'
 
 /**
  * The welcome email's HTML for one code: escaped in the text, encoded and escaped in the link. Pure. With `query`
  * (or no form named) it is the old admin's rendering, byte for byte, but for the host and path of the Shop Now
  * link; `fragment` changes that link and the footer's and nothing else. Throws if the template no longer holds
  * them as expected, sooner than send the wrong link.
+ * `siteUrl` is the website's origin when it is set (pictureOrigin): the logo then loads from the website, which
+ * serves the same file at the same path, and never from this app's host. Null, the logo's address is the old one.
  */
-export function welcomeEmailHtml(code: string, link: WelcomeLink = 'query'): string {
+export function welcomeEmailHtml(code: string, link: WelcomeLink = 'query', siteUrl: string | null = null): string {
   if (!BETWEEN.endsWith(OLD_LINK) || AFTER_LINK.split(BARE_SITE).length !== 2) throw new Error('The welcome email template no longer holds its two links to the site as expected.')
   const before = BETWEEN.slice(0, -OLD_LINK.length)
-  if (link === 'query') return BEFORE_CODE + escapeHtml(code) + before + QUERY_LINK + escapeHtml(encodeURIComponent(code)) + AFTER_LINK
-  return BEFORE_CODE + escapeHtml(code) + before + FRAGMENT_LINK + escapeHtml(encodeURIComponent(code)) + AFTER_LINK.replace(BARE_SITE, CANONICAL_SITE)
+  const html =
+    link === 'query'
+      ? BEFORE_CODE + escapeHtml(code) + before + QUERY_LINK + escapeHtml(encodeURIComponent(code)) + AFTER_LINK
+      : BEFORE_CODE + escapeHtml(code) + before + FRAGMENT_LINK + escapeHtml(encodeURIComponent(code)) + AFTER_LINK.replace(BARE_SITE, CANONICAL_SITE)
+  if (siteUrl === null) return html
+  // Only in the template's own parts: a code can never hold the address (it is escaped)
+  if ((BEFORE_CODE + BETWEEN + AFTER_LINK).split(OLD_LOGO).length !== 3) throw new Error('The welcome email template no longer holds its logo twice as expected.')
+  return html.split(OLD_LOGO).join(escapeHtml(`${siteUrl}${WELCOME_LOGO_PATH}`))
 }
 
 export type WelcomeEmailOptions = SendMailOptions
@@ -59,7 +70,7 @@ export function makeSendWelcomeEmail(options: WelcomeEmailOptions) {
     const result = await send({
       to,
       subject: WELCOME_SUBJECT,
-      html: welcomeEmailHtml(code, link),
+      html: welcomeEmailHtml(code, link, pictureOrigin(options.env)),
       idempotencyKey: `welcome-email/${code}`,
       tags: [{ name: 'category', value: 'marketing' }],
     })

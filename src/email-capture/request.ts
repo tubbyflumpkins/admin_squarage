@@ -1,3 +1,5 @@
+// Imported by the middleware too (clientIp): nothing here may import a Node module (`node:crypto` and the like).
+
 /** What the route hands on when the body is not JSON, is too large, or cannot be read: the bad-body answer. */
 export const UNREADABLE_BODY: unique symbol = Symbol('unreadable body')
 

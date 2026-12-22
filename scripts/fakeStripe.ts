@@ -54,8 +54,8 @@
  *   made earlier, whose id a spec stored beside a subscriber)
  * - GET /__fake/promotions: every promotion code held, `{ id, code, coupon, expiresAt, maxRedemptions, active, metadata }`
  * - POST /__fake/answer `{ promotion?: 'ok' | 'error' }` too: `error` makes the next promotion code calls answer 500
- * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret', expire?: 'ok' | 'error', update?: 'ok' | 'error' | 'after', address?: 'ok' | 'refuse',
- *   tax?: 'active' | 'pending' | 'error', registration?: boolean }`: what comes next, until reset (`nosecret`: a session with no client secret;
+ * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret' | 'unselected', expire?: 'ok' | 'error', update?: 'ok' | 'error' | 'after', address?: 'ok' | 'refuse',
+ *   tax?: 'active' | 'pending' | 'error', registration?: boolean }`: what comes next, until reset (`nosecret`: a session with no client secret; `unselected`: a session whose shipping option, sent with it, is not selected, so it is not on the total (a Stripe that does not do what the app counts on);
  *   `error`: a 500 Stripe says not to retry; `tax`: the tax settings' status, or both tax reads failing;
  *   `registration` false: no active tax registration; `read` `error`: a session GET answers 500; `update` `after`: Stripe applies the update and then answers 500, as a lost answer;
  *   `address` `refuse`: an update that sets an address is refused as an address Stripe cannot tax)
@@ -112,7 +112,8 @@ type Held = {
   uiMode: string
   /** Made with permissions[update_shipping_details]=server_only: only then may an update set the address. */
   serverOnly: boolean
-  lines: { amount: number; quantity: number }[]
+  /** `placed`: the line names a tax location (`tax_details[performance_location]`), so it is taxed there whatever the address. */
+  lines: { amount: number; quantity: number; placed?: boolean }[]
   /** The shipping options of the last create or update, each with the rate id it was given; the first is the one selected. */
   options: { id: string; amount: number }[]
   /** The shipping details an update set: the name and the address fields, as sent. */
@@ -145,7 +146,7 @@ type State = {
   sent: FakeEvent[]
   /** The delivery under way, if any: deliveries go one after another, so a session made `at_create` is made after all of them. */
   delivering: Promise<unknown>
-  create: 'ok' | 'error' | 'nosecret'
+  create: 'ok' | 'error' | 'nosecret' | 'unselected'
   expire: 'ok' | 'error'
   /** `error`: refuse before applying; `after`: apply, then answer 500 (Stripe took it, the answer is lost). */
   update: 'ok' | 'error' | 'after'
@@ -188,7 +189,14 @@ function reply(response: ServerResponse, status: number, body: unknown, headers:
   response.end(JSON.stringify(body))
 }
 
-/** The fake's one tax rule: 10.25% of goods and shipping for a California address on a session with automatic tax; nothing otherwise. */
+/**
+ * The fake's tax rule, on a session with automatic tax: 10.25% of
+ * - every line that names a tax location, whatever the address (a pickup's lines: the studio is in California), and
+ * - the other lines and the shipping, for a California ship-to address only.
+ * Nothing otherwise. So a shipping option on a session with no address (a pickup) is not taxed here: real Stripe
+ * taxes it by the card's billing ZIP (seen on the sandbox, 2026-12-22), and the fake holds no card. A charge that
+ * must be taxed at the studio has to be a line that names it.
+ */
 const CALIFORNIA_RATE = 0.1025
 
 function sessionOf(id: string, held: Held) {
@@ -198,8 +206,12 @@ function sessionOf(id: string, held: Held) {
   // A code applied on the page: a percentage off the lines and nothing off the shipping; the tax is on what is left
   const discount = held.discount ? Math.round((subtotal * held.discount.percentOff) / 100) : 0
   const taxed = subtotal - discount + shipping
-  const tax = held.taxOverride ?? (held.automaticTax && held.shipTo?.address.state === 'CA' ? Math.round(taxed * CALIFORNIA_RATE) : 0)
-  const shippingTax = tax > 0 && taxed > 0 ? Math.round((tax * shipping) / taxed) : 0
+  // The lines that name a place, after their share of the discount (all of it when every line names one, as a pickup's do)
+  const placedLines = held.lines.reduce((sum, line) => sum + (line.placed ? line.amount * line.quantity : 0), 0)
+  const placed = subtotal > 0 ? Math.round(((subtotal - discount) * placedLines) / subtotal) : 0
+  const byAddress = held.shipTo?.address.state === 'CA'
+  const tax = held.taxOverride ?? (held.automaticTax ? Math.round((byAddress ? taxed : placed) * CALIFORNIA_RATE) : 0)
+  const shippingTax = tax > 0 && taxed > 0 && (byAddress || held.taxOverride !== undefined) ? Math.round((tax * shipping) / taxed) : 0
   return {
     id,
     object: 'checkout.session',
@@ -253,7 +265,8 @@ function linesOf(form: URLSearchParams): Held['lines'] | null {
   const amounts = indexed(form, 'line_items', '[price_data][unit_amount]')
   if (amounts.size === 0) return null
   const quantities = indexed(form, 'line_items', '[quantity]')
-  return [...amounts].sort(([a], [b]) => a - b).map(([at, amount]) => ({ amount: Number(amount), quantity: Number(quantities.get(at) ?? 1) }))
+  const places = indexed(form, 'line_items', '[price_data][product_data][tax_details][performance_location]')
+  return [...amounts].sort(([a], [b]) => a - b).map(([at, amount]) => ({ amount: Number(amount), quantity: Number(quantities.get(at) ?? 1), ...(places.has(at) ? { placed: true } : {}) }))
 }
 
 /** The shipping options a form sends, each given a new rate id; `[]` when it clears them (`shipping_options=`); null when it names none. */
@@ -342,6 +355,8 @@ function complete(state: State, sending: Sending, id: string, held: Held, asked:
     ...base,
     ...taken,
     status: 'complete',
+    // A paid session's tax was worked out, address or none (a pickup's has none: its lines name the studio)
+    automatic_tax: { enabled: held.automaticTax, status: held.automaticTax ? 'complete' : null },
     mode: 'payment',
     payment_status: text(asked.paymentStatus) ?? 'paid',
     currency: text(asked.currency) ?? 'usd',
@@ -502,7 +517,7 @@ async function control(state: State, request: IncomingMessage, path: string, bod
     reply(response, 200, { sent: await deliverWaiting(state) })
     return true
   } else if (path === '/__fake/answer') {
-    if (asked.create === 'ok' || asked.create === 'error' || asked.create === 'nosecret') state.create = asked.create
+    if (asked.create === 'ok' || asked.create === 'error' || asked.create === 'nosecret' || asked.create === 'unselected') state.create = asked.create
     if (asked.expire === 'ok' || asked.expire === 'error') state.expire = asked.expire
     if (asked.update === 'ok' || asked.update === 'error' || asked.update === 'after') state.update = asked.update
     if (asked.address === 'ok' || asked.address === 'refuse') state.address = asked.address
@@ -656,6 +671,8 @@ async function stripe(state: State, request: IncomingMessage, path: string, quer
       shipTo: null,
       allowsCodes: form.get('allow_promotion_codes') === 'true',
       discount: null,
+      // Left out, the first option is the one selected (sessionOf); `unselected` makes a session with none on its total
+      ...(state.create === 'unselected' ? { selectedId: null } : {}),
     }
     state.sessions.set(id, held)
     return reply(response, 200, sessionOf(id, held))

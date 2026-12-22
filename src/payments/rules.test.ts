@@ -9,6 +9,7 @@ const open = {
   paymentPendingAt: null,
   stripePaidCents: null,
   refundedCents: null,
+  delivery: 'shipping',
   shippingCents: 0,
   taxCents: 0,
   items: [{ quantity: 1, unitCents: 45_000 }],
@@ -76,6 +77,18 @@ test('past the 100 lines Stripe takes, no link: the typed tax is a line of its o
   expect(linkProblem({ ...open, items: lines(101) }, off)).toBe('This order has too many items for a payment link.')
   expect(linkProblem({ ...open, items: lines(100), taxCents: 500 }, off)).toBe('This order has too many items for a payment link.')
   expect(linkProblem({ ...open, items: lines(100), taxCents: 500 }, { tax: true })).toBeNull()
+})
+
+test("past the 100 lines Stripe takes, no link: a pickup's typed amount is a line of its own while Stripe works the tax out", () => {
+  const lines = (n: number) => Array.from({ length: n }, () => ({ quantity: 1, unitCents: 100 }))
+  const pickup = { ...open, delivery: 'pickup' as const, shippingCents: 2_500 }
+  expect(linkProblem({ ...pickup, items: lines(99) }, { tax: true })).toBeNull()
+  expect(linkProblem({ ...pickup, items: lines(100) }, { tax: true })).toBe('This order has too many items for a payment link.')
+  // The switch off: the amount is the session's option, as it always was
+  expect(linkProblem({ ...pickup, items: lines(100) }, off)).toBeNull()
+  // No amount, or not a pickup: no line
+  expect(linkProblem({ ...pickup, shippingCents: 0, items: lines(100) }, { tax: true })).toBeNull()
+  expect(linkProblem({ ...pickup, delivery: 'local_delivery', items: lines(100) }, { tax: true })).toBeNull()
 })
 
 test('a stray payment refunded in full, or one of $0, is settled: nothing to say', () => {

@@ -37,7 +37,7 @@ import { whenDay } from './rules'
 
 type ReceiptOrder = Pick<
   Order,
-  | 'id' | 'number' | 'items' | 'shippingCents' | 'taxCents' | 'discountCents' | 'discountCode' | 'paidDay' | 'paidVia' | 'cancelled'
+  | 'id' | 'number' | 'items' | 'delivery' | 'shippingCents' | 'taxCents' | 'discountCents' | 'discountCode' | 'paidDay' | 'paidVia' | 'cancelled'
   | 'paymentPendingAt' | 'stripePaidCents' | 'stripePaidAt' | 'refundedCents'
 >
 

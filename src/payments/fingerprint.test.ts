@@ -34,7 +34,7 @@ test('anything else that changes changes it: a line, the shipping, the delivery,
   expect(requestFingerprint(request({ delivery: 'local_delivery' }), VERSION)).not.toBe(base)
   expect(requestFingerprint(request({}, { tax: false }), VERSION)).not.toBe(base)
   const built = request()
-  const otherCode = { ...built, shipping_options: [{ shipping_rate_data: { ...built.shipping_options[0].shipping_rate_data, tax_code: 'txcd_92010001' } }] }
+  const otherCode = { ...built, shipping_options: [{ shipping_rate_data: { ...built.shipping_options![0].shipping_rate_data, tax_code: 'txcd_92010001' } }] }
   expect(requestFingerprint(otherCode, VERSION)).not.toBe(base)
   const pickup = (place: string) => requestFingerprint(request({ delivery: 'pickup' }, { tax: true, pickupLocation: place }), VERSION)
   expect(pickup('taxloc_' + 'unitInventedOne')).not.toBe(pickup('taxloc_' + 'unitInventedTwo'))

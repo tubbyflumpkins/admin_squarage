@@ -52,7 +52,7 @@ export function sessionGuard(orderId: string, closed: string | null): [SQL, SQL]
  * both together): not cancelled, not paid, no bank payment clearing, Stripe holding none of its money (all it
  * took refunded), no discount (the pay page would charge the full price), at least one line, a total from
  * MIN_CHARGE_CENTS to LINK_MAX_CENTS, and no more Stripe lines than a session takes (stripeLineCount, with the
- * Stripe Tax switch `tax`). `replace` false (Get payment link) takes only an order with no link, so two at once
+ * Stripe Tax switch `tax`: off, a typed tax is a line; on, a pickup's typed amount is). `replace` false (Get payment link) takes only an order with no link, so two at once
  * leave one token; true (New link) puts this one in place of any, and the old address finds nothing. Answers
  * `pay_token` when it took.
  */
@@ -67,7 +67,8 @@ export function setPayToken(orderId: string, token: string, opts: { replace: boo
       and exists (select 1 from order_items i where i.order_id = o.id)
       and o.shipping_cents::bigint + o.tax_cents + ${linesOf()} between ${MIN_CHARGE_CENTS} and ${LINK_MAX_CENTS}
       and (select count(*) from order_items i where i.order_id = o.id)
-        + case when not ${opts.tax}::boolean and o.tax_cents > 0 then 1 else 0 end <= ${STRIPE_LINES_MAX}
+        + case when not ${opts.tax}::boolean and o.tax_cents > 0 then 1 else 0 end
+        + case when ${opts.tax}::boolean and o.delivery = 'pickup' and o.shipping_cents > 0 then 1 else 0 end <= ${STRIPE_LINES_MAX}
     returning o.pay_token`
 }
 
@@ -355,6 +356,27 @@ function setPaidSession(eventId: string, paid: PaidSession, created: number, ord
       and (${recordedAs(eventId, PAYS)} or (${recordedAs(eventId, STRAY)} and ${holdsNoPayment}))`
 }
 
+/**
+ * The payer's order confirmation, queued in the batch that pays the order (ruled 2026-12-21: an order paid through a
+ * pay link, on the website's page or this server's own, mails its payer as a website order does). One `order_emails`
+ * row of the kind a website order queues, sent after the webhook has answered (afterPayment), with the receipt link.
+ * - Only when THIS event paid the order (`paid`, `paid_differs`): never while a bank payment is clearing (that event
+ *   is another batch), never for a stray or a second payment, never for Mark paid by hand (no event at all).
+ * - Never twice: the event is recorded once, and an order has one confirmation row (the table's unique index), so an
+ *   order paid again after "Not paid after all" keeps the one it has.
+ * - To the email the payer gave Stripe. The order's own typed email is mailed only when Stripe has none, and is
+ *   never written over by the payer's (setPaidSession fills it only where it is empty).
+ */
+function queueConfirmation(eventId: string, paid: PaidSession, orderId: string): SQL {
+  const to = sql`coalesce(nullif(${paid.email}::text, ''), o.customer_email)`
+  return sql`
+    insert into order_emails (id, order_id, kind, to_email, status)
+    select gen_random_uuid()::text, o.id, 'confirmation', ${to}, 'queued'
+    from orders o
+    where o.id = ${orderId} and ${recordedAs(eventId, PAYS)} and ${to} <> ''
+    on conflict do nothing`
+}
+
 /** What paying an order from Stripe needs beyond the session: the day paid and due, who build tasks go to, today. */
 export type PayAt = { created: number; paidDay: Day; dueDay: Day; ownerId: string | null; today: Day }
 
@@ -373,9 +395,12 @@ export function recordOnly(event: EventRow, outcome: Outcome): EventBatch {
  * on the order, a refund task for a payment where it should not be, then payOrder (paid via `stripe`, only for an
  * outcome that pays) and the reconcile of its build tasks: orderWrite, the same statements as paying by hand.
  * A refund of this payment recorded ahead of it is applied in the same batch (setPaidSession, refundAheadApplied).
+ * Then the payer's confirmation is queued (queueConfirmation), only with `confirmation`: the website's order page is
+ * switched on (orderPageOn, src/mail/orderPage.ts). Off, the batch is as it was before an office order mailed its
+ * payer: the email could only be refused when built, and the order's page would read "Confirmation failed".
  * No order named: the event alone, `no_order`.
  */
-export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt): EventBatch {
+export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt, opts: { confirmation: boolean }): EventBatch {
   if (paid.orderId === null) return recordOnly(event, 'no_order')
   const order = { id: paid.orderId }
   const guard = [
@@ -388,7 +413,9 @@ export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt):
   ]
   const pay = payOrder({ id: paid.orderId, paidDay: at.paidDay, paidVia: 'stripe', dueDay: at.dueDay }, recordedAs(event.id, PAYS))
   // The payment's lock first, then the order's (lockPayment): a refund of this payment recorded ahead of it is found
-  return { statements: [lockPayment(paid.paymentIntentId), ...orderWrite(paid.orderId, pay, at.ownerId, guard)], recordAt: 2 }
+  // Last, the payer's confirmation: after the order's own statements, so nothing before it moves
+  const confirmation = opts.confirmation ? [queueConfirmation(event.id, paid, paid.orderId)] : []
+  return { statements: [lockPayment(paid.paymentIntentId), ...orderWrite(paid.orderId, pay, at.ownerId, guard), ...confirmation], recordAt: 2 }
 }
 
 /**

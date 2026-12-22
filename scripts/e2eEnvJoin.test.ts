@@ -23,6 +23,9 @@ test('each is at its own port and the tests\' database', () => {
   expect(keyless.NEXTAUTH_URL).toBe(`http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`)
   expect(keyless.DATABASE_URL).toBe('postgres://tests.invalid/db')
   expect(keyless.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).toBe('')
+  // The pay link base: blank on the main server (links are its own), the invented site on the second (links are the site's)
+  expect(main.PAY_LINK_BASE).toBe('')
+  expect(keyless.PAY_LINK_BASE).toBe('https://site.e2e.invalid')
 })
 
 // The email capture's settings never come from the machine (its .env.local may hold DISCOUNT_CODES=stripe, a coupon,

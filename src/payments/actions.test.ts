@@ -223,8 +223,8 @@ describe.each(makers)('%s', (_, act) => {
     expect(write.text).toContain('update orders o set pay_token = $1, updated_at = now() where o.id = $2')
     expect(write.text).toContain('and o.cancelled_at is null and o.paid_day is null and o.payment_pending_at is null and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0) and o.discount_cents = 0 and exists (select 1 from order_items i where i.order_id = o.id)')
     expect(write.text).toContain('between $3 and $4')
-    expect(write.text).toContain('+ case when not $5::boolean and o.tax_cents > 0 then 1 else 0 end <= $6 returning o.pay_token')
-    expect(write.params).toEqual([tokenOf(path), 'o1', 50, 99_999_999, false, 100])
+    expect(write.text).toContain("+ case when not $5::boolean and o.tax_cents > 0 then 1 else 0 end + case when $6::boolean and o.delivery = 'pickup' and o.shipping_cents > 0 then 1 else 0 end <= $7 returning o.pay_token")
+    expect(write.params).toEqual([tokenOf(path), 'o1', 50, 99_999_999, false, false, 100])
     expect(revalidatePath).toHaveBeenCalled()
   })
 

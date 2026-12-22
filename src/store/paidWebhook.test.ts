@@ -63,6 +63,8 @@ function stand(read: (id: string) => CheckoutRead | Promise<CheckoutRead>, answe
     chargeOrder: vi.fn(async () => ({ held: true, named: null, paying: false })),
     now: () => new Date('2026-12-16T15:00:00Z'),
     production: false,
+    // The website's order page is on, as it is wherever a website checkout exists (only an office order's payment asks: paidLink.test.ts runs a checkout's path with it off)
+    siteUrl: 'https://www.site.test',
     readCheckout: vi.fn(async (id: string) => {
       reads.push(id)
       return read(id)
@@ -330,8 +332,9 @@ test('a session event with no checkout_id takes the old path: the checkout is ne
   expect(set.sql).toContain('stripe_payment_intent_id')
   expect(task.sql).toContain('insert into tasks')
   expect(pay.sql).toContain('paid_via')
-  // the payment's lock, the order's, the event, the session, the refund task, the three of a refund kept ahead applied, the two of one kept for a second payment, the pay, the two of the reconcile
-  expect(sent[0]).toHaveLength(13)
+  // the payment's lock, the order's, the event, the session, the refund task, the three of a refund kept ahead applied, the two of one kept for a second payment, the pay, the two of the reconcile, and last the payer's confirmation queued (2026-12-21)
+  expect(sent[0]).toHaveLength(14)
+  expect(textOf(sent[0][13]).sql).toContain('insert into order_emails')
 })
 
 test('an expiry names no read of the row: one batch that locks the checkout, records the event and closes it only for the current session', async () => {

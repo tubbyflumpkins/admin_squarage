@@ -119,7 +119,8 @@ export type SessionRequest = {
   mode: 'payment'
   integration_identifier: typeof INTEGRATION_IDENTIFIER
   line_items: SessionLineItem[]
-  shipping_options: SessionShippingOption[]
+  /** Left out only when a pickup's typed amount is a line (pickupChargeIsLine): nothing is left for an option to charge. */
+  shipping_options?: SessionShippingOption[]
   shipping_address_collection?: { allowed_countries: ['US'] }
   customer_email?: string
   automatic_tax?: { enabled: true }
@@ -139,8 +140,48 @@ export type SessionRequest = {
  * it out (settings.tax off) and there is some. The one count: sessionRequest refuses past STRIPE_LINES_MAX by
  * it, and linkProblem (rules.ts) gives no link by it.
  */
-export function stripeLineCount(order: { items: readonly unknown[]; taxCents: number }, settings: { tax: boolean }): number {
-  return order.items.length + (!settings.tax && order.taxCents > 0 ? 1 : 0)
+export function stripeLineCount(order: { items: readonly unknown[]; taxCents: number; delivery: Order['delivery']; shippingCents: number }, settings: { tax: boolean }): number {
+  const typedTax = !settings.tax && order.taxCents > 0 ? 1 : 0
+  // Counted whatever the tax location (the count is not told it): with none set the line is not made, and one
+  // line too many is counted, which only ever refuses an order of exactly 100 lines
+  const pickupCharge = settings.tax && order.delivery === 'pickup' && order.shippingCents > 0 ? 1 : 0
+  return order.items.length + typedTax + pickupCharge
+}
+
+/**
+ * Whether a pickup's typed amount is charged as a LINE of the session, not as its shipping option: the Stripe Tax
+ * switch on, a pickup, an amount, and the studio's tax location set.
+ *
+ * Why: a pickup collects no address. A product line names the studio's tax location (tax_details.performance_location),
+ * so Stripe taxes it there; a shipping option cannot name one (Stripe's shipping_rate_data takes a tax code and a tax
+ * behavior, no location), so Stripe taxed the amount by the card's billing ZIP (seen on the sandbox, 2026-12-22: $25
+ * taxed $2.56 with a Los Angeles card, $2.16 San Francisco, nothing from Oregon or New York). A pickup is a sale at
+ * the studio, all of it. Stripe's guide for a sale at a place (docs.stripe.com/tax/optional-tax-location) puts the
+ * location on line items only, and its tax codes table lists TAXED_DELIVERY_TAX_CODE with a performance location
+ * as `optional`, so the line keeps the code the option had.
+ *
+ * Then the session has NO shipping option (a "Pickup, Free" beside a "Pickup" line would read as two answers), its
+ * subtotal holds the amount, and its shipping is 0. The order's own `shipping_cents`, and every row drawn from the
+ * order, are untouched: only Stripe's session carries the amount another way. The total before tax is the same.
+ */
+export function pickupChargeIsLine(order: Pick<SessionOrder, 'delivery' | 'shippingCents'>, settings: { tax: boolean; pickupLocation?: string | null }): boolean {
+  return settings.tax && order.delivery === 'pickup' && order.shippingCents > 0 && Boolean(settings.pickupLocation)
+}
+
+/**
+ * The line that charges a pickup's typed amount at the studio (pickupChargeIsLine): named as the option was
+ * ("Pickup"), before tax, on the delivery charge's own taxed code. Only ever called when the location is set.
+ */
+export function pickupChargeLine(order: Pick<SessionOrder, 'shippingCents'>, pickupLocation: string): SessionLineItem {
+  return {
+    price_data: {
+      currency: 'usd',
+      unit_amount: order.shippingCents,
+      product_data: { name: DELIVERY_LABELS.pickup, tax_details: { tax_code: deliveryTaxCode({ kind: 'pickup' }), performance_location: pickupLocation } },
+      tax_behavior: 'exclusive',
+    },
+    quantity: 1,
+  }
 }
 
 /** A name Stripe takes: cut to PRODUCT_NAME_MAX characters, never through one (code points, so an emoji stays whole). */
@@ -151,7 +192,8 @@ export function productName(title: string): string {
 
 /**
  * The Checkout Session for an order, built fresh whenever the pay page needs a new one (checkout.ts). One line per order line;
- * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup); tax off, the
+ * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup; a pickup's typed
+ * amount with the tax switch on is a last line at the studio and there is no rate: pickupChargeIsLine); tax off, the
  * typed tax as a last "Sales tax" line; tax on, Stripe works it out, every amount is before tax, the delivery charge
  * carries the taxed code (deliveryTaxCode: an office order's amount is typed, never known to be a carrier's cost) and every product
  * line carries PRODUCT_TAX_CODE (a pickup with the studio's tax location set: in tax_details, with that location). Stripe's label for the integration (INTEGRATION_IDENTIFIER) on every one. No list
@@ -190,6 +232,9 @@ export function sessionRequest(
   })
   const lineItems = order.items.map((item) => line(item.title, item.unitCents, item.quantity))
   if (!settings.tax && order.taxCents > 0) lineItems.push(line('Sales tax', order.taxCents, 1))
+  // A pickup's typed amount is taxed at the studio too: only a line can name the place (pickupChargeIsLine)
+  const asLine = atStudio !== null && pickupChargeIsLine(order, settings)
+  if (asLine) lineItems.push(pickupChargeLine(order, atStudio))
   if (stripeLineCount(order, settings) > STRIPE_LINES_MAX) throw new Error('Stripe takes at most 100 lines.')
 
   const back = payAddress(base.toString(), at.token, 'back')
@@ -198,18 +243,22 @@ export function sessionRequest(
     mode: 'payment',
     integration_identifier: INTEGRATION_IDENTIFIER,
     line_items: lineItems,
-    shipping_options: [
-      {
-        shipping_rate_data: {
-          type: 'fixed_amount',
-          display_name: DELIVERY_LABELS[order.delivery],
-          fixed_amount: { amount: order.shippingCents, currency: 'usd' },
-          // The office typed this amount: the page cannot tell a carrier's cost from a price with something added, so a
-          // shipment's charge is taxed, as local delivery's is (deliveryTaxCode)
-          ...(settings.tax ? { ...before, tax_code: deliveryTaxCode({ kind: order.delivery === 'pickup' ? 'pickup' : order.delivery === 'local_delivery' ? 'local_delivery' : 'office' }) } : {}),
-        },
-      },
-    ],
+    ...(asLine
+      ? {}
+      : {
+          shipping_options: [
+            {
+              shipping_rate_data: {
+                type: 'fixed_amount' as const,
+                display_name: DELIVERY_LABELS[order.delivery],
+                fixed_amount: { amount: order.shippingCents, currency: 'usd' as const },
+                // The office typed this amount: the page cannot tell a carrier's cost from a price with something added, so a
+                // shipment's charge is taxed, as local delivery's is (deliveryTaxCode)
+                ...(settings.tax ? { ...before, tax_code: deliveryTaxCode({ kind: order.delivery === 'pickup' ? 'pickup' : order.delivery === 'local_delivery' ? 'local_delivery' : 'office' }) } : {}),
+              },
+            },
+          ],
+        }),
     ...(order.delivery === 'pickup' ? {} : { shipping_address_collection: { allowed_countries: ['US'] } }),
     ...(email ? { customer_email: email } : {}),
     ...(settings.tax ? { automatic_tax: { enabled: true } } : {}),

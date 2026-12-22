@@ -9,7 +9,11 @@
 // and the products' photos. Short sentences, no em dashes, and no promise of a date or a number of days: the
 // owner writes any lead time himself, through `note` (a paragraph under the greeting, unset for now).
 
-/** The wordmark's address when none is given: a picture, because mail programs do not load the site's fonts. */
+/**
+ * The wordmark's address when none is given: a picture, because mail programs do not load the site's fonts. A sent
+ * order email is given the website's (wordmarkOf, src/mail/pictures.ts), so this one, on this app's own host, is
+ * only ever in a test send or a preview made while the website's address is not set.
+ */
 export const WORDMARK_URL = 'https://admin.squarage.com/images/email/wordmark.png'
 
 export type EmailLine = {

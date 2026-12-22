@@ -4,6 +4,7 @@ import type { SQL } from 'drizzle-orm'
 import { apiVersionTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from './payment'
 import { apiVersionTask, chargeOrderRead } from './statements'
 import { STRIPE_API_VERSION, eventReader, testSignatureHeader, type EventReader } from './stripe'
+import { orderPageOn, orderSiteUrl } from '@/mail/orderPage'
 import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, liveWebhookDeps, otherApiVersion, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
 
 // The handler with every dependency stood in: a reader built on a signing secret this test owns (events signed by
@@ -58,6 +59,8 @@ function deps(answer: (statements: SQL[]) => unknown[][] | Promise<unknown[][]> 
     chargeOrder: vi.fn(async () => ({ held: true, named: null, paying: false })),
     now: () => new Date('2026-12-14T15:00:00Z'),
     production: false,
+    // The website's order page is on unless a test says otherwise
+    siteUrl: 'https://www.site.test',
     ...over,
   }
   return { stand, sent }
@@ -129,6 +132,132 @@ test('a duplicate (the batch failed with recordEvent\'s division by zero): 200, 
   const payload = body()
   expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200 })
   expect(logs).toEqual(['Stripe event …654321 (checkout.session.completed): duplicate'])
+})
+
+// Ruled 2026-12-21: the payer of an office order gets the order confirmation once it is paid (nobody else mails them:
+// Stripe's own receipt is off, and only a website order queued one)
+describe("the payer's confirmation, for an order paid through a pay link", () => {
+  const queues = (statements: SQL[]) => statements.map(textOf).filter((one) => one.sql.includes('insert into order_emails'))
+
+  test('a paid session queues one confirmation, last in the batch: to the email the payer typed, only when this event paid the order, and never a second row', async () => {
+    const { stand, sent } = deps()
+    const payload = body()
+    await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)
+    const all = sent[0].map(textOf)
+    const [queue] = queues(sent[0])
+    expect(queues(sent[0])).toHaveLength(1)
+    expect(all.at(-1)).toEqual(queue)
+    expect(queue.sql).toContain("'confirmation'")
+    expect(queue.sql).toContain("'queued'")
+    expect(queue.sql).toContain('on conflict do nothing')
+    // The payer's address, the order by its id, and the gate: this event recorded as one that pays
+    expect(queue.params).toEqual(expect.arrayContaining([EMAIL, 'e2e-invented-order', 'evt_unitInvented654321', 'paid', 'paid_differs']))
+    for (const never of ['cancelled', 'paid_by_hand', 'no_items', 'paid_twice', 'already_paid']) expect(queue.params).not.toContain(never)
+    // Nothing of the order is written by it: the order's own typed email is never replaced by the payer's
+    expect(queue.sql).not.toContain('update orders')
+  })
+
+  // Ruled 2026-12-22: until the website's order page is switched on (STORE_SITE_URL unset: Production until the
+  // website's push), a paid office order is as it is live today. The email would only be refused when built
+  // (buildOrderEmail, by the same test: orderPageOn), and every paid order's page would read "Confirmation failed"
+  test("the website's order page not switched on: no confirmation is queued, and the rest of the batch is the same, statement for statement", async () => {
+    for (const type of ['checkout.session.completed', 'checkout.session.async_payment_succeeded']) {
+      const on = deps()
+      const off = deps(undefined, { siteUrl: null })
+      const payload = body(type)
+      expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), off.stand)).toEqual({ status: 200, paidOrderNumber: 12 })
+      await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), on.stand)
+      expect(queues(off.sent[0]), type).toEqual([])
+      expect(off.sent[0].map(textOf)).toEqual(on.sent[0].map(textOf).slice(0, -1))
+      expect(queues(on.sent[0])).toHaveLength(1)
+    }
+  })
+
+  test("this server reads the order page's switch as the emails do: STORE_SITE_URL as an origin, or off", () => {
+    expect(liveWebhookDeps({}).siteUrl).toBeNull()
+    expect(liveWebhookDeps({ STORE_SITE_URL: '  ' }).siteUrl).toBeNull()
+    expect(liveWebhookDeps({ STORE_SITE_URL: 'not an address' }).siteUrl).toBeNull()
+    expect(liveWebhookDeps({ STORE_SITE_URL: 'https://www.site.test/' }).siteUrl).toBe('https://www.site.test')
+    for (const env of [{}, { STORE_SITE_URL: 'https://www.site.test' }]) expect(orderPageOn(liveWebhookDeps(env).siteUrl)).toBe(orderPageOn(orderSiteUrl(env)))
+  })
+
+  test('a bank payment that cleared (async_payment_succeeded) queues it too', async () => {
+    const { stand, sent } = deps()
+    const payload = body('checkout.session.async_payment_succeeded')
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
+    expect(queues(sent[0])).toHaveLength(1)
+  })
+
+  test('nothing is queued while a bank payment is clearing, when one fails, when a session expires, for a refund or a dispute', async () => {
+    const cases: [string, unknown][] = [
+      ['checkout.session.completed', session({ payment_status: 'unpaid' })],
+      ['checkout.session.async_payment_failed', session({ payment_status: 'unpaid' })],
+      ['checkout.session.expired', session({ payment_status: 'unpaid', payment_intent: null })],
+      ['charge.refunded', { id: 'ch_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented', amount_refunded: 100 }],
+      ['charge.dispute.created', { id: 'du_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented' }],
+    ]
+    for (const [type, object] of cases) {
+      const { stand, sent } = deps(answering({ outcome: 'ignored', number: null }))
+      const payload = body(type, object)
+      await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)
+      expect(queues(sent[0]), type).toEqual([])
+    }
+  })
+
+  test("a refund's event, recorded or sent again, never asks for the confirmation to be sent: only a payment does", async () => {
+    const refund = ['charge.refunded', { id: 'ch_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented', amount_refunded: 100, metadata: { order_id: 'e2e-invented-order' } }] as const
+    // Recorded: the order's number is known to the batch, and still nothing is handed to the mail
+    const orderNumber = vi.fn(async () => 12)
+    const first = deps(answering({ outcome: 'refunded', number: 12 }), { orderNumber })
+    const payload = body(...refund)
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), first.stand)).toEqual({ status: 200 })
+    // Again (Stripe retries): a duplicate of a refund is not a duplicate of a payment, so the order's number is not even read
+    const again = deps(() => {
+      throw Object.assign(new Error('division by zero'), { code: '22012' })
+    }, { orderNumber })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), again.stand)).toEqual({ status: 200 })
+    expect(orderNumber).not.toHaveBeenCalled()
+  })
+
+  test('a session with no email on it: the order\'s own typed email is the one mailed, and a row is queued only if there is one', async () => {
+    const { stand, sent } = deps()
+    const payload = body('checkout.session.completed', session({ customer_details: null }))
+    await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)
+    const [queue] = queues(sent[0])
+    expect(queue.sql).toContain('o.customer_email')
+    expect(queue.sql).toMatch(/<> ''/)
+  })
+
+  test('a paid event recorded already: the order\'s number is handed over again, so a confirmation still waiting is sent (the first delivery may never have reached its send)', async () => {
+    const duplicate = () => {
+      throw Object.assign(new Error('division by zero'), { code: '22012' })
+    }
+    const orderNumber = vi.fn(async () => 12)
+    const { stand } = deps(duplicate, { orderNumber })
+    const payload = body()
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), stand)).toEqual({ status: 200, paidOrderNumber: 12 })
+    expect(orderNumber.mock.calls).toEqual([['e2e-invented-order']])
+    expect(logs).toEqual(['Stripe event …654321 (checkout.session.completed): duplicate, order #12'])
+
+    // The read failing, or finding no order, never changes what Stripe is told about an event that is recorded
+    for (const read of [vi.fn(async () => null), vi.fn(async () => { throw new Error(`failed query with params ${EMAIL}`) })]) {
+      const failing = deps(duplicate, { orderNumber: read })
+      expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), failing.stand)).toEqual({ status: 200 })
+    }
+    expect(logs.join(' ')).not.toContain(EMAIL)
+
+    // Only a paid session's event asks: a duplicate of any other event reads nothing
+    for (const [type, object] of [['checkout.session.completed', session({ payment_status: 'unpaid' })], ['checkout.session.expired', session({ payment_status: 'unpaid', payment_intent: null })]] as const) {
+      const other = vi.fn(async () => 12)
+      const again = body(type, object)
+      expect(await handleWebhook(again, testSignatureHeader(again, SECRET), reader(), deps(duplicate, { orderNumber: other }).stand)).toEqual({ status: 200 })
+      expect(other).not.toHaveBeenCalled()
+    }
+  })
+
+  test("this server's own dependencies read the order's number", () => {
+    expect(liveWebhookDeps({}).orderNumber).toBeTypeOf('function')
+  })
 })
 
 test('a write that failed: 500 so Stripe retries, logged by the error\'s name, never its message (it carries the email)', async () => {

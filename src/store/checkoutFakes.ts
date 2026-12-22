@@ -6,6 +6,7 @@ import type { CheckoutChange, CheckoutRow, CheckoutRows, NewCheckout } from './c
 import type { CartRows } from './freeze'
 import { linesHashOf } from './linesHash'
 import type { LinkRow, LinkStore } from './link'
+import { fakeOrderStripe, fakeOrders } from './payOrderFakes'
 
 // Stand-ins for the unit tests of the two checkout calls (start.test.ts, shipping.test.ts). Tests only: nothing
 // under src/app imports this. The rows keep the real rule (a write takes only while the row is open and its
@@ -377,6 +378,8 @@ export function fakeDeps(over: Partial<CheckoutDeps> = {}, seed: CheckoutRow[] =
     photos: { origin: null, backup: false, manifest: {} },
     rows: db.rows,
     links: labs.store,
+    // An office order behind its pay token (payOrderFakes.ts); a test of one hands in its own
+    orders: fakeOrders(fakeOrderStripe()).store,
     rates: { quote: (lines, address, signal, budget) => quote.rates.quote(lines, address, signal, budget) },
     mint: () => {
       const n = minted.length + 1

@@ -23,6 +23,11 @@ import { frozenOrderTitle } from './freeze'
 // - An order that is not paid (and not cancelled, and Stripe took nothing for it) is the same 404, unless the
 //   caller sent `X-Store-Order-Version: 2`: then it is answered with `state: 'unpaid'`. A caller from before the
 //   receipt page never gets that word, so it never shows an unpaid order as paid.
+// - One more answer for such an order, to a caller that did NOT send version 2 (the done page): an office order
+//   being paid on the website's page (payOrder.ts) returns the customer to the done page by the order's own
+//   token, before the webhook has recorded the payment. So while the order holds a Stripe session it is answered
+//   as a checkout is: `confirming` once Stripe says the session is complete, else `open`; and `confirming` while a
+//   bank payment is clearing. With neither it is the 404, as it always was.
 // - A checkout with no order: `expired` (the row is ended, or its time is up, and its session was not paid in its
 //   last moments), `confirming` (the row is completed, or Stripe says the session is complete), else `open`.
 //   Stripe's "confirming" is kept about five seconds per checkout; "open" is read again on every call (a cache).
@@ -126,6 +131,10 @@ export type OrderView = {
   /** The checkout's frozen lines (JSON text), or null: they carry the variant's title and the photo the order's lines do not. */
   frozen: string | null
   shipments: { carrier: string | null; trackingNumber: string | null; trackingUrl: string | null; status: string; shippedAt: Date | null; deliveredAt: Date | null }[]
+  /** orders.stripe_session_id: the order's one open Checkout Session (a pay link's), or null. Asked of Stripe only for an order that is not paid; never in an answer. */
+  sessionId: string | null
+  /** A bank payment is clearing (orders.payment_pending_at is set). */
+  clearing: boolean
 }
 
 export type CheckoutView = { id: string; status: 'open' | 'completed' | 'expired'; expiresAt: Date; sessionId: string | null }
@@ -178,13 +187,15 @@ function placeOf(order: OrderView): { city: string; state: string } | null {
 
 /**
  * The order's answer: every key named here, and none other (a test holds the key set). `asksUnpaid` is whether
- * the caller sent version 2: only then is an order that is not paid said to be `unpaid`.
+ * the caller sent version 2: only then is an order that is not paid said to be `unpaid`, and only such an answer
+ * may also hold `clearing: true` (a bank payment has started and has not cleared).
  */
 export function orderAnswer(order: OrderView, asksUnpaid = false) {
   const lines = answerLines(order)
   const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
+  const state = answerStateOf(order, asksUnpaid)
   return {
-    state: answerStateOf(order, asksUnpaid),
+    state,
     number: order.number,
     placedDay: order.placedDay,
     lines,
@@ -201,6 +212,9 @@ export function orderAnswer(order: OrderView, asksUnpaid = false) {
     // The row of steps to draw, each with its day; none for an order cancelled or refunded in full
     steps: customerStepsOf(order),
     shipments: customerVisible(order.shipments).map((one) => ({ carrier: one.carrier, trackingNumber: one.trackingNumber, trackingUrl: one.trackingUrl, status: one.status })),
+    // Only beside `unpaid` (so only for version 2), and only while a bank payment is clearing: the receipt then says it
+    // is waiting for the bank. The key is absent otherwise, never false
+    ...(state === 'unpaid' && order.clearing ? { clearing: true as const } : {}),
   }
 }
 
@@ -298,7 +312,25 @@ export function createStatusHandler(limits: StatusLimits, customerAddress: (head
       const { order } = found
       // An order that is not paid, not cancelled, and that Stripe took nothing for: nothing to show, but to a caller that asked
       const shown = order.paidDay !== null || order.cancelled || (order.paidCents ?? 0) > 0 || asksUnpaid
-      return shown ? { status: 200, body: orderAnswer(order, asksUnpaid) } : NOT_FOUND
+      if (shown) return { status: 200, body: orderAnswer(order, asksUnpaid) }
+      // Not paid, and the caller did not ask for `unpaid`: an office order being paid on the website's page is
+      // answered as a checkout is, so the done page never reads "no such order" between the payment and its record
+      if (order.clearing) return { status: 200, body: { state: 'confirming' } }
+      const { sessionId } = order
+      if (sessionId === null) return NOT_FOUND
+      const stripe = deps.payments
+      if (stripe === null) {
+        deps.log('Store order status: Stripe is not connected (the secret key)')
+        return RETRY
+      }
+      try {
+        // A session that is over (expired, or gone) is `open`: the link can still be paid, on a new session
+        const state = await deps.cache.read(`order:${sessionId}`, now.getTime(), async () => ((await stripe.readSession(sessionId)).status === 'complete' ? 'confirming' : 'open'))
+        return { status: 200, body: { state } }
+      } catch (error) {
+        deps.log(`Store order status: session ${named(sessionId)} could not be read: ${why(error)}`)
+        return RETRY
+      }
     }
 
     const { checkout } = found

@@ -8,6 +8,7 @@ import PageHeader from './PageHeader'
 import SectionLabel from './SectionLabel'
 import DisplayDemo from './demos/DisplayDemo'
 import Logo from './Logo'
+import Wordmark, { WORDMARK_HEIGHT, WORDMARK_WIDTH } from './Wordmark'
 import Notice from './Notice'
 import IconButton from './IconButton'
 import Divider from './Divider'
@@ -42,9 +43,27 @@ test('DisplayDemo shows an external TextLink', () => { render(<DisplayDemo />); 
 test('Text numeric uses tabular figures', () => { render(<><Text numeric>$1,280.00</Text><Text>words</Text></>); expect(screen.getByText('$1,280.00').className).toContain('tabular-nums'); expect(screen.getByText('words').className).not.toContain('tabular-nums') })
 test('DisplayDemo shows a TextLink', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Text link' })).toBeInTheDocument() })
 test('Logo is labs\' logo and "Admin", read as "Squarage Admin"; still, the word shows at once', () => { render(<Logo instanceId="t" still />); expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument(); expect(screen.getByText('Admin')).toHaveStyle({ opacity: '1' }); expect(screen.getByRole('img').parentElement).toHaveTextContent('Admin') })
-test('Logo with the studio\'s name: the tiles and "Squarage" written beside them, heard once as "Squarage", no "Admin"', () => { const { container } = render(<Logo instanceId="t" still word="Squarage" />); expect(screen.getByRole('img', { name: 'Squarage' })).toBeInTheDocument(); expect(screen.queryByText('Admin')).toBeNull(); const word = screen.getByText('Squarage'); expect(word).toHaveStyle({ opacity: '1' }); expect(word).toHaveAttribute('aria-hidden', 'true'); expect(container.textContent).not.toContain('Admin') })
-test('Logo says "Admin" unless told otherwise, as the bar has it', () => { render(<Logo instanceId="t" still />); expect(screen.getByText('Admin')).not.toHaveAttribute('aria-hidden') })
-test('DisplayDemo shows the logo, with "Admin" and without', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Logo' })).toBeInTheDocument(); expect(screen.getAllByRole('img', { name: 'Squarage' })).toHaveLength(2) })
+test('Logo always says "Admin", as the bar has it, and the word is not hidden from a screen reader', () => { render(<Logo instanceId="t" still />); expect(screen.getByText('Admin')).not.toHaveAttribute('aria-hidden') })
+test('Wordmark is labs\' Small logo: one picture named "Squarage Studio" once, outlines only (no text, no font), in the brand green', () => {
+  const { container } = render(<Wordmark />)
+  const picture = screen.getByRole('img', { name: 'Squarage Studio' })
+  expect(picture.tagName.toLowerCase()).toBe('svg')
+  expect(picture).toHaveAttribute('viewBox', `0 0 ${WORDMARK_WIDTH} ${WORDMARK_HEIGHT}`)
+  expect([WORDMARK_WIDTH, WORDMARK_HEIGHT]).toEqual([8767.13, 868])
+  // The name is said once: by the label, with no <title> and no text beside it
+  expect(container.textContent).toBe('')
+  expect(container.querySelector('title, text, tspan, image, use')).toBeNull()
+  const paths = [...container.querySelectorAll('path')]
+  expect(paths).toHaveLength(1)
+  // Labs' outlines as labs joins them: fourteen glyphs' worth of closed shapes, fill rule nonzero
+  expect(paths[0]).toHaveAttribute('fill-rule', 'nonzero')
+  expect(paths[0].getAttribute('d')).toMatch(/^M329 139L329 139Q306 139 /)
+  expect(paths[0].getAttribute('d')).toMatch(/^[MLQZ0-9 .-]+$/)
+  expect(paths[0].getAttribute('d')!.length).toBe(13024)
+  expect(picture.getAttribute('class')).toContain('fill-squarage-green')
+})
+test('Wordmark is never wider than its column: a width with a ceiling of the column, its height from its own shape', () => { render(<Wordmark />); const cls = screen.getByRole('img').getAttribute('class')!; expect(cls).toContain('max-w-full'); expect(cls).toContain('h-auto') })
+test('DisplayDemo shows the logo with "Admin", and the small logo a customer sees', () => { render(<DisplayDemo />); expect(screen.getByRole('heading', { level: 2, name: 'Logo' })).toBeInTheDocument(); expect(screen.getAllByRole('img', { name: 'Squarage' })).toHaveLength(1); expect(screen.getAllByRole('img', { name: 'Squarage Studio' })).toHaveLength(1) })
 
 test('Button sm is a size smaller, every variant one height per size', () => {
   render(<><Button>Cancel</Button><Button variant="primary">Save</Button><Button variant="danger">Delete</Button><Button size="sm">Edit</Button><Button size="sm" variant="primary">Add</Button><Button size="sm" variant="danger">Remove</Button></>)

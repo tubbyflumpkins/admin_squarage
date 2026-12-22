@@ -46,6 +46,8 @@ src/email-capture/                         the website's public subscribe endpoi
 src/app/api/email-capture/public/subscribe/route.ts   its route: public, the old admin's contract
 src/app/api/catalog/upload/route.ts        a product photo's upload token (guarded, products; the products skill)
 src/app/pay/[token]/page.tsx, not-found.tsx, error.tsx   a customer's payment link (public; outside (office): root layout only; the orders skill)
+                                           With PAY_LINK_BASE set the page only redirects to the website's /pay/<token>, where the order is
+                                           paid (the payments skill, "Paying on the website")
 src/app/pay/[token]/checkout/route.ts      its payment form's checkout (public, POST, rate-limited): JSON, the client secret of the order's
                                            embedded Checkout Session, or the words the page shows (src/payments/checkout.ts)
 src/app/api/stripe/webhook/route.ts        Stripe's webhook (public, POST, signature first, no rate limit): src/payments/webhook.ts (the orders skill)

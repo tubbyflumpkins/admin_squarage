@@ -17,6 +17,7 @@ const LIMITS: Record<string, number> = {
   'api/stripe/webhook/route.ts': 60,
   'api/store/checkout/route.ts': 60,
   'api/store/checkout/[checkoutId]/shipping/route.ts': 60,
+  'api/store/checkout/order/shipping/route.ts': 60,
   'api/store/order/[[...token]]/route.ts': 30,
   'api/email-capture/public/subscribe/route.ts': 30,
   'pay/[token]/checkout/route.ts': 60,

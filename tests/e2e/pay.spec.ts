@@ -5,7 +5,7 @@ import { PAY_CHANGED, PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_LOADING, PAY
 import { PAY_TOKEN, personTaskTitle } from '@/payments/payment'
 import { sessionGuard, sessionStill, storeSession } from '@/payments/statements'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
-import { E2E_NO_PUBLISHABLE_PORT, E2E_TAX_PICKUP_LOCATION } from '../../scripts/e2eEnv'
+import { E2E_NO_PUBLISHABLE_PORT, E2E_STORE_SITE_URL, E2E_TAX_PICKUP_LOCATION } from '../../scripts/e2eEnv'
 import { fakeStripe, formOf } from './fakeStripe'
 import { card, errorsOf, makeOrder, send } from './orders'
 import { sessionCookie } from './session'
@@ -101,7 +101,15 @@ test('an open link: the order, then the payment form under it by itself (no butt
   await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer')
 
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(order.number)}`)
-  await expect(page.getByRole('img', { name: 'Squarage' })).toBeVisible()
+  // The studio's small logo: one picture, 320 px wide with its height from its own shape, in the brand green; no tiles
+  const logo = page.getByRole('img', { name: 'Squarage Studio' })
+  await expect(logo).toBeVisible()
+  await expect(page.getByRole('img')).toHaveCount(1)
+  const logoBox = (await logo.boundingBox())!
+  expect(Math.round(logoBox.width)).toBe(320)
+  expect(logoBox.height).toBeGreaterThan(30)
+  expect(logoBox.height).toBeLessThan(33)
+  expect(await logo.evaluate((svg) => getComputedStyle(svg).fill)).toBe('rgb(74, 155, 78)')
   await expect(page.getByRole('listitem')).toHaveText([`${PAY}Chuck$450.00`, `${PAY}Mateo chair4 × $200.00$800.00`])
   await expect(page.getByRole('definition')).toHaveText(['$125.00', '$0.00', '$1,375.00'])
   // The form area, mounted by itself: no Pay button, no form to post, no jump to another site
@@ -192,7 +200,7 @@ test('the checkout route answers JSON: the client secret, the same one again whi
   expect((await storedOf(order.id)).session).not.toBe(kept.session)
 })
 
-test("with Stripe Tax on, a pickup's session names the studio's tax location on every product line; a shipped order's does not", async ({ request }) => {
+test("with Stripe Tax on, a pickup's session names the studio's tax location on every line, its typed amount among them; a shipped order's does not", async ({ request }) => {
   // The tax switch, on the tests' own copy only for this test, then put back as it was
   const [stored] = await database()`select value from settings where key = 'stripe_tax'`
   await database()`insert into settings (key, value, updated_at) values ('stripe_tax', 'true', now()) on conflict (key) do update set value = 'true'`
@@ -213,8 +221,19 @@ test("with Stripe Tax on, a pickup's session names the studio's tax location on 
     }
     expect(atStudio).toMatchObject({ 'automatic_tax[enabled]': 'true', ui_mode: 'embedded_page' })
     // The delivery charge is taxed: Shipping and Handling Combined Charge, not the exempt Shipping code
-    for (const sent of [atStudio, byAddress]) expect(sent).toMatchObject({ 'shipping_options[0][shipping_rate_data][tax_code]': 'txcd_92010000' })
-    expect(atStudio).not.toHaveProperty('shipping_address_collection[allowed_countries][0]')
+    expect(byAddress).toMatchObject({ 'shipping_options[0][shipping_rate_data][tax_code]': 'txcd_92010000', 'shipping_options[0][shipping_rate_data][fixed_amount][amount]': '12500' })
+    expect(byAddress).not.toHaveProperty('line_items[2][quantity]')
+    // A pickup's typed amount is a third line, on that same code, at the studio: a shipping option names no place,
+    // and Stripe taxed it by the card's billing ZIP (the sandbox proof, 2026-12-22). So the pickup has no option
+    expect(atStudio).toMatchObject({
+      'line_items[2][price_data][unit_amount]': '12500',
+      'line_items[2][quantity]': '1',
+      'line_items[2][price_data][tax_behavior]': 'exclusive',
+      'line_items[2][price_data][product_data][name]': 'Pickup',
+      'line_items[2][price_data][product_data][tax_details][tax_code]': 'txcd_92010000',
+      'line_items[2][price_data][product_data][tax_details][performance_location]': E2E_TAX_PICKUP_LOCATION,
+    })
+    expect(Object.keys(atStudio).filter((key) => key.startsWith('shipping_'))).toEqual([])
     expect(JSON.stringify(byAddress)).not.toContain(E2E_TAX_PICKUP_LOCATION)
   } finally {
     if (stored === undefined) await database()`delete from settings where key = 'stripe_tax'`
@@ -603,10 +622,12 @@ test('on a phone, 390px wide: nothing scrolls sideways and the form is under the
   await open(page, `/pay/${token}`)
   const form = standIn(page)
   await expect(form).toBeVisible()
-  // The studio's name is on screen too
-  const name = (await page.getByText('Squarage', { exact: true }).boundingBox())!
-  expect(name.x).toBeGreaterThanOrEqual(0)
-  expect(name.x + name.width).toBeLessThanOrEqual(390)
+  // The studio's small logo is on screen too, inside the column and centred in it
+  const name = (await page.getByRole('img', { name: 'Squarage Studio' }).boundingBox())!
+  expect(name.x).toBeGreaterThanOrEqual(16)
+  expect(name.x + name.width).toBeLessThanOrEqual(390 - 16)
+  expect(name.height).toBeGreaterThan(20)
+  expect(Math.abs(name.x + name.width / 2 - 195)).toBeLessThanOrEqual(1)
   const width = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }))
   expect(width.scroll).toBeLessThanOrEqual(width.client)
   await form.scrollIntoViewIfNeeded()
@@ -668,12 +689,18 @@ test('the publishable key missing (the second server, the same build, the key bl
   const base = `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`
   const token = tokenFor(23)
   const order = await linkedOrder(token)
-  const response = (await open(page, `${base}/pay/${token}`))!
+  // The second server's pay link base is the run's invented site, so its own pay page is a redirect there
+  // (pay-on-site.spec.ts). This page is asked for as a site that forwards /pay/* to it would ask: through the base's
+  // own host, which is served here as before.
+  const throughTheSite = { 'x-forwarded-host': new URL(E2E_STORE_SITE_URL).host }
+  await page.setExtraHTTPHeaders({ ...from(), ...throughTheSite })
+  const response = (await page.goto(`${base}/pay/${token}`))!
   expect(response.status()).toBe(404)
   await expect(page.getByText(PAY_CLOSED)).toBeVisible()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Payment link')
   await expect(standIn(page)).toHaveCount(0)
-  expect((await ask(request, token, base)).body).toEqual({ problem: PAY_CHANGED })
+  const asked = await request.post(`${base}/pay/${token}/checkout`, { headers: { ...from(), ...throughTheSite }, maxRedirects: 0 })
+  expect(await asked.json()).toEqual({ problem: PAY_CHANGED })
   expect(await fakeStripe.calls()).toEqual([])
   expect((await storedOf(order.id)).session).toBeNull()
   // The same order on the run's own server, with its key: open, with its form

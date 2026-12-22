@@ -124,13 +124,22 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
         await database()`update orders set tax_cents = 500 where id = ${id}`
       },
     },
+    // A pickup's typed amount is a line of the session while Stripe works the tax out (pickupChargeIsLine)
+    ...[99, 100].map((count) => ({
+      name: `${count} lines, a pickup at a typed amount`,
+      make: async (id: string) => {
+        await database()`insert into order_items (id, order_id, position, title, unit_cents)
+          select gen_random_uuid()::text, ${id}, n, ${`${PREFIX}Leg`}, 100 from generate_series(0, ${count - 1}) as n`
+        await database()`update orders set delivery = 'pickup', shipping_cents = 2500 where id = ${id}`
+      },
+    })),
   ]
   const verdicts: string[] = []
   for (const shape of shapes) {
     const order = await makeOrder(`${PREFIX}Link rule, ${shape.name}`)
     await shape.make(order.id)
     // What linkProblem says of the order as stored
-    const [row] = await database()`select paid_day::text as paid, cancelled_at is not null as cancelled, payment_pending_at as pending, stripe_paid_cents, refunded_cents, shipping_cents, tax_cents, discount_cents from orders where id = ${order.id}`
+    const [row] = await database()`select paid_day::text as paid, cancelled_at is not null as cancelled, payment_pending_at as pending, stripe_paid_cents, refunded_cents, delivery, shipping_cents, tax_cents, discount_cents from orders where id = ${order.id}`
     const items = await database()`select quantity, unit_cents from order_items where order_id = ${order.id}`
     const stored = {
       paidDay: row.paid,
@@ -138,6 +147,7 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
       paymentPendingAt: row.pending,
       stripePaidCents: row.stripe_paid_cents,
       refundedCents: row.refunded_cents,
+      delivery: row.delivery,
       shippingCents: row.shipping_cents,
       taxCents: row.tax_cents,
       discountCents: row.discount_cents,
@@ -156,6 +166,10 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
   // The switch decides one shape: 100 lines and a typed tax are 101 Stripe lines with it off, 100 with it on
   expect(verdicts).toContain('100 lines and a typed tax, tax off: false')
   expect(verdicts).toContain('100 lines and a typed tax, tax on: true')
+  // And the other way for a pickup's typed amount: a line with the switch on, the session's option with it off
+  expect(verdicts).toContain('99 lines, a pickup at a typed amount, tax on: true')
+  expect(verdicts).toContain('100 lines, a pickup at a typed amount, tax on: false')
+  expect(verdicts).toContain('100 lines, a pickup at a typed amount, tax off: true')
   // A discount decides too: the same lines with none take a token (the shape `open`)
   for (const tax of ['off', 'on']) {
     expect(verdicts).toContain(`open, tax ${tax}: true`)

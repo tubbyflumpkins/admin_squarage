@@ -11,7 +11,7 @@ afterEach(() => vi.clearAllMocks())
 const TODAY = '2026-12-14'
 const ADDRESS = 'https://admin.example.test/pay/e2eInventedTokenAAAA'
 const order = (over: Partial<ComponentProps<typeof PayLinkCard>['order']> = {}) => ({
-  id: 'o1', paidDay: null, cancelled: false, paymentPendingAt: null, stripePaidCents: null, refundedCents: null, shippingCents: 0, taxCents: 0, items: [{ quantity: 1, unitCents: 45_000 }], ...over,
+  id: 'o1', paidDay: null, cancelled: false, paymentPendingAt: null, stripePaidCents: null, refundedCents: null, delivery: 'shipping' as const, shippingCents: 0, taxCents: 0, items: [{ quantity: 1, unitCents: 45_000 }], ...over,
 })
 
 function card(props: Partial<ComponentProps<typeof PayLinkCard>> = {}) {

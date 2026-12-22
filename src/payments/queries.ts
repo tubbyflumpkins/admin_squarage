@@ -110,8 +110,12 @@ export async function payLinkOf(orderId: string): Promise<string | null> {
   return row?.token ? payAddress(requirePayBaseUrl(), row.token) : null
 }
 
-/** An order found by its pay token, as the checkout reads it: the order, the marker its new session is kept by, the session stored. */
-export type PayRead = { order: PayOrder; marker: string; sessionId: string | null }
+/**
+ * An order found by its pay token, as the checkout reads it: the order, the marker its new session is kept by, the
+ * session stored, and the order's own status token (a bearer: the website's page returns the customer to the done
+ * page by it, and it is the receipt's; null on an order from before orders had one. Never on PayOrder, which a page holds).
+ */
+export type PayRead = { order: PayOrder; marker: string; sessionId: string | null; statusToken: string | null }
 
 // The one row, checked as it comes back: amounts and states as the schema keeps them
 const payRow = z.object({
@@ -129,6 +133,7 @@ const payRow = z.object({
   refunded_cents: z.coerce.number().int().nullable(),
   discount_cents: z.coerce.number().int(),
   stripe_session_id: z.string().nullable(),
+  status_token: z.string().nullable(),
   marker: z.string(),
   items: z.string(),
 })
@@ -147,7 +152,7 @@ export async function readPayOrder(token: string): Promise<PayRead | null> {
     select o.id, o.number, o.customer_email, o.delivery, o.shipping_cents, o.tax_cents, o.paid_day::text as paid_day,
       o.paid_via, o.cancelled_at is not null as cancelled,
       (extract(epoch from o.payment_pending_at) * 1000)::float8 as pending_ms,
-      o.stripe_paid_cents, o.refunded_cents, o.discount_cents, o.stripe_session_id, o.updated_at::text as marker,
+      o.stripe_paid_cents, o.refunded_cents, o.discount_cents, o.stripe_session_id, o.status_token, o.updated_at::text as marker,
       coalesce((
         select json_agg(json_build_object('title', i.title, 'quantity', i.quantity, 'unitCents', i.unit_cents) order by i.position, i.created_at)
         from order_items i where i.order_id = o.id
@@ -176,6 +181,7 @@ export async function readPayOrder(token: string): Promise<PayRead | null> {
     },
     marker: row.marker,
     sessionId: row.stripe_session_id,
+    statusToken: row.status_token,
   }
 }
 

@@ -4,11 +4,12 @@ import type { SQL } from 'drizzle-orm'
 import { dayOfInstant, todayInStudio } from '@/kit/days'
 import { postgresCodeOf } from '@/lib/action'
 import { revalidateOffice } from '@/lib/revalidate'
+import { orderPageOn, orderSiteUrl } from '@/mail/orderPage'
 import { dueDayFor } from '@/orders/rules'
 import { database, type Row } from '@/orders/write'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
 import { checkoutIdOf } from '@/store/paidCheckout'
-import { fulfilCheckoutEvent, liveReadCheckout, type CheckoutReader, type CodeWebhook, type LinkWebhook } from '@/store/paidWebhook'
+import { fulfilCheckoutEvent, liveOrderNumber, liveReadCheckout, type CheckoutReader, type CodeWebhook, type LinkWebhook } from '@/store/paidWebhook'
 import { effectOf, objectIdOf, type PaidSession } from './events'
 import { OUTCOMES, apiVersionTitle, type Outcome } from './payment'
 import {
@@ -52,13 +53,21 @@ export type WebhookDeps = {
   chargeOrder: (paymentIntentId: string, orderId: string | null) => Promise<ChargeOrder>
   /** This is production (isProduction, src/lib/production.ts): only live events act there, and only test events elsewhere. */
   production: boolean
+  /**
+   * The website's origin as order emails read it (orderSiteUrl), or null: its order page is not switched on, and a
+   * paid office order queues no confirmation (orderPageOn, the test buildOrderEmail refuses by).
+   */
+  siteUrl: string | null
   /** A website checkout's row, as the webhook reads it before a paid session is checked against it (liveReadCheckout when left out). */
   readCheckout?: CheckoutReader
   /** A link's world for a paid link checkout: the link as it is now, and its other sessions (liveLinkWebhook when left out). */
   links?: LinkWebhook
   /** The welcome codes for a paid cart: whether a promotion code is admin's own, and Stripe's switch (liveCodeWebhook when left out). */
   codes?: CodeWebhook
-  /** The number of the order with this id, for a paid checkout event recorded already (liveOrderNumber when left out). */
+  /**
+   * The number of the order with this id, for a paid event recorded already: a website checkout's (liveOrderNumber when
+   * left out) and a pay link's (asked only when set, as on this server).
+   */
   orderNumber?: (orderId: string) => Promise<number | null>
   /** Work to run after the answer (the route schedules it): handleWebhook sets it, collecting what a payment defers. */
   defer?: (work: () => Promise<void>) => void
@@ -93,7 +102,9 @@ export function liveWebhookDeps(env: { [name: string]: string | undefined } = pr
       }
     },
     production: isProduction(env),
+    siteUrl: orderSiteUrl(env),
     readCheckout: liveReadCheckout,
+    orderNumber: liveOrderNumber,
   }
 }
 
@@ -190,7 +201,7 @@ export async function fulfilPaidSession(paid: PaidSession, event: StripeEvent, d
   const [ownerId, leadDays] = await Promise.all([deps.buildOwnerId(), deps.leadTimeDays()])
   const paidDay = dayOfInstant(new Date(event.created * 1000))
   const at = { created: event.created, paidDay, dueDay: dueDayFor(paidDay, leadDays), ownerId, today: todayInStudio(deps.now()) }
-  return run(paidSessionBatch(rowOf(event), paid, at), deps)
+  return run(paidSessionBatch(rowOf(event), paid, at, { confirmation: orderPageOn(deps.siteUrl) }), deps)
 }
 
 /**
@@ -220,6 +231,16 @@ async function chargeEvent(
   return run(await batch(), deps)
 }
 
+/**
+ * A paid session's event that was recorded already: the order's number is read again, so the route sends a
+ * confirmation still waiting (the first delivery may never have reached its send; the send takes only a waiting row,
+ * so twice sends once). The read never changes the answer: failing, it is as if there were no number.
+ */
+async function paidAgain(done: { handled: Handled; number: number | null }, orderId: string | null, deps: WebhookDeps): Promise<{ handled: Handled; number: number | null }> {
+  if (done.handled !== 'duplicate' || orderId === null || !deps.orderNumber) return done
+  return { handled: 'duplicate', number: await deps.orderNumber(orderId).catch(() => null) }
+}
+
 /** The event's effect, as one batch, and what it came to. */
 async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: Handled | typeof WAIT; number: number | null }> {
   const row = rowOf(event)
@@ -232,7 +253,7 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
   const effect = effectOf(event)
   switch (effect.kind) {
     case 'pay':
-      return fulfilPaidSession(effect.paid, event, deps)
+      return paidAgain(await fulfilPaidSession(effect.paid, event, deps), effect.paid.orderId, deps)
     case 'pending':
       return run(pendingBatch(row, effect, { created: event.created, ownerId: await deps.buildOwnerId() }), deps)
     case 'fail':
@@ -289,8 +310,8 @@ async function sayOtherVersion(event: StripeEvent, deps: WebhookDeps): Promise<v
  * tolerance): 400, nothing written. A verified event: 200, whatever it did (ignored, a duplicate, no order).
  * A write that failed: 500, so Stripe sends it again. A refund or dispute that came before its payment
  * (waitsForItsPayment): 503, nothing written, one fixed line, so Stripe sends it again. `paidOrderNumber` is set
- * when the event made an order, and when a website checkout's paid event was recorded already and its checkout has
- * an order (the first delivery may never have reached its after-work): the route sends that order's confirmation
+ * when the event paid an order (a website checkout's, which it makes, or a pay link's), and when such a paid event was
+ * recorded already and its order is found (the first delivery may never have reached its after-work): the route sends that order's confirmation
  * after the answer, only if it is still waiting (src/mail/orderMail.ts).
  * `later` is other work a payment hands over to run after the answer too (sessions expired, a code switched off), best effort.
  * An event at another API version than the pinned one is handled as any other, with a log line and a task (sayOtherVersion).
@@ -326,7 +347,7 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
     }
     console.log(`${what}: ${handled}${number === null ? '' : `, order #${number}`}`)
     // A payment made an order: its confirmation email is waiting, and the route sends it once Stripe has its answer.
-    // The same for a checkout's paid event recorded already (only that path answers `duplicate` with a number)
+    // The same for a paid event recorded already (only a paid checkout's or a paid session's answers `duplicate` with a number)
     const made = (handled === 'paid' || handled === 'paid_differs' || handled === 'duplicate') && number !== null ? { paidOrderNumber: number } : {}
     return { status: 200, ...made, ...(later.length > 0 ? { later } : {}) }
   } catch (error) {
