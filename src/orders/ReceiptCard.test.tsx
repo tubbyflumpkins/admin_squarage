@@ -213,6 +213,9 @@ describe('Refund, on an order Stripe paid', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
     const said = await screen.findByRole('alert')
     expect(said).toHaveTextContent('This order changed. Look at it again.')
+    // in the card's own plain red words, as its other lines about Stripe's money
+    expect(said.querySelector('p')).toHaveClass('text-squarage-red')
+    expect(said).not.toHaveClass('border')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.queryByText(SENT)).toBeNull()
     // the page comes back with what the order holds: the words outlive it, and Refund starts from the new amount

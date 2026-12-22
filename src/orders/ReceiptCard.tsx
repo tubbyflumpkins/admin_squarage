@@ -334,7 +334,11 @@ export default function ReceiptCard({
               </div>
             )}
             {sent !== null && <Text tone="muted">{refundSentLine(sent.cents, sent.already)}</Text>}
-            {refused !== null && <Notice tone="danger">{refused}</Notice>}
+            {refused !== null && (
+              <div role="alert">
+                <Text tone="danger">{refused}</Text>
+              </div>
+            )}
             {differs && (
               <Text tone="danger">
                 Stripe took {money(differs.takenCents)}. The order&apos;s total is {money(differs.totalCents)}.
