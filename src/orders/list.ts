@@ -123,7 +123,7 @@ export const PAY_CHOICE_LABELS: Record<HandPaidVia, string> = { shopify: `Paid $
  * What picking a choice of the money menu does: pays the order this way today (asked first when `final`: the
  * payment could not be taken back), or opens the order page's own question first.
  */
-export type MoneyAct = { kind: 'pay'; via: HandPaidVia; final: boolean } | { kind: 'ask_pay' } | { kind: 'ask_unpay' }
+export type MoneyAct = { kind: 'pay'; via: HandPaidVia; final: boolean } | { kind: 'ask_pay' } | { kind: 'ask_unpay' } | { kind: 'ask_refund' }
 export type MoneyChoice = { key: string; label: string; tone: Tone; current: boolean; act: MoneyAct | null }
 
 const NO_MENU: { choices: MoneyChoice[]; note: string | null } = { choices: [], note: null }
@@ -138,10 +138,12 @@ const NO_MENU: { choices: MoneyChoice[]; note: string | null } = { choices: [], 
  * - A bank payment clearing: "Mark paid...", which asks first (the page's own dialog and its question).
  * - Either, with no items: nothing to pick, and `note` says why in the action's own words (NO_ITEMS).
  * - Paid, or refunded in full: "Not paid after all...", asked first in the page's own dialog. Not while Stripe
- *   holds its money (`stripeHolds`): the page has no way back from that but a refund in Stripe.
- * - Cancelled: nothing.
+ *   holds its money (`stripeHolds`): the only way back from that is a refund.
+ * - Stripe paid it and still holds money (`refundLeftCents`): "Refund...", asked first in the page's own dialog
+ *   (RefundDialog). Money Stripe holds on an order paid by hand has no Refund here: nothing to pick.
+ * - Cancelled: nothing (a cancelled order is refunded from its page).
  */
-export function moneyMenu(order: Pick<OrderSummary, 'money' | 'cancelled' | 'itemsLine' | 'stripeHolds' | 'payIsFinal'>): { choices: MoneyChoice[]; note: string | null } {
+export function moneyMenu(order: Pick<OrderSummary, 'money' | 'cancelled' | 'itemsLine' | 'stripeHolds' | 'payIsFinal' | 'refundLeftCents'>): { choices: MoneyChoice[]; note: string | null } {
   if (order.cancelled) return NO_MENU
   const current: MoneyChoice = { key: order.money, label: MONEY_LABELS[order.money], tone: MONEY_TONES[order.money], current: true, act: null }
   if (owesMoney(order)) {
@@ -151,6 +153,9 @@ export function moneyMenu(order: Pick<OrderSummary, 'money' | 'cancelled' | 'ite
     const ways = HAND_PAID_VIAS.map((via): MoneyChoice => ({ key: via, label: final ? `${PAY_CHOICE_LABELS[via]}...` : PAY_CHOICE_LABELS[via], tone: MONEY_TONES.paid, current: false, act: { kind: 'pay', via, final } }))
     return { choices: [current, ...ways], note: null }
   }
-  if (order.stripeHolds) return NO_MENU
+  if (order.stripeHolds) {
+    if (order.refundLeftCents === null) return NO_MENU
+    return { choices: [current, { key: 'ask_refund', label: 'Refund...', tone: MONEY_TONES.refunded, current: false, act: { kind: 'ask_refund' } }], note: null }
+  }
   return { choices: [current, { key: 'ask_unpay', label: 'Not paid after all...', tone: MONEY_TONES.unpaid, current: false, act: { kind: 'ask_unpay' } }], note: null }
 }

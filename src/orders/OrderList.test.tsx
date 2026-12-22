@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToastProvider } from '@/kit/Toast'
+import { refundOrder } from '@/payments/actions'
 import { addTrackingByHand } from '@/shipping/shipActions'
 import { markOrderPaid, markOrderUnpaid, setOrderStep } from './actions'
 import { emailOrder } from './emailActions'
@@ -11,6 +12,9 @@ import OrderList from './OrderList'
 vi.mock('./actions', () => ({ setOrderStep: vi.fn(), markOrderPaid: vi.fn(), markOrderUnpaid: vi.fn() }))
 vi.mock('./emailActions', () => ({ emailOrder: vi.fn() }))
 vi.mock('@/shipping/shipActions', () => ({ addTrackingByHand: vi.fn() }))
+vi.mock('@/payments/actions', () => ({ refundOrder: vi.fn() }))
+const router = vi.hoisted(() => ({ refresh: vi.fn() }))
+vi.mock('next/navigation', () => ({ useRouter: () => router }))
 
 const OK = { ok: true as const, data: undefined }
 beforeEach(() => {
@@ -23,7 +27,7 @@ beforeEach(() => {
 
 const summary = (over: Partial<OrderSummary> = {}): OrderSummary => ({
   id: 'o1', number: 23, customerName: 'Sarah K.', delivery: 'shipping', step: 'placed', stepDays: {}, money: 'paid', cancelled: false, hasEmail: true,
-  itemsLine: 'Chuck, Green', totalCents: 104_050, placedDay: '2026-12-01', paidDay: '2026-12-02', dueDay: '2026-12-19', stripeHolds: false, payIsFinal: false, ...over,
+  itemsLine: 'Chuck, Green', totalCents: 104_050, placedDay: '2026-12-01', paidDay: '2026-12-02', dueDay: '2026-12-19', stripeHolds: false, payIsFinal: false, refundLeftCents: null, ...over,
 })
 const unpaid = { money: 'unpaid', paidDay: null, dueDay: null } as const
 
@@ -279,6 +283,88 @@ describe('the money tag marks an order paid from the list, as the order\'s page 
     const shape = (className: string) => className.split(' ').filter((one) => ['rounded-full', 'px-2.5', 'py-0.5', 'text-[12px]', 'font-medium', 'text-squarage-green'].includes(one)).sort()
     expect(shape(plain.className)).toEqual(shape(payment('#0024').className))
     expect(shape(plain.className)).toHaveLength(6)
+  })
+
+  describe('an order Stripe paid that still holds money is refunded from its tag', () => {
+    const held = { stripeHolds: true, refundLeftCents: 104_050 } as const
+    const SENT = 'Refund of $1,040.50 sent. It shows here once Stripe confirms it.'
+    beforeEach(() => {
+      vi.mocked(refundOrder).mockReset().mockResolvedValue({ ok: true, data: { sentCents: 104_050 } })
+    })
+
+    test('its menu is Paid and Refund...; the pick asks first with all that is left, and Cancel sends nothing', async () => {
+      show([summary(held)])
+      expect(await choicesOf(payment('#0023'))).toEqual(['[Paid]', 'Refund...'])
+      await userEvent.click(screen.getByRole('menuitemradio', { name: 'Refund...' }))
+      const dialog = screen.getByRole('dialog', { name: 'Refund $1,040.50 on order #0023?' })
+      expect(within(dialog).getByLabelText('Amount')).toHaveValue('$1,040.50')
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus())
+      expect(refundOrder).not.toHaveBeenCalled()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(refundOrder).not.toHaveBeenCalled()
+    })
+
+    test('from the keyboard: open, ArrowDown, Enter lands on the dialog, and Enter again is Cancel', async () => {
+      show([summary(held)])
+      payment('#0023').focus()
+      await userEvent.keyboard('{Enter}{ArrowDown}{Enter}')
+      const dialog = screen.getByRole('dialog', { name: 'Refund $1,040.50 on order #0023?' })
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus())
+      await userEvent.keyboard('{Enter}')
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(refundOrder).not.toHaveBeenCalled()
+    })
+
+    test('sent: it is said, and the tag offers no second refund until the rows show it', async () => {
+      const { rerender } = show([summary(held)])
+      await pick(payment('#0023'), 'Refund...')
+      await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
+      expect(refundOrder).toHaveBeenCalledExactlyOnceWith({ id: 'o1', amountCents: 104_050 })
+      expect(await screen.findByText(SENT)).toBeInTheDocument()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      // the tag still says Paid; its menu holds only the words
+      holds(payment('#0023'), 'Paid')
+      await userEvent.click(payment('#0023'))
+      expect(screen.queryAllByRole('menuitemradio')).toEqual([])
+      expect(screen.getAllByText(SENT).length).toBeGreaterThanOrEqual(1)
+      await userEvent.keyboard('{Escape}')
+      // the webhook recorded it and the rows came back: refunded in full
+      rerender(
+        <ToastProvider>
+          <OrderList rows={[summary({ money: 'refunded', stripeHolds: false, refundLeftCents: null })]} tab="open" today="2026-12-10" />
+        </ToastProvider>,
+      )
+      expect(await choicesOf(payment('#0023'))).toEqual(['[Refunded]', 'Not paid after all...'])
+    })
+
+    test('a part refund: the rows come back with less left, and that can be refunded next', async () => {
+      vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 4_050 } })
+      const { rerender } = show([summary(held)])
+      await pick(payment('#0023'), 'Refund...')
+      await userEvent.clear(screen.getByLabelText('Amount'))
+      await userEvent.type(screen.getByLabelText('Amount'), '40.50')
+      await userEvent.click(screen.getByRole('button', { name: 'Refund $40.50' }))
+      expect(refundOrder).toHaveBeenCalledExactlyOnceWith({ id: 'o1', amountCents: 4_050 })
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      rerender(
+        <ToastProvider>
+          <OrderList rows={[summary({ ...held, refundLeftCents: 100_000 })]} tab="open" today="2026-12-10" />
+        </ToastProvider>,
+      )
+      await pick(payment('#0023'), 'Refund...')
+      expect(within(screen.getByRole('dialog', { name: 'Refund $1,000.00 on order #0023?' })).getByLabelText('Amount')).toHaveValue('$1,000')
+    })
+
+    test('a refusal stays in the dialog, and the tag still offers Refund', async () => {
+      vi.mocked(refundOrder).mockResolvedValue({ ok: false, message: 'The Stripe key is not allowed to refund. It needs the Refunds: Write permission.' })
+      show([summary(held)])
+      await pick(payment('#0023'), 'Refund...')
+      await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
+      expect(await screen.findByText('The Stripe key is not allowed to refund. It needs the Refunds: Write permission.')).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(await choicesOf(payment('#0023'))).toEqual(['[Paid]', 'Refund...'])
+    })
   })
 
   describe('a payment that could not be taken back (Not paid after all would be refused after it) asks once first', () => {

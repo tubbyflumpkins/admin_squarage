@@ -1,3 +1,4 @@
+import { refundLeft } from '@/payments/refund'
 import 'server-only'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
@@ -141,6 +142,7 @@ export async function listOrders(): Promise<OrderSummary[]> {
     dueDay: order.dueDay,
     stripeHolds: stripeHolds(order),
     payIsFinal: final.has(order.id),
+    refundLeftCents: refundLeft(order),
   }))
 }
 

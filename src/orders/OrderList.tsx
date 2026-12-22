@@ -11,6 +11,9 @@ import { callAction } from '@/lib/useAction'
 import { markOrderPaid, setOrderStep } from './actions'
 import { MONEY_LABELS, MONEY_TONES, STEP_TONES, groupsFor, moneyMenu, rowNote, stepChoices, type ListTab, type MoneyAct, type MoneyMark } from './list'
 import { orderNumber, type OrderStep, type OrderSummary } from './order'
+import { refundSentLine } from '@/payments/refund'
+import RefundDialog, { type RefundAsk } from '@/payments/RefundDialog'
+import { useRefundSent } from '@/payments/useRefundSent'
 import PaidDialog from './PaidDialog'
 import PayConfirmDialog, { type PayAsk } from './PayConfirmDialog'
 import StepDialogs, { type StepAsk } from './StepDialogs'
@@ -74,9 +77,11 @@ const EMPTY: Record<ListTab, { title: string; hint?: string }> = {
  * without opening it. The step, at the row's end, saves as it is picked; "Shipped..." asks for the tracking
  * first. The money, in its column, does what the order's own page does and nothing it refuses (moneyMenu,
  * list.ts): a way it was paid marks it paid in full today, with the page's own action, asked once first when
- * the payment could not be taken back (PayConfirmDialog); "Mark paid..." (a bank payment clearing) and "Not paid
- * after all..." open the page's own dialogs. Where there is nothing to pick the
- * tag is plain. A cancelled order has no step to set and no money to mark.
+ * the payment could not be taken back (PayConfirmDialog); "Mark paid..." (a bank payment clearing), "Not paid
+ * after all..." and "Refund..." (an order Stripe paid that still holds money) open the page's own dialogs. A
+ * refund sent is said in a toast and in the tag's menu, which offers no second one until the rows show it
+ * (useRefundSent). Where there is nothing to pick the tag is plain. A cancelled order has no step to set and no
+ * money to mark.
  */
 export default function OrderList({ rows, tab, today }: { rows: readonly OrderSummary[]; tab: ListTab; today: Day }) {
   const steps = usePicks<OrderStep>(rows)
@@ -84,6 +89,10 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
   const [asking, setAsking] = useState<StepAsk | null>(null)
   const [money, setMoney] = useState<{ kind: 'pay' | 'unpay'; row: OrderSummary } | null>(null)
   const [paying, setPaying] = useState<PayAsk | null>(null)
+  const [refunding, setRefunding] = useState<RefundAsk | null>(null)
+  const toast = useToast()
+  // A refund recorded moves what the row has left to refund (to nothing, once refunded in full)
+  const refunds = useRefundSent((id) => rows.find((row) => row.id === id)?.refundLeftCents ?? null)
 
   const stepOf = (row: OrderSummary) => steps.shown(row.id, row.step)
   const moneyOf = (row: OrderSummary) => moneys.shown(row.id, row.money)
@@ -103,6 +112,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
   function act(row: OrderSummary, what: MoneyAct) {
     if (what.kind === 'ask_pay') return setMoney({ kind: 'pay', row })
     if (what.kind === 'ask_unpay') return setMoney({ kind: 'unpay', row })
+    if (what.kind === 'ask_refund') return row.refundLeftCents !== null && setRefunding({ id: row.id, number: row.number, leftCents: row.refundLeftCents })
     // A payment that could not be taken back asks once first; one that could is saved at the pick
     if (what.final) return setPaying({ id: row.id, number: row.number, totalCents: row.totalCents, via: what.via })
     pay(row.id, what.via)
@@ -114,7 +124,13 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
     // A status just picked here that the rows do not hold yet: whether its payment could be taken back is not
     // known until they come back, so it asks first
     const final = row.payIsFinal || steps.shown(row.id, row.step) !== row.step
-    const menu = moneys.saving(row.id) ? { choices: [], note: null } : moneyMenu({ ...row, money: mark, payIsFinal: final })
+    const sentCents = refunds.sentFor(row.id)
+    // A refund sent and not yet in the rows: the tag says so and offers nothing until it is
+    const menu = moneys.saving(row.id)
+      ? { choices: [], note: null }
+      : sentCents !== null
+        ? { choices: [], note: refundSentLine(sentCents) }
+        : moneyMenu({ ...row, money: mark, payIsFinal: final })
     return (
       <PillMenu
         label={`Payment of order ${orderNumber(row.number)}`}
@@ -184,6 +200,15 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
         empty={EMPTY[tab]}
       />
       <StepDialogs asking={asking} onClose={() => setAsking(null)} />
+      <RefundDialog
+        asking={refunding}
+        onClose={() => setRefunding(null)}
+        onSent={(cents) => {
+          if (!refunding) return
+          refunds.noteSent(refunding.id, cents)
+          toast.show(refundSentLine(cents))
+        }}
+      />
       <PayConfirmDialog
         asking={paying}
         onCancel={() => setPaying(null)}

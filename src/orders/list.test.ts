@@ -4,7 +4,7 @@ import type { OrderSummary } from './order'
 
 const row = (number: number, over: Partial<OrderSummary> = {}): OrderSummary => ({
   id: `o${number}`, number, customerName: 'Sarah K.', delivery: 'shipping', step: 'placed', stepDays: {}, money: 'paid', cancelled: false, hasEmail: true,
-  itemsLine: '', totalCents: 0, placedDay: '2026-12-01', paidDay: '2026-12-01', dueDay: '2026-12-31', stripeHolds: false, payIsFinal: false, ...over,
+  itemsLine: '', totalCents: 0, placedDay: '2026-12-01', paidDay: '2026-12-01', dueDay: '2026-12-31', stripeHolds: false, payIsFinal: false, refundLeftCents: null, ...over,
 })
 const unpaid = { money: 'unpaid', paidDay: null, dueDay: null } as const
 
@@ -201,6 +201,19 @@ describe('what a row\'s money menu offers', () => {
       expect(menu.note).toBeNull()
     }
     expect(of({ stripeHolds: true })).toEqual({ choices: [], note: null })
+  })
+
+  test('an order Stripe paid that still holds money: Refund, asked first; nothing else, as there is no way back by hand', () => {
+    const menu = of({ stripeHolds: true, refundLeftCents: 5000 })
+    expect(labels(menu)).toEqual(['[Paid]', 'Refund...'])
+    expect(menu.choices[1].act).toEqual({ kind: 'ask_refund' })
+    expect(menu.note).toBeNull()
+    // Stripe holds money of an order paid by hand (a stray payment): no Refund here, it is refunded in Stripe
+    expect(of({ stripeHolds: true, refundLeftCents: null })).toEqual({ choices: [], note: null })
+    // refunded in full: nothing left to refund, and Not paid after all is back
+    expect(labels(of({ money: 'refunded', stripeHolds: false, refundLeftCents: null }))).toEqual(['[Refunded]', 'Not paid after all...'])
+    // a cancelled order's row offers nothing: it is refunded from its page
+    expect(of({ cancelled: true, stripeHolds: true, refundLeftCents: 5000 })).toEqual({ choices: [], note: null })
   })
 
   test('a cancelled order has no menu, whatever its money', () => {
