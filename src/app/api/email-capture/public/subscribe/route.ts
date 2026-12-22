@@ -1,8 +1,9 @@
-// public: called by the website's welcome-code popup; checks X-API-Key itself
+// public: called by the website's welcome-code popup (the browser, or the website's server relaying it); checks X-API-Key itself
 import type { NextRequest } from 'next/server'
 import { allowedOrigins, corsHeaders } from '@/email-capture/cors'
 import { discountDeps } from '@/email-capture/discount'
-import { clientIp, readJsonBody } from '@/email-capture/request'
+import { readJsonBody } from '@/email-capture/request'
+import { subscriberIp } from '@/email-capture/subscriberIp'
 import { handleSubscribe } from '@/email-capture/subscribe'
 import { sendWelcomeEmail } from '@/email-capture/welcomeEmail'
 
@@ -25,7 +26,8 @@ export async function POST(request: NextRequest) {
         // Read only once the key and the rate limit have passed
         body: () => readJsonBody(request),
         apiKey: request.headers.get('x-api-key'),
-        ip: clientIp(request.headers),
+        // The caller's own address, or the visitor's when the website's server relays the sign-up with the store's secret
+        ip: subscriberIp(request.headers, process.env.STORE_API_SECRET),
         userAgent: request.headers.get('user-agent') || undefined,
       },
       // The code maker by DISCOUNT_CODES: Shopify's alone while it is unset, exactly as before

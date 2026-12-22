@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test'
-import { E2E_ALLOWED_ORIGINS } from '../../scripts/e2eEnv'
+import { E2E_ALLOWED_ORIGINS, E2E_CAPTURE_KEY, E2E_STORE_API_SECRET } from '../../scripts/e2eEnv'
 import { allowedOrigins } from '../../src/email-capture/cors'
 
-// Signed out, as the website calls it. No test here sends a valid key, so nothing is written and nothing is sent.
+// Signed out, as the website calls it. No test here sends a sign-up that passes its checks (the one test with a valid
+// key sends no email address, which is refused before anything is read from the database), so nothing is written and
+// nothing is sent.
 const SUBSCRIBE = '/api/email-capture/public/subscribe'
 
 // The run's server is told its origins (E2E_ALLOWED_ORIGINS, scripts/e2eEnv.ts), never this machine's own: plain
@@ -59,4 +61,35 @@ test('a neighbouring path stays behind sign-in: the middleware answers it', asyn
     expect(response.status()).toBe(401)
     expect(await response.json()).toEqual({ error: 'Sign in to use this API' })
   }
+})
+
+test("the website's relay: with the store's bearer secret the limit counts per visitor (X-Store-Client-IP); without it, per caller, as before", async ({ request }) => {
+  // Addresses of the documentation ranges, new each run so no other test's count is met
+  const part = () => 1 + Math.floor(Math.random() * 250)
+  const siteServer = `198.51.100.${part()}`
+  const [visitorA, visitorB] = [`203.0.113.${part()}`, `2001:db8::${part().toString(16)}:${part().toString(16)}`]
+  // A valid key and a body with no email: past the key and the limit, refused before any read ("Email is required")
+  const ask = async (headers: Record<string, string>) => (await request.post(SUBSCRIBE, { headers: { 'X-API-Key': E2E_CAPTURE_KEY, 'x-forwarded-for': siteServer, ...headers }, data: {} })).status()
+  const relayed = (visitor: string) => ({ Authorization: `Bearer ${E2E_STORE_API_SECRET}`, 'x-store-client-ip': visitor })
+
+  // Five a minute for one visitor, the sixth refused; another visitor behind the same server is not held up by it
+  for (let i = 0; i < 5; i++) expect(await ask(relayed(visitorA))).toBe(400)
+  expect(await ask(relayed(visitorA))).toBe(429)
+  expect(await ask(relayed(visitorB))).toBe(400)
+  // The website's own address has not been counted at all: its first plain call passes
+  expect(await ask({})).toBe(400)
+
+  // Without the bearer, or with a wrong one, the header is not believed: every call counts against the caller, whoever it names
+  const caller = `198.51.100.${part()}`
+  const plain = async (headers: Record<string, string>) => ask({ 'x-forwarded-for': caller, ...headers })
+  expect(await plain({ 'x-store-client-ip': '203.0.113.251' })).toBe(400)
+  expect(await plain({ 'x-store-client-ip': '203.0.113.252' })).toBe(400)
+  expect(await plain({ Authorization: 'Bearer not-the-secret', 'x-store-client-ip': '203.0.113.253' })).toBe(400)
+  expect(await plain({})).toBe(400)
+  expect(await plain({ 'x-store-client-ip': '203.0.113.254' })).toBe(400)
+  expect(await plain({ 'x-store-client-ip': '203.0.113.250' })).toBe(429)
+
+  // The bearer never stands in for the capture key
+  const noKey = await request.post(SUBSCRIBE, { headers: { ...relayed(visitorB), 'x-forwarded-for': siteServer }, data: {} })
+  expect(noKey.status()).toBe(401)
 })

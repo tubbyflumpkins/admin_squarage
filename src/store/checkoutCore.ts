@@ -5,6 +5,7 @@ import type { Refusal } from '@/payments/limits'
 import { typeAndCodeOf } from '@/payments/refusal'
 import type { CheckoutPayments, UpdatedSession } from '@/payments/stripe'
 import { RATE_BUDGET_MS, orderOffers, validDraft, type OfferDraft, type RateLine, type RateSource } from '@/shipping/rates'
+import { customerAddress } from './clientAddress'
 import { CHECKOUT_SECONDS, type Delivery, type ShipAddress, type StoredOffers } from './checkout'
 import type { OpenCheckout } from './checkoutRowParse'
 import type { CheckoutChange, CheckoutRow, CheckoutRows } from './checkoutRows'
@@ -106,17 +107,8 @@ export function storeLimits() {
   }
 }
 
-/** An IP as a header carries one: digits, hex, dots and colons, at most 45 characters. */
-const IP = /^[0-9A-Fa-f:.]{2,45}$/
-
-/**
- * Whose limit a request counts against: the customer's address the website's server sent (`X-Store-Client-IP`,
- * read only after the secret matched: anyone can send a header), else the caller's own.
- */
-export function customerAddress(header: string | null, caller: string): string {
-  const sent = header?.trim() ?? ''
-  return IP.test(sent) ? sent : caller
-}
+// Whose limit a request counts against (the address the website's server sent, once the secret matched): clientAddress.ts
+export { customerAddress }
 
 /**
  * One call at a time per checkout, in this server instance: a second call for the same checkout waits for the
