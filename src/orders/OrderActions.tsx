@@ -10,8 +10,8 @@ import Notice from '@/kit/Notice'
 import Text from '@/kit/Text'
 import { useAction } from '@/lib/useAction'
 import { useGuardedClose, useHoldOpen, type CloseGuard } from '@/lib/useCloseGuard'
-import { STRIPE_HOLDS_PAYMENT } from '@/payments/rules'
-import { cancelOrder, deleteOrder, markOrderUnpaid } from './actions'
+import { cancelOrder, deleteOrder } from './actions'
+import UnpayDialog from './UnpayDialog'
 
 /** Asks before deleting, and says what goes. Once Delete is confirmed the dialog stays until the order is gone. */
 function ConfirmDelete({ orderId, onClose, guard }: { orderId: string; onClose: () => void; guard: CloseGuard }) {
@@ -61,45 +61,8 @@ function ConfirmCancel({ orderId, onClose, onNote, guard }: { orderId: string; o
 }
 
 /**
- * Says what marking an order not paid clears before the second press: the paid day, how it was paid and a due
- * day set by hand, and every open build task with whatever was typed on it. Once confirmed the dialog stays
- * until it is done; a refusal (work has started) shows in it. While Stripe holds the order's money
- * (`stripeHolds`) it says to refund it in Stripe first, and offers nothing but to keep it as paid.
- */
-function ConfirmUnpay({ orderId, stripeHolds, onClose, guard }: { orderId: string; stripeHolds: boolean; onClose: () => void; guard: CloseGuard }) {
-  const unpay = useAction(markOrderUnpaid, { onDone: onClose })
-  useHoldOpen(guard, unpay.busy)
-  return (
-    <>
-      <DialogBody>
-        {stripeHolds ? (
-          <Notice tone="danger">{STRIPE_HOLDS_PAYMENT}</Notice>
-        ) : (
-          <Text>The paid day and the due day are cleared. Its build tasks are removed.</Text>
-        )}
-        {unpay.message && <Notice tone="danger">{unpay.message}</Notice>}
-      </DialogBody>
-      <DialogActions>
-        <Button onClick={onClose} disabled={unpay.busy}>
-          Keep as paid
-        </Button>
-        {!stripeHolds && (
-          <ConfirmButton
-            label="Not paid after all"
-            confirmLabel="Mark not paid?"
-            tone="plain"
-            onConfirm={() => void unpay.run({ id: orderId })}
-            busy={unpay.busy}
-          />
-        )}
-      </DialogActions>
-    </>
-  )
-}
-
-/**
- * The order page's menu. A paid order can be marked not paid after all, asked first in a dialog (refused once
- * work has started, or while Stripe holds its money, said there). Any order not yet cancelled can be cancelled,
+ * The order page's menu. A paid order can be marked not paid after all, asked first in a dialog (UnpayDialog:
+ * refused once work has started, or while Stripe holds its money, said there). Any order not yet cancelled can be cancelled,
  * for good. Only an order not paid can be deleted, and not while Stripe holds a payment for it (`stripeHolds`:
  * money not all refunded; `clearing`: a bank payment on its way; `stripeWaiting`: a Stripe payment that has taken
  * nothing yet, such as one someone stopped waiting for). A cancelled order that was paid has nothing
@@ -164,9 +127,7 @@ export default function OrderActions({
           />
         )}
       </Dialog>
-      <Dialog open={asking === 'unpay'} onClose={requestClose} title="Mark this order not paid?">
-        {asking === 'unpay' && <ConfirmUnpay orderId={orderId} stripeHolds={stripeHolds} onClose={stop} guard={guard} />}
-      </Dialog>
+      <UnpayDialog orderId={orderId} stripeHolds={stripeHolds} open={asking === 'unpay'} onClose={stop} />
     </>
   )
 }
