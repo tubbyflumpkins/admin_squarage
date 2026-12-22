@@ -83,7 +83,7 @@ Queued per shipment (`order_emails.shipment_id`), when ticked, in the buy statem
 
 ## Left for go-live
 
-Shippo's tracking webhook needs a public address (not built: Refresh tracking is by hand). A live Shippo account must have UPS and USPS activated (the test account had UPS "not yet registered"). The studio's email goes in Settings (Ships from).
+Shippo's tracking webhook needs a public address (not built: Refresh tracking is by hand). A live Shippo account must have UPS activated (the test account had UPS "not yet registered"): the website's checkout offers UPS only (`CHECKOUT_CARRIERS`, `src/shipping/priceShipping.ts`), so without UPS no parcel cart can be priced. The label path is not narrowed: Get label prices lists every carrier Shippo answers with (USPS too, when it is on), and the office picks. The studio's email goes in Settings (Ships from).
 
 ## What the card tells the office
 
