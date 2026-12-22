@@ -27,7 +27,7 @@ function run(over: Partial<PriceInput> & { rates?: ShippoRate[] } = {}) {
     asked.push({ shipment, signal })
     return { rates: over.rates ?? [rate('UPS', 'Ground', 2420, 5)], messages: 0 }
   }
-  const result = priceShipping({ lines: [line(parcel)], address: austin, settings: settings(), quote, log: (text) => logged.push(text), ...over })
+  const result = priceShipping({ lines: [line(parcel)], subtotalCents: 50_000, address: austin, settings: settings(), quote, log: (text) => logged.push(text), ...over })
   return { result, asked, logged }
 }
 
@@ -75,6 +75,26 @@ describe('local delivery', () => {
     expect(outside).not.toContainEqual(expect.objectContaining({ kind: 'local_delivery' }))
   })
 
+  test('free from an amount: an order of $249.99 pays the fee, $250.00 is free, and with no amount the fee stands', async () => {
+    const offer = async (subtotalCents: number, over: Partial<ShippingSettings['localDelivery'] & object> = {}) =>
+      ((await run({ address: pasadena, subtotalCents, settings: local(50, { feeCents: 2000, ...over }) }).result) as { kind: string; label: string; amountCents: number }[]).find((one) => one.kind === 'local_delivery')
+    expect(await offer(24_999, { freeFromCents: 25_000 })).toEqual({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 2000 })
+    expect(await offer(25_000, { freeFromCents: 25_000 })).toEqual({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 0 })
+    expect(await offer(99_999_999)).toEqual({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 2000 })
+  })
+
+  test('free from an amount touches local delivery only: a carrier offer and a freight offer keep their price', async () => {
+    const free = local(50, { feeCents: 2000, freeFromCents: 25_000 })
+    expect(await run({ address: pasadena, subtotalCents: 90_000, settings: free, rates: [rate('UPS', 'Ground', 800, 2)] }).result).toEqual([
+      { kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 0 },
+      expect.objectContaining({ kind: 'carrier', amountCents: 800 }),
+    ])
+    expect(await run({ lines: [line(freight(40_000))], address: pasadena, subtotalCents: 90_000, settings: free }).result).toEqual([
+      { kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 0 },
+      { kind: 'freight', label: FREIGHT_LABEL, amountCents: 40_000 },
+    ])
+  })
+
   test('a fee of 0 is a free local delivery', async () => {
     expect(await run({ address: pasadena, settings: local(50, { feeCents: 0 }) }).result).toContainEqual({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 0 })
   })
@@ -99,7 +119,7 @@ describe('local delivery', () => {
   })
 
   test('local delivery alone is a quote when the carrier fails', async () => {
-    const result = await priceShipping({ lines: [line(parcel)], address: pasadena, settings: local(50), quote: async () => { throw new ShippoError('server', 500) } })
+    const result = await priceShipping({ lines: [line(parcel)], subtotalCents: 50_000, address: pasadena, settings: local(50), quote: async () => { throw new ShippoError('server', 500) } })
     expect(result).toEqual([{ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 2500 }])
   })
 
@@ -244,7 +264,7 @@ describe('the carrier failing', () => {
     ['something else', new Error('boom: 1 Test St, Austin')],
   ])('%s is no_rates, logged once, by its class only', async (_, error) => {
     const logged: string[] = []
-    const result = await priceShipping({ lines: [line(parcel)], address: austin, settings: settings(), quote: async () => { throw error }, log: (text) => logged.push(text) })
+    const result = await priceShipping({ subtotalCents: 50_000, lines: [line(parcel)], address: austin, settings: settings(), quote: async () => { throw error }, log: (text) => logged.push(text) })
     expect(result).toBe('no_rates')
     expect(logged).toHaveLength(1)
     expect(logged[0]).toMatch(/^Shipping rates: nothing to offer \(parcels 2, tries 1\)\. Try 1: the carrier could not be asked: Shippo: /)
@@ -254,7 +274,7 @@ describe('the carrier failing', () => {
   test('a slow carrier given up on by the caller is no_rates', async () => {
     const controller = new AbortController()
     const slow: ShippoQuote = (_, signal) => new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new ShippoError('aborted'))))
-    const result = priceShipping({ lines: [line(parcel)], address: austin, settings: settings(), quote: slow, signal: controller.signal })
+    const result = priceShipping({ subtotalCents: 50_000, lines: [line(parcel)], address: austin, settings: settings(), quote: slow, signal: controller.signal })
     controller.abort()
     expect(await result).toBe('no_rates')
   })
@@ -279,7 +299,7 @@ describe('a second try', () => {
     const { leftMs: left = [8_000], ...input } = over
     let read = 0
     const budget = { leftMs: () => left[Math.min(read++, left.length - 1)] }
-    const result = priceShipping({ lines: [line(parcel)], address: austin, settings: settings(), quote, budget, log: (text) => logged.push(text), ...input })
+    const result = priceShipping({ lines: [line(parcel)], subtotalCents: 50_000, address: austin, settings: settings(), quote, budget, log: (text) => logged.push(text), ...input })
     return { result, logged, calls: () => calls }
   }
 
@@ -398,7 +418,7 @@ describe('what leaves', () => {
     const customer = { ...austin, name: 'Pat Q. Customer', email: 'pat@example.com', phone: '555 0199', shipTo: { name: 'Pat Q. Customer' } } as RateAddress
     const { result, asked, logged } = run({ address: customer })
     await result
-    const failing = await priceShipping({ lines: [line(parcel)], address: customer, settings: settings(), quote: async () => { throw new ShippoError('server', 500) }, log: (text) => logged.push(text) })
+    const failing = await priceShipping({ subtotalCents: 50_000, lines: [line(parcel)], address: customer, settings: settings(), quote: async () => { throw new ShippoError('server', 500) }, log: (text) => logged.push(text) })
     expect(failing).toBe('no_rates')
     const sent = JSON.stringify(asked[0].shipment)
     for (const private_ of ['Pat', 'Customer', 'pat@example.com', '555 0199', 'email', 'shipTo']) expect(sent).not.toContain(private_)

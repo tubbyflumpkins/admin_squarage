@@ -27,6 +27,27 @@ function build(shipping: (ProductShipping | null)[], settings: ShippingSettings,
   return { source, logs, asked }
 }
 
+describe('local delivery free from an amount: the subtotal is the lines\' own, price times quantity', () => {
+  const settings: ShippingSettings = { ...SETTINGS, localDelivery: { enabled: true, radiusMiles: 30, feeCents: 2_000, freeFromCents: 25_000 } }
+  const local = async (lines: RateLine[]) => {
+    const { source } = build(lines.map(() => PARCEL), settings, {})
+    return ((await source.quote(lines, NEAR)) as { kind: string; amountCents: number }[]).find((offer) => offer.kind === 'local_delivery')?.amountCents
+  }
+  const of = (quantity: number, unitCents: number): RateLine => ({ variantId: 'v-1', productId: 'p-1', quantity, unitCents })
+
+  test('one piece under the amount pays the fee; a second of it crosses the line and is free on the next quote', async () => {
+    expect(await local([of(1, 12_500)])).toBe(2_000)
+    expect(await local([of(2, 12_500)])).toBe(0)
+    expect(await local([of(1, 24_999)])).toBe(2_000)
+    expect(await local([of(1, 20_000), of(1, 5_000)])).toBe(0)
+  })
+
+  test('a link\'s calculated shipping: its one stand-in line carries the link\'s subtotal, so the same rule holds', async () => {
+    expect(await local([of(1, 24_999)])).toBe(2_000)
+    expect(await local([of(1, 250_000)])).toBe(0)
+  })
+})
+
 describe('setupGap: the one rule that lets the flat test rate answer', () => {
   const shipped = (...shipping: (ProductShipping | null)[]): ShippedLine[] => shipping.map((one) => ({ quantity: 1, shipping: one }))
   test('every line set and a ship-from: no gap', () => {

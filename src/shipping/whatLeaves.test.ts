@@ -34,7 +34,7 @@ test('a hostile address object: the recorded request holds only the allowed fiel
     address: { name: 'Pat Q. Customer' }, shipTo: { name: 'Pat Q. Customer', phone: '555 0199' }, customer_email: 'pat@example.com',
   } as unknown as RateAddress
   const logged: string[] = []
-  const result = await priceShipping({ lines, address: hostile, settings: settings(), quote: real(), log: (text) => logged.push(text) })
+  const result = await priceShipping({ lines, subtotalCents: 50_000, address: hostile, settings: settings(), quote: real(), log: (text) => logged.push(text) })
   expect(result).not.toBe('no_rates')
 
   const [recorded, ...more] = (await control('requests')) as { auth: string; body: Record<string, unknown> }[]
@@ -56,12 +56,12 @@ test('a slow Shippo (past its own timeout) costs no one the local offer', async 
   const local = settings({ localDelivery: { enabled: true, radiusMiles: 50, feeCents: 2500 } })
   const pasadena: RateAddress = { line1: '1 Test St', city: 'Pasadena', state: 'CA', postal_code: '91101', country: 'US' }
   const logged: string[] = []
-  const result = await priceShipping({ lines, address: pasadena, settings: local, quote: real(60), log: (text) => logged.push(text) })
+  const result = await priceShipping({ lines, subtotalCents: 50_000, address: pasadena, settings: local, quote: real(60), log: (text) => logged.push(text) })
   expect(result).toEqual([{ kind: 'local_delivery', label: 'Local delivery', amountCents: 2500 }])
   expect(logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 1). Try 1: the carrier could not be asked: Shippo: timeout.'])
   // Outside the radius the same slow carrier is no_rates
   const austin: RateAddress = { line1: '1 Test St', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' }
-  expect(await priceShipping({ lines, address: austin, settings: local, quote: real(60) })).toBe('no_rates')
+  expect(await priceShipping({ lines, subtotalCents: 50_000, address: austin, settings: local, quote: real(60) })).toBe('no_rates')
 })
 
 // The second try, with the real quoteShipment against the fake Shippo: how many requests leave, and what is written
@@ -72,7 +72,7 @@ test('a carrier with nothing to offer is asked twice and never three times; a 5x
     await control('reset', {})
     await control('answer', { mode })
     const logged: string[] = []
-    const result = await priceShipping({ lines, address: austin, settings: settings(), quote: real(), budget, log: (text) => logged.push(text) })
+    const result = await priceShipping({ lines, subtotalCents: 50_000, address: austin, settings: settings(), quote: real(), budget, log: (text) => logged.push(text) })
     return { result, logged, requests: ((await control('requests')) as unknown[]).length }
   }
   // Shippo answers with no rates and a carrier's message that it timed out: two requests, the message counted and not read

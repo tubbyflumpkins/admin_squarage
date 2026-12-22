@@ -1,4 +1,4 @@
-import type { ShippingSettings } from '@/settings/shippingValues'
+import { localDeliveryFeeCents, type ShippingSettings } from '@/settings/shippingValues'
 import { boxesFor, type Box, type ShippedLine } from './productShipping'
 import { SECOND_TRY_NEEDS_MS, orderOffers, type OfferDraft, type Quote, type RateAddress, type RateBudget } from './rates'
 import { ShippoError, failureClass, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'
@@ -29,6 +29,8 @@ const MAX_AMOUNT_CENTS = 99_999_999
 
 export type PriceInput = {
   lines: readonly ShippedLine[]
+  /** The items' subtotal, price times quantity over the lines, before any discount, tax or delivery: what local delivery's free-from amount is compared with. */
+  subtotalCents: number
   address: RateAddress
   settings: ShippingSettings
   quote: ShippoQuote
@@ -134,7 +136,8 @@ async function askCarrier(quote: ShippoQuote, shipment: Shipment, handlingCents:
  * The offers for a cart sent to an address, in the order they are offered, or `no_rates`.
  *
  * - A line whose shipping is not set, or no ship-from: `no_rates`.
- * - Local delivery, when it is on, the address is in the ship-from's state, and both ZIPs are in the table and within the radius (at it counts): one offer at its fee.
+ * - Local delivery, when it is on, the address is in the ship-from's state, and both ZIPs are in the table and within the radius (at it counts): one offer at its fee,
+ *   or at $0 when the setting has a free-from amount and the items' subtotal is that amount or more (`localDeliveryFeeCents`).
  * - Any freight line: one freight offer, the sum of price times quantity over the freight lines (a sum no offer can hold: `no_rates`); parcel lines ride
  *   with it free; no carrier is asked.
  * - Otherwise one quote for every box of every line (at most 20); the three cheapest of the carriers the checkout
@@ -144,7 +147,7 @@ async function askCarrier(quote: ShippoQuote, shipment: Shipment, handlingCents:
  *   offered when it applies; with no offer at all the answer is `no_rates`.
  */
 export async function priceShipping(input: PriceInput): Promise<Quote> {
-  const { lines, address, settings, quote, signal, budget, log } = input
+  const { lines, subtotalCents, address, settings, quote, signal, budget, log } = input
   const { shipFrom, localDelivery, handling } = settings
   if (lines.length === 0 || shipFrom === null) return 'no_rates'
   const shipping = lines.map((line) => line.shipping)
@@ -156,7 +159,7 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
     const miles = zipDistanceMiles(shipFrom.zip, address.postal_code)
     // A ZIP typed with another state than the studio's is not local, whatever the table says of the ZIP
     const sameState = address.state.trim().toUpperCase() === shipFrom.state.trim().toUpperCase()
-    if (sameState && miles !== 'unknown' && miles <= localDelivery.radiusMiles) offers.push({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: localDelivery.feeCents })
+    if (sameState && miles !== 'unknown' && miles <= localDelivery.radiusMiles) offers.push({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: localDeliveryFeeCents(localDelivery, subtotalCents) })
   }
 
   let freightCents = 0
