@@ -86,6 +86,44 @@ test("a session made with a shipping option has it on its total, the first selec
   expect(wrong.amounts!.rates).toHaveLength(1)
 })
 
+// What the sandbox showed (2026-12-22): on a pickup, which has no address, a line that names the studio's tax location
+// is taxed there whatever the card, and a shipping option is taxed by the card's billing ZIP. The fake holds no card:
+// it taxes a line that names a location always, and an option only by a California ship-to address
+test("with automatic tax and no address, a line that names a tax location is taxed and a shipping option is not; a pickup's typed amount sent as a line is taxed in full", async () => {
+  const env = { STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base }
+  const order = { id: 'order-e2e-fake', customerEmail: '', delivery: 'pickup' as const, shippingCents: 2_500, taxCents: 0, items: [{ title: 'Stool', quantity: 1, unitCents: 10_000 }] }
+  const at = { siteUrl: 'https://site.e2e.invalid', statusToken: 'S'.repeat(32), now: new Date() }
+  // As the app sends it: the goods and the amount both lines at the studio, and no option
+  const sent = orderSessionRequest(order, { tax: true, pickupLocation: 'taxloc_' + 'fakeInventedPlace' }, at)
+  expect(sent.line_items).toHaveLength(2)
+  const made = await orderPayments(env)!.createSession(sent)
+  expect(made.amounts).toMatchObject({ subtotalCents: 12_500, shippingCents: 0, taxCents: 1_281, totalCents: 13_781, rates: [], selectedRateId: null })
+  // As it was sent before: the amount as an option, which names no place. Only the goods are taxed
+  const before = { ...sent, line_items: sent.line_items.slice(0, 1), shipping_options: [{ shipping_rate_data: { type: 'fixed_amount' as const, display_name: 'Pickup', fixed_amount: { amount: 2_500, currency: 'usd' as const }, tax_behavior: 'exclusive' as const, tax_code: 'txcd_92010000' } }] satisfies typeof sent.shipping_options }
+  const old = await orderPayments(env)!.createSession(before)
+  expect(old.amounts).toMatchObject({ subtotalCents: 10_000, shippingCents: 2_500, taxCents: 1_025, totalCents: 13_525 })
+
+  // Paid: the event says the tax was worked out though the session holds no address, with the amounts above
+  let seen: Record<string, never> | null = null
+  const endpoint = createServer((incoming, response) => {
+    let text = ''
+    incoming.on('data', (chunk) => (text += chunk))
+    incoming.on('end', () => {
+      seen = JSON.parse(text).data.object
+      response.writeHead(200).end('{}')
+    })
+  })
+  await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', () => resolve()))
+  try {
+    await control('events', { to: `http://127.0.0.1:${(endpoint.address() as AddressInfo).port}/hook`, secret: E2E_WEBHOOK_SECRET, prefix: 'evt_fakeUnit', when: 'held' })
+    await control('complete', { id: made.id })
+    await control('deliver', {})
+    expect(seen).toMatchObject({ automatic_tax: { enabled: true, status: 'complete' }, amount_subtotal: 12_500, amount_total: 13_781, total_details: { amount_shipping: 0, amount_tax: 1_281 }, shipping_cost: null, metadata: { order_id: 'order-e2e-fake' } })
+  } finally {
+    await new Promise<void>((resolve) => endpoint.close(() => resolve()))
+  }
+})
+
 test("Stripe Tax's two reads: ready by default; told pending, not set up; told no registration, none; told to fail, unknown", async () => {
   const env = { STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base }
   expect(await taxReadiness(env)).toBe('ready')

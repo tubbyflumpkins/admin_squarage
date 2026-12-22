@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { newStatusToken } from '@/store/checkout'
 import { orderNumber } from '@/orders/order'
 import { PAY_CHANGED } from '@/payments/payWords'
-import { E2E_NO_PUBLISHABLE_PORT, E2E_STORE_API_SECRET, E2E_STORE_SITE_URL } from '../../scripts/e2eEnv'
+import { E2E_NO_PUBLISHABLE_PORT, E2E_STORE_API_SECRET, E2E_STORE_SITE_URL, E2E_TAX_PICKUP_LOCATION } from '../../scripts/e2eEnv'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { fakeStripe, formOf } from './fakeStripe'
 import { card, makeOrder } from './orders'
@@ -215,6 +215,59 @@ test("a pickup with a typed amount: the session is handed out only when Stripe m
   const open = await openSessions()
   expect(open).toHaveLength(1)
   expect((await storedOf(pickup.id)).session).toBe(open[0])
+})
+
+// The sandbox proof (2026-12-22): sent as the session's option, a pickup's typed amount was taxed by the card's billing
+// ZIP ($2.56 Los Angeles, $2.16 San Francisco, nothing from Oregon), while the goods were taxed at the studio. An
+// option names no place; a line does. The fake taxes as that proof showed: a line that names a location always, an
+// option only by a ship-to address, which a pickup has none of
+test("with Stripe Tax on, a pickup's typed amount is a line taxed at the studio: the session, the answer, the payment, and the order's own rows as ever", async ({ request, baseURL }) => {
+  // The tax switch, on the tests' own copy only for this test, then put back as it was
+  const [stored] = await database()`select value from settings where key = 'stripe_tax'`
+  await database()`insert into settings (key, value, updated_at) values ('stripe_tax', 'true', now()) on conflict (key) do update set value = 'true'`
+  try {
+    const pickup = await officeOrder({ delivery: 'pickup', shippingCents: 2_500, taxCents: 0 })
+    const started = await start(request, pickup.token)
+    expect(started.status).toBe(200)
+    // The page is told the order's own figures, and that Stripe's session holds the amount as a line
+    expect(started.body).toMatchObject({ delivery: 'pickup', subtotalCents: SUBTOTAL, taxCents: null, shipping: { mode: 'pickup', amountCents: 2_500, asLine: true } })
+    expect(started.body.lines).toHaveLength(LINES.length)
+
+    const [[, sent]] = (await writes()).filter(([kind]) => kind === 'create')
+    for (const line of [0, 1, 2]) expect(sent).toMatchObject({ [`line_items[${line}][price_data][product_data][tax_details][performance_location]`]: E2E_TAX_PICKUP_LOCATION, [`line_items[${line}][price_data][tax_behavior]`]: 'exclusive' })
+    expect(sent).toMatchObject({
+      'line_items[2][price_data][unit_amount]': '2500',
+      'line_items[2][quantity]': '1',
+      'line_items[2][price_data][product_data][name]': 'Pickup',
+      'line_items[2][price_data][product_data][tax_details][tax_code]': 'txcd_92010000',
+      'automatic_tax[enabled]': 'true',
+      ui_mode: 'elements',
+      'metadata[delivery_cents]': '2500',
+    })
+    expect(sent).not.toHaveProperty('line_items[3][quantity]')
+    // No option, no address: nothing of the session is left to the card's address
+    expect(Object.keys(sent).filter((key) => key.startsWith('shipping_') || key.startsWith('permissions'))).toEqual([])
+
+    // Paid. All of it taxed at the studio: 10.25% of $1,250.00 and the $25.00 is $130.69 (the amount as an option: $128.13)
+    const tax = Math.round((SUBTOTAL + 2_500) * 0.1025)
+    expect(tax).toBe(13_069)
+    const session = (await storedOf(pickup.id)).session!
+    await fakeStripe.sendsExpired(baseURL, 'held', EVENT_PREFIX)
+    await fakeStripe.complete(session, { email: PAYER })
+    expect((await fakeStripe.deliverHeld()).map((one) => one.status)).toEqual([200])
+    const [row] = await database()`
+      select o.paid_day is not null as paid, o.stripe_paid_cents as took, o.shipping_cents as shipping, o.tax_cents as tax,
+        (select e.outcome from stripe_events e where e.order_id = o.id and left(e.id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX} limit 1) as outcome
+      from orders o where o.id = ${pickup.id}`
+    // The order's total is what Stripe took (`paid`, not `paid_differs`); the amount is still the order's own Pickup row
+    expect(row).toEqual({ paid: true, took: SUBTOTAL + 2_500 + tax, shipping: 2_500, tax, outcome: 'paid' })
+    expect((await statusOf(request, pickup.statusToken, '2')).body).toMatchObject({
+      state: 'paid', number: pickup.number, subtotalCents: SUBTOTAL, shippingCents: 2_500, taxCents: tax, totalCents: SUBTOTAL + 2_500 + tax,
+    })
+  } finally {
+    if (stored === undefined) await database()`delete from settings where key = 'stripe_tax'`
+    else await database()`update settings set value = ${stored.value} where key = 'stripe_tax'`
+  }
 })
 
 // Where paying on the website meets Refund (the merge of the two): the payment made on the website's page is the
