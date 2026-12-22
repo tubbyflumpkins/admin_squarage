@@ -18,7 +18,7 @@ src/orders/order.ts        Order, OrderItem, OrderSummary, OrderStatus; the sour
                            (mirroring the schema's; a test holds them equal); COLLECTIONS, CHANNELS, DELIVERY_LABELS;
                            collectionChoices, orderNumber ("#0102"), orderLabel, itemLabel ("4 × Mateo chair"), itemsLine (pure, client-safe)
 src/orders/steps.ts        the order's step: STEPS_FOR (by delivery), STEP_RANK, STEP_LABELS, CUSTOMER_STEP_LABELS, stepOf, stepProblem,
-                           nextStep, asksFirst, STEP_EMAILS, stepEmailOf, lineStateFor, stepFromLines, stepAfterLines, stepDaysAfter, stepDaysOf,
+                           nextStep, asksFirst, STEP_EMAILS, stepEmailOf, lineStateFor, lineStateWhenPaid, stepFromLines, stepAfterLines, stepDaysAfter, stepDaysOf,
                            trackerOf (pure, client-safe)
 src/orders/money.ts        MAX_ORDER_CENTS, lineCents, totalsOf (pure)
 src/orders/list.ts         the Orders list: moneyMarkOf (MONEY_LABELS, MONEY_TONES), LIST_TABS, pickTab, inTab, tabCounts, groupsFor, rowNote,
