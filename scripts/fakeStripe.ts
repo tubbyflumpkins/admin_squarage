@@ -29,6 +29,14 @@
  * - GET /v1/promotion_codes?code=…: the codes it holds of that text, in any case, active or not (the import's look-up)
  * - POST /v1/promotion_codes/:id `active=false`: the code is switched off (it stays held; its text can then be made
  *   anew); one it does not hold is 404 `resource_missing`; `active=true` on a code switched off is refused (400)
+ * - POST /v1/refunds `payment_intent`, `amount`, `metadata[order_id]`, header `Idempotency-Key`: a refund of a payment
+ *   the fake holds (one paid through /__fake/complete, or held by /__fake/payment), id `re_fake…`, `succeeded`. As
+ *   Stripe: the first answer given a key is kept and a second call with that key is answered with it, marked
+ *   `Idempotent-Replayed: true`, a refusal or a 500 too (docs.stripe.com/api/idempotent_requests); the key with another
+ *   form is an idempotency error (400). Refunded in full already: 400 `charge_already_refunded`; more than is left: 400 on
+ *   the `amount`; a payment it does not hold: 404 `resource_missing`, not kept for the key (nothing ran). With events
+ *   set (/__fake/events) each refund made queues a `charge.refunded` for the payment, as Stripe sends one: the
+ *   charge's total refunded so far and `metadata.order_id` (held until /__fake/deliver)
  * A session made with `allow_promotion_codes=true` says so, and only such a session takes a code (/__fake/apply below).
  * A session a code was applied to is discounted as Stripe discounts one: a percentage off the lines, nothing off the
  * shipping, the tax worked out on what is left, `total_details.amount_discount` and `discounts` saying so.
@@ -51,6 +59,12 @@
  *   `error`: a 500 Stripe says not to retry; `tax`: the tax settings' status, or both tax reads failing;
  *   `registration` false: no active tax registration; `read` `error`: a session GET answers 500; `update` `after`: Stripe applies the update and then answers 500, as a lost answer;
  *   `address` `refuse`: an update that sets an address is refused as an address Stripe cannot tax)
+ * - POST /__fake/answer `{ refund?: 'ok' | 'disputed' | 'balance' | 'permission' | 'error' | 'pending' }` too: what a refund call
+ *   answers next: 400 `charge_disputed`, 400 `balance_insufficient`, 403 (a key without the permission: refused before
+ *   anything runs, so not kept for the key), a 500 (kept for the key), or a refund made `pending`
+ * - POST /__fake/payment `{ intent, amount, refunded?, orderId? }`: a payment that exists already at Stripe (an order a spec
+ *   wrote as paid), so it can be refunded
+ * - GET /__fake/refunds: every refund made, `{ id, intent, amount, key, orderId }`
  * - POST /__fake/sessions `{ id, status }`: a session it holds, made or invented (`open`, `complete`, `expired`); an
  *   invented one is embedded with a client secret, no return address, no tax and no metadata, expiring in a day
  * - GET /__fake/sessions: every session it holds, `{ id, status }`
@@ -111,6 +125,8 @@ type Held = {
 export const FAKE_COUPON = 'fake-welcome-10'
 /** A promotion code the fake made, as GET /__fake/promotions lists it. */
 export type FakePromotion = { id: string; code: string; coupon: string; expiresAt: number | null; maxRedemptions: number | null; active: boolean; metadata: Record<string, string> }
+/** A refund the fake made, as GET /__fake/refunds lists it: the payment, the cents, the idempotency key it came with (null with none) and the order in its metadata. */
+export type FakeRefund = { id: string; intent: string; amount: number; key: string | null; orderId: string | null }
 /** An event the fake delivered: its id and type, the session it is about, and the status its endpoint answered (0: no answer). */
 export type FakeEvent = { id: string; type: string; session: string; status: number }
 /** Where the fake's own events go, the secret they are signed with, their ids' prefix, and when they are delivered. */
@@ -143,6 +159,14 @@ type State = {
   promotions: FakePromotion[]
   /** `error`: a promotion code call answers 500. */
   promotion: 'ok' | 'error'
+  /** The payments held, by PaymentIntent: what was taken, what of it is refunded, and the order its charge names. */
+  payments: Map<string, { amount: number; refunded: number; orderId: string | null }>
+  /** The refunds made, oldest first. */
+  refunds: FakeRefund[]
+  /** The first answer given each idempotency key of a refund call, with the form it came with. */
+  kept: Map<string, { form: string; status: number; body: unknown }>
+  /** What a refund call answers next. */
+  refund: 'ok' | 'disputed' | 'balance' | 'permission' | 'error' | 'pending'
 }
 
 const STATUSES: readonly Status[] = ['open', 'complete', 'expired']
@@ -151,7 +175,7 @@ const SESSION_PATH = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire)?$/
 const LOCAL_ENDPOINT = /^http:\/\/127\.0\.0\.1:\d{1,5}\//
 
 function fresh(): State {
-  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', update: 'ok', address: 'ok', tax: 'active', registration: true, made: 0, rates: 0, version: null, read: 'ok', promotions: [], promotion: 'ok' }
+  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', update: 'ok', address: 'ok', tax: 'active', registration: true, made: 0, rates: 0, version: null, read: 'ok', promotions: [], promotion: 'ok', payments: new Map(), refunds: [], kept: new Map(), refund: 'ok' }
 }
 
 function reply(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -326,6 +350,8 @@ function complete(state: State, sending: Sending, id: string, held: Held, asked:
     if (typeof key === 'string' && key in object) (object as Record<string, unknown>)[key] = key === 'amount_total' || key === 'payment_intent' ? null : 'broken by the spec'
   }
   const type = asked.type === 'checkout.session.async_payment_succeeded' ? asked.type : 'checkout.session.completed'
+  // The payment exists from here on, so it can be refunded (POST /v1/refunds)
+  if (object.payment_status === 'paid' && !state.payments.has(intent)) state.payments.set(intent, { amount: total, refunded: 0, orderId: held.metadata.order_id ?? held.reference })
   return { event: queueEvent(state, sending, type, id, object, state.version), intent }
 }
 
@@ -395,7 +421,7 @@ function readBody(request: IncomingMessage): Promise<string> {
 
 async function control(state: State, request: IncomingMessage, path: string, body: string, response: ServerResponse): Promise<boolean> {
   if (request.method === 'GET') {
-    const read = path === '/__fake/requests' ? state.calls : path === '/__fake/events' ? state.sent : path === '/__fake/promotions' ? state.promotions : path === '/__fake/sessions' ? [...state.sessions].map(([id, held]) => ({ id, status: held.status })) : null
+    const read = path === '/__fake/requests' ? state.calls : path === '/__fake/events' ? state.sent : path === '/__fake/promotions' ? state.promotions : path === '/__fake/refunds' ? state.refunds : path === '/__fake/sessions' ? [...state.sessions].map(([id, held]) => ({ id, status: held.status })) : null
     if (read) reply(response, 200, read)
     return read !== null
   }
@@ -459,6 +485,13 @@ async function control(state: State, request: IncomingMessage, path: string, bod
       return true
     }
     state.promotions.push({ id: asked.id, code: asked.code, coupon: FAKE_COUPON, expiresAt: null, maxRedemptions: null, active: true, metadata: {} })
+  } else if (path === '/__fake/payment') {
+    const whole = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0
+    if (typeof asked.intent !== 'string' || !/^pi_[A-Za-z0-9_]+$/.test(asked.intent) || !whole(asked.amount) || (asked.refunded !== undefined && !whole(asked.refunded))) {
+      reply(response, 400, { error: 'intent (pi_…), amount and, if any, refunded, in whole cents' })
+      return true
+    }
+    state.payments.set(asked.intent, { amount: asked.amount as number, refunded: (asked.refunded as number | undefined) ?? 0, orderId: typeof asked.orderId === 'string' ? asked.orderId : null })
   } else if (path === '/__fake/deliver') {
     reply(response, 200, { sent: await deliverWaiting(state) })
     return true
@@ -469,6 +502,7 @@ async function control(state: State, request: IncomingMessage, path: string, bod
     if (asked.address === 'ok' || asked.address === 'refuse') state.address = asked.address
     if (asked.read === 'ok' || asked.read === 'error') state.read = asked.read
     if (asked.promotion === 'ok' || asked.promotion === 'error') state.promotion = asked.promotion
+    if (asked.refund === 'ok' || asked.refund === 'disputed' || asked.refund === 'balance' || asked.refund === 'permission' || asked.refund === 'error' || asked.refund === 'pending') state.refund = asked.refund
     if (asked.tax === 'active' || asked.tax === 'pending' || asked.tax === 'error') state.tax = asked.tax
     if (typeof asked.registration === 'boolean') state.registration = asked.registration
   } else if (path === '/__fake/sessions') {
@@ -533,9 +567,59 @@ function promotions(state: State, request: IncomingMessage, path: string, query:
 }
 
 /** Answers one Stripe call. */
+/**
+ * POST /v1/refunds, as docs.stripe.com/api/refunds/create and /api/idempotent_requests document it: the first answer
+ * given an idempotency key is kept once the call ran (a refund, a refusal, a 500) and repeated for that key, marked
+ * replayed; what is refused before anything runs (a key without the permission, a payment that does not exist) is not.
+ */
+function refund(state: State, request: IncomingMessage, body: string, response: ServerResponse) {
+  const noRetry = { 'stripe-should-retry': 'false' }
+  const header = request.headers['idempotency-key']
+  const key = typeof header === 'string' && header !== '' ? header : null
+  const before = key === null ? undefined : state.kept.get(key)
+  if (before) {
+    if (before.form !== body) return reply(response, 400, { error: { type: 'idempotency_error', message: 'The fake Stripe: this key was used for another request.' } }, noRetry)
+    return reply(response, before.status, before.body, { ...noRetry, 'idempotent-replayed': 'true' })
+  }
+  if (state.refund === 'permission') return reply(response, 403, { error: { type: 'invalid_request_error', message: 'The fake Stripe: this key may not make refunds.' } }, noRetry)
+  const form = new URLSearchParams(body)
+  const intent = form.get('payment_intent') ?? ''
+  const payment = state.payments.get(intent)
+  if (!payment) return reply(response, 404, { error: { type: 'invalid_request_error', code: 'resource_missing', param: 'payment_intent', message: 'No such payment_intent' } }, noRetry)
+  /** The call ran: its answer is the key's from now on. */
+  const answer = (status: number, answered: unknown) => {
+    if (key !== null) state.kept.set(key, { form: body, status, body: answered })
+    return reply(response, status, answered, noRetry)
+  }
+  if (state.refund === 'error') return answer(500, failing)
+  if (state.refund === 'disputed') return answer(400, { error: { type: 'invalid_request_error', code: 'charge_disputed', message: 'The fake Stripe: the charge is disputed.' } })
+  if (state.refund === 'balance') return answer(400, { error: { type: 'invalid_request_error', code: 'balance_insufficient', message: 'The fake Stripe: the balance is too low.' } })
+  const left = payment.amount - payment.refunded
+  if (left <= 0) return answer(400, { error: { type: 'invalid_request_error', code: 'charge_already_refunded', message: 'The fake Stripe: the charge has already been refunded.' } })
+  const amount = form.has('amount') ? Number(form.get('amount')) : left
+  if (!Number.isInteger(amount) || amount <= 0 || amount > left) return answer(400, { error: { type: 'invalid_request_error', param: 'amount', message: 'The fake Stripe: more than is left on the charge.' } })
+  payment.refunded += amount
+  const tail = Math.random().toString(36).slice(2, 10)
+  const orderId = form.get('metadata[order_id]')
+  const made: FakeRefund = { id: `re_fake${state.refunds.length + 1}_${tail}`, intent, amount, key, orderId }
+  state.refunds.push(made)
+  // As Stripe sends one for every refund of a charge: the charge with its total refunded so far
+  if (state.sending) {
+    queueEvent(state, state.sending, 'charge.refunded', intent, {
+      id: `ch_fake${intent.slice(-8)}`, object: 'charge', currency: 'usd', amount: payment.amount, amount_refunded: payment.refunded, refunded: payment.refunded >= payment.amount, payment_intent: intent,
+      metadata: payment.orderId === null ? {} : { order_id: payment.orderId },
+    }, state.version)
+  }
+  return answer(200, {
+    id: made.id, object: 'refund', amount, currency: 'usd', payment_intent: intent, charge: `ch_fake${intent.slice(-8)}`, status: state.refund === 'pending' ? 'pending' : 'succeeded',
+    metadata: orderId === null ? {} : { order_id: orderId }, created: Math.floor(Date.now() / 1000),
+  })
+}
+
 async function stripe(state: State, request: IncomingMessage, path: string, query: URLSearchParams, body: string, response: ServerResponse) {
   const noRetry = { 'stripe-should-retry': 'false' }
   if (path === '/v1/promotion_codes' || path.startsWith('/v1/promotion_codes/')) return promotions(state, request, path, query, body, response)
+  if (request.method === 'POST' && path === '/v1/refunds') return refund(state, request, body, response)
   if (request.method === 'POST' && path === '/v1/checkout/sessions') {
     // As Stripe was seen to: the expiry event of the session just closed lands while its replacement is being made
     if (state.sending?.when === 'at_create') await deliverWaiting(state)
