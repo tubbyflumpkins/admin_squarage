@@ -356,6 +356,14 @@ describe('the money tag marks an order paid from the list, as the order\'s page 
       expect(within(screen.getByRole('dialog', { name: 'Refund $1,000.00 on order #0023?' })).getByLabelText('Amount')).toHaveValue('$1,000')
     })
 
+    test('part refunded, the tag says so in green, and offers the rest', async () => {
+      show([summary({ ...held, money: 'part_refunded', refundLeftCents: 100_000 })])
+      holds(payment('#0023'), 'Part refunded')
+      expect(payment('#0023')).toHaveClass('text-squarage-green')
+      await pick(payment('#0023'), 'Refund...')
+      expect(within(screen.getByRole('dialog', { name: 'Refund $1,000.00 on order #0023?' })).getByLabelText('Amount')).toHaveValue('$1,000')
+    })
+
     test('a refusal stays in the dialog, and the tag still offers Refund', async () => {
       vi.mocked(refundOrder).mockResolvedValue({ ok: false, message: 'The Stripe key is not allowed to refund. It needs the Refunds: Write permission.' })
       show([summary(held)])

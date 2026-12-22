@@ -1,4 +1,4 @@
-import { LIST_TABS, MONEY_LABELS, MONEY_TONES, PAY_WAY_WORDS, STEP_TONES, TAB_LABELS, groupsFor, inTab, moneyMarkOf, moneyMenu, owesMoney, pickTab, rowNote, stepChoices, tabCounts } from './list'
+import { LIST_TABS, MONEY_LABELS, MONEY_TONES, PAY_WAY_WORDS, STEP_TONES, TAB_LABELS, groupsFor, inTab, moneyLine, moneyMarkOf, moneyMenu, owesMoney, pickTab, rowNote, stepChoices, tabCounts } from './list'
 import { ORDER_STEPS } from './order'
 import type { OrderSummary } from './order'
 
@@ -14,17 +14,49 @@ describe('an order\'s money, beside its step', () => {
     expect(moneyMarkOf(none)).toBe('unpaid')
     expect(moneyMarkOf({ ...none, paymentPendingAt: new Date('2026-12-10T15:00:00Z') })).toBe('clearing')
   })
-  test('paid is paid, or refunded once Stripe gave back all it took; a part refund, or one of a stray payment, is still paid', () => {
+  test('paid is paid; part refunded once Stripe gave back some of what it took, refunded once it gave back all; a refund of a stray payment is neither', () => {
     const stripe = { ...none, paidDay: '2026-12-05', paidVia: 'stripe', stripePaidCents: 45_000 } as const
     expect(moneyMarkOf({ ...none, paidDay: '2026-12-05', paidVia: 'cash' })).toBe('paid')
     expect(moneyMarkOf(stripe)).toBe('paid')
-    expect(moneyMarkOf({ ...stripe, refundedCents: 44_999 })).toBe('paid')
+    expect(moneyMarkOf({ ...stripe, refundedCents: 0 })).toBe('paid')
+    expect(moneyMarkOf({ ...stripe, refundedCents: 1 })).toBe('part_refunded')
+    expect(moneyMarkOf({ ...stripe, refundedCents: 44_999 })).toBe('part_refunded')
     expect(moneyMarkOf({ ...stripe, refundedCents: 45_000 })).toBe('refunded')
     expect(moneyMarkOf({ ...stripe, paidVia: 'cash', refundedCents: 45_000 })).toBe('paid')
+    expect(moneyMarkOf({ ...stripe, paidVia: 'cash', refundedCents: 10_000 })).toBe('paid')
   })
-  test('each has a label and a tone', () => {
-    expect(MONEY_LABELS).toEqual({ paid: 'Paid', unpaid: 'Unpaid', clearing: 'Payment clearing', refunded: 'Refunded' })
-    expect(Object.keys(MONEY_TONES).sort()).toEqual(Object.keys(MONEY_LABELS).sort())
+  test('each has a label and a tone: paid green, owing orange, refunded gray; a part refund is still a paid order, and green', () => {
+    expect(MONEY_LABELS).toEqual({ paid: 'Paid', unpaid: 'Unpaid', clearing: 'Payment clearing', part_refunded: 'Part refunded', refunded: 'Refunded' })
+    expect(MONEY_TONES).toEqual({ paid: 'green', unpaid: 'orange', clearing: 'orange', part_refunded: 'green', refunded: 'neutral' })
+  })
+
+  describe('in one plain line, under its mark', () => {
+    const TODAY = '2026-12-21'
+    const paid = (paidVia: 'stripe' | 'cash' | 'transfer' | 'shopify' | 'other' | null, paidDay = '2026-12-05') => ({ ...none, cancelled: false, paidDay, paidVia })
+    const stripe = { ...paid('stripe'), stripePaidCents: 11_000 }
+    test('not paid: it says so, and of a bank payment on its way, when it started', () => {
+      expect(moneyLine({ ...none, cancelled: false }, TODAY, null)).toBe('Not paid yet.')
+      expect(moneyLine({ ...none, cancelled: false, paymentPendingAt: new Date('2026-12-19T20:00:00Z') }, TODAY, null)).toBe('A bank payment started on Dec 19. It has not cleared yet.')
+      // a cancelled order is not waited on
+      expect(moneyLine({ ...none, cancelled: true }, TODAY, null)).toBe('Not paid.')
+    })
+    test('paid: how and when', () => {
+      expect(moneyLine(stripe, TODAY, null)).toBe('Paid by Stripe on Dec 5.')
+      expect(moneyLine(paid('cash'), TODAY, null)).toBe('Paid in cash on Dec 5.')
+      expect(moneyLine(paid('transfer'), TODAY, null)).toBe('Paid by transfer on Dec 5.')
+      expect(moneyLine(paid('shopify'), TODAY, null)).toBe('Paid by Shopify on Dec 5.')
+      expect(moneyLine(paid('other', '2025-12-05'), TODAY, null)).toBe('Paid on Dec 5, 2025.')
+      expect(moneyLine(paid(null), TODAY, null)).toBe('Paid on Dec 5.')
+      expect(moneyLine(paid('stripe', TODAY), TODAY, null)).toBe('Paid by Stripe today.')
+    })
+    test('refunded: how much, of how much while it is a part, and when once it is all (if the day is known)', () => {
+      expect(moneyLine({ ...stripe, refundedCents: 2_000 }, TODAY, '2026-12-20')).toBe('Paid by Stripe on Dec 5. Refunded $20.00 of $110.00.')
+      expect(moneyLine({ ...stripe, refundedCents: 11_000 }, TODAY, '2026-12-20')).toBe('Paid by Stripe on Dec 5. Refunded $110.00 on Dec 20.')
+      expect(moneyLine({ ...stripe, refundedCents: 11_000 }, TODAY, TODAY)).toBe('Paid by Stripe on Dec 5. Refunded $110.00 today.')
+      expect(moneyLine({ ...stripe, refundedCents: 11_000 }, TODAY, null)).toBe('Paid by Stripe on Dec 5. Refunded $110.00.')
+      // a stray payment's refund is not the order's
+      expect(moneyLine({ ...paid('cash'), stripePaidCents: 11_000, refundedCents: 11_000 }, TODAY, '2026-12-20')).toBe('Paid in cash on Dec 5.')
+    })
   })
 })
 
@@ -208,6 +240,8 @@ describe('what a row\'s money menu offers', () => {
     expect(labels(menu)).toEqual(['[Paid]', 'Refund...'])
     expect(menu.choices[1].act).toEqual({ kind: 'ask_refund' })
     expect(menu.note).toBeNull()
+    // part refunded: the rest can be refunded
+    expect(labels(of({ money: 'part_refunded', stripeHolds: true, refundLeftCents: 3000 }))).toEqual(['[Part refunded]', 'Refund...'])
     // Stripe holds money of an order paid by hand (a stray payment): no Refund here, it is refunded in Stripe
     expect(of({ stripeHolds: true, refundLeftCents: null })).toEqual({ choices: [], note: null })
     // refunded in full: nothing left to refund, and Not paid after all is back

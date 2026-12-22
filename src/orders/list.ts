@@ -1,6 +1,7 @@
-import { compareDays, formatDay, type Day } from '@/kit/days'
+import { compareDays, dayOfInstant, formatDay, type Day } from '@/kit/days'
+import { formatMoney } from '@/kit/money'
 import { DELIVERY_LABELS, type Delivery, type Order, type OrderStep, type OrderSummary } from './order'
-import { HAND_PAID_VIAS, NO_ITEMS, refundedInFull } from './rules'
+import { HAND_PAID_VIAS, NO_ITEMS, paidLine, refundedInFull, whenDay } from './rules'
 import { STEPS_FOR, STEP_LABELS, STEP_RANK, isDone } from './steps'
 
 // The Orders list: its tabs, its groups, and what a row says and offers. Pure and client-safe.
@@ -8,10 +9,14 @@ import { STEPS_FOR, STEP_LABELS, STEP_RANK, isDone } from './steps'
 /** A tag's colour: the kit's Pill tones. */
 type Tone = 'neutral' | 'green' | 'orange' | 'blue'
 
-/** An order's money, beside its step and never one: paid, not paid, a bank payment on its way, or all of it refunded. */
-export type MoneyMark = 'paid' | 'unpaid' | 'clearing' | 'refunded'
-export const MONEY_LABELS: Record<MoneyMark, string> = { paid: 'Paid', unpaid: 'Unpaid', clearing: 'Payment clearing', refunded: 'Refunded' }
-export const MONEY_TONES: Record<MoneyMark, Tone> = { paid: 'green', unpaid: 'orange', clearing: 'orange', refunded: 'neutral' }
+/**
+ * An order's money, beside its step and never one: paid, not paid, a bank payment on its way, part of it refunded,
+ * or all of it. The one set of words and colours: the list's tag, the order page's header and its Receipt card.
+ * A part refund is green: the order is still a paid one, and its words say the rest.
+ */
+export type MoneyMark = OrderSummary['money']
+export const MONEY_LABELS: Record<MoneyMark, string> = { paid: 'Paid', unpaid: 'Unpaid', clearing: 'Payment clearing', part_refunded: 'Part refunded', refunded: 'Refunded' }
+export const MONEY_TONES: Record<MoneyMark, Tone> = { paid: 'green', unpaid: 'orange', clearing: 'orange', part_refunded: 'green', refunded: 'neutral' }
 
 /**
  * A step's colour on the list: gray while nothing has started, blue while it is being made or is on its way (or
@@ -22,10 +27,37 @@ export const STEP_TONES: Record<OrderStep, Tone> = {
   placed: 'neutral', in_production: 'blue', built: 'orange', shipped: 'blue', ready_for_pickup: 'blue', delivered: 'green', picked_up: 'green',
 }
 
-/** Not paid is clearing while a bank payment is on its way, else unpaid. Paid is refunded once Stripe gave all of it back, else paid. */
-export function moneyMarkOf(order: Pick<Order, 'paidDay' | 'paidVia' | 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents'>): MoneyMark {
+type MoneyOrder = Pick<Order, 'paidDay' | 'paidVia' | 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents'>
+
+/**
+ * Not paid is clearing while a bank payment is on its way, else unpaid. Paid is refunded once Stripe gave all of
+ * its payment back, part refunded once it gave some, else paid. A refund of a stray payment (money Stripe took on
+ * an order paid another way) is not the order's, and changes nothing here.
+ */
+export function moneyMarkOf(order: MoneyOrder): MoneyMark {
   if (order.paidDay === null) return order.paymentPendingAt !== null ? 'clearing' : 'unpaid'
-  return refundedInFull(order) ? 'refunded' : 'paid'
+  if (refundedInFull(order)) return 'refunded'
+  return order.paidVia === 'stripe' && (order.refundedCents ?? 0) > 0 ? 'part_refunded' : 'paid'
+}
+
+const cents = (amount: number) => formatMoney(amount, { cents: 'always' })
+
+/**
+ * The order's money in one plain line, said under its mark (the Receipt card): how and when it was paid, that it
+ * is not, when a bank payment started, and what was refunded: of how much while it is a part, and when once it is
+ * all. `refundedDay` is the day the last refund was recorded, when that is known.
+ */
+export function moneyLine(order: MoneyOrder & Pick<Order, 'cancelled'>, today: Day, refundedDay: Day | null): string {
+  const mark = moneyMarkOf(order)
+  if (order.paidDay === null) {
+    if (mark === 'clearing' && order.paymentPendingAt) return `A bank payment started ${whenDay(dayOfInstant(order.paymentPendingAt), today)}. It has not cleared yet.`
+    return order.cancelled ? 'Not paid.' : 'Not paid yet.'
+  }
+  const paid = `${paidLine(order.paidDay, order.paidVia, today)}.`
+  const refunded = order.refundedCents ?? 0
+  if (mark === 'part_refunded') return `${paid} Refunded ${cents(refunded)} of ${cents(order.stripePaidCents ?? 0)}.`
+  if (mark === 'refunded') return `${paid} Refunded ${cents(refunded)}${refundedDay ? ` ${whenDay(refundedDay, today)}` : ''}.`
+  return paid
 }
 
 /** Whether an order still owes money: not paid, a bank payment on its way included. */

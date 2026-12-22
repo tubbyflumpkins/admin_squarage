@@ -100,7 +100,7 @@ export type OrderSummary = {
   step: OrderStep
   stepDays: StepDays
   /** Its money, beside the step (moneyMarkOf, list.ts). */
-  money: 'paid' | 'unpaid' | 'clearing' | 'refunded'
+  money: 'paid' | 'unpaid' | 'clearing' | 'part_refunded' | 'refunded'
   cancelled: boolean
   /** Whether a customer email could be sent: the order has an address for one. Never the address itself. */
   hasEmail: boolean

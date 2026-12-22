@@ -45,6 +45,10 @@ async function openForm(props: Partial<Props> = {}) {
   return screen.getByRole('dialog', { name: 'Receipt' })
 }
 const line = (dialog: HTMLElement, n: number) => within(dialog).getByRole('group', { name: `Item ${n}` })
+/** The card's payment state, at its top: the mark's words (none when it has no mark), then its one line. */
+const payment = () => screen.getByRole('group', { name: 'Payment' })
+const state = () => Array.from(payment().children, (part) => part.textContent)
+const TINTS = { green: 'text-squarage-green', orange: 'text-squarage-orange', gray: 'bg-gray-100' }
 
 // The card
 
@@ -64,7 +68,7 @@ test('an order with no items says so, and where to add them', () => {
 test('an order not paid says so, with Mark paid: the day, today unless changed, and how it was paid', async () => {
   vi.mocked(markOrderPaid).mockResolvedValue({ ok: true, data: undefined })
   render(card())
-  expect(screen.getByText('Not paid')).toBeInTheDocument()
+  expect(state()).toEqual(['Unpaid', 'Not paid yet.'])
   await userEvent.click(screen.getByRole('button', { name: 'Mark paid' }))
   const dialog = screen.getByRole('dialog', { name: 'Mark paid' })
   expect(within(dialog).getByLabelText('Paid on')).toHaveValue(TODAY)
@@ -87,23 +91,49 @@ test('a refused Mark paid says why in the dialog, which stays', async () => {
 
 test('a paid order says when and how, and has neither Mark paid nor a payment link', () => {
   const { rerender } = render(card({ order: paid() }))
-  expect(screen.getByText('Paid Dec 5 by transfer')).toBeInTheDocument()
+  expect(state()).toEqual(['Paid', 'Paid by transfer on Dec 5.'])
   expect(screen.queryByRole('button', { name: 'Mark paid' })).toBeNull()
   expect(screen.queryByRole('group', { name: 'Payment link' })).toBeNull()
   rerender(card({ order: paid({ paidVia: 'cash' }) }))
-  expect(screen.getByText('Paid Dec 5 in cash')).toBeInTheDocument()
+  expect(state()).toEqual(['Paid', 'Paid in cash on Dec 5.'])
 })
 
-test('an order Stripe paid says so; what it refunded says Refunded and the amount', () => {
+describe('the payment state, at the top of the card: the list\'s own mark, colour coded, and one plain line', () => {
   const took = { paidVia: 'stripe' as const, stripePaidCents: 104_050, stripePaidAt: new Date('2026-12-05T18:00:00Z') }
-  const { rerender } = render(card({ order: paid(took) }))
-  expect(screen.getByText('Paid Dec 5 by Stripe')).toBeInTheDocument()
-  expect(screen.queryByText(/^Refunded/)).toBeNull()
-  rerender(card({ order: paid({ ...took, refundedCents: 4_050 }) }))
-  expect(screen.getByText('Refunded $40.50')).toBeInTheDocument()
-  // a refund of a stray payment on an order paid another way is the stray line's, not this
-  rerender(card({ order: paid({ ...took, paidVia: 'transfer', refundedCents: 4_050 }) }))
-  expect(screen.queryByText(/^Refunded/)).toBeNull()
+  const mark = () => payment().firstElementChild as HTMLElement
+
+  test('it comes before the receipt\'s lines', () => {
+    render(card({ order: paid() }))
+    expect(payment().compareDocumentPosition(screen.getByRole('list', { name: 'Items' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  test.each([
+    ['not paid', order(), ['Unpaid', 'Not paid yet.'], TINTS.orange],
+    ['a bank payment clearing', order({ paymentPendingAt: new Date('2026-12-09T18:00:00Z') }), ['Payment clearing', 'A bank payment started on Dec 9. It has not cleared yet.'], TINTS.orange],
+    ['paid by hand', paid({ paidVia: 'cash' }), ['Paid', 'Paid in cash on Dec 5.'], TINTS.green],
+    ['paid by Stripe', paid(took), ['Paid', 'Paid by Stripe on Dec 5.'], TINTS.green],
+    ['part refunded', paid({ ...took, refundedCents: 4_050 }), ['Part refunded', 'Paid by Stripe on Dec 5. Refunded $40.50 of $1,040.50.'], TINTS.green],
+    ['refunded in full', paid({ ...took, refundedCents: 104_050 }), ['Refunded', 'Paid by Stripe on Dec 5. Refunded $1,040.50 on Dec 8.'], TINTS.gray],
+  ])('%s', (_, shown, words, tint) => {
+    render(card({ order: shown, refundedDay: '2026-12-08' }))
+    expect(state()).toEqual(words)
+    expect(mark()).toHaveClass('rounded-full', tint)
+  })
+
+  test('refunded in full with no day known: the amount alone', () => {
+    render(card({ order: paid({ ...took, refundedCents: 104_050 }) }))
+    expect(state()).toEqual(['Refunded', 'Paid by Stripe on Dec 5. Refunded $1,040.50.'])
+  })
+
+  test('a refund of a stray payment on an order paid another way is the stray line\'s, not the state\'s', () => {
+    render(card({ order: paid({ ...took, paidVia: 'transfer', refundedCents: 4_050 }), refundedDay: '2026-12-08' }))
+    expect(state()).toEqual(['Paid', 'Paid by transfer on Dec 5.'])
+  })
+
+  test('the refund is said once: no second Refunded line under the receipt', () => {
+    render(card({ order: paid({ ...took, refundedCents: 4_050 }) }))
+    expect(screen.getAllByText(/Refunded \$/)).toHaveLength(1)
+  })
 })
 
 describe('Refund, on an order Stripe paid', () => {
@@ -116,8 +146,11 @@ describe('Refund, on an order Stripe paid', () => {
     vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050 } })
   })
 
-  test('Refund sits with the Paid line and asks first, with all that is left filled in', async () => {
+  test('Refund sits under the receipt\'s sums, in the same card, and asks first, with all that is left filled in', async () => {
     render(card({ order: paid(took) }))
+    const sums = screen.getByText('Total')
+    expect(sums.compareDocumentPosition(screen.getByRole('button', { name: 'Refund' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(payment().compareDocumentPosition(sums) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
     const dialog = screen.getByRole('dialog', { name: 'Refund $1,040.50 on order #0102?' })
     expect(within(dialog).getByLabelText('Amount')).toHaveValue('$1,040.50')
@@ -135,17 +168,17 @@ describe('Refund, on an order Stripe paid', () => {
     expect(await screen.findByText(SENT)).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(refund()).toBeNull()
-    expect(screen.queryByText(/^Refunded/)).toBeNull()
+    expect(state()).toEqual(['Paid', 'Paid by Stripe on Dec 5.'])
     // the webhook recorded it, and the page's data came back
-    rerender(card({ order: paid({ ...took, refundedCents: 104_050 }) }))
+    rerender(card({ order: paid({ ...took, refundedCents: 104_050 }), refundedDay: TODAY }))
     expect(screen.queryByText(SENT)).toBeNull()
-    expect(screen.getByText('Refunded $1,040.50')).toBeInTheDocument()
+    expect(state()).toEqual(['Refunded', 'Paid by Stripe on Dec 5. Refunded $1,040.50 today.'])
     expect(refund()).toBeNull()
   })
 
   test('after a part refund what is left can still be refunded, and that is what the dialog is filled with', async () => {
     render(card({ order: paid({ ...took, refundedCents: 4_050 }) }))
-    expect(screen.getByText('Refunded $40.50')).toBeInTheDocument()
+    expect(state()).toEqual(['Part refunded', 'Paid by Stripe on Dec 5. Refunded $40.50 of $1,040.50.'])
     await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
     expect(within(screen.getByRole('dialog', { name: 'Refund $1,000.00 on order #0102?' })).getByLabelText('Amount')).toHaveValue('$1,000')
   })
@@ -208,7 +241,8 @@ describe('Refund, on an order Stripe paid', () => {
 
 test('a cancelled order that was never paid says Not paid and offers nothing', () => {
   render(card({ order: order({ cancelled: true }) }))
-  expect(screen.getByText('Not paid')).toBeInTheDocument()
+  // no mark: nothing is owed on a cancelled order
+  expect(state()).toEqual(['Not paid.'])
   expect(screen.queryByRole('button', { name: 'Mark paid' })).toBeNull()
   expect(screen.queryByRole('group', { name: 'Payment link' })).toBeNull()
 })

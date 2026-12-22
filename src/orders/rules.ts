@@ -66,9 +66,15 @@ export const PAID_VIA_LABELS: Record<(typeof HAND_PAID_VIAS)[number], string> = 
 
 const PAID_HOW: Record<PaidVia, string> = { shopify: ' by Shopify', cash: ' in cash', transfer: ' by transfer', stripe: ' by Stripe', other: '' }
 
-/** When and how an order was paid, after the word Paid: "Dec 5 by transfer"; "Dec 5" when the way is other or unknown. */
+/** A day inside a sentence: "on Dec 5", "on Dec 5, 2025", "today". */
+export function whenDay(day: Day, today: Day): string {
+  const words = formatDay(day, today)
+  return words === 'Today' || words === 'Tomorrow' ? words.toLowerCase() : `on ${words}`
+}
+
+/** How and when an order was paid: "Paid by transfer on Dec 5"; "Paid on Dec 5" when the way is other or unknown. */
 export function paidLine(paidDay: Day, paidVia: PaidVia | null, today: Day): string {
-  return `${formatDay(paidDay, today)}${paidVia ? PAID_HOW[paidVia] : ''}`
+  return `Paid${paidVia ? PAID_HOW[paidVia] : ''} ${whenDay(paidDay, today)}`
 }
 
 export const WORK_STARTED = 'Work has started. Cancel the order instead.'
