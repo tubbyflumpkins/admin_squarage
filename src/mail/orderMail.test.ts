@@ -88,6 +88,26 @@ test("an order paid through a pay link (lines typed in the office, nothing froze
   expect(Object.keys(office).some((key) => /email/i.test(key))).toBe(false)
 })
 
+test("every order email that is sent loads its wordmark from the website, never from this app's host", () => {
+  const SITE = 'https://www.squarage.test'
+  const shipment = { carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: 'https://track.invalid/1Z999', status: 'label_made' }
+  const cases: [EmailRow['kind'], OrderFacts][] = [
+    ['confirmation', FACTS],
+    ['receipt', FACTS],
+    ['shipped', { ...FACTS, shipment }],
+    ['in_production', { ...FACTS, step: 'in_production' }],
+    ['built', { ...FACTS, step: 'built' }],
+    ['ready_for_pickup', { ...FACTS, delivery: 'pickup', step: 'ready_for_pickup' }],
+  ]
+  for (const [kind, facts] of cases) {
+    const built = buildOrderEmail(kind, facts, SITE)
+    if (!('email' in built)) throw new Error(`${String(kind)}: ${built.problem}`)
+    expect(built.email.html, String(kind)).toContain(`src="${SITE}/images/email/wordmark.png"`)
+    expect(built.email.html, String(kind)).not.toContain('admin.squarage.com')
+    expect(built.email.text, String(kind)).not.toContain('admin.squarage.com')
+  }
+})
+
 test('two senders at once: one send', async () => {
   const { made, sent } = deps()
   const outcomes = await Promise.all([sendOrderEmail('row1', made), sendOrderEmail('row1', made)])

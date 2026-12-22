@@ -8,6 +8,7 @@ import type { ActionResult } from '@/lib/result'
 import { textNumberOf } from '@/orders/customer'
 import { revalidateOffice } from '@/lib/revalidate'
 import { sendRow } from './orderMailLive'
+import { pictureOrigin, wordmarkOf } from './pictures'
 import { sendAnswer, testSendAnswer } from './outcome'
 import { readSamplePhotos } from './queries'
 import { sampleEmail, TEMPLATES } from './samples'
@@ -38,7 +39,9 @@ export async function sendTestEmail(input: unknown): Promise<ActionResult<{ mess
   try {
     const user = await requireSectionForAction('emails')
     const { template } = testSchema.parse(input)
-    const sample = sampleEmail(template, await readSamplePhotos().catch(() => []), undefined, false, textNumberOf(process.env.STUDIO_TEXT_NUMBER), welcomeLinkOf())
+    // Its pictures load from where a real one's do: the website once its address is set, else this app (pictures.ts)
+    const site = pictureOrigin()
+    const sample = sampleEmail(template, await readSamplePhotos().catch(() => []), wordmarkOf(site), false, textNumberOf(process.env.STUDIO_TEXT_NUMBER), welcomeLinkOf(), site)
     const result = await sendMail({
       to: user.email,
       subject: `[Test] ${sample.subject}`,

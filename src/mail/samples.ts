@@ -41,8 +41,10 @@ const LOCAL_PHOTO = '/images/email/wordmark.png'
  * the ready-for-pickup sample then asks for a reply only, as the real one would.
  * `welcomeLink` is the form the welcome email's link has for a code made now (welcomeLinkOf, by DISCOUNT_CODES):
  * the sample shows what a subscriber is sent. No other template reads it.
+ * `siteUrl` is the website's origin when it is set (pictureOrigin): the welcome sample then loads its logo from
+ * there, as a sent one does; the caller hands the order templates their wordmark the same way (wordmarkOf).
  */
-export function sampleEmail(name: TemplateName, photos: readonly string[], wordmarkUrl?: string, preview = false, textNumber: string | null = null, welcomeLink: WelcomeLink = 'query'): RenderedEmail {
+export function sampleEmail(name: TemplateName, photos: readonly string[], wordmarkUrl?: string, preview = false, textNumber: string | null = null, welcomeLink: WelcomeLink = 'query', siteUrl: string | null = null): RenderedEmail {
   const lines = sampleLines(preview && photos.length === 0 ? [LOCAL_PHOTO] : photos)
   const orderUrl = 'https://www.squarage.com/order/sample'
   const whose = { number: 1001, customerName: 'Sample Customer', orderUrl, wordmarkUrl, preview }
@@ -69,7 +71,7 @@ export function sampleEmail(name: TemplateName, photos: readonly string[], wordm
         refundedCents: 0,
       })
     case 'welcome':
-      return { subject: WELCOME_SUBJECT, html: welcomeEmailHtml('WELCOME10-SAMPLE', welcomeLink), text: '' }
+      return { subject: WELCOME_SUBJECT, html: welcomeEmailHtml('WELCOME10-SAMPLE', welcomeLink, siteUrl), text: '' }
     case 'confirmation':
       return confirmationEmail({
         number: 1001,

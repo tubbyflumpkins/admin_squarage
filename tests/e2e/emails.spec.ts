@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { claimStatement, recordStatement } from '@/mail/orderMailStatements'
 import { orderNumber } from '@/orders/order'
+import { E2E_STORE_SITE_URL } from '../../scripts/e2eEnv'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { makeOrder } from './orders'
 import { sessionCookie } from './session'
@@ -61,12 +62,20 @@ test('the templates: each one rendered with the invented order, at phone and des
   // welcome sample shows the old link; the fragment form is checked on the second server (discount.spec.ts)
   await expect(frame).toHaveAttribute('srcdoc', /href="https:\/\/www\.squarage\.com\/products\?discount=WELCOME10-SAMPLE"/)
   await expect(frame).not.toHaveAttribute('srcdoc', /#discount=/)
+  // The run's server has the website's address set, so the logo loads from the website: never from this app's own host
+  expect(await frame.getAttribute('srcdoc')).toContain(`src="${E2E_STORE_SITE_URL}/images/logo_main.png"`)
+  expect(await frame.getAttribute('srcdoc')).not.toContain('admin.squarage.com')
   const before = Number((await database()`select count(*)::int as n from order_emails`)[0].n)
 
   await page.getByRole('group', { name: 'Email' }).getByRole('button', { name: 'Order confirmation' }).click()
   await expect(page.getByText('Subject: Your Squarage order #1001')).toBeVisible()
   await expect(frame).toHaveAttribute('srcdoc', /Sample Customer/)
   await expect(frame).toHaveAttribute('srcdoc', /1 Test St/)
+  // And an order email's wordmark the same way
+  expect(await frame.getAttribute('srcdoc')).toContain(`src="${E2E_STORE_SITE_URL}/images/email/wordmark.png" alt="Squarage"`)
+  expect(await frame.getAttribute('srcdoc')).not.toContain('admin.squarage.com')
+  // (this app's own path may still be a line's stand-in photo in the preview, never the head's wordmark)
+  expect(await frame.getAttribute('srcdoc')).not.toContain('src="/images/email/wordmark.png" alt="Squarage"')
   await expect(frame).toHaveAttribute('data-width', 'desktop')
   expect((await frame.boundingBox())!.width).toBe(680)
   await page.getByRole('group', { name: 'Width' }).getByRole('button', { name: 'Phone' }).click()

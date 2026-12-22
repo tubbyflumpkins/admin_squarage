@@ -64,6 +64,31 @@ describe('the link of a Stripe code: the code in the fragment', () => {
     expect(html).toContain('href="https://instagram.com/squarage"')
   })
 
+  test("with the website's address given, the logo loads from the website (the same file, which it serves at the same path) and nothing else changes; without it the email is byte for byte as before", () => {
+    const SITE = 'https://www.squarage.test'
+    const OLD = 'https://admin.squarage.com/images/logo_main.png'
+    for (const link of ['query', 'fragment'] as const) {
+      const html = welcomeEmailHtml(CODE, link, SITE)
+      expect(html).not.toContain('admin.squarage.com')
+      // Both places: the picture and the head's preload of it
+      expect(html.split(`${SITE}/images/logo_main.png`)).toHaveLength(3)
+      expect(html.replaceAll(`${SITE}/images/logo_main.png`, OLD)).toBe(welcomeEmailHtml(CODE, link))
+      expect(welcomeEmailHtml(CODE, link, null)).toBe(welcomeEmailHtml(CODE, link))
+    }
+    expect(welcomeEmailHtml(CODE).split(OLD)).toHaveLength(3)
+  })
+
+  test("the sender reads the website's address from STORE_SITE_URL: set, the email it sends loads the logo from there; unset, as before", async () => {
+    const htmlWith = async (more: Record<string, string>) => {
+      const send = vi.fn(async () => ({ data: { id: 'r1' }, error: null }))
+      await makeSendWelcomeEmail({ env: { RESEND_API_KEY: KEY, ...PRODUCTION, ...more }, mailer: vi.fn(() => ({ emails: { send } }) as never) })(TO, CODE, 'fragment')
+      return (send.mock.calls[0] as unknown as [{ html: string }])[0].html
+    }
+    expect(await htmlWith({ STORE_SITE_URL: 'https://www.squarage.test' })).toBe(welcomeEmailHtml(CODE, 'fragment', 'https://www.squarage.test'))
+    expect(await htmlWith({})).toBe(welcomeEmailHtml(CODE, 'fragment'))
+    expect(await htmlWith({ STORE_SITE_URL: 'not an address' })).toBe(welcomeEmailHtml(CODE, 'fragment'))
+  })
+
   test('with no form named, or `query`, the email is a Shopify code\'s: the query, on the page that exists, and its one digest', () => {
     expect(welcomeEmailHtml(CODE, 'query')).toBe(welcomeEmailHtml(CODE))
     expect(welcomeEmailHtml(CODE)).toContain(`href="https://www.squarage.com/products?discount=${CODE}"`)

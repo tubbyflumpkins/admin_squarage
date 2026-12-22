@@ -67,7 +67,8 @@ test('the templates and the three parts', async ({ page, context, baseURL }) => 
   for (const [label, file] of [['Welcome', 'welcome'], ['Order confirmation', 'confirmation'], ['Shipped', 'shipped']] as const) {
     await page.getByRole('group', { name: 'Email' }).getByRole('button', { name: label, exact: true }).click()
     await expect(page.getByText(`${label === 'Welcome' ? 'Subject: Welcome' : 'Subject: Your Squarage'}`)).toBeVisible()
-    const html = (await page.locator('iframe').getAttribute('srcdoc'))!.replaceAll('/images/email/wordmark.png', wordmark)
+    // The wordmark is this repo's own file, wherever the preview says it loads from (the website's address when the run has one set, else this app's path)
+    const html = (await page.locator('iframe').getAttribute('srcdoc'))!.replace(/(?:https?:\/\/[^"'\s/]+)?\/images\/email\/wordmark\.png/g, wordmark)
     assertOnlyInvented(`the ${file} template`, html)
     const path = join(dir, `template-${file}.html`)
     writeFileSync(path, html)

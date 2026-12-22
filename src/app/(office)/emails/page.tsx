@@ -3,6 +3,7 @@ import { requireSection } from '@/auth/access'
 import { welcomeLinkOf } from '@/email-capture/discount'
 import { todayInStudio } from '@/kit/days'
 import PageHeader from '@/kit/PageHeader'
+import { pictureOrigin, wordmarkOf } from '@/mail/pictures'
 import { pageOf, readSamplePhotos, readSent, readSubscribers } from '@/mail/queries'
 import { sampleEmail, TEMPLATE_NAMES, TEMPLATES } from '@/mail/samples'
 import { textNumberOf } from '@/orders/customer'
@@ -16,7 +17,7 @@ export const maxDuration = 30
 
 export const metadata: Metadata = { title: 'Emails · Squarage Admin' }
 
-/** The wordmark as this app serves it, so a preview shows it before the app is deployed. */
+/** The wordmark as this app serves it, for a preview while the website's address is not set (a sent email then names this app's own host). */
 const LOCAL_WORDMARK = '/images/email/wordmark.png'
 
 /**
@@ -34,8 +35,10 @@ export default async function EmailsPage({ searchParams }: { searchParams: Promi
   const textNumber = textNumberOf(process.env.STUDIO_TEXT_NUMBER)
   // And the welcome sample's link is the one a code made now is mailed with (DISCOUNT_CODES)
   const welcomeLink = welcomeLinkOf()
+  // The pictures load from where a sent email's do: the website once its address is set (pictures.ts)
+  const site = pictureOrigin()
   const templates = TEMPLATES.map((name) => {
-    const email = sampleEmail(name, photos, LOCAL_WORDMARK, true, textNumber, welcomeLink)
+    const email = sampleEmail(name, photos, wordmarkOf(site) ?? LOCAL_WORDMARK, true, textNumber, welcomeLink, site)
     return { name, label: TEMPLATE_NAMES[name], subject: email.subject, html: email.html }
   })
   const today = todayInStudio()

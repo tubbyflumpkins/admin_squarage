@@ -1,4 +1,6 @@
-import { samplePhotoAddresses } from './samples'
+import { WORDMARK_URL } from './orderEmails.email'
+import { pictureOrigin, wordmarkOf } from './pictures'
+import { sampleEmail, samplePhotoAddresses, TEMPLATES } from './samples'
 
 const row = (id: string, url: string, pathname: string) => ({ id, url, pathname, width: 800, height: 600 })
 
@@ -18,5 +20,41 @@ describe('the sample order\'s pictures (F9)', () => {
   test('only absolute addresses are used, and with too few photos there are fewer', () => {
     expect(samplePhotoAddresses([row('p1', '/relative.jpg', 'x'), row('p2', 'https://store.invalid/b.jpg', 'y')], { origin: '', backup: false, manifest: {} })).toEqual(['https://store.invalid/b.jpg'])
     expect(samplePhotoAddresses([], { origin: '', backup: false, manifest: {} })).toEqual([])
+  })
+})
+
+// Ruled 2026-12-21: no customer sees this app's host. An email's pictures load from the website once its address is set
+describe("where an email's pictures load from", () => {
+  const SITE = 'https://www.squarage.test'
+  const ADMIN = 'admin.squarage.com'
+
+  test('wordmarkOf: on the website when its origin is set, else nothing (the template then keeps its own default, as before)', () => {
+    expect(wordmarkOf(SITE)).toBe('https://www.squarage.test/images/email/wordmark.png')
+    expect(wordmarkOf('http://127.0.0.1:3000')).toBe('http://127.0.0.1:3000/images/email/wordmark.png')
+    expect(wordmarkOf(null)).toBeUndefined()
+  })
+
+  test('pictureOrigin is STORE_SITE_URL as an origin, or null when it is unset or no address', () => {
+    expect(pictureOrigin({ STORE_SITE_URL: 'https://www.squarage.test/' })).toBe(SITE)
+    for (const env of [{}, { STORE_SITE_URL: '' }, { STORE_SITE_URL: 'not an address' }]) expect(pictureOrigin(env)).toBeNull()
+  })
+
+  test("with the website's address set, no template's sample names this app's host anywhere: a test send and the tab's preview alike", () => {
+    for (const name of TEMPLATES) {
+      for (const preview of [false, true]) {
+        const email = sampleEmail(name, [], wordmarkOf(SITE), preview, null, 'fragment', SITE)
+        expect(email.html, `${name} html`).not.toContain(ADMIN)
+        expect(email.text, `${name} text`).not.toContain(ADMIN)
+        expect(email.html, name).toContain(name === 'welcome' ? `src="${SITE}/images/logo_main.png"` : `src="${SITE}/images/email/wordmark.png"`)
+      }
+    }
+  })
+
+  test('with it unset every sample is as it was: a test send loads the wordmark from the default, the welcome email its logo as the old admin sent it', () => {
+    for (const name of TEMPLATES) {
+      const email = sampleEmail(name, [], wordmarkOf(null), false, null, 'query', null)
+      expect(email).toEqual(sampleEmail(name, [], undefined, false, null, 'query'))
+      expect(email.html, name).toContain(name === 'welcome' ? 'src="https://admin.squarage.com/images/logo_main.png"' : `src="${WORDMARK_URL}"`)
+    }
   })
 })

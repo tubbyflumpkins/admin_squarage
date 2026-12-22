@@ -3,6 +3,7 @@ import { stepOf } from '@/orders/steps'
 import { answerLines } from '@/store/orderStatus'
 import type { MailMessage, MailResult } from './send'
 import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, receiptEmail, shippedEmail, type RenderedEmail } from './orderEmails.email'
+import { wordmarkOf } from './pictures'
 
 // The sender of order_emails rows. One row, one send: the row is CLAIMED in one statement that returns it (two
 // senders can never both take it), the template is built from the order as it is now, the message goes through
@@ -122,7 +123,9 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
   if (facts.statusToken === null) return { problem: 'Not sent: the order has no page to link to.' }
   const link = orderUrl(siteUrl, facts.statusToken)
   const lines = answerLines({ lines: facts.lines, frozen: facts.frozen })
-  const whose = { number: facts.number, customerName: facts.customerName, orderUrl: link }
+  // The wordmark loads from the website, as the order's page does: never from this app's host (pictures.ts)
+  const wordmarkUrl = wordmarkOf(siteUrl)
+  const whose = { number: facts.number, customerName: facts.customerName, orderUrl: link, wordmarkUrl }
   if (kind === 'in_production' || kind === 'built' || kind === 'ready_for_pickup') {
     // The delivery changed after the press: a shipped order is never told to come and get it
     if (kind === 'ready_for_pickup' && facts.delivery !== 'pickup') return { problem: 'Not sent: the order is not a pickup.' }
@@ -137,7 +140,7 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
     if (facts.shipment.status === 'voided') return { problem: 'Not sent: the label was voided.' }
     if (facts.shipment.status === 'buying') return { problem: 'Not sent: the label is not confirmed yet.' }
     const { carrier, trackingNumber, trackingUrl } = facts.shipment
-    return { email: shippedEmail({ number: facts.number, customerName: facts.customerName, carrier, trackingNumber, trackingUrl, lines, orderUrl: link }) }
+    return { email: shippedEmail({ number: facts.number, customerName: facts.customerName, carrier, trackingNumber, trackingUrl, lines, orderUrl: link, wordmarkUrl }) }
   }
   const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
   // What Stripe took when Stripe was paid for the order, else the lines, shipping and tax less the discount: the status answer's own total
@@ -175,6 +178,7 @@ export function buildOrderEmail(kind: EmailRow['kind'], facts: OrderFacts, siteU
       delivery: facts.delivery,
       shipTo: facts.delivery === 'pickup' || facts.address.trim() === '' ? null : { name: facts.shipToName ?? facts.customerName, address: facts.address },
       orderUrl: link,
+      wordmarkUrl,
     }),
   }
 }
