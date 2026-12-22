@@ -111,7 +111,10 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
   function moneyTag(row: OrderSummary) {
     const mark = moneyOf(row)
     // While its payment saves the tag offers nothing: a second pick must not race the first
-    const menu = moneys.saving(row.id) ? { choices: [], note: null } : moneyMenu({ ...row, money: mark })
+    // A status just picked here that the rows do not hold yet: whether its payment could be taken back is not
+    // known until they come back, so it asks first
+    const final = row.payIsFinal || steps.shown(row.id, row.step) !== row.step
+    const menu = moneys.saving(row.id) ? { choices: [], note: null } : moneyMenu({ ...row, money: mark, payIsFinal: final })
     return (
       <PillMenu
         label={`Payment of order ${orderNumber(row.number)}`}

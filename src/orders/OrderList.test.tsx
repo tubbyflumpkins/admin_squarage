@@ -342,6 +342,16 @@ describe('the money tag marks an order paid from the list, as the order\'s page 
       expect(markOrderPaid).toHaveBeenCalledTimes(1)
     })
 
+    test('a status picked here that the rows do not hold yet: the payment asks first, whatever the rows said', async () => {
+      // the rows say it could be taken back (still at Placed); then it is set Delivered from its own pill
+      show([summary({ ...unpaid, payIsFinal: false })])
+      await pick(status('#0023'), 'Delivered')
+      expect(setOrderStep).toHaveBeenCalledTimes(1)
+      await pick(payment('#0023'), 'Paid by cash...')
+      expect(within(confirm()).getByText('$1,040.50 by cash. This cannot be undone here.')).toBeInTheDocument()
+      expect(markOrderPaid).not.toHaveBeenCalled()
+    })
+
     test('one that can be taken back keeps the single press: no dots, no confirm', async () => {
       show([summary({ ...unpaid, payIsFinal: false })])
       await pick(payment('#0023'), 'Paid by cash')
