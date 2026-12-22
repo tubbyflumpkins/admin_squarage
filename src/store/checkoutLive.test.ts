@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { fakeDeps, SECRET, CUSTOMER } from './checkoutFakes'
-import { quoteShipping, startCheckout } from './checkoutLive'
+import { liveDeps, quoteOrderShipping, quoteShipping, startCheckout } from './checkoutLive'
+import { PAY, STATUS, fakeOrderStripe, fakeOrders } from './payOrderFakes'
 
 // The two routes' own entry points, with a real Request carrying a JSON body: the body must reach the core after
 // the bearer check. (The core's tests hand it an already-parsed object, which cannot catch a body that never arrives.)
@@ -33,6 +34,31 @@ describe('the routes read a JSON body after the bearer check', () => {
     const refused = post(`/api/store/checkout/${started.checkoutId}/shipping`, ADDRESS, null)
     expect((await quoteShipping(refused, started.checkoutId, deps)).status).toBe(401)
     expect(refused.bodyUsed).toBe(false)
+  })
+
+  test("an office order: its start and its shipping call in real requests; the token rides in the body, and a wrong secret never reads it", async () => {
+    const stripe = fakeOrderStripe()
+    const deps = fakeDeps({ orders: fakeOrders(stripe).store, settings: async () => ({ tax: false, pickupLocation: null }) })
+    const started = await startCheckout(post('/api/store/checkout', { source: { kind: 'order', token: PAY } }), deps)
+    expect(started.status).toBe(200)
+    expect(started.headers.get('cache-control')).toBe('no-store')
+    expect(await started.json()).toMatchObject({ statusToken: STATUS, number: 102, subtotalCents: 210_000 })
+    for (let n = 0; n < 2; n++) {
+      const answer = await quoteOrderShipping(post('/api/store/checkout/order/shipping', { token: PAY, ...ADDRESS }), deps)
+      expect(answer.status).toBe(200)
+      expect(answer.headers.get('cache-control')).toBe('no-store')
+      expect(((await answer.json()) as { options: unknown[] }).options).toHaveLength(1)
+    }
+    const refused = post('/api/store/checkout/order/shipping', { token: PAY, ...ADDRESS }, null)
+    expect((await quoteOrderShipping(refused, deps)).status).toBe(401)
+    expect(refused.bodyUsed).toBe(false)
+  })
+
+  test("this server's own dependencies name an office order's store: its Stripe, its read and its statements", () => {
+    const { orders } = liveDeps()
+    expect(typeof orders.read).toBe('function')
+    expect(typeof orders.store).toBe('function')
+    expect('payments' in orders).toBe(true)
   })
 
   test('the handlers are built by each module from the kept limits and turns, never kept themselves: a stale set on globalThis cannot answer for the routes', async () => {

@@ -1,6 +1,7 @@
 import { createRateLimit } from '@/lib/rateLimit'
 import { elementsFingerprinted } from '@/payments/fingerprint'
 import { elementsSessionRequest, type ElementsSessionRequest, type TaxSettings } from '@/payments/elementsSession'
+import type { Refusal } from '@/payments/limits'
 import { typeAndCodeOf } from '@/payments/refusal'
 import type { CheckoutPayments, UpdatedSession } from '@/payments/stripe'
 import { RATE_BUDGET_MS, orderOffers, validDraft, type OfferDraft, type RateLine, type RateSource } from '@/shipping/rates'
@@ -9,6 +10,7 @@ import type { OpenCheckout } from './checkoutRowParse'
 import type { CheckoutChange, CheckoutRow, CheckoutRows } from './checkoutRows'
 import type { CartRows, FrozenLine, PhotoSettings } from './freeze'
 import type { LinkOffer, LinkStore } from './link'
+import type { PayOrderStore } from './payOrder'
 
 // What the website checkout's two calls share (start.ts, shipping.ts): their dependencies, their answers, the
 // rate limits, the per-checkout turn, and replacing a checkout's session. No database and no Stripe of its own:
@@ -39,6 +41,8 @@ export type CheckoutDeps = {
   rows: CheckoutRows
   /** Labs' links (`shared_designs`, read only), the order that holds a link, and a variant's product. */
   links: LinkStore
+  /** An office order paid on the website's page: its Stripe, the order by its pay token, its statements (payOrder.ts). */
+  orders: PayOrderStore
   rates: RateSource
   /** How long a rate source may take before it counts as `no_rates` (RATE_BUDGET_MS when left out). */
   rateBudgetMs?: number
@@ -69,12 +73,15 @@ export const named = (sessionId: string) => `…${sessionId.slice(-6)}`
 export const why = (error: unknown) => typeAndCodeOf(error)
 
 const MINUTE = 60_000
+const HOUR = 60 * MINUTE
 
 /**
  * The two calls' limits, per running server instance (in memory: enough on one Mac; a database counter is a
  * go-live item). A wrong secret: 30 a minute per calling address, so guessing is slowed (the check itself never
  * depends on the count). The start call: 30 a minute per customer address, and 20 a minute per link for a custom link's. The shipping call: 12 a minute per
- * checkout and 30 per customer address, since each will cost a carrier call.
+ * checkout and 30 per customer address, since each will cost a carrier call. An office order paid on the website's
+ * page (payOrder.ts) counts as a link does, by its pay token, and has one limit of its own: 20 new sessions an hour
+ * per token, the pay page's own number (payLimits().newSession); handing its open session back again costs nothing.
  */
 export function storeLimits() {
   const wrong = createRateLimit({ windowMs: MINUTE, max: 30 })
@@ -83,6 +90,7 @@ export function storeLimits() {
   const shippingByAddress = createRateLimit({ windowMs: MINUTE, max: 30 })
   // A link's page must not be a way to make this server call Stripe without bound, whoever opens it: 20 starts a minute per link token
   const startsByLink = createRateLimit({ windowMs: MINUTE, max: 20 })
+  const orderSessions = createRateLimit({ windowMs: HOUR, max: 20 })
   return {
     /** True while this caller's wrong tries are within the limit; counts one. */
     wrongSecret: (caller: string, nowMs: number) => wrong.allow(caller, nowMs),
@@ -90,6 +98,11 @@ export function storeLimits() {
     /** A custom link's start calls, counted per link token (the token is a key in memory only: never logged). */
     link: (token: string, nowMs: number) => startsByLink.allow(token, nowMs),
     shipping: (checkoutId: string, address: string, nowMs: number) => shippingByAddress.allow(address, nowMs) && shippingByCheckout.allow(checkoutId, nowMs),
+    /** Null if a new session may be made for the office order with this pay token (it is counted), or the hour's refusal with the seconds left. The token is a key in memory only: never logged. */
+    orderSession(token: string, nowMs: number): Refusal | null {
+      if (orderSessions.allow(token, nowMs)) return null
+      return { words: '', retryAfterSeconds: Math.max(1, Math.ceil((orderSessions.msLeft(token, nowMs) ?? HOUR) / 1000)) }
+    },
   }
 }
 
@@ -409,7 +422,7 @@ export async function endCheckout(row: Pick<CheckoutRow, 'id' | 'sessionId' | 'm
 // What `next dev` keeps across a hot reload: the limits' counters and the turns, held on globalThis (checkoutLive.ts)
 
 /** Bump when the held object's shape changes (a limit added): a process that predates it rebuilds what it holds instead of calling what it lacks. */
-export const HELD_VERSION = 2
+export const HELD_VERSION = 3
 /** The names of the limits the code calls, read once (a held object is checked against these on every request, without building a new set of limits each time). */
 const LIMIT_NAMES = Object.keys(storeLimits())
 export type HeldState = { version: number; limits: ReturnType<typeof storeLimits>; turns: Turns }

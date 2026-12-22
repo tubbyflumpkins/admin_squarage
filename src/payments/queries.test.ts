@@ -96,6 +96,7 @@ const row = {
   refunded_cents: null,
   discount_cents: 0,
   stripe_session_id: 'cs_test_e2eInventedOpenSession',
+  status_token: 'unitInventedStatusTokenAAAAAAAAA',
   marker: '2026-12-14 17:00:00.123456+00',
   items: JSON.stringify([{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }]),
 }
@@ -128,6 +129,7 @@ describe('readPayOrder', () => {
       },
       marker: '2026-12-14 17:00:00.123456+00',
       sessionId: 'cs_test_e2eInventedOpenSession',
+      statusToken: 'unitInventedStatusTokenAAAAAAAAA',
     })
     const query = new PgDialect().sqlToQuery(read.executed[0] as SQL)
     expect(query.params).toEqual([TOKEN])

@@ -2,7 +2,6 @@ import 'server-only'
 import { createHash } from 'node:crypto'
 import { canonical } from '@/lib/canonical'
 import { elementsFixedPart, type ElementsSessionRequest } from './elementsSession'
-import type { SessionRequest } from './session'
 
 // A session's fingerprint: what the checkout reuses a stored session by (checkout.ts). A stored open session is
 // handed back only when it was built from the request the order makes now, at the Stripe API version requests are
@@ -14,17 +13,23 @@ import type { SessionRequest } from './session'
 export const FINGERPRINT_KEY = 'request_fingerprint'
 
 /**
+ * What a request must have to be fingerprinted whole: the pay page's (SessionRequest) and an office order's on the
+ * website's page (OrderSessionRequest, orderSession.ts) both do.
+ */
+export type Fingerprintable = { expires_at: number; metadata: { request_fingerprint?: string } }
+
+/**
  * The fingerprint of a session request made at the Stripe API version `apiVersion` (stripe.ts's STRIPE_API_VERSION:
  * the checkout passes it): SHA-256, hex, of the canonical JSON of the version and the request, with `expires_at`
  * (a clock, not content) and the fingerprint itself left out (JSON leaves out a key whose value is undefined).
  */
-export function requestFingerprint(request: SessionRequest, apiVersion: string): string {
+export function requestFingerprint<R extends Fingerprintable>(request: R, apiVersion: string): string {
   const content = { ...request, expires_at: undefined, metadata: { ...request.metadata, [FINGERPRINT_KEY]: undefined } }
   return createHash('sha256').update(JSON.stringify(canonical({ api_version: apiVersion, request: content }))).digest('hex')
 }
 
 /** The request with its fingerprint in the session's metadata, as the checkout sends it. The version is not sent with it. */
-export function fingerprinted(request: SessionRequest, apiVersion: string): SessionRequest {
+export function fingerprinted<R extends Fingerprintable>(request: R, apiVersion: string): R {
   return { ...request, metadata: { ...request.metadata, [FINGERPRINT_KEY]: requestFingerprint(request, apiVersion) } }
 }
 

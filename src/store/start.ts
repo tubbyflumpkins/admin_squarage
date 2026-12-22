@@ -14,6 +14,7 @@ import type { CheckoutRow } from './checkoutRows'
 import { MAX_CART_LINES, freezeCart, frozenLineCents, withinOrderLimit, type Frozen, type FrozenLine } from './freeze'
 import { holdsLines, linesHash } from './linesHash'
 import { planLink, type LinkOffer, type LinkRow, type LinkShipping } from './link'
+import { createOrderStart, namesOrder } from './payOrder'
 
 // POST /api/store/checkout, the start call: price a cart, freeze its lines in a `checkouts` row, and make (or
 // reuse, or update) its one Stripe session. The answer, branch by branch; the route hands in the request's parts
@@ -464,12 +465,17 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
     return run()
   }
 
+  const orderStart = createOrderStart(limits, inTurn)
+
   return async function handle(input: StartInput, deps: CheckoutDeps): Promise<Answer> {
     const now = deps.now()
     if (!bearerMatches(input.authorization, deps.secret)) return limits.wrongSecret(input.callerIp, now.getTime()) ? UNAUTHORIZED : TOO_MANY
     if (!limits.start(customerAddress(input.clientIp, input.callerIp), now.getTime())) return TOO_MANY
 
-    const parsed = startBody.safeParse(input.readBody ? await input.readBody() : input.body)
+    const body = input.readBody ? await input.readBody() : input.body
+    // An office order's pay link (`source: { kind: 'order', token }`): the order's own session, with no checkout row (payOrder.ts)
+    if (namesOrder(body)) return orderStart(body, deps, now)
+    const parsed = startBody.safeParse(body)
     if (!parsed.success) return INVALID
     const { contact, source } = parsed.data
     // A link's start calls are counted per link too: a link's page must not be a way to make this server call Stripe without bound

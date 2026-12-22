@@ -1,10 +1,11 @@
 import 'server-only'
 import { isProduction } from '@/lib/production'
 import Stripe from 'stripe'
-import type { ElementsSessionRequest, ElementsUpdate } from './elementsSession'
+import type { ElementsSessionRequest, ElementsUpdate, ShippingPart } from './elementsSession'
 import { FINGERPRINT_KEY } from './fingerprint'
 import { refusalOf } from './refusal'
 import { linesHashOf } from '@/store/linesHash'
+import type { OrderSessionRequest } from './orderSession'
 import type { SessionRequest } from './session'
 
 // The one file that talks to Stripe, and the only importer of the `stripe` package (scripts/stripeImports.ts
@@ -218,38 +219,8 @@ export function payments(env: Env = process.env): Payments | null {
   const mode = paymentsMode(env)
   if (mode === 'off' || mode === 'invalid') return null
   return {
-    async createSession(request) {
-      const params: Stripe.Checkout.SessionCreateParams = request
-      const stripe = client(env)
-      const session = await stripe.checkout.sessions.create(params)
-      if (!session.client_secret) {
-        // No form could mount it: let it go (best effort) rather than leave an open session no one holds
-        await stripe.checkout.sessions.expire(session.id).catch(() => {})
-        throw new Error('Stripe made a session with no client secret.')
-      }
-      return { id: session.id, clientSecret: session.client_secret }
-    },
-
-    async readSession(id) {
-      if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
-      let session: Stripe.Checkout.Session
-      try {
-        session = await client(env).checkout.sessions.retrieve(id)
-      } catch (error) {
-        if (isMissing(error)) return { status: 'gone', clientSecret: null, returnUrl: null, automaticTax: false, expiresAt: null, fingerprint: null }
-        throw error
-      }
-      // A status this API version does not name counts as expired: never handed back, never taken as paid
-      const status: StoredSession['status'] = session.status === 'open' ? 'open' : session.status === 'complete' ? 'complete' : 'expired'
-      return {
-        status,
-        clientSecret: session.ui_mode === 'embedded_page' ? session.client_secret : null,
-        returnUrl: session.return_url ?? null,
-        automaticTax: session.automatic_tax?.enabled === true,
-        expiresAt: typeof session.expires_at === 'number' ? session.expires_at : null,
-        fingerprint: session.metadata?.[FINGERPRINT_KEY] ?? null,
-      }
-    },
+    createSession: (request) => createOrderSession(env, request),
+    readSession: (id) => readOrderSession(env, id, 'embedded_page'),
 
     async expireSession(id) {
       if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
@@ -273,6 +244,44 @@ export function payments(env: Env = process.env): Payments | null {
       if (status === 'expired') return 'expired'
       throw new Error('Stripe would not expire an open session.')
     },
+  }
+}
+
+/** Makes a session for an order, on either page: its id and the client secret the page mounts it with. */
+async function createOrderSession(env: Env, params: Stripe.Checkout.SessionCreateParams): Promise<{ id: string; clientSecret: string }> {
+  const stripe = client(env)
+  const session = await stripe.checkout.sessions.create(params)
+  if (!session.client_secret) {
+    // No form could mount it: let it go (best effort) rather than leave an open session no one holds
+    await stripe.checkout.sessions.expire(session.id).catch(() => {})
+    throw new Error('Stripe made a session with no client secret.')
+  }
+  return { id: session.id, clientSecret: session.client_secret }
+}
+
+/**
+ * An order's stored session as Stripe has it now. Its client secret is given only when the session is of the kind
+ * the asking page mounts (`mounts`): the pay page's embedded form, or the website's own page. A session of the
+ * other kind reads as one with no client secret, so it is never handed back and is replaced.
+ */
+async function readOrderSession(env: Env, id: string, mounts: 'embedded_page' | 'elements'): Promise<StoredSession> {
+  if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
+  let session: Stripe.Checkout.Session
+  try {
+    session = await client(env).checkout.sessions.retrieve(id)
+  } catch (error) {
+    if (isMissing(error)) return { status: 'gone', clientSecret: null, returnUrl: null, automaticTax: false, expiresAt: null, fingerprint: null }
+    throw error
+  }
+  // A status this API version does not name counts as expired: never handed back, never taken as paid
+  const status: StoredSession['status'] = session.status === 'open' ? 'open' : session.status === 'complete' ? 'complete' : 'expired'
+  return {
+    status,
+    clientSecret: session.ui_mode === mounts ? session.client_secret : null,
+    returnUrl: session.return_url ?? null,
+    automaticTax: session.automatic_tax?.enabled === true,
+    expiresAt: typeof session.expires_at === 'number' ? session.expires_at : null,
+    fingerprint: session.metadata?.[FINGERPRINT_KEY] ?? null,
   }
 }
 
@@ -370,6 +379,32 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
     },
 
     expireSession: (id) => base.expireSession(id),
+  }
+}
+
+/**
+ * An office order's Stripe on the website's page (the site's /pay/<token>, src/store/payOrder.ts): the order's one
+ * session in the own-page shape (orderSession.ts), kept on the order as the pay page keeps its own. Read as the
+ * pay page reads its session (StoredSession), with the client secret only of an own-page session; the address and
+ * the order's one option are written by updateSession, both in one call.
+ */
+export interface OrderPayments {
+  createSession(request: OrderSessionRequest): Promise<{ id: string; clientSecret: string }>
+  readSession(id: string): Promise<StoredSession>
+  /** As CheckoutPayments.updateSession: throws SessionNotOpen when the session is paid, expired or gone. */
+  updateSession(id: string, update: ShippingPart): Promise<UpdatedSession>
+  expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
+}
+
+/** An office order's Stripe for the website's page, or null while payments are off (as payments()). */
+export function orderPayments(env: Env = process.env): OrderPayments | null {
+  const site = checkoutPayments(env)
+  if (!site) return null
+  return {
+    createSession: (request) => createOrderSession(env, request),
+    readSession: (id) => readOrderSession(env, id, 'elements'),
+    updateSession: (id, update) => site.updateSession(id, update),
+    expireSession: (id) => site.expireSession(id),
   }
 }
 

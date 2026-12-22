@@ -69,7 +69,7 @@ let deps: CheckoutDeps
 let logged: ReturnType<typeof vi.spyOn>
 
 function readAs(read: (Omit<Partial<PayRead>, 'order'> & { order?: Partial<PayOrder> }) | null) {
-  deps.read = vi.fn(async () => (read === null ? null : { marker: MARKER, sessionId: null, ...read, order: { ...order, ...read.order } }))
+  deps.read = vi.fn(async () => (read === null ? null : { marker: MARKER, sessionId: null, statusToken: null, ...read, order: { ...order, ...read.order } }))
 }
 
 beforeEach(() => {
