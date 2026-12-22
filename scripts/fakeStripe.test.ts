@@ -548,6 +548,39 @@ describe('refunds', () => {
     expect(Object.fromEntries(calls[0].form)).toEqual({ payment_intent: INTENT, amount: '1000', 'metadata[order_id]': 'order-1' })
   })
 
+  test('a payment made with Link refunds as a card does; a bank debit\'s refund is on its way; each sends its charge.refunded', async () => {
+    const sent: string[] = []
+    const hook = createServer((request, response) => {
+      let body = ''
+      request.on('data', (chunk) => (body += chunk))
+      request.on('end', () => {
+        const event = JSON.parse(body) as { type: string; data: { object: { amount_refunded: number } } }
+        sent.push(`${event.type} ${event.data.object.amount_refunded}`)
+        response.end('{}')
+      })
+    })
+    await new Promise<void>((resolve) => hook.listen(0, '127.0.0.1', resolve))
+    try {
+      await control('events', { to: `http://127.0.0.1:${(hook.address() as AddressInfo).port}/`, secret: E2E_WEBHOOK_SECRET, prefix: 'evt_unitRefund', when: 'held' })
+      for (const [method, status] of [['card', 'succeeded'], ['link', 'succeeded'], ['us_bank_account', 'pending']] as const) {
+        const intent = `pi_fakeUnit_${method}`
+        await control('payment', { intent, amount: 110, orderId: 'order-1', method })
+        expect(await refunder().refund({ paymentIntentId: intent, amountCents: 110, orderId: 'order-1', idempotencyKey: `key-${method}` })).toEqual({ kind: 'sent', status, replayed: false })
+      }
+      await control('deliver', {})
+      expect(sent).toEqual(['charge.refunded 110', 'charge.refunded 110', 'charge.refunded 110'])
+      expect((await made()).map((one) => one.amount)).toEqual([110, 110, 110])
+    } finally {
+      await new Promise((resolve) => hook.close(resolve))
+    }
+  })
+
+  test('a method it does not know is refused: the payment is not held', async () => {
+    const response = await fetch(`${base}/__fake/payment`, { method: 'POST', body: JSON.stringify({ intent: INTENT, amount: 110, method: 'cheque' }) })
+    expect(response.status).toBe(400)
+    expect(await refunder().refund(ask(110, 'key-m'))).toMatchObject({ kind: 'refused', refusal: 'no_payment' })
+  })
+
   test('refunded in full it refuses as Stripe does, and more than is left is refused on the amount; a refusal is kept for its key too', async () => {
     await hold({ refunded: 4000 })
     expect(await refunder().refund(ask(1001, 'key-c'))).toMatchObject({ kind: 'refused', refusal: 'too_much', replayed: false })

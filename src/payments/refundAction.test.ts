@@ -73,6 +73,20 @@ describe('a refund sent', () => {
     expect(logged).not.toHaveBeenCalled()
   })
 
+  test.each([
+    ['a card', 'card'],
+    ['Link (the same call, answered as a card\'s)', 'link'],
+    ['a bank debit that cleared (Stripe answers that the refund is on its way, which is sent all the same)', 'us_bank_account'],
+  ] as const)('whatever the customer paid with, the whole payment refunds the same way: %s', async (_, method) => {
+    await control('payment', { intent: INTENT, amount: 110, orderId: ORDER, method })
+    vi.mocked(refundRead).mockResolvedValue({ ...paid, stripePaidCents: 110 })
+    expect(await refundOrder({ id: ORDER, amountCents: 110 })).toEqual({ ok: true, data: { sentCents: 110 } })
+    expect((await made()).map((one) => one.amount)).toEqual([110])
+    // the call names the payment and the amount, never a method
+    expect((await refundCalls()).map((call) => Object.fromEntries(call.form))).toEqual([{ payment_intent: INTENT, amount: '110', 'metadata[order_id]': ORDER }])
+    expect(logged).not.toHaveBeenCalled()
+  })
+
   test('a part of it: the cents typed, no more', async () => {
     expect(await refundOrder({ id: ORDER, amountCents: 110 })).toEqual({ ok: true, data: { sentCents: 110 } })
     expect((await made()).map((one) => one.amount)).toEqual([110])

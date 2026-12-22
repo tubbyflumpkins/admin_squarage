@@ -62,7 +62,9 @@
  * - POST /__fake/answer `{ refund?: 'ok' | 'disputed' | 'balance' | 'permission' | 'error' | 'pending' }` too: what a refund call
  *   answers next: 400 `charge_disputed`, 400 `balance_insufficient`, 403 (a key without the permission: refused before
  *   anything runs, so not kept for the key), a 500 (kept for the key), or a refund made `pending`
- * - POST /__fake/payment `{ intent, amount, refunded?, orderId? }`: a payment that exists already at Stripe (an order a spec
+ * - POST /__fake/payment `{ intent, amount, refunded?, orderId?, method? }` (`method`: `card` with none, `link` or `us_bank_account`:
+ *   a refund of a card's or of Link's is answered `succeeded`, a bank debit's `pending`; each sends its `charge.refunded` all the same,
+ *   which for a bank debit is an assumption, not seen from Stripe): a payment that exists already at Stripe (an order a spec
  *   wrote as paid), so it can be refunded
  * - GET /__fake/refunds: every refund made, `{ id, intent, amount, key, orderId }`
  * - POST /__fake/sessions `{ id, status }`: a session it holds, made or invented (`open`, `complete`, `expired`); an
@@ -99,6 +101,9 @@ import { createHmac } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 type Status = 'open' | 'complete' | 'expired'
+/** How a payment the fake holds was paid: what a refund of it goes back to. */
+export const PAID_WITH = ['card', 'link', 'us_bank_account'] as const
+export type PaidWith = (typeof PAID_WITH)[number]
 export type FakeCall = { method: string; path: string; form: [string, string][] }
 /** A session the fake holds: what retrieve answers. */
 type Held = {
@@ -160,7 +165,7 @@ type State = {
   /** `error`: a promotion code call answers 500. */
   promotion: 'ok' | 'error'
   /** The payments held, by PaymentIntent: what was taken, what of it is refunded, and the order its charge names. */
-  payments: Map<string, { amount: number; refunded: number; orderId: string | null }>
+  payments: Map<string, { amount: number; refunded: number; orderId: string | null; method: PaidWith }>
   /** The refunds made, oldest first. */
   refunds: FakeRefund[]
   /** The first answer given each idempotency key of a refund call, with the form it came with. */
@@ -351,7 +356,7 @@ function complete(state: State, sending: Sending, id: string, held: Held, asked:
   }
   const type = asked.type === 'checkout.session.async_payment_succeeded' ? asked.type : 'checkout.session.completed'
   // The payment exists from here on, so it can be refunded (POST /v1/refunds)
-  if (object.payment_status === 'paid' && !state.payments.has(intent)) state.payments.set(intent, { amount: total, refunded: 0, orderId: held.metadata.order_id ?? held.reference })
+  if (object.payment_status === 'paid' && !state.payments.has(intent)) state.payments.set(intent, { amount: total, refunded: 0, orderId: held.metadata.order_id ?? held.reference, method: 'card' })
   return { event: queueEvent(state, sending, type, id, object, state.version), intent }
 }
 
@@ -487,11 +492,12 @@ async function control(state: State, request: IncomingMessage, path: string, bod
     state.promotions.push({ id: asked.id, code: asked.code, coupon: FAKE_COUPON, expiresAt: null, maxRedemptions: null, active: true, metadata: {} })
   } else if (path === '/__fake/payment') {
     const whole = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0
-    if (typeof asked.intent !== 'string' || !/^pi_[A-Za-z0-9_]+$/.test(asked.intent) || !whole(asked.amount) || (asked.refunded !== undefined && !whole(asked.refunded))) {
-      reply(response, 400, { error: 'intent (pi_…), amount and, if any, refunded, in whole cents' })
+    const method = asked.method === undefined ? 'card' : PAID_WITH.find((one) => one === asked.method)
+    if (typeof asked.intent !== 'string' || !/^pi_[A-Za-z0-9_]+$/.test(asked.intent) || !whole(asked.amount) || (asked.refunded !== undefined && !whole(asked.refunded)) || method === undefined) {
+      reply(response, 400, { error: 'intent (pi_…), amount and, if any, refunded, in whole cents; method, if any, card, link or us_bank_account' })
       return true
     }
-    state.payments.set(asked.intent, { amount: asked.amount as number, refunded: (asked.refunded as number | undefined) ?? 0, orderId: typeof asked.orderId === 'string' ? asked.orderId : null })
+    state.payments.set(asked.intent, { amount: asked.amount as number, refunded: (asked.refunded as number | undefined) ?? 0, orderId: typeof asked.orderId === 'string' ? asked.orderId : null, method })
   } else if (path === '/__fake/deliver') {
     reply(response, 200, { sent: await deliverWaiting(state) })
     return true
@@ -610,8 +616,10 @@ function refund(state: State, request: IncomingMessage, body: string, response: 
       metadata: payment.orderId === null ? {} : { order_id: payment.orderId },
     }, state.version)
   }
+  // A card's refund, and Link's, is answered `succeeded`; a bank debit's is on its way (`pending`) for days
   return answer(200, {
-    id: made.id, object: 'refund', amount, currency: 'usd', payment_intent: intent, charge: `ch_fake${intent.slice(-8)}`, status: state.refund === 'pending' ? 'pending' : 'succeeded',
+    id: made.id, object: 'refund', amount, currency: 'usd', payment_intent: intent, charge: `ch_fake${intent.slice(-8)}`,
+    status: state.refund === 'pending' || payment.method === 'us_bank_account' ? 'pending' : 'succeeded', destination_details: { type: payment.method },
     metadata: orderId === null ? {} : { order_id: orderId }, created: Math.floor(Date.now() / 1000),
   })
 }
