@@ -3,6 +3,7 @@ import { todayInStudio } from '@/kit/days'
 import { orderNumber } from '@/orders/order'
 import { REFUND_REFUSED, REFUND_UNDONE, refundKey } from '@/payments/refund'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
+import type { PaidWith } from '../../scripts/fakeStripe'
 import { fakeStripe } from './fakeStripe'
 import { callAction, card, errorsOf, makeOrder, paymentPill, pickFrom } from './orders'
 import { sessionCookie } from './session'
@@ -29,15 +30,15 @@ test.afterEach(async () => {
   await database()`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
 })
 
-/** An order of one $1.10 line that Stripe paid in full today, and the fake holding that payment, its refund events held. */
-async function paidByStripe(baseURL: string | undefined) {
+/** An order of one $1.10 line that Stripe paid in full today, and the fake holding that payment (a card's, unless told), its refund events held. */
+async function paidByStripe(baseURL: string | undefined, method: PaidWith = 'card') {
   const order = await makeOrder(NAME)
   const intent = `pi_e2eRefund${unique()}`
   const today = todayInStudio()
   const sql = database()
   await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${crypto.randomUUID()}, ${order.id}, 0, ${`${PREFIX}Sample`}, 1, ${TOOK})`
   await sql`update orders set paid_day = ${today}, paid_via = 'stripe', due_day = ${today}, stripe_paid_cents = ${TOOK}, stripe_paid_at = now(), stripe_payment_intent_id = ${intent} where id = ${order.id}`
-  await fakeStripe.payment({ intent, amount: TOOK, orderId: order.id })
+  await fakeStripe.payment({ intent, amount: TOOK, orderId: order.id, method })
   await fakeStripe.sendsExpired(baseURL, 'held', EVENT_PREFIX)
   return { ...order, intent }
 }
@@ -59,6 +60,9 @@ test('from the order\'s page: a part, then the rest, each shown once Stripe\'s e
   const before = await stored(order.id)
   await page.goto(`/orders/${order.id}`)
 
+  // the payment's state, at the top of the card: the list's mark and one plain line
+  const state = receipt(page).getByRole('group', { name: 'Payment', exact: true })
+  await expect(state).toHaveText('PaidPaid by Stripe today.')
   await receipt(page).getByRole('button', { name: 'Refund', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: title(order.number, '$1.10') })
   // (the dialog's title follows the amount, so the field is found in whichever dialog is open)
@@ -94,7 +98,7 @@ test('from the order\'s page: a part, then the rest, each shown once Stripe\'s e
   // Stripe's event records it, and the open page shows it by itself
   expect((await fakeStripe.deliverHeld()).map((event) => event.status)).toEqual([200])
   expect(await stored(order.id)).toEqual({ ...before, refunded: 60 })
-  await expect(receipt(page).getByText('Refunded $0.60', { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(state).toHaveText('Part refundedPaid by Stripe today. Refunded $0.60 of $1.10.', { timeout: 15_000 })
   await expect(receipt(page).getByText(/^Refund of /)).toHaveCount(0)
 
   // the rest: the dialog is filled with what is left, and it is a second refund at Stripe, under another key
@@ -107,7 +111,9 @@ test('from the order\'s page: a part, then the rest, each shown once Stripe\'s e
   expect(both.map(({ amount: cents, own }) => ({ cents, own }))).toEqual([{ cents: 60, own: true }, { cents: 50, own: true }])
   expect(both[0].key === both[1].key).toBe(false)
   expect((await fakeStripe.deliverHeld()).map((event) => event.status)).toEqual([200])
-  await expect(receipt(page).getByText('Refunded $1.10', { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(state).toHaveText('RefundedPaid by Stripe today. Refunded $1.10 today.', { timeout: 15_000 })
+  // the page's header says so too, with the same mark
+  await expect(page.locator('header', { has: page.getByRole('heading', { level: 1 }) }).getByText('Refunded', { exact: true })).toBeVisible()
   await expect(receipt(page).getByRole('button', { name: 'Refund', exact: true })).toHaveCount(0)
 
   // a refund cancels nothing: the order is still paid, at its step, not cancelled
@@ -115,10 +121,10 @@ test('from the order\'s page: a part, then the rest, each shown once Stripe\'s e
   expect(errors).toEqual([])
 })
 
-test('from the Orders list: the money pill offers Refund..., and the row says Refunded once Stripe\'s event records it', async ({ page, context, baseURL }) => {
+test('from the Orders list, a payment made with Link, all of it: the money pill offers Refund..., and the row says Refunded once Stripe\'s event records it', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
-  const order = await paidByStripe(baseURL)
+  const order = await paidByStripe(baseURL, 'link')
   await page.goto('/orders')
   const pill = paymentPill(page, order.number)
   await expect(pill).toHaveText(/: Paid$/)

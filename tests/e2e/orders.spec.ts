@@ -86,7 +86,7 @@ test('an order: made, two lines, shipping, the total on the page and the list, t
   const lines = receipt.getByRole('list', { name: 'Items' }).getByRole('listitem')
   await expect(lines).toHaveText([/^Chuck2 × \$450\.00\$900\.00$/, /^Green1 × \$60\.50\$60\.50$/])
   await expect(totalOf(page)).toHaveText('$1,040.50')
-  await expect(receipt.getByText('Not paid', { exact: true })).toBeVisible()
+  await expect(receipt.getByText('Not paid yet.', { exact: true })).toBeVisible()
   expect(await database()`select title, quantity, unit_cents from order_items where order_id = ${orderId} order by position`).toEqual([
     { title: 'Chuck', quantity: 2, unit_cents: 45_000 },
     { title: 'Green', quantity: 1, unit_cents: 6_050 },
@@ -319,7 +319,7 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   const status = card(page, 'Status')
   // Not paid, the status has no day to build by; the next step is offered quietly all the same
   await expect(status.getByText(/^Build by/)).toHaveCount(0)
-  await expect(receipt.getByText('Not paid', { exact: true })).toBeVisible()
+  await expect(receipt.getByText('Not paid yet.', { exact: true })).toBeVisible()
   await receipt.getByRole('button', { name: 'Mark paid' }).click()
   const paying = page.getByRole('dialog', { name: 'Mark paid' })
   await expect(paying.getByLabel('Paid on')).toHaveValue(today)
@@ -327,7 +327,7 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   await paying.getByLabel('How').selectOption({ label: 'Transfer' })
   await paying.getByRole('button', { name: 'Mark paid' }).click()
   await expect(paying).toBeHidden()
-  await expect(receipt.getByText(`Paid ${paidLine(paidDay, 'transfer', today)}`, { exact: true })).toBeVisible()
+  await expect(receipt.getByText(`${paidLine(paidDay, 'transfer', today)}.`, { exact: true })).toBeVisible()
   await expect(status.getByText(`Build by ${formatDay(dueDay, today)}`, { exact: true })).toBeVisible()
   await expect(receipt.getByRole('button', { name: 'Mark paid' })).toHaveCount(0)
   // Paid, it has no payment link to offer
@@ -468,7 +468,7 @@ test('not paid after all asks first: Keep as paid changes nothing, and only the 
   // A paid order says so by its number and under its total, with the day to build it by
   await page.goto(`/orders/${order.id}`)
   await expect(header(page).getByText('Paid', { exact: true })).toBeVisible()
-  await expect(card(page, 'Receipt').getByText(`Paid ${paidLine(today, 'cash', today)}`, { exact: true })).toBeVisible()
+  await expect(card(page, 'Receipt').getByText(`${paidLine(today, 'cash', today)}.`, { exact: true })).toBeVisible()
   await expect(card(page, 'Status').getByText(`Build by ${formatDay(dueDay, today)}`, { exact: true })).toBeVisible()
 
   // The menu item only asks: a dialog says what would go, and nothing has changed
@@ -998,8 +998,8 @@ test("Stripe's states, from rows written straight in: a clearing order in Open w
   await page.goto(`/orders/${refunded.id}`)
   await expect(header(page).getByText('Refunded', { exact: true })).toBeVisible()
   const money = card(page, 'Receipt')
-  await expect(money.getByText(`Paid ${paidLine(today, 'stripe', today)}`, { exact: true })).toBeVisible()
-  await expect(money.getByText('Refunded $450.00', { exact: true })).toBeVisible()
+  // (written straight in: no event recorded the refund, so its day is not known)
+  await expect(money.getByRole('group', { name: 'Payment', exact: true })).toHaveText(`Refunded${paidLine(today, 'stripe', today)}. Refunded $450.00.`)
 
   // The clearing order asks before Mark paid; Keep waiting leaves it as it was
   await page.goto(`/orders/${clearing.id}`)
