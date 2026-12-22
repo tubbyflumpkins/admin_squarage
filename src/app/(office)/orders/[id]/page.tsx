@@ -23,7 +23,7 @@ import type { ReceiptLink } from '@/orders/receiptLink'
 import StatusCard from '@/orders/StatusCard'
 import { stepEmailOf } from '@/orders/steps'
 import { otherToDos } from '@/orders/todos'
-import { payLinkOf } from '@/payments/queries'
+import { payLinkOf, refundedDayOf } from '@/payments/queries'
 import { stripeHolds } from '@/payments/rules'
 import { payments, paymentsMode } from '@/payments/stripe'
 import { getStripeSettings } from '@/settings/queries'
@@ -69,7 +69,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   if (!order) notFound()
   const today = todayInStudio()
   const connected = payments() !== null
-  const [open, pickable, collections, stripeSettings, payLink, mail, receiptLink, shipping] = await Promise.all([
+  const [open, pickable, collections, stripeSettings, payLink, mail, receiptLink, shipping, refundedDay] = await Promise.all([
     listOpenTasks({ viewer: user.role, projectId: order.projectId }),
     listPickable(),
     listCollections(),
@@ -80,6 +80,8 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
     getReceiptLink(order.id).catch((): ReceiptLink => ({ address: null, why: 'no_link' })),
     // The Shipping card's own read: one that fails leaves the order standing, and the card says it could not be read
     getOrderShipping(order.id).catch(() => null),
+    // When its last refund was recorded, for the Receipt card's line: asked only of an order Stripe refunded, and one that fails leaves the amount alone
+    order.paidVia === 'stripe' && (order.refundedCents ?? 0) > 0 ? refundedDayOf(order.id).catch(() => null) : null,
   ])
   const money = moneyMarkOf(order)
   const todo = otherToDos(order.items, open)
@@ -135,6 +137,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
             products={pickable}
             collections={collections.map((collection) => collection.title)}
             payLink={{ connected, testMode: paymentsMode() === 'test', tax: stripeSettings.tax, address: payLink }}
+            refundedDay={refundedDay}
           />
         </div>
         {ships &&

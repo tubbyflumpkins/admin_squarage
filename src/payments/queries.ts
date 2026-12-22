@@ -1,11 +1,13 @@
 import 'server-only'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, max, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
+import { dayOfInstant, type Day } from '@/kit/days'
 import { DELIVERIES, PAID_VIAS } from '@/orders/order'
 import { orders, stripeEvents } from '@/db/schema'
 import { getStripeSettings } from '@/settings/queries'
 import { PAY_TOKEN, payAddress, type Outcome } from './payment'
+import type { RefundOrder } from './refund'
 import { requirePayBaseUrl } from './site'
 import { payments, publishableKeyProblem } from './stripe'
 import { payViewOf, type PayOrder, type PayView } from './view'
@@ -46,6 +48,43 @@ export async function webhookHealth(): Promise<{ lastAt: Date | null; wrongMode:
     })
     .from(stripeEvents)
   return { lastAt: row?.lastAt ? new Date(row.lastAt) : null, wrongMode: Number(row?.wrongMode ?? 0) }
+}
+
+/**
+ * What a refund reads of an order, for the action alone: its number, what refundProblem reads, and the payment
+ * stored on it, which is never on a type a page holds. Null when there is no such order.
+ */
+export async function refundRead(orderId: string): Promise<(RefundOrder & { number: number; paymentIntentId: string | null }) | null> {
+  if (!db) throw new Error('No database: the order cannot be read.')
+  const [row] = await db
+    .select({
+      number: orders.number,
+      paidVia: orders.paidVia,
+      paymentPendingAt: orders.paymentPendingAt,
+      stripePaidCents: orders.stripePaidCents,
+      refundedCents: orders.refundedCents,
+      paymentIntentId: orders.stripePaymentIntentId,
+    })
+    .from(orders)
+    .where(eq(orders.id, orderId))
+    .limit(1)
+  return row ?? null
+}
+
+const REFUNDED: Outcome = 'refunded'
+
+/**
+ * The day the order's last refund was recorded: its newest `refunded` event, by when admin recorded it, as a day
+ * in the studio. Null when none was recorded against the order (a refund kept ahead of its payment and applied
+ * with it is one such): the Receipt card then says the amount alone.
+ */
+export async function refundedDayOf(orderId: string): Promise<Day | null> {
+  if (!db) throw new Error('No database: the Stripe events cannot be read.')
+  const [row] = await db
+    .select({ at: max(stripeEvents.createdAt) })
+    .from(stripeEvents)
+    .where(and(eq(stripeEvents.orderId, orderId), eq(stripeEvents.outcome, REFUNDED)))
+  return row?.at ? dayOfInstant(row.at) : null
 }
 
 /**

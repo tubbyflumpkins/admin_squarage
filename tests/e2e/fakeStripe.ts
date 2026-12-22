@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import { E2E_FAKE_STRIPE, E2E_WEBHOOK_SECRET } from '../../scripts/e2eEnv'
-import type { FakeCall, FakeEvent, FakePromotion } from '../../scripts/fakeStripe'
+import type { FakeCall, FakeEvent, FakePromotion, FakeRefund, PaidWith } from '../../scripts/fakeStripe'
 
 // The fake Stripe the run's server talks to (scripts/fakeStripe.ts, started by scripts/e2e-server.ts). A spec
 // reads what it was sent and sets what it answers next. One worker: the specs take it one at a time.
@@ -17,7 +17,7 @@ export const fakeStripe = {
   /** Every Stripe call since the last reset. */
   calls: async () => (await control('requests')) as FakeCall[],
   /** What the next calls answer, until reset. */
-  answer: (next: { create?: 'ok' | 'error' | 'nosecret'; expire?: 'ok' | 'error'; update?: 'ok' | 'error' | 'after'; address?: 'ok' | 'refuse'; read?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean; promotion?: 'ok' | 'error' }) => control('answer', next),
+  answer: (next: { create?: 'ok' | 'error' | 'nosecret'; expire?: 'ok' | 'error'; update?: 'ok' | 'error' | 'after'; address?: 'ok' | 'refuse'; read?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean; promotion?: 'ok' | 'error'; refund?: 'ok' | 'disputed' | 'balance' | 'permission' | 'error' | 'pending' }) => control('answer', next),
   /** A session the fake holds, made by it or invented. */
   session: (id: string, status: 'open' | 'complete' | 'expired') => control('sessions', { id, status }),
   /**
@@ -62,6 +62,10 @@ export const fakeStripe = {
   hold: async (id: string, code: string) => void (await control('hold', { id, code })),
   /** A refund or dispute for a payment intent, held until deliverHeld; the charge names `orderId` in its metadata when given. */
   charge: async (over: { type: 'refund' | 'dispute'; intent: string; orderId?: string; amount?: number; refunded?: number }) => (await control('charge', over)) as { event: string },
+  /** A payment that exists already at Stripe (an order the spec wrote as paid), so the app can refund it; `method` is how it was paid (a card with none). */
+  payment: async (over: { intent: string; amount: number; refunded?: number; orderId?: string; method?: PaidWith }) => void (await control('payment', over)),
+  /** Every refund the app has made at the fake since the last reset: the payment, the cents, the idempotency key and the order named. */
+  refunds: async () => (await control('refunds')) as FakeRefund[],
   /** A session's client secret as the fake holds it (read straight from it, as Stripe's GET answers; recorded as a call). */
   clientSecretOf: async (id: string): Promise<string | null> => {
     const response = await fetch(`${E2E_FAKE_STRIPE}/v1/checkout/sessions/${id}`)

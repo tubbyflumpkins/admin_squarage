@@ -12,6 +12,9 @@ import { formatMoney, parseMoney } from './money'
  * the field is left or Enter is pressed, and meanwhile the input is marked
  * invalid (setCustomValidity), so the browser will not submit its form with
  * the last amount that did parse. A new amount from the parent clears both.
+ *
+ * Outside a form nothing stops a button that reads the last cents handed on: there, pass `onReadable`. It is told
+ * on every change whether the text is an amount (or empty), and while it said no, nothing may be sent.
  */
 export default function MoneyField({
   label,
@@ -21,6 +24,7 @@ export default function MoneyField({
   required,
   disabled,
   error,
+  onReadable,
 }: {
   label: string
   cents: number | null
@@ -29,6 +33,7 @@ export default function MoneyField({
   required?: boolean
   disabled?: boolean
   error?: string
+  onReadable?: (readable: boolean) => void
 }) {
   const id = useId()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -54,6 +59,7 @@ export default function MoneyField({
     const next = value.trim() === '' ? null : parseMoney(value)
     const readable = next !== null || value.trim() === ''
     inputRef.current?.setCustomValidity(readable ? '' : 'Enter an amount')
+    onReadable?.(readable)
     if (readable && next !== cents) onChange(next)
     return readable
   }

@@ -110,7 +110,7 @@ describe('stripeDifference', () => {
 })
 
 test('linkProblem: no link while Stripe holds money of the order (a stray payment), until it is refunded in full', () => {
-  const HOLDS = 'Stripe holds a payment for this order. Refund it in Stripe first.'
+  const HOLDS = 'Stripe holds a payment for this order. Refund it first.'
   expect(linkProblem({ ...open, stripePaidCents: 125_000 }, off)).toBe(HOLDS)
   expect(linkProblem({ ...open, stripePaidCents: 125_000, refundedCents: 25_000 }, off)).toBe(HOLDS)
   expect(linkProblem({ ...open, stripePaidCents: 125_000, refundedCents: 125_000 }, off)).toBeNull()

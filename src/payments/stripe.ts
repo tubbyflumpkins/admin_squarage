@@ -3,6 +3,7 @@ import { isProduction } from '@/lib/production'
 import Stripe from 'stripe'
 import type { ElementsSessionRequest, ElementsUpdate } from './elementsSession'
 import { FINGERPRINT_KEY } from './fingerprint'
+import { refundRefusalOf, type RefundRefusal } from './refund'
 import { refusalOf } from './refusal'
 import { linesHashOf } from '@/store/linesHash'
 import type { SessionRequest } from './session'
@@ -200,7 +201,7 @@ function client(env: Env): Stripe {
   return made.stripe
 }
 
-function isStripeError(error: unknown): error is { type: string; statusCode?: number; code?: string; param?: string } {
+function isStripeError(error: unknown): error is { type: string; statusCode?: number; code?: string; param?: string; headers?: { [name: string]: string } } {
   return error instanceof Stripe.errors.StripeError
 }
 
@@ -379,6 +380,68 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
 // switches its own code off once an order paid with it is recorded (src/store/paidFulfil.ts). A code carries no
 // `max_redemptions`: Stripe counts a use when Pay is pressed, paid or not, so a declined card would use the code up
 // (seen on the sandbox, 2026-12-20).
+
+/** A PaymentIntent's id as Stripe writes them (pi_…). */
+const PAYMENT_ID = /^pi_[A-Za-z0-9_]{1,250}$/
+
+/** One refund to ask for: of this payment, this many cents, for this order (the refund's metadata), under this idempotency key (refundKey, refund.ts). */
+export type RefundRequest = { paymentIntentId: string; amountCents: number; orderId: string; idempotencyKey: string }
+
+/**
+ * What Stripe answered a refund. `sent`: the refund exists (`succeeded`, or `pending`: on its way, as a bank
+ * payment's is). `not_through`: Stripe made it with any other status (failed, cancelled, waiting on the customer).
+ * `refused`: a 4xx, so no refund was made, with which refusal it was (refundRefusalOf) and its kind for a log line
+ * (refusalOf: never Stripe's message). `unknown`: no answer, a 5xx or too many requests, so nobody knows whether
+ * it was made. `replayed`: Stripe did not act on this call, it repeated the answer it first gave this
+ * idempotency key (the `Idempotent-Replayed` header, docs.stripe.com/error-low-level; it keeps one for a day).
+ */
+export type RefundAnswer =
+  | { kind: 'sent'; status: 'succeeded' | 'pending'; replayed: boolean }
+  | { kind: 'not_through'; replayed: boolean }
+  | { kind: 'refused'; refusal: RefundRefusal; why: string; replayed: boolean }
+  | { kind: 'unknown'; why: string; replayed: boolean }
+
+export interface Refunds {
+  /**
+   * Asks Stripe to refund part or all of a payment (POST /v1/refunds, by the PaymentIntent). Nothing here writes
+   * to the database: the webhook's `charge.refunded` records it. A failure of Stripe's is answered, never thrown;
+   * it throws only for a request that is not one (before any call), a key not allowed here, or an error not Stripe's.
+   */
+  refund(request: RefundRequest): Promise<RefundAnswer>
+}
+
+const replayedOf = (headers: { [name: string]: string } | undefined): boolean => headers?.['idempotent-replayed'] === 'true'
+
+/**
+ * Refunds through Stripe, or null when STRIPE_SECRET_KEY is unset or does not look like a secret key (as
+ * payments()). The key is checked at each call, before it is made: outside production a live one throws there.
+ * A restricted key needs Refunds: Write.
+ */
+export function refunds(env: Env = process.env): Refunds | null {
+  const mode = paymentsMode(env)
+  if (mode === 'off' || mode === 'invalid') return null
+  return {
+    async refund(request) {
+      const shaped = PAYMENT_ID.test(request.paymentIntentId) && Number.isInteger(request.amountCents) && request.amountCents > 0 && request.amountCents <= 99_999_999
+        && request.orderId !== '' && request.orderId.length <= 255 && request.idempotencyKey !== '' && request.idempotencyKey.length <= 255
+      if (!shaped) throw new Error('Not a refund request.')
+      const stripe = client(env)
+      const params: Stripe.RefundCreateParams = { payment_intent: request.paymentIntentId, amount: request.amountCents, metadata: { order_id: request.orderId } }
+      let made: Stripe.Response<Stripe.Refund>
+      try {
+        // The SDK's own second try (STRIPE_RETRIES) carries the same key, so it is the same refund
+        made = await stripe.refunds.create(params, { idempotencyKey: request.idempotencyKey })
+      } catch (error) {
+        if (!isStripeError(error)) throw error
+        const replayed = replayedOf(error.headers)
+        const refusal = refundRefusalOf(error)
+        return refusal ? { kind: 'refused', refusal, why: refusalOf(error), replayed } : { kind: 'unknown', why: refusalOf(error), replayed }
+      }
+      const replayed = replayedOf(made.lastResponse?.headers)
+      return made.status === 'succeeded' || made.status === 'pending' ? { kind: 'sent', status: made.status, replayed } : { kind: 'not_through', replayed }
+    },
+  }
+}
 
 /** A coupon's id: Stripe's own (letters and digits) or one the owner chose (`squarage-welcome-10`). */
 const COUPON_ID = /^[A-Za-z0-9_-]{1,200}$/

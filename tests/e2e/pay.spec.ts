@@ -780,7 +780,7 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     await stripeSays(request, 'checkout.session.completed', await paymentFor(order.id), 'paid', 'paid')
 
     await page.goto(`/orders/${order.id}`)
-    await expect(card(page, 'Receipt').getByText(/by Stripe$/)).toBeVisible()
+    await expect(card(page, 'Receipt').getByText(/^Paid by Stripe /)).toBeVisible()
     // Paid and still to make: the order is at its first step, with the day to build it by
     const status = card(page, 'Status')
     await expect(status.getByRole('list', { name: 'Status of the order' }).locator('button[aria-current="step"]')).toHaveText('Placed')
@@ -812,7 +812,7 @@ test.describe('the whole payment path, with Stripe stood in', () => {
 
     await stripeSays(request, 'checkout.session.async_payment_succeeded', pay, 'paid', 'paid')
     await page.goto(`/orders/${order.id}`)
-    await expect(card(page, 'Receipt').getByText(/by Stripe$/)).toBeVisible()
+    await expect(card(page, 'Receipt').getByText(/^Paid by Stripe /)).toBeVisible()
     await expect(page.getByText('Payment clearing', { exact: true })).toHaveCount(0)
     await expectOnSchedule(page)
     await customer.goto(path)
