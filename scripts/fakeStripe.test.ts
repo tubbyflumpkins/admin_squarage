@@ -5,10 +5,10 @@ import { fingerprinted } from '@/payments/fingerprint'
 import { orderSessionRequest } from '@/payments/orderSession'
 import { sessionRequest } from '@/payments/session'
 import { elementsSessionRequest, linesPart, shippingPart, type ElementsUpdate } from '@/payments/elementsSession'
-import { checkoutPayments, eventReader, orderPayments, payments, promotionCodes, SessionNotOpen, STRIPE_API_VERSION, taxReadiness, type CheckoutPayments, type Payments, type PromotionCodeRequest, type StripeEvent } from '@/payments/stripe'
+import { checkoutPayments, eventReader, orderPayments, payments, promotionCodes, refunds, SessionNotOpen, STRIPE_API_VERSION, taxReadiness, type CheckoutPayments, type Payments, type PromotionCodeRequest, type StripeEvent } from '@/payments/stripe'
 import { linesHash } from '@/store/linesHash'
 import { E2E_STRIPE_KEY, E2E_WEBHOOK_SECRET } from './e2eEnv'
-import { FAKE_COUPON, startFakeStripe, type FakeCall, type FakeEvent, type FakePromotion } from './fakeStripe'
+import { FAKE_COUPON, startFakeStripe, type FakeCall, type FakeEvent, type FakePromotion, type FakeRefund } from './fakeStripe'
 
 vi.mock('@/db', () => ({ db: null }))
 
@@ -538,5 +538,132 @@ describe('a session a discount code was applied to', () => {
     const id = await made('cart')
     await control('sessions', { id, status: 'complete' })
     expect((await apply({ id })).status).toBe(400)
+  })
+})
+
+describe('refunds', () => {
+  const INTENT = 'pi_fakeUnitRefund'
+  const refunder = () => refunds({ STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base })!
+  const ask = (amountCents: number, key: string) => ({ paymentIntentId: INTENT, amountCents, orderId: 'order-1', idempotencyKey: key })
+  const made = () => control('refunds') as Promise<FakeRefund[]>
+  const hold = (over: Record<string, unknown> = {}) => control('payment', { intent: INTENT, amount: 5000, orderId: 'order-1', ...over })
+
+  test('a refund of a payment it holds is made, once per idempotency key: the same key again is the first answer, replayed', async () => {
+    await hold()
+    expect(await refunder().refund(ask(1000, 'key-a'))).toEqual({ kind: 'sent', status: 'succeeded', replayed: false })
+    expect(await refunder().refund(ask(1000, 'key-a'))).toEqual({ kind: 'sent', status: 'succeeded', replayed: true })
+    expect(await made()).toEqual([{ id: expect.stringMatching(/^re_fake/), intent: INTENT, amount: 1000, key: 'key-a', orderId: 'order-1' }])
+    // another key is another refund, up to what is left
+    expect(await refunder().refund(ask(4000, 'key-b'))).toMatchObject({ kind: 'sent', replayed: false })
+    expect((await made()).map((one) => one.amount)).toEqual([1000, 4000])
+    const calls = (await control('requests')) as FakeCall[]
+    expect(calls.filter((call) => call.path === '/v1/refunds')).toHaveLength(3)
+    expect(Object.fromEntries(calls[0].form)).toEqual({ payment_intent: INTENT, amount: '1000', 'metadata[order_id]': 'order-1' })
+  })
+
+  test('a payment made with Link refunds as a card does; a bank debit\'s refund is on its way; each sends its charge.refunded', async () => {
+    const sent: string[] = []
+    const hook = createServer((request, response) => {
+      let body = ''
+      request.on('data', (chunk) => (body += chunk))
+      request.on('end', () => {
+        const event = JSON.parse(body) as { type: string; data: { object: { amount_refunded: number } } }
+        sent.push(`${event.type} ${event.data.object.amount_refunded}`)
+        response.end('{}')
+      })
+    })
+    await new Promise<void>((resolve) => hook.listen(0, '127.0.0.1', resolve))
+    try {
+      await control('events', { to: `http://127.0.0.1:${(hook.address() as AddressInfo).port}/`, secret: E2E_WEBHOOK_SECRET, prefix: 'evt_unitRefund', when: 'held' })
+      for (const [method, status] of [['card', 'succeeded'], ['link', 'succeeded'], ['us_bank_account', 'pending']] as const) {
+        const intent = `pi_fakeUnit_${method}`
+        await control('payment', { intent, amount: 110, orderId: 'order-1', method })
+        expect(await refunder().refund({ paymentIntentId: intent, amountCents: 110, orderId: 'order-1', idempotencyKey: `key-${method}` })).toEqual({ kind: 'sent', status, replayed: false })
+      }
+      await control('deliver', {})
+      expect(sent).toEqual(['charge.refunded 110', 'charge.refunded 110', 'charge.refunded 110'])
+      expect((await made()).map((one) => one.amount)).toEqual([110, 110, 110])
+    } finally {
+      await new Promise((resolve) => hook.close(resolve))
+    }
+  })
+
+  test('a method it does not know is refused: the payment is not held', async () => {
+    const response = await fetch(`${base}/__fake/payment`, { method: 'POST', body: JSON.stringify({ intent: INTENT, amount: 110, method: 'cheque' }) })
+    expect(response.status).toBe(400)
+    expect(await refunder().refund(ask(110, 'key-m'))).toMatchObject({ kind: 'refused', refusal: 'no_payment' })
+  })
+
+  test('refunded in full it refuses as Stripe does, and more than is left is refused on the amount; a refusal is kept for its key too', async () => {
+    await hold({ refunded: 4000 })
+    expect(await refunder().refund(ask(1001, 'key-c'))).toMatchObject({ kind: 'refused', refusal: 'too_much', replayed: false })
+    expect(await refunder().refund(ask(1001, 'key-c'))).toMatchObject({ kind: 'refused', refusal: 'too_much', replayed: true })
+    expect(await refunder().refund(ask(1000, 'key-d'))).toMatchObject({ kind: 'sent' })
+    expect(await refunder().refund(ask(1, 'key-e'))).toMatchObject({ kind: 'refused', refusal: 'already_refunded', replayed: false })
+    expect((await made()).map((one) => one.amount)).toEqual([1000])
+  })
+
+  test('a payment it does not hold is missing, and that answer is not kept: held later, the same key goes through', async () => {
+    expect(await refunder().refund(ask(500, 'key-f'))).toMatchObject({ kind: 'refused', refusal: 'no_payment', replayed: false })
+    await hold()
+    expect(await refunder().refund(ask(500, 'key-f'))).toEqual({ kind: 'sent', status: 'succeeded', replayed: false })
+  })
+
+  test('told to, it refuses as a disputed payment, a low balance or a key without the permission, fails, or answers a refund on its way', async () => {
+    await hold()
+    await control('answer', { refund: 'disputed' })
+    expect(await refunder().refund(ask(500, 'key-g'))).toMatchObject({ kind: 'refused', refusal: 'disputed', replayed: false })
+    await control('answer', { refund: 'balance' })
+    expect(await refunder().refund(ask(500, 'key-h'))).toMatchObject({ kind: 'refused', refusal: 'balance' })
+    // a key without the permission is refused before anything runs: nothing is kept for the key
+    await control('answer', { refund: 'permission' })
+    expect(await refunder().refund(ask(500, 'key-i'))).toMatchObject({ kind: 'refused', refusal: 'permission', replayed: false })
+    await control('answer', { refund: 'error' })
+    expect(await refunder().refund(ask(500, 'key-j'))).toMatchObject({ kind: 'unknown', replayed: false })
+    await control('answer', { refund: 'pending' })
+    expect(await refunder().refund(ask(500, 'key-k'))).toEqual({ kind: 'sent', status: 'pending', replayed: false })
+    // back to normal: the kept answers are repeated (a refusal, a failure), the one not kept goes through
+    await control('answer', { refund: 'ok' })
+    expect(await refunder().refund(ask(500, 'key-g'))).toMatchObject({ kind: 'refused', refusal: 'disputed', replayed: true })
+    expect(await refunder().refund(ask(500, 'key-j'))).toMatchObject({ kind: 'unknown', replayed: true })
+    expect(await refunder().refund(ask(500, 'key-i'))).toEqual({ kind: 'sent', status: 'succeeded', replayed: false })
+    expect((await made()).map((one) => one.key)).toEqual(['key-k', 'key-i'])
+  })
+
+  test('the same key with another amount is an idempotency error, as Stripe answers a key used for something else', async () => {
+    await hold()
+    expect(await refunder().refund(ask(500, 'key-l'))).toMatchObject({ kind: 'sent' })
+    expect(await refunder().refund(ask(600, 'key-l'))).toMatchObject({ kind: 'refused', refusal: 'busy' })
+    expect(await made()).toHaveLength(1)
+  })
+
+  test('with events set, each refund made queues a charge.refunded for the payment: the charge\'s total refunded so far, and the order it names', async () => {
+    const got: { body: string }[] = []
+    const endpoint = createServer((request, response) => {
+      let body = ''
+      request.on('data', (chunk) => (body += chunk))
+      request.on('end', () => {
+        got.push({ body })
+        response.writeHead(200).end('{}')
+      })
+    })
+    await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve))
+    try {
+      await control('events', { to: `http://127.0.0.1:${(endpoint.address() as AddressInfo).port}/hook`, secret: E2E_WEBHOOK_SECRET, prefix: 'evt_fakeUnitRefund', when: 'held' })
+      await hold()
+      await refunder().refund(ask(1000, 'key-m'))
+      await refunder().refund(ask(1000, 'key-m'))
+      await refunder().refund(ask(500, 'key-n'))
+      expect(got).toEqual([])
+      const { sent } = (await control('deliver', {})) as { sent: FakeEvent[] }
+      expect(sent.map((one) => [one.type, one.session, one.status])).toEqual([['charge.refunded', INTENT, 200], ['charge.refunded', INTENT, 200]])
+      const charges = got.map((one) => (JSON.parse(one.body) as StripeEvent).data.object as Record<string, unknown>)
+      expect(charges.map((charge) => [charge.object, charge.payment_intent, charge.amount, charge.amount_refunded, charge.refunded, charge.metadata])).toEqual([
+        ['charge', INTENT, 5000, 1000, false, { order_id: 'order-1' }],
+        ['charge', INTENT, 5000, 1500, false, { order_id: 'order-1' }],
+      ])
+    } finally {
+      await new Promise<void>((resolve) => endpoint.close(() => resolve()))
+    }
   })
 })

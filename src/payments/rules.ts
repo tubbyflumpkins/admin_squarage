@@ -12,7 +12,7 @@ export const LINK_UNDER_MINIMUM = 'The total is under 50 cents.'
 export const LINK_CLEARING = 'A bank payment is clearing.'
 export const LINK_TOO_MANY = 'This order has too many items for a payment link.'
 export const LINK_TOO_LARGE = 'The total is too large for a payment link.'
-export const LINK_STRIPE_HOLDS = 'Stripe holds a payment for this order. Refund it in Stripe first.'
+export const LINK_STRIPE_HOLDS = 'Stripe holds a payment for this order. Refund it first.'
 export const LINK_DISCOUNTED = 'This order was paid with a discount code. A payment link would charge the full price.'
 
 /** The most a link may ask for: Stripe's most for a bank payment in US dollars, $999,999.99 (8 digits of cents). */
@@ -49,7 +49,7 @@ export function linkProblem(order: LinkOrder, settings: { tax: boolean }): strin
   return null
 }
 
-export const STRIPE_HOLDS_PAYMENT = 'Stripe took this payment. Refund it in Stripe first.'
+export const STRIPE_HOLDS_PAYMENT = 'Stripe took this payment. Refund it first.'
 export const STRIPE_HOLDS_ORDER = 'Stripe holds a payment for this order. Cancel it instead.'
 
 /**
@@ -75,7 +75,8 @@ export function stripeKeepsOrder(order: Pick<Order, 'paymentPendingAt' | 'stripe
  * Money Stripe took on an order whose payment is not Stripe's: the order was paid another way (or is not paid),
  * or it is cancelled. What it took, what of that was refunded, and what is left to refund. Null when Stripe took
  * nothing, took it for this order, or it has all been refunded (settled). Nothing is refunded by itself: the
- * order says so and a person refunds it in Stripe.
+ * order says so and a person refunds it, with Refund on that line of the order's page (refundOffer, refund.ts:
+ * every order Stripe holds money of gets Refund, whatever way the order itself was paid).
  */
 export function strayPayment(
   order: Pick<Order, 'paidVia' | 'cancelled' | 'stripePaidCents' | 'refundedCents'>,

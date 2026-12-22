@@ -2,6 +2,7 @@ import 'server-only'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { orderItems, orders, shipments, tasks } from '@/db/schema'
+import { refundOffer } from '@/payments/refund'
 import { stripeHolds } from '@/payments/rules'
 import { parseShipTo } from '@/shipping/labels'
 import { storeOrigin } from '@/store/origin'
@@ -120,11 +121,20 @@ async function finalPayments(all: readonly Order[]): Promise<Set<string>> {
   return new Set(final.map((order) => order.id))
 }
 
-/** Every order as the list shows it, in no order: the list picks a tab's and groups and sorts them (groupsFor, list.ts). */
-export async function listOrders(): Promise<OrderSummary[]> {
+/**
+ * Every order as the list shows it, in no order: the list picks a tab's and groups and sorts them (groupsFor,
+ * list.ts). `refunds`: whether payments are connected, so a row may offer Refund (as the order's own card asks).
+ */
+export async function listOrders(opts: { refunds: boolean }): Promise<OrderSummary[]> {
   const all = await readOrders()
   const final = await finalPayments(all)
-  return all.map((order) => ({
+  return all.map((order) => summaryOf(order, final.has(order.id), opts.refunds))
+}
+
+/** One order as the list shows it. */
+function summaryOf(order: Order, final: boolean, refunds: boolean): OrderSummary {
+  const refund = refundOffer(order, refunds)
+  return {
     id: order.id,
     number: order.number,
     customerName: order.customerName,
@@ -140,8 +150,10 @@ export async function listOrders(): Promise<OrderSummary[]> {
     paidDay: order.paidDay,
     dueDay: order.dueDay,
     stripeHolds: stripeHolds(order),
-    payIsFinal: final.has(order.id),
-  }))
+    payIsFinal: final,
+    refundLeftCents: refund?.leftCents ?? null,
+    refundStray: refund?.stray ?? false,
+  }
 }
 
 /** One order with its lines; null when there is none with that id. */

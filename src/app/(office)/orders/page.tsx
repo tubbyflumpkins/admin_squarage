@@ -9,6 +9,7 @@ import { listOrders } from '@/orders/queries'
 import CustomLinksCard from '@/payments/CustomLinksCard'
 import { listCustomLinks } from '@/payments/linkQueries'
 import { labsOrdersAddress } from '@/payments/links'
+import { payments } from '@/payments/stripe'
 
 // The function limit, in seconds, for this page and its server actions (Next takes an action's limit from the page
 // segment it is called from): the step dialogs add tracking and send the shipped or pickup email (Shippo reads 15 s,
@@ -27,7 +28,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const tab = pickTab((await searchParams).tab)
   // Labs owns shared_designs: a read that fails (labs changed the table, say) leaves the orders standing, and the
   // card says its links could not be read. listCustomLinks has logged its one line already
-  const [rows, links] = await Promise.all([listOrders(), listCustomLinks().catch(() => null)])
+  const [rows, links] = await Promise.all([listOrders({ refunds: payments() !== null }), listCustomLinks().catch(() => null)])
   const today = todayInStudio()
   const counts = tabCounts(rows)
   return (

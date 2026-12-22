@@ -78,7 +78,7 @@ test('an order that may not have a link says why, and offers nothing', () => {
     [order({ items: [] }), 'Add an item first.'],
     [order({ items: [{ quantity: 1, unitCents: 49 }] }), 'The total is under 50 cents.'],
     [order({ items: Array.from({ length: 101 }, () => ({ quantity: 1, unitCents: 100 })) }), 'This order has too many items for a payment link.'],
-    [order({ stripePaidCents: 125_000, refundedCents: 25_000 }), 'Stripe holds a payment for this order. Refund it in Stripe first.'],
+    [order({ stripePaidCents: 125_000, refundedCents: 25_000 }), 'Stripe holds a payment for this order. Refund it first.'],
   ]
   for (const [stored, why] of cases) {
     const { unmount } = render(card({ order: stored, address: ADDRESS }))

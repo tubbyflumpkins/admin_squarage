@@ -1,7 +1,7 @@
 import { getTableName, type SQL, type Table } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { getStripeSettings } from '@/settings/queries'
-import { countUnmatchedPayments, getPayView, payLinkOf, readPayOrder } from './queries'
+import { countUnmatchedPayments, getPayView, payLinkOf, readPayOrder, refundedDayOf } from './queries'
 import { payments, publishableKeyProblem } from './stripe'
 
 vi.mock('@/settings/queries', () => ({ getStripeSettings: vi.fn() }))
@@ -81,6 +81,30 @@ test('none is 0', async () => {
 test('with no database it throws, as the settings reads do', async () => {
   read.connected = false
   await expect(countUnmatchedPayments()).rejects.toThrow('No database')
+})
+
+describe('the day an order\'s last refund was recorded', () => {
+  test('the newest refunded event of the order, as a day in the studio (an evening there is the next day in UTC)', async () => {
+    read.rows = [{ at: new Date('2026-12-22T06:30:00Z') }] as never
+    expect(await refundedDayOf('order-1')).toBe('2026-12-21')
+    expect(read.from).toBe('stripe_events')
+    expect(new PgDialect().sqlToQuery(read.columns.at as SQL).sql).toBe('max("stripe_events"."created_at")')
+    const where = new PgDialect().sqlToQuery(read.where as SQL)
+    expect(where.sql).toBe('("stripe_events"."order_id" = $1 and "stripe_events"."outcome" = $2)')
+    expect(where.params).toEqual(['order-1', 'refunded'])
+  })
+
+  test('none recorded against the order: no day', async () => {
+    read.rows = [{ at: null }] as never
+    expect(await refundedDayOf('order-1')).toBeNull()
+    read.rows = []
+    expect(await refundedDayOf('order-1')).toBeNull()
+  })
+
+  test('with no database it throws', async () => {
+    read.connected = false
+    await expect(refundedDayOf('order-1')).rejects.toThrow('No database')
+  })
 })
 
 const TOKEN = 'e2eInventedPayTokenAAA'

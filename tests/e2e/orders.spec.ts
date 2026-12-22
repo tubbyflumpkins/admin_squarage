@@ -86,7 +86,7 @@ test('an order: made, two lines, shipping, the total on the page and the list, t
   const lines = receipt.getByRole('list', { name: 'Items' }).getByRole('listitem')
   await expect(lines).toHaveText([/^Chuck2 × \$450\.00\$900\.00$/, /^Green1 × \$60\.50\$60\.50$/])
   await expect(totalOf(page)).toHaveText('$1,040.50')
-  await expect(receipt.getByText('Not paid', { exact: true })).toBeVisible()
+  await expect(receipt.getByText('Not paid yet.', { exact: true })).toBeVisible()
   expect(await database()`select title, quantity, unit_cents from order_items where order_id = ${orderId} order by position`).toEqual([
     { title: 'Chuck', quantity: 2, unit_cents: 45_000 },
     { title: 'Green', quantity: 1, unit_cents: 6_050 },
@@ -319,7 +319,7 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   const status = card(page, 'Status')
   // Not paid, the status has no day to build by; the next step is offered quietly all the same
   await expect(status.getByText(/^Build by/)).toHaveCount(0)
-  await expect(receipt.getByText('Not paid', { exact: true })).toBeVisible()
+  await expect(receipt.getByText('Not paid yet.', { exact: true })).toBeVisible()
   await receipt.getByRole('button', { name: 'Mark paid' }).click()
   const paying = page.getByRole('dialog', { name: 'Mark paid' })
   await expect(paying.getByLabel('Paid on')).toHaveValue(today)
@@ -327,7 +327,7 @@ test('paid by hand: due a lead time on, a build task for each line, the due day 
   await paying.getByLabel('How').selectOption({ label: 'Transfer' })
   await paying.getByRole('button', { name: 'Mark paid' }).click()
   await expect(paying).toBeHidden()
-  await expect(receipt.getByText(`Paid ${paidLine(paidDay, 'transfer', today)}`, { exact: true })).toBeVisible()
+  await expect(receipt.getByText(`${paidLine(paidDay, 'transfer', today)}.`, { exact: true })).toBeVisible()
   await expect(status.getByText(`Build by ${formatDay(dueDay, today)}`, { exact: true })).toBeVisible()
   await expect(receipt.getByRole('button', { name: 'Mark paid' })).toHaveCount(0)
   // Paid, it has no payment link to offer
@@ -468,7 +468,7 @@ test('not paid after all asks first: Keep as paid changes nothing, and only the 
   // A paid order says so by its number and under its total, with the day to build it by
   await page.goto(`/orders/${order.id}`)
   await expect(header(page).getByText('Paid', { exact: true })).toBeVisible()
-  await expect(card(page, 'Receipt').getByText(`Paid ${paidLine(today, 'cash', today)}`, { exact: true })).toBeVisible()
+  await expect(card(page, 'Receipt').getByText(`${paidLine(today, 'cash', today)}.`, { exact: true })).toBeVisible()
   await expect(card(page, 'Status').getByText(`Build by ${formatDay(dueDay, today)}`, { exact: true })).toBeVisible()
 
   // The menu item only asks: a dialog says what would go, and nothing has changed
@@ -936,7 +936,7 @@ test('a Receipt form saved over an order that changed while it was open is refus
   expect(errors).toEqual([])
 })
 
-test("Stripe's states, from rows written straight in: a clearing order in Open with its tag, asking before Mark paid on the list and on its page; one Stripe holds money of has no money menu; one refunded in full in To make, on the Schedule and its own page with Refunded", async ({ page, context, baseURL }) => {
+test("Stripe's states, from rows written straight in: a clearing order in Open with its tag, asking before Mark paid on the list and on its page; one Stripe paid offers Refund and no way back by hand, one paid by hand that Stripe also took money for offers to refund Stripe's payment; one refunded in full in To make, on the Schedule and its own page with Refunded", async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
   const today = todayInStudio()
@@ -956,6 +956,10 @@ test("Stripe's states, from rows written straight in: a clearing order in Open w
   const held = await makeOrder(`${PREFIX}Held Hal`)
   await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${crypto.randomUUID()}, ${held.id}, 0, ${`${PREFIX}Mateo`}, 1, 45000)`
   await sql`update orders set paid_day = ${today}, paid_via = 'stripe', due_day = ${addDays(today, 30)}, stripe_paid_cents = 45000, stripe_paid_at = now() where id = ${held.id}`
+  // Paid in cash, and Stripe took the money too (a stray payment): Stripe holds money that is not the order's payment
+  const stray = await makeOrder(`${PREFIX}Stray Sam`)
+  await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${crypto.randomUUID()}, ${stray.id}, 0, ${`${PREFIX}Mateo`}, 1, 45000)`
+  await sql`update orders set paid_day = ${today}, paid_via = 'cash', due_day = ${addDays(today, 30)}, stripe_paid_cents = 45000, stripe_paid_at = now() where id = ${stray.id}`
 
   // The list: all under Placed (money is never a group), each with its tag
   await page.goto('/orders')
@@ -964,10 +968,16 @@ test("Stripe's states, from rows written straight in: a clearing order in Open w
   await expect(paymentPill(listRow('Placed', clearing.number), clearing.number)).toHaveAccessibleName(`Payment of order ${orderNumber(clearing.number)}: Payment clearing`)
   await expect(paymentPill(listRow('Placed', refunded.number), refunded.number)).toHaveAccessibleName(`Payment of order ${orderNumber(refunded.number)}: Refunded`)
   for (const label of ['Refunded', 'Unpaid', 'Payment clearing']) await expect(page.getByRole('heading', { level: 4, name: label })).toHaveCount(0)
-  // While Stripe holds an order's money there is no way back by hand: its tag is plain, with no menu
-  await expect(listRow('Placed', held.number).getByText('Paid', { exact: true })).toBeVisible()
-  await expect(paymentPill(listRow('Placed', held.number), held.number)).toHaveCount(0)
-  await expect(listRow('Placed', held.number).getByRole('button')).toHaveAccessibleName(`Status of order ${orderNumber(held.number)}: Placed`)
+  // While Stripe holds an order's money there is no way back by hand. The order Stripe paid offers Refund... and
+  // nothing else (tests/e2e/refund.spec.ts presses it)
+  await paymentPill(listRow('Placed', held.number), held.number).click()
+  await expect(page.getByRole('menuitemradio')).toHaveText(['Paid', 'Refund...'])
+  await page.keyboard.press('Escape')
+  // Money Stripe took on an order paid by hand (that customer paid twice) can be given back too, and the choice
+  // names Stripe's payment, so it never reads as refunding the cash
+  await paymentPill(listRow('Placed', stray.number), stray.number).click()
+  await expect(page.getByRole('menuitemradio')).toHaveText(['Paid', 'Refund Stripe payment...'])
+  await page.keyboard.press('Escape')
   // The clearing order's tag offers Mark paid..., which asks the page's own question first; Keep waiting leaves it as it was
   await paymentPill(page, clearing.number).click()
   await expect(page.getByRole('menuitemradio')).toHaveText(['Payment clearing', 'Mark paid...'])
@@ -989,8 +999,8 @@ test("Stripe's states, from rows written straight in: a clearing order in Open w
   await page.goto(`/orders/${refunded.id}`)
   await expect(header(page).getByText('Refunded', { exact: true })).toBeVisible()
   const money = card(page, 'Receipt')
-  await expect(money.getByText(`Paid ${paidLine(today, 'stripe', today)}`, { exact: true })).toBeVisible()
-  await expect(money.getByText('Refunded $450.00', { exact: true })).toBeVisible()
+  // (written straight in: no event recorded the refund, so its day is not known)
+  await expect(money.getByRole('group', { name: 'Payment', exact: true })).toHaveText(`Refunded${paidLine(today, 'stripe', today)}. Refunded $450.00.`)
 
   // The clearing order asks before Mark paid; Keep waiting leaves it as it was
   await page.goto(`/orders/${clearing.id}`)

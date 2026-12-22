@@ -15,7 +15,7 @@ import { orderNumber } from './order'
  * Says what marking an order not paid clears before the second press: the paid day, how it was paid and a due
  * day set by hand, and every open build task with whatever was typed on it. Once confirmed the dialog stays
  * until it is done; a refusal (work has started) shows in it. While Stripe holds the order's money
- * (`stripeHolds`) it says to refund it in Stripe first, and offers nothing but to keep it as paid.
+ * (`stripeHolds`) it says to refund it first (Refund, on the Receipt card), and offers nothing but to keep it as paid.
  */
 function ConfirmUnpay({ orderId, stripeHolds, onClose, guard }: { orderId: string; stripeHolds: boolean; onClose: () => void; guard: CloseGuard }) {
   const unpay = useAction(markOrderUnpaid, { onDone: onClose })

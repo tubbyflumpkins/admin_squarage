@@ -2,7 +2,7 @@ import type { OrderItem } from './order'
 import { lineStateWhenPaid } from './steps'
 import {
   HAND_PAID_VIAS, PAID_VIA_LABELS, STATE_LABELS, STATUS_LABELS, STATUS_TONES, buildTaskProblem, dueDayFor, dueDayProblem, isOverdue, orderStatus,
-  paidLine, payIsFinal, refundedInFull, scheduleChoices, stateAfterStock, stateAfterTask, stateLabel, stateProblem, statesFor, taskAfterState, unpayProblem,
+  paidLine, whenDay, payIsFinal, refundedInFull, scheduleChoices, stateAfterStock, stateAfterTask, stateLabel, stateProblem, statesFor, taskAfterState, unpayProblem,
 } from './rules'
 
 function item(state: OrderItem['state']): OrderItem {
@@ -140,12 +140,15 @@ test.each([
 test('how an order was paid, in words; by hand it is one of four ways', () => {
   expect(HAND_PAID_VIAS).toEqual(['shopify', 'cash', 'transfer', 'other'])
   expect(HAND_PAID_VIAS.map((via) => PAID_VIA_LABELS[via])).toEqual(['Shopify', 'Cash', 'Transfer', 'Other'])
-  expect(paidLine('2026-12-05', 'transfer', '2026-12-10')).toBe('Dec 5 by transfer')
-  expect(paidLine('2026-12-05', 'shopify', '2026-12-10')).toBe('Dec 5 by Shopify')
-  expect(paidLine('2026-12-05', 'cash', '2026-12-10')).toBe('Dec 5 in cash')
-  expect(paidLine('2026-12-05', 'stripe', '2026-12-10')).toBe('Dec 5 by Stripe')
-  expect(paidLine('2025-12-05', 'other', '2026-12-10')).toBe('Dec 5, 2025')
-  expect(paidLine('2026-12-10', null, '2026-12-10')).toBe('Today')
+  expect(paidLine('2026-12-05', 'transfer', '2026-12-10')).toBe('Paid by transfer on Dec 5')
+  expect(paidLine('2026-12-05', 'shopify', '2026-12-10')).toBe('Paid by Shopify on Dec 5')
+  expect(paidLine('2026-12-05', 'cash', '2026-12-10')).toBe('Paid in cash on Dec 5')
+  expect(paidLine('2026-12-05', 'stripe', '2026-12-10')).toBe('Paid by Stripe on Dec 5')
+  expect(paidLine('2025-12-05', 'other', '2026-12-10')).toBe('Paid on Dec 5, 2025')
+  expect(paidLine('2026-12-10', null, '2026-12-10')).toBe('Paid today')
+  expect(paidLine('2026-12-11', 'cash', '2026-12-10')).toBe('Paid in cash tomorrow')
+  expect(whenDay('2026-12-05', '2026-12-10')).toBe('on Dec 5')
+  expect(whenDay('2026-12-10', '2026-12-10')).toBe('today')
 })
 
 test('a due day is never before the day the order was paid; that day itself, or any later, is fine', () => {

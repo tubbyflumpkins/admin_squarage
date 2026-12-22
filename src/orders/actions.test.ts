@@ -809,7 +809,7 @@ describe('markOrderUnpaid', () => {
     ['part of it refunded', { stripePaidCents: 125_000, refundedCents: 25_000 }],
   ])('Stripe holds the payment (%s): refused in its own words, nothing written', async (_, money) => {
     stored(paid(money))
-    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Stripe took this payment. Refund it in Stripe first.' })
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Stripe took this payment. Refund it first.' })
     expect(fake.calls).toEqual([])
   })
 
@@ -823,7 +823,7 @@ describe('markOrderUnpaid', () => {
   test('Stripe took a payment in the meantime: the write took nothing, and it says so', async () => {
     stored(paid(), paid({ stripePaidCents: 125_000 }))
     fake.results = [answers([])]
-    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Stripe took this payment. Refund it in Stripe first.' })
+    expect(await markOrderUnpaid({ id: 'o1' })).toEqual({ ok: false, message: 'Stripe took this payment. Refund it first.' })
   })
 
   test('work started in the meantime: the write took nothing, and it says so', async () => {
