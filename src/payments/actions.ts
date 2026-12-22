@@ -13,11 +13,13 @@ import { ORDER_CHANGED, closeFirst } from './close'
 import { orderOfLink, paidLinkRows } from './linkQueries'
 import { orderFromLink } from './links'
 import { newPayToken, payAddress } from './payment'
-import { payLinkOf } from './queries'
+import { payLinkOf, refundRead } from './queries'
+import { REFUND_FAILED_BEFORE, REFUND_NO_AMOUNT, REFUND_NO_ANSWER, REFUND_NOT_THROUGH, REFUND_REFUSED, refundAmountProblem, refundLeft, refundProblem } from './refund'
+import { sendRefund } from './refundSend'
 import { linkProblem } from './rules'
 import { requirePayBaseUrl } from './site'
 import { clearPayToken, lockLink, newOrderPaid, setPayToken, stopWaiting } from './statements'
-import { payments } from './stripe'
+import { payments, refunds } from './stripe'
 
 // The payment link on an order (the orders section's, admin only). One link per order: a token on the order,
 // whose address is /pay/<token>. Get payment link makes one, New link replaces it (the old address finds
@@ -118,6 +120,52 @@ export async function stopWaitingForPayment(input: unknown): Promise<ActionResul
     if (stopped.length > 0) return ok()
     // Not clearing: already as asked, or gone
     return (await getOrder(id)) ? ok() : fail(GONE)
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+const refundInput = z.object({ id: z.string().min(1).max(255), amountCents: z.number({ error: REFUND_NO_AMOUNT }) })
+
+/**
+ * Refund: asks Stripe to give back part or all of what it took for an order it paid (the orders section's, as
+ * Mark paid: any signed-in person). The order is read here: who gets a refund (refundProblem) and how much is
+ * left are the server's own, and the amount typed is checked against that, never trusted (a wrong one is the
+ * field's error). The refund goes by the payment stored on the order, under an idempotency key that makes a
+ * double press or a retry one refund (sendRefund, refundKey).
+ *
+ * It writes NOTHING. The webhook's `charge.refunded` stays the one writer of `refunded_cents`, so a refund is
+ * never counted twice: this answers that the refund was sent, and the order shows it once that event lands. A
+ * refund cancels nothing: the order, its step and its builds stay as they are. A refusal of Stripe's is told in
+ * plain words (REFUND_REFUSED) with nothing changed; only its kind is logged, with the order's number.
+ */
+export async function refundOrder(input: unknown): Promise<ActionResult<{ sentCents: number }>> {
+  try {
+    await requireSectionForAction('orders')
+    const { id, amountCents } = refundInput.parse(input)
+    const stripe = refunds()
+    if (!stripe) return fail(NOT_CONNECTED)
+    const order = await refundRead(id)
+    if (!order) return fromRead(fail(GONE))
+    const problem = refundProblem(order)
+    if (problem) return fromRead(fail(problem))
+    const wrong = refundAmountProblem(refundLeft(order) ?? 0, amountCents)
+    if (wrong) return fromRead(fail(wrong, { amountCents: wrong }))
+    // An order Stripe paid holds its payment; one that does not cannot be refunded from here
+    if (order.paymentIntentId === null) return fail(REFUND_REFUSED.no_payment)
+    const answer = await sendRefund(stripe, { paymentIntentId: order.paymentIntentId, refundedCents: order.refundedCents ?? 0, amountCents, orderId: id })
+    if (answer.kind === 'sent') return ok({ sentCents: amountCents })
+    if (answer.kind === 'refused') {
+      console.error(`Refund refused by Stripe: order #${order.number}, ${answer.why}`)
+      // The pages are read afresh: a refusal often means the order is not what the page showed (refunded already)
+      return fromRead(fail(REFUND_REFUSED[answer.refusal]))
+    }
+    if (answer.kind === 'not_through') {
+      console.error(`Refund made but not through: order #${order.number}`)
+      return fromRead(fail(REFUND_NOT_THROUGH))
+    }
+    console.error(`Refund not answered by Stripe: order #${order.number}, ${answer.why}`)
+    return fail(answer.replayed ? REFUND_FAILED_BEFORE : REFUND_NO_ANSWER)
   } catch (error) {
     return failureOf(error)
   }

@@ -2,10 +2,12 @@ import 'server-only'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
+import type { Day } from '@/kit/days'
 import { DELIVERIES, PAID_VIAS } from '@/orders/order'
 import { orders, stripeEvents } from '@/db/schema'
 import { getStripeSettings } from '@/settings/queries'
 import { PAY_TOKEN, payAddress, type Outcome } from './payment'
+import type { RefundOrder } from './refund'
 import { requirePayBaseUrl } from './site'
 import { payments, publishableKeyProblem } from './stripe'
 import { payViewOf, type PayOrder, type PayView } from './view'
@@ -46,6 +48,28 @@ export async function webhookHealth(): Promise<{ lastAt: Date | null; wrongMode:
     })
     .from(stripeEvents)
   return { lastAt: row?.lastAt ? new Date(row.lastAt) : null, wrongMode: Number(row?.wrongMode ?? 0) }
+}
+
+/**
+ * What a refund reads of an order, for the action alone: its number, what refundProblem reads, and the payment
+ * stored on it, which is never on a type a page holds. Null when there is no such order.
+ */
+export async function refundRead(orderId: string): Promise<(RefundOrder & { number: number; paymentIntentId: string | null }) | null> {
+  if (!db) throw new Error('No database: the order cannot be read.')
+  const [row] = await db
+    .select({
+      number: orders.number,
+      paidDay: orders.paidDay,
+      paidVia: orders.paidVia,
+      paymentPendingAt: orders.paymentPendingAt,
+      stripePaidCents: orders.stripePaidCents,
+      refundedCents: orders.refundedCents,
+      paymentIntentId: orders.stripePaymentIntentId,
+    })
+    .from(orders)
+    .where(eq(orders.id, orderId))
+    .limit(1)
+  return row ? { ...row, paidDay: row.paidDay as Day | null } : null
 }
 
 /**
