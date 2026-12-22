@@ -226,6 +226,20 @@ describe('where the menu opens', () => {
     vi.unstubAllGlobals()
   })
 
+  test('the choice takes focus only once the menu is where it stays: focus on a menu still drawn below the window would scroll the page', async () => {
+    const focus = HTMLElement.prototype.focus
+    const panelAtFocus: string[] = []
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, ...args) {
+      if (this.getAttribute('role') === 'menuitemradio') panelAtFocus.push(this.closest('[role="menu"]')?.parentElement?.parentElement?.className ?? '')
+      focus.apply(this, args)
+    })
+    await openAt(760)
+    expect(screen.getByRole('menuitemradio', { name: 'In production' })).toHaveFocus()
+    expect(panelAtFocus).toHaveLength(1)
+    expect(panelAtFocus[0]).toContain('bottom-full')
+    vi.unstubAllGlobals()
+  })
+
   test('on the last rows of a window it opens above its pill, and the keys work the same', async () => {
     const panel = await openAt(760)
     expect(panel.className).toContain('bottom-full')

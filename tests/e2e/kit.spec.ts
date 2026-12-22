@@ -314,35 +314,39 @@ test('a pill menu opens below its pill, and above it when there is no room below
     if (!button || !list) throw new Error('the pill or its menu is not drawn')
     return { button, list, window: page.viewportSize()?.height ?? 0 }
   }
-  /** Scrolls the page so the pill's top sits this far from the top of the window. */
-  const putAt = (top: number) => pill.evaluate((node, y) => window.scrollBy(0, node.getBoundingClientRect().top - y), top)
+  /**
+   * Scrolls the pill to the middle or the last line of the window and opens its menu from the keyboard: a click
+   * would let the browser tool scroll the pill somewhere else first.
+   */
+  async function openAt(where: 'center' | 'end') {
+    await pill.evaluate((node, block) => node.scrollIntoView({ block, behavior: 'instant' }), where)
+    await pill.evaluate((node) => (node as HTMLElement).focus({ preventScroll: true }))
+    await expect(pill).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(menu).toBeVisible()
+    return boxes()
+  }
 
   // With room below: under its pill, whole
-  await putAt(120)
-  await pill.click()
-  await expect(menu).toBeVisible()
+  const below = await openAt('center')
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  const below = await boxes()
   expect(below.list.y).toBeGreaterThanOrEqual(below.button.y + below.button.height)
   expect(below.list.y + below.list.height).toBeLessThanOrEqual(below.window)
   await page.keyboard.press('Escape')
   await expect(menu).toHaveCount(0)
 
-  // On the last lines of the window: above its pill, whole, and the keys work the same
-  await putAt((page.viewportSize()?.height ?? 0) - 40)
-  await pill.click()
-  await expect(menu).toBeVisible()
-  const above = await boxes()
+  // On the last line of the window: above its pill, whole, and the keys work the same
+  const above = await openAt('end')
   expect(above.button.y + above.button.height).toBeGreaterThan(above.window - 60)
   expect(above.list.y + above.list.height).toBeLessThanOrEqual(above.button.y)
   expect(above.list.y).toBeGreaterThanOrEqual(0)
   await expect(page.getByRole('menuitemradio', { name: 'In production', exact: true })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('menuitemradio', { name: 'Built', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(pill).toBeFocused()
 
   // Back where there is room, it opens below again
-  await putAt(120)
-  await pill.click()
-  const again = await boxes()
+  const again = await openAt('center')
   expect(again.list.y).toBeGreaterThanOrEqual(again.button.y + again.button.height)
 })

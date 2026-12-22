@@ -76,7 +76,8 @@ export default function PillMenu({
   const buttonRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const insideRef = useRef<HTMLDivElement>(null)
-  const [up, setUp] = useState(false)
+  // Where the open menu is: null until it has been measured (and while it is shut)
+  const [side, setSide] = useState<'up' | 'down' | null>(null)
   const noteId = useId()
   const close = useCallback(() => setOpen(false), [])
 
@@ -85,15 +86,17 @@ export default function PillMenu({
   useLayoutEffect(() => {
     const pill = buttonRef.current
     const inside = insideRef.current
-    if (open && pill && inside) setUp(opensUp(pill.getBoundingClientRect(), inside.offsetHeight, window.innerHeight))
+    if (!open || !pill || !inside) return setSide(null)
+    setSide(opensUp(pill.getBoundingClientRect(), inside.offsetHeight, window.innerHeight) ? 'up' : 'down')
   }, [open])
 
-  // Opened, the choice it holds takes focus (the first, if it holds none of them), so the arrow keys work at once
+  // Opened and placed, the choice it holds takes focus (the first, if it holds none of them), so the arrow keys
+  // work at once. Only once it is placed: focus on a menu still drawn below the window would scroll the page
   useEffect(() => {
-    if (!open) return
+    if (!open || side === null) return
     const list = listRef.current
     ;(list?.querySelector<HTMLElement>('[aria-checked="true"]') ?? list?.querySelector<HTMLElement>('[role="menuitemradio"]'))?.focus()
-  }, [open])
+  }, [open, side])
 
   if (choices.length === 0 && !note) return <Pill tone={tone}>{children}</Pill>
 
@@ -134,7 +137,7 @@ export default function PillMenu({
       open={open}
       onClose={close}
       align={align}
-      side={up ? 'up' : 'down'}
+      side={side ?? 'down'}
       sheet={false}
       panelRole={null}
       width="lg:w-max lg:min-w-[200px]"
