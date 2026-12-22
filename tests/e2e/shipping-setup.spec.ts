@@ -290,7 +290,7 @@ test("the fill script's batch on a real database: the app's own write between tw
   expect(await stored(one.id)).toEqual({ product: box(12), variants: [{ size: 'Small', shipping: null }, { size: 'Large', shipping: null }] })
   expect(await stored(sized.id)).toEqual({ product: box(5), variants: [{ size: 'Small', shipping: box(5) }, { size: 'Large', shipping: box(9) }] })
   expect((await stored(two.id)).product).toEqual({ kind: 'freight', priceCents: 25000 })
-  expect(await settingsNow()).toEqual({ shipping_handling: '{"cents":725}', local_delivery: '{"enabled":true,"radiusMiles":10,"feeCents":0}' })
+  expect(await settingsNow()).toEqual({ shipping_handling: '{"cents":725}', local_delivery: '{"enabled":true,"radiusMiles":10,"feeCents":2000,"freeFromCents":25000}' })
 
   // Again: nothing is left to write
   const after = planFill(await read())

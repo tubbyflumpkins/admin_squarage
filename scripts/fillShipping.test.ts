@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseProductShipping } from '@/shipping/productShipping'
-import { GUARD_MARK, LEFT_UNSET, isCopyLabel, planFill, runFill, statementsFor, summaryLines, type FillDeps, type FillRows, type Statement } from './fillShipping'
+import { FLAT_PACKS, GUARD_MARK, isCopyLabel, planFill, runFill, statementsFor, summaryLines, type FillDeps, type FillRows, type Statement } from './fillShipping'
 
 const COPY = 'postgres://u:p@ep-falling-dream-a1b2c3d4-pooler.example.test/db'
 const COPY_LABEL = 'ep-falling-dream-a1b2c3d4'
@@ -49,21 +49,41 @@ describe('planFill: the products', () => {
     expect(lineOf(plan, 'mateo-pose')).toMatchObject({ outcome: 'fill', setup: { product: parcel(30, 20, 31, 25), differBy: null, groups: [] } })
   })
 
-  it('fills the Short Standard from its piece\'s size, which the card cannot read', () => {
-    expect(lineOf(planFill(rows()), 'wall-mounted-shelf')).toMatchObject({ outcome: 'fill', setup: { product: parcel(47, 26, 12, 50), differBy: null, groups: [] } })
+  it('fills the four Warped shelves with their flat-pack box as given, never the piece plus 2 in, at Shopify\'s weight', () => {
+    const plan = planFill(rows())
+    expect(lineOf(plan, 'wall-mounted-shelf')).toMatchObject({ outcome: 'fill', setup: { product: parcel(47, 14, 6, 50), differBy: null, groups: [] } })
+    expect(lineOf(plan, 'warped-corner-shelf')).toMatchObject({ outcome: 'fill', setup: { product: parcel(50, 34, 6, 40), differBy: null, groups: [] } })
+    expect(lineOf(plan, 'corner-shelf-full')).toMatchObject({ outcome: 'fill', setup: { product: parcel(72, 34, 8, 55), differBy: null, groups: [] } })
+    expect(lineOf(plan, 'the-bookcase')).toMatchObject({ outcome: 'fill', setup: { product: parcel(78, 15, 9, 60), differBy: null, groups: [] } })
   })
 
-  it('fills the shoe rack by Size: three boxes, each its own size and weight', () => {
+  it('fills the shoe rack by Size: three flat-pack boxes as given, each at its size\'s weight', () => {
     const line = lineOf(planFill(rows()), 'shoe-rack')
     expect(line.outcome).toBe('fill')
     expect(line.setup).toEqual({
-      product: parcel(44, 21, 13, 25),
+      product: parcel(44, 13, 6, 25),
       differBy: 1,
       groups: [
-        { value: 'Small', shipping: parcel(44, 21, 13, 25) },
-        { value: 'Medium', shipping: parcel(44, 28, 13, 35) },
-        { value: 'Large', shipping: parcel(44, 36, 13, 45) },
+        { value: 'Small', shipping: parcel(44, 13, 6, 25) },
+        { value: 'Medium', shipping: parcel(44, 13, 7, 35) },
+        { value: 'Large', shipping: parcel(44, 13, 7, 45) },
       ],
+    })
+  })
+
+  it('the flat packs are the five Warped pieces, and nothing is left not set', () => {
+    expect(Object.keys(FLAT_PACKS).sort()).toEqual(['corner-shelf-full', 'shoe-rack', 'the-bookcase', 'wall-mounted-shelf', 'warped-corner-shelf'])
+    expect(planFill(rows()).products.map((p) => p.outcome)).toEqual(Array.from({ length: 7 }, () => 'fill'))
+  })
+
+  it('a flat pack whose weights differ by one option keeps the one box size, each value at its own weight', () => {
+    const before = rows()
+    before.products.find((p) => p.id === 'p-tall')!.optionNames = ['Finish']
+    before.variants.push({ id: 'v-tall-2', productId: 'p-tall', optionValues: ['Oak'], weightLb: 64, shipping: null })
+    expect(lineOf(planFill(before), 'the-bookcase').setup).toEqual({
+      product: parcel(78, 15, 9, 60),
+      differBy: 0,
+      groups: [{ value: 'Birch', shipping: parcel(78, 15, 9, 60) }, { value: 'Oak', shipping: parcel(78, 15, 9, 64) }],
     })
   })
 
@@ -72,12 +92,6 @@ describe('planFill: the products', () => {
       expect(parseProductShipping(line.setup!.product)).not.toBeNull()
       for (const group of line.setup!.groups) expect(parseProductShipping(group.shipping)).not.toBeNull()
     }
-  })
-
-  it('leaves the three with no box of their own not set, and says so', () => {
-    const plan = planFill(rows())
-    for (const handle of Object.keys(LEFT_UNSET)) expect(lineOf(plan, handle)).toMatchObject({ outcome: 'left', setup: null })
-    expect(Object.keys(LEFT_UNSET).sort()).toEqual(['corner-shelf-full', 'the-bookcase', 'warped-corner-shelf'])
   })
 
   it('never fills a product that is set already, whatever it holds', () => {
@@ -95,10 +109,10 @@ describe('planFill: the products', () => {
   it('reads a product that already holds exactly the fill as the same', () => {
     const before = rows()
     before.products[0].shipping = parcel(14, 26, 14, 50)
-    before.products[3].shipping = parcel(44, 21, 13, 25)
+    before.products[3].shipping = parcel(44, 13, 6, 25)
     for (const variant of before.variants.filter((v) => v.productId === 'p-rack')) {
       const size = variant.optionValues[1]
-      variant.shipping = size === 'Small' ? parcel(44, 21, 13, 25) : size === 'Medium' ? parcel(44, 28, 13, 35) : parcel(44, 36, 13, 45)
+      variant.shipping = size === 'Small' ? parcel(44, 13, 6, 25) : size === 'Medium' ? parcel(44, 13, 7, 35) : parcel(44, 13, 7, 45)
     }
     const plan = planFill(before)
     expect(lineOf(plan, 'the-harper').outcome).toBe('same')
@@ -133,7 +147,7 @@ describe('planFill: the products', () => {
     expect(lineOf(plan, 'bare')).toMatchObject({ outcome: 'refused', why: 'It has no variant.' })
   })
 
-  it('does not fill the shoe rack when its weights no longer line up with Size, or a size has no piece size', () => {
+  it('does not fill the shoe rack when its weights no longer line up with Size, or a size has no box given', () => {
     const odd = rows()
     odd.variants.find((v) => v.id === 'v-rack-Oak-Small')!.weightLb = 99
     expect(lineOf(planFill(odd), 'shoe-rack').outcome).toBe('refused')
@@ -146,10 +160,10 @@ describe('planFill: the products', () => {
 })
 
 describe('planFill: the settings', () => {
-  it('fills local delivery (10 miles, free) and handling ($0) where no row is, and never the ship-from', () => {
+  it('fills local delivery (10 miles, $20, free from $250) and handling ($0) where no row is, and never the ship-from', () => {
     const plan = planFill(rows())
     expect(plan.settings).toEqual([
-      { key: 'local_delivery', outcome: 'fill', value: JSON.stringify({ enabled: true, radiusMiles: 10, feeCents: 0 }) },
+      { key: 'local_delivery', outcome: 'fill', value: JSON.stringify({ enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: 25000 }) },
       { key: 'shipping_handling', outcome: 'fill', value: JSON.stringify({ cents: 0 }) },
       { key: 'ship_from', outcome: 'never', set: false },
     ])
@@ -167,16 +181,18 @@ describe('planFill: the settings', () => {
 })
 
 describe('summaryLines', () => {
-  it('says each product with its boxes, each one left and why, and the settings', () => {
+  it('says each product with its boxes, and the settings', () => {
     const lines = summaryLines(planFill(rows()))
     expect(lines).toContain('  the-harper: fill, 1 box, 14 × 26 × 14 in, 50 lb')
-    expect(lines).toContain('  wall-mounted-shelf: fill, 1 box, 47 × 26 × 12 in, 50 lb')
-    expect(lines).toContain('  shoe-rack: fill, boxes differ by Size: Small 44 × 21 × 13 in, 25 lb; Medium 44 × 28 × 13 in, 35 lb; Large 44 × 36 × 13 in, 45 lb')
-    expect(lines.find((line) => line.startsWith('  the-bookcase:'))).toBe(`  the-bookcase: left not set. ${LEFT_UNSET['the-bookcase']}`)
-    expect(lines).toContain('  local_delivery: fill (on, 10 miles, $0)')
+    expect(lines).toContain('  wall-mounted-shelf: fill, 1 box, 47 × 14 × 6 in, 50 lb')
+    expect(lines).toContain('  warped-corner-shelf: fill, 1 box, 50 × 34 × 6 in, 40 lb')
+    expect(lines).toContain('  corner-shelf-full: fill, 1 box, 72 × 34 × 8 in, 55 lb')
+    expect(lines).toContain('  the-bookcase: fill, 1 box, 78 × 15 × 9 in, 60 lb')
+    expect(lines).toContain('  shoe-rack: fill, boxes differ by Size: Small 44 × 13 × 6 in, 25 lb; Medium 44 × 13 × 7 in, 35 lb; Large 44 × 13 × 7 in, 45 lb')
+    expect(lines).toContain('  local_delivery: fill (on, 10 miles, $20, free from $250)')
     expect(lines).toContain('  shipping_handling: fill ($0)')
     expect(lines).toContain('  ship_from: never written here (the owner types it in Settings); NOT set yet')
-    expect(lines.at(-1)).toBe('To write: 4 products, 2 settings.')
+    expect(lines.at(-1)).toBe('To write: 7 products, 2 settings.')
   })
 
   it('holds no id of a product it fills', () => {
@@ -189,7 +205,7 @@ describe('statementsFor', () => {
 
   it('writes each product by the app\'s own two statements, between two guards, then the settings', () => {
     const statements = statementsFor(planFill(rows()))
-    expect(kinds(statements)).toEqual([...Array.from({ length: 4 }, () => ['lock', 'unset', 'write', 'landed'] as const).flat(), 'setting', 'setting'])
+    expect(kinds(statements)).toEqual([...Array.from({ length: 7 }, () => ['lock', 'unset', 'write', 'landed'] as const).flat(), 'setting', 'setting'])
     const at = statements.findIndex((s) => s.kind === 'lock' && s.params[0] === 'p-harper')
     const [lock, unset, write, landed] = statements.slice(at, at + 4)
     expect(lock.text).toMatch(/select id from catalog_products where id = \$1 for update/)
@@ -206,7 +222,7 @@ describe('statementsFor', () => {
   it('a setting is inserted only where no row is', () => {
     const setting = statementsFor(planFill(rows())).find((s) => s.kind === 'setting')!
     expect(setting.text).toMatch(/insert into settings \(key, value\) values \(\$1, \$2\) on conflict \(key\) do nothing/)
-    expect(setting.params).toEqual(['local_delivery', JSON.stringify({ enabled: true, radiusMiles: 10, feeCents: 0 })])
+    expect(setting.params).toEqual(['local_delivery', JSON.stringify({ enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: 25000 })])
   })
 
   it('has nothing to write once everything is set', () => {
@@ -287,7 +303,7 @@ describe('runFill', () => {
     expect(d.written).toHaveLength(1)
     expect(d.written[0]).toEqual(statementsFor(planFill(rows())))
     expect(lines).toContain('APPLY: this run writes to the database.')
-    expect(lines.at(-1)).toBe('Wrote 4 products, 2 settings.')
+    expect(lines.at(-1)).toBe('Wrote 7 products, 2 settings.')
   })
 
   it('--e2e goes to the tests\' own database, never the copy', async () => {

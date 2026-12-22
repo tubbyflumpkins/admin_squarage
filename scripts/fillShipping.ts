@@ -1,15 +1,16 @@
 /**
  * The body of `scripts/fill-shipping.ts`: a first shipping set-up on the copy, from what Shopify had. Shopify had a
- * weight for every variant and the size of the piece, never a box (it priced by weight alone), so this is a guess
- * the owner refines on each product's Shipping card: the piece plus 2 in a side, Shopify's weight, one box. The
- * owner's ruling of 2026-12-21: "good start on boxes, use that for now and I will refine later".
+ * weight for every variant and the size of the piece, never a box (it priced by weight alone), so this is a first
+ * set-up the owner refines on each product's Shipping card. The owner's rulings of 2026-12-21: "good start on
+ * boxes, use that for now and I will refine later", and for the Warped pieces, which ship flat ("all the pieces
+ * stacked with a box around it"), the boxes he gave.
  *
  * What it fills, and only where nothing is set:
- * - A product the Shipping card has a whole suggestion for: exactly what the card opens with (`suggestionFor`).
- * - A product whose size the card cannot read but which is named in PIECES: the same rule, from the piece's size
- *   written here. The shoe rack by Size, one box for each size.
- * - Never a product in LEFT_UNSET (no size, or too big for a parcel: a freight price is the owner's).
- * - Settings `local_delivery` (10 miles, free: the site's published policy) and `shipping_handling` ($0), only
+ * - A Warped piece named in FLAT_PACKS: its flat-pack box as given, at Shopify's weight. The shoe rack by Size,
+ *   one box for each size.
+ * - Any other product the Shipping card has a whole suggestion for: exactly what the card opens with
+ *   (`suggestionFor`: the piece plus 2 in a side, Shopify's weight, one box).
+ * - Settings `local_delivery` (10 miles, $20, free for orders of $250 or more) and `shipping_handling` ($0), only
  *   where no row is. Never `ship_from`: the owner types it.
  *
  * Every value passes the app's own check (`checkSetup`) and is written by the app's own statements (`lockProduct`,
@@ -30,25 +31,22 @@ import { sameValue } from './copyShippingSetup'
 import { RunnerError, hostLabelOf, requireHostForApply, safeErrorLine } from './migrations'
 
 /**
- * The size of a piece whose size text the card cannot read, as a size it can ("A x B x C in"): the piece, never a
- * box. From Shopify's own size fields ("45L x 24H x 10D"; the shoe rack's three sizes). `by` names the option
- * the sizes belong to; the weights must line up with that option too, or nothing is filled.
+ * The box a Warped piece ships in, flat-packed, in inches (length, width, height), as the owner gave them: the box
+ * itself, nothing added. The weight is Shopify's, from the variants. `by` names the option the boxes belong to;
+ * the weights must line up with that option too, or nothing is filled.
  */
-export type Piece = { size: string } | { by: string; sizes: Record<string, string> }
-export const PIECES: Record<string, Piece> = {
-  'wall-mounted-shelf': { size: '45 x 24 x 10 in' },
-  'shoe-rack': { by: 'Size', sizes: { Small: '42 x 19 x 11 in', Medium: '42 x 26 x 11 in', Large: '42 x 34 x 11 in' } },
+export type Sides = readonly [lengthIn: number, widthIn: number, heightIn: number]
+export type FlatPack = { box: Sides } | { by: string; boxes: Record<string, Sides> }
+export const FLAT_PACKS: Record<string, FlatPack> = {
+  'wall-mounted-shelf': { box: [47, 14, 6] },
+  'warped-corner-shelf': { box: [50, 34, 6] },
+  'corner-shelf-full': { box: [72, 34, 8] },
+  'the-bookcase': { box: [78, 15, 9] },
+  'shoe-rack': { by: 'Size', boxes: { Small: [44, 13, 6], Medium: [44, 13, 7], Large: [44, 13, 7] } },
 }
 
-/** Never filled, and why: said in the run's lines. */
-export const LEFT_UNSET: Record<string, string> = {
-  'the-bookcase': "Too big for a parcel assembled (75 x 75 x 10 in). Flat-packed boxes or a freight price are the owner's to give.",
-  'warped-corner-shelf': "Shopify has no size for it. Its box is the owner's to give.",
-  'corner-shelf-full': "Shopify has no size for it, and assembled it is too big for a parcel. Flat-packed boxes or a freight price are the owner's to give.",
-}
-
-/** The settings filled where no row is: the site's published policy (free within 10 miles), and no handling. */
-export const LOCAL_DELIVERY: LocalDelivery = { enabled: true, radiusMiles: 10, feeCents: 0 }
+/** The settings filled where no row is: local delivery within 10 miles at $20, free for orders of $250 or more (the owner, 2026-12-21), and no handling. */
+export const LOCAL_DELIVERY: LocalDelivery = { enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: 25_000 }
 export const HANDLING: Handling = { cents: 0 }
 
 /** The copy's database, by the first label of its host: its name and the eight characters Neon adds. Nothing else is ever written. */
@@ -62,10 +60,10 @@ export type FillRows = {
 }
 
 /**
- * fill: written. same: it already holds exactly this. kept: it holds something else, left alone. left: one of
- * LEFT_UNSET. refused: nothing to fill it with that the app's check takes (`why` says).
+ * fill: written. same: it already holds exactly this. kept: it holds something else, left alone.
+ * refused: nothing to fill it with that the app's check takes (`why` says).
  */
-export type ProductOutcome = 'fill' | 'same' | 'kept' | 'left' | 'refused'
+export type ProductOutcome = 'fill' | 'same' | 'kept' | 'refused'
 export type ProductLine = { id: string; handle: string; outcome: ProductOutcome; setup: SetupPlan | null; differByName: string | null; why: string | null }
 export type SettingLine = { key: string; outcome: 'fill'; value: string } | { key: string; outcome: 'kept' } | { key: string; outcome: 'never'; set: boolean }
 export type FillPlan = { products: ProductLine[]; settings: SettingLine[] }
@@ -75,21 +73,21 @@ const isSet = (value: unknown) => value !== null && value !== undefined
 type Product = FillRows['products'][number]
 type Variant = FillRows['variants'][number]
 
-/** What the card would open with, with the piece's size from PIECES where the size text gives none; or why not. */
+/**
+ * What is filled in, as the card's own text: what the card would open with, or, for a piece in FLAT_PACKS, the
+ * card's weights (so a weight that differs by one option still gets a box for each value) with the box as given
+ * in place of the card's sides. Or why not.
+ */
 function suggested(product: Product, variants: Variant[]): Suggestion | string {
-  const piece = PIECES[product.handle]
+  const pack = FLAT_PACKS[product.handle]
   const own = suggestionFor({ sizeText: product.sizeText, optionNames: product.optionNames, variants })
-  if (piece === undefined) return own
-  if ('size' in piece) return suggestionFor({ sizeText: piece.size, optionNames: product.optionNames, variants })
-  const index = product.optionNames.indexOf(piece.by)
-  if (index < 0 || own.differBy !== index) return `Its weights do not line up with ${piece.by}.`
-  return {
-    differBy: index,
-    groups: own.groups.map((group) => {
-      const mine = variants.filter((variant) => variant.optionValues[index] === group.value)
-      return { value: group.value, box: suggestionFor({ sizeText: piece.sizes[group.value ?? ''] ?? '', optionNames: [], variants: mine }).groups[0].box }
-    }),
-  }
+  if (pack === undefined) return own
+  // A value with no box given keeps blank sides, which the app's check refuses in its own words
+  const boxed = (sides: Sides | undefined, weight: string) => ({ length: String(sides?.[0] ?? ''), width: String(sides?.[1] ?? ''), height: String(sides?.[2] ?? ''), weight })
+  if ('box' in pack) return { differBy: own.differBy, groups: own.groups.map((group) => ({ value: group.value, box: boxed(pack.box, group.box.weight) })) }
+  const index = product.optionNames.indexOf(pack.by)
+  if (index < 0 || own.differBy !== index) return `Its weights do not line up with ${pack.by}.`
+  return { differBy: index, groups: own.groups.map((group) => ({ value: group.value, box: boxed(pack.boxes[group.value ?? ''], group.box.weight) })) }
 }
 
 /** What each variant holds after a save of this set-up: its value's list, or nothing. */
@@ -112,7 +110,6 @@ export function planFill(rows: FillRows): FillPlan {
       const held = isSet(product.shipping) || variants.some((variant) => isSet(variant.shipping))
       // What this would fill it with, or why it would not
       const fill = ((): SetupPlan | string => {
-        if (LEFT_UNSET[product.handle] !== undefined) return LEFT_UNSET[product.handle]
         if (variants.length === 0) return 'It has no variant.'
         const start = suggested(product, variants)
         if (typeof start === 'string') return start
@@ -125,7 +122,7 @@ export function planFill(rows: FillRows): FillPlan {
         return same ? line('same', fill) : line('kept')
       }
       if (typeof fill !== 'string') return line('fill', fill)
-      return line(LEFT_UNSET[product.handle] !== undefined ? 'left' : 'refused', null, fill)
+      return line('refused', null, fill)
     })
 
   const has = (key: string) => rows.settings.includes(key)
@@ -152,11 +149,11 @@ function setupWords(line: ProductLine): string {
 }
 
 const SETTING_WORDS: Record<string, string> = {
-  [LOCAL_DELIVERY_KEY]: `fill (${LOCAL_DELIVERY.enabled ? 'on' : 'off'}, ${LOCAL_DELIVERY.radiusMiles} miles, ${dollars(LOCAL_DELIVERY.feeCents)})`,
+  [LOCAL_DELIVERY_KEY]: `fill (${LOCAL_DELIVERY.enabled ? 'on' : 'off'}, ${LOCAL_DELIVERY.radiusMiles} miles, ${dollars(LOCAL_DELIVERY.feeCents)}${LOCAL_DELIVERY.freeFromCents === undefined ? '' : `, free from ${dollars(LOCAL_DELIVERY.freeFromCents)}`})`,
   [HANDLING_KEY]: `fill (${dollars(HANDLING.cents)})`,
 }
 
-/** What the run prints: handles, boxes, why a product is left, the settings, counts. Never an id of a row it fills. */
+/** What the run prints: handles, boxes, why a product is not filled, the settings, counts. Never an id of a row it fills. */
 export function summaryLines(plan: FillPlan): string[] {
   const lines = ['Products:']
   for (const line of plan.products) {
@@ -167,9 +164,7 @@ export function summaryLines(plan: FillPlan): string[] {
           ? `already holds this fill (${setupWords(line)})`
           : line.outcome === 'kept'
             ? 'set already, left alone'
-            : line.outcome === 'left'
-              ? `left not set. ${line.why}`
-              : `NOT filled. ${line.why}`
+            : `NOT filled. ${line.why}`
     lines.push(`  ${line.handle}: ${words}`)
   }
   lines.push('Settings:')
