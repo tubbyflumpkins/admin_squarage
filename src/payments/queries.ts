@@ -59,7 +59,6 @@ export async function refundRead(orderId: string): Promise<(RefundOrder & { numb
   const [row] = await db
     .select({
       number: orders.number,
-      paidDay: orders.paidDay,
       paidVia: orders.paidVia,
       paymentPendingAt: orders.paymentPendingAt,
       stripePaidCents: orders.stripePaidCents,
@@ -69,7 +68,7 @@ export async function refundRead(orderId: string): Promise<(RefundOrder & { numb
     .from(orders)
     .where(eq(orders.id, orderId))
     .limit(1)
-  return row ? { ...row, paidDay: row.paidDay as Day | null } : null
+  return row ?? null
 }
 
 const REFUNDED: Outcome = 'refunded'

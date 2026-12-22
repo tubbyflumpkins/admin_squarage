@@ -10,21 +10,39 @@ import { LINK_CLEARING, stripeHolds } from './rules'
 const money = (cents: number) => formatMoney(cents, { cents: 'always' })
 
 /** What the refund rules read of an order. */
-export type RefundOrder = Pick<Order, 'paidDay' | 'paidVia' | 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents'>
+export type RefundOrder = Pick<Order, 'paidVia' | 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents'>
 
-export const REFUND_NOT_STRIPE = 'This order was not paid through Stripe.'
+export const REFUND_NONE = 'Stripe holds no payment for this order.'
 export const REFUND_ALL_DONE = 'This payment is refunded in full.'
 
 /**
- * Why an order gets no Refund, or null when it does: it is paid, Stripe paid it (`paid_via` stripe: never an
- * order paid by hand, even one Stripe also took a stray payment for), no bank payment is clearing (the payment
- * stored would be the one on its way), and Stripe still holds money of it (stripeHolds: not refunded in full). A
- * cancelled order Stripe paid still gets one: cancelling refunds nothing.
+ * Why an order gets no Refund, or null when it does. The one rule: no bank payment is clearing (the payment
+ * stored would be the one on its way), and Stripe holds money on the order's stored payment (stripeHolds: it
+ * took some and has not refunded all of it). How the order itself was paid does not matter: an order Stripe
+ * paid, a cancelled one (cancelling refunds nothing), and every stray payment, which is money Stripe took on an
+ * order paid by hand (that customer paid twice), on a cancelled order never paid, or on one with no items. In
+ * each, Stripe holds a real person's money and the order holds that payment's id.
  */
 export function refundProblem(order: RefundOrder): string | null {
   if (order.paymentPendingAt !== null) return LINK_CLEARING
-  if (order.paidDay === null || order.paidVia !== 'stripe' || order.stripePaidCents === null) return REFUND_NOT_STRIPE
+  if ((order.stripePaidCents ?? 0) <= 0) return REFUND_NONE
   return stripeHolds(order) ? null : REFUND_ALL_DONE
+}
+
+/**
+ * Whether the money a refund gives back is a stray payment's: Stripe's payment is not how the order was paid
+ * (paid by hand, or not paid). Its words then name Stripe's payment, so nothing reads as refunding the cash.
+ */
+export const refundIsStray = (order: Pick<Order, 'paidVia'>): boolean => order.paidVia !== 'stripe'
+
+/**
+ * What a page offers of a refund: what is left and whether the payment is a stray one, or null when it offers
+ * none: the order gets no Refund, or payments are not connected (`connected`: the action would only refuse). The
+ * order's Receipt card and the Orders list both ask here.
+ */
+export function refundOffer(order: RefundOrder, connected: boolean): { leftCents: number; stray: boolean } | null {
+  const leftCents = connected ? refundLeft(order) : null
+  return leftCents === null ? null : { leftCents, stray: refundIsStray(order) }
 }
 
 /** What is left to refund of the order's Stripe payment, in cents; null when the order gets no Refund (refundProblem). */
@@ -33,6 +51,8 @@ export function refundLeft(order: RefundOrder): number | null {
 }
 
 export const REFUND_NO_AMOUNT = 'Type an amount to refund.'
+/** The amount field holds text that is no amount ("5,50", "1.105", "-5"): nothing may be sent while it does. */
+export const REFUND_UNREADABLE = 'That is not an amount.'
 
 /** Why this amount may not be refunded, or null: whole cents, more than nothing, no more than is left. */
 export function refundAmountProblem(leftCents: number, amountCents: number | null): string | null {
@@ -76,6 +96,23 @@ export const REFUND_REFUSED: Record<RefundRefusal, string> = {
   other: 'Stripe refused this refund. Look at the payment in Stripe.',
 }
 
+/** The order is not as the page that asked showed it: what is left to refund moved (a refund recorded meanwhile). */
+export const REFUND_CHANGED = 'This order changed. Look at it again.'
+export const REFUND_GONE = 'That order is gone.'
+/** A failure that is not Stripe's (the order could not be read, say): no refund was asked for. Never "did not save". */
+export const REFUND_FAILED = 'The refund could not be sent. Try again.'
+/** The browser's call never came back: the action may have run. */
+export const REFUND_UNREACHED = 'No answer came back. The refund may still have gone through. Look at the order before trying again.'
+
+/**
+ * Whether a refusal means the order is not what the asking page showed (it changed, is gone, holds nothing to
+ * refund any more, or a bank payment is clearing). The dialog's numbers are then old: it closes and the page says
+ * the words, so the next refund starts from what the order holds now.
+ */
+export function refundStale(message: string): boolean {
+  return message === REFUND_CHANGED || message === REFUND_GONE || message === REFUND_NONE || message === REFUND_ALL_DONE || message === LINK_CLEARING
+}
+
 /** Stripe gave no answer, or failed: whether the refund was made is not known. */
 export const REFUND_NO_ANSWER = 'Stripe did not answer. The refund may still have gone through. Look at the order in a minute before trying again.'
 /** Stripe repeats a failure it answered this very refund with earlier (it keeps an answer for a day). */
@@ -115,13 +152,28 @@ export function refundRefusalOf(error: unknown): RefundRefusal | null {
   return fields.param === 'amount' ? 'too_much' : 'other'
 }
 
-/** The dialog's title: "Refund $1.10 on order #0021?", or without the amount while none that can be refunded is typed. */
-export const refundTitle = (number: number, amountCents: number | null): string =>
-  amountCents === null ? `Refund order ${orderNumber(number)}?` : `Refund ${money(amountCents)} on order ${orderNumber(number)}?`
+/**
+ * The dialog's title: "Refund $1.10 on order #0021?", or without the amount while none that can be refunded is
+ * typed. A stray payment's names Stripe's payment: "Refund $1.10 of the Stripe payment on order #0021?".
+ */
+export function refundTitle(number: number, amountCents: number | null, stray = false): string {
+  const order = `on order ${orderNumber(number)}?`
+  if (stray) return amountCents === null ? `Refund the Stripe payment ${order}` : `Refund ${money(amountCents)} of the Stripe payment ${order}`
+  return amountCents === null ? `Refund order ${orderNumber(number)}?` : `Refund ${money(amountCents)} ${order}`
+}
 /** The dialog's button: "Refund $1.10". */
 export const refundButton = (amountCents: number | null): string => (amountCents === null ? 'Refund' : `Refund ${money(amountCents)}`)
-export const REFUND_UNDONE = 'It goes back to the way the customer paid. This cannot be undone.'
+/** Where the money goes, and that there is no way back. */
+export const refundUndone = (stray: boolean): string =>
+  stray ? 'It goes back to the way Stripe was paid. The order stays as it is. This cannot be undone.' : 'It goes back to the way the customer paid. This cannot be undone.'
+/** The Orders list's choice, in the money tag's menu: of the order's own payment, and of a stray one. */
+export const REFUND_CHOICE = 'Refund...'
+export const REFUND_STRAY_CHOICE = 'Refund Stripe payment...'
 /** Under the amount: the most that may be typed. */
 export const refundUpTo = (leftCents: number): string => `Up to ${money(leftCents)} can be refunded.`
-/** Said once Stripe took the refund, until the webhook has recorded it. */
-export const refundSentLine = (amountCents: number): string => `Refund of ${money(amountCents)} sent. It shows here once Stripe confirms it.`
+/**
+ * Said once Stripe took the refund, until the webhook has recorded it. `already`: Stripe only repeated its
+ * answer to this very refund (asked before, and not yet recorded here), so no second one was made.
+ */
+export const refundSentLine = (amountCents: number, already = false): string =>
+  already ? `Stripe already has this refund of ${money(amountCents)}. It shows here once Stripe confirms it.` : `Refund of ${money(amountCents)} sent. It shows here once Stripe confirms it.`

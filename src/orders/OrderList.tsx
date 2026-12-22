@@ -78,9 +78,10 @@ const EMPTY: Record<ListTab, { title: string; hint?: string }> = {
  * first. The money, in its column, does what the order's own page does and nothing it refuses (moneyMenu,
  * list.ts): a way it was paid marks it paid in full today, with the page's own action, asked once first when
  * the payment could not be taken back (PayConfirmDialog); "Mark paid..." (a bank payment clearing), "Not paid
- * after all..." and "Refund..." (an order Stripe paid that still holds money) open the page's own dialogs. A
- * refund sent is said in a toast and in the tag's menu, which offers no second one until the rows show it
- * (useRefundSent). Where there is nothing to pick the tag is plain. A cancelled order has no step to set and no
+ * after all..." and "Refund..." (Stripe holds money on the order: its own payment, or a stray one, whose choice
+ * names Stripe's payment) open the page's own dialogs. A refund sent is said in a toast and in the tag's menu,
+ * which offers no second one until the rows show it (useRefundSent); a refusal that says the row is behind the
+ * order closes the dialog and is a toast. Where there is nothing to pick the tag is plain. A cancelled order has no step to set and no
  * money to mark.
  */
 export default function OrderList({ rows, tab, today }: { rows: readonly OrderSummary[]; tab: ListTab; today: Day }) {
@@ -112,7 +113,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
   function act(row: OrderSummary, what: MoneyAct) {
     if (what.kind === 'ask_pay') return setMoney({ kind: 'pay', row })
     if (what.kind === 'ask_unpay') return setMoney({ kind: 'unpay', row })
-    if (what.kind === 'ask_refund') return row.refundLeftCents !== null && setRefunding({ id: row.id, number: row.number, leftCents: row.refundLeftCents })
+    if (what.kind === 'ask_refund') return row.refundLeftCents !== null && setRefunding({ id: row.id, number: row.number, leftCents: row.refundLeftCents, stray: row.refundStray })
     // A payment that could not be taken back asks once first; one that could is saved at the pick
     if (what.final) return setPaying({ id: row.id, number: row.number, totalCents: row.totalCents, via: what.via })
     pay(row.id, what.via)
@@ -124,12 +125,12 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
     // A status just picked here that the rows do not hold yet: whether its payment could be taken back is not
     // known until they come back, so it asks first
     const final = row.payIsFinal || steps.shown(row.id, row.step) !== row.step
-    const sentCents = refunds.sentFor(row.id)
+    const sent = refunds.sentFor(row.id)
     // A refund sent and not yet in the rows: the tag says so and offers nothing until it is
     const menu = moneys.saving(row.id)
       ? { choices: [], note: null }
-      : sentCents !== null
-        ? { choices: [], note: refundSentLine(sentCents) }
+      : sent !== null
+        ? { choices: [], note: refundSentLine(sent.cents, sent.already) }
         : moneyMenu({ ...row, money: mark, payIsFinal: final })
     return (
       <PillMenu
@@ -203,11 +204,13 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
       <RefundDialog
         asking={refunding}
         onClose={() => setRefunding(null)}
-        onSent={(cents) => {
+        onSent={(cents, already) => {
           if (!refunding) return
-          refunds.noteSent(refunding.id, cents)
-          toast.show(refundSentLine(cents))
+          refunds.noteSent(refunding.id, cents, already)
+          toast.show(refundSentLine(cents, already))
         }}
+        // The order is not what the row showed: the dialog has closed, and the rows are being read afresh
+        onStale={(message) => toast.show(message, 'danger')}
       />
       <PayConfirmDialog
         asking={paying}

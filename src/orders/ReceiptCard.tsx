@@ -6,7 +6,7 @@ import { PICKER_WIDTH } from '@/catalog/DesignPicker'
 import ProductPicker from '@/catalog/ProductPicker'
 import Button from '@/kit/Button'
 import Card from '@/kit/Card'
-import { dayOfInstant, formatDay, type Day } from '@/kit/days'
+import { dayOfInstant, type Day } from '@/kit/days'
 import Dialog, { DialogActions, DialogBody } from '@/kit/Dialog'
 import Divider from '@/kit/Divider'
 import MoneyField from '@/kit/MoneyField'
@@ -23,7 +23,7 @@ import Toggle from '@/kit/Toggle'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { stopWaitingForPayment } from '@/payments/actions'
-import { refundLeft, refundSentLine } from '@/payments/refund'
+import { refundOffer, refundSentLine } from '@/payments/refund'
 import RefundDialog from '@/payments/RefundDialog'
 import { strayPayment, stripeDifference } from '@/payments/rules'
 import { useRefundSent } from '@/payments/useRefundSent'
@@ -33,6 +33,7 @@ import { collectionChoices, type Order } from './order'
 import PaidDialog from './PaidDialog'
 import PayLinkLine, { type PayLink } from './PayLinkLine'
 import { discountAmount, draftOf, draftTotals, pickedLine, receiptInput, receiptView, sameDraft, stripeWarning, typedLine, withoutLine, type Draft, type DraftLine } from './receipt'
+import { whenDay } from './rules'
 
 type ReceiptOrder = Pick<
   Order,
@@ -238,11 +239,13 @@ function StopWaiting({ orderId }: { orderId: string }) {
  * $110.00."); a cancelled order never paid has the line alone. Under the total, what can be done about the money:
  * not paid, the one button that marks it paid (asking first while a bank payment is clearing, when a quiet Stop
  * waiting sits beside it) and its payment link as a quiet line. A cancelled order offers neither. Money Stripe
- * took that is not the order's payment (strayPayment: paid another way, or cancelled) and not yet all refunded
- * is said in red, with what is still to refund once part of it was. An order Stripe paid that still holds money
- * (refundLeft; a cancelled one too) has Refund there, under the sums, which asks first (RefundDialog); sent, the
- * card says so and offers no second one until the order shows it (useRefundSent: the webhook records a refund,
- * not this page). Any other stray payment is refunded in Stripe, and the line says so. On an order
+ * took that is not the order's payment (strayPayment: paid another way, not paid, or cancelled) and not yet all
+ * refunded is said in red, with what is still to refund once part of it was. Any order Stripe holds money of
+ * has Refund (refundOffer; none while payments are not connected), which asks first (RefundDialog): under the
+ * sums for an order Stripe paid, on the red line for a stray payment, so it never reads as refunding the cash
+ * (the dialog names Stripe's payment then). Sent, the card says so and offers no second one until the order
+ * shows it (useRefundSent: the webhook records a refund, not this page); refused because the order is not what
+ * the card showed, the words are said under the sums until Refund is asked again. On an order
  * Stripe paid, an amount other than the total is said there too (stripeDifference). `products` is the catalog
  * as plain data for the form's picker, `collections` its collection titles, `payLink` what the page read about
  * the link, `refundedDay` the day the last refund was recorded when the page knows it.
@@ -266,6 +269,8 @@ export default function ReceiptCard({
   const [picking, setPicking] = useState(false)
   const [paying, setPaying] = useState(false)
   const [refunding, setRefunding] = useState(false)
+  // Words of a refund refused because the order is not what this card showed; said under the sums until Refund is asked again
+  const [refused, setRefused] = useState<string | null>(null)
   const refunds = useRefundSent(() => order.refundedCents ?? 0)
   const close = () => {
     setOpen(false)
@@ -277,14 +282,25 @@ export default function ReceiptCard({
   const differs = stripeDifference(order)
   const mark = moneyMarkOf(order)
   const clearing = order.paidDay === null && order.paymentPendingAt !== null
-  const strayOn = order.stripePaidAt ? ` on ${formatDay(dayOfInstant(order.stripePaidAt), today)}` : ''
+  const strayOn = order.stripePaidAt ? ` ${whenDay(dayOfInstant(order.stripePaidAt), today)}` : ''
   // What Refund may give back; none while payments are not connected. A refund sent and not yet shown waits its turn
-  const left = payLink.connected ? refundLeft(order) : null
-  const sentCents = refunds.sentFor(order.id)
+  const offer = refundOffer(order, payLink.connected)
+  const sent = refunds.sentFor(order.id)
   const mayPay = order.paidDay === null && !order.cancelled
-  const mayRefund = left !== null && sentCents === null
+  const mayRefund = offer !== null && sent === null
+  // Refund sits where the money it gives back is said: on the red line of a stray payment, else under the sums
+  const refundButton = mayRefund && (
+    <Button
+      onClick={() => {
+        setRefused(null)
+        setRefunding(true)
+      }}
+    >
+      Refund
+    </Button>
+  )
   // What sits under the sums; with none of it the card ends at the total
-  const under = mayPay || mayRefund || sentCents !== null || stray !== null || differs !== null
+  const under = mayPay || mayRefund || sent !== null || refused !== null || stray !== null || differs !== null
   return (
     <Card title="Receipt" action={<Button size="sm" onClick={() => setOpen(true)}>Edit</Button>}>
       <div className="flex flex-col gap-4">
@@ -297,7 +313,7 @@ export default function ReceiptCard({
         {under && <Divider />}
         {under && (
           <div className="flex flex-col gap-3">
-            {(mayPay || mayRefund) && (
+            {(mayPay || (mayRefund && !stray)) && (
               <div className="flex flex-wrap justify-end gap-2">
                 {mayPay && clearing && <StopWaiting orderId={order.id} />}
                 {mayPay && (
@@ -305,17 +321,20 @@ export default function ReceiptCard({
                     Mark paid
                   </Button>
                 )}
-                {mayRefund && <Button onClick={() => setRefunding(true)}>Refund</Button>}
+                {!stray && refundButton}
               </div>
             )}
-            {sentCents !== null && <Text tone="muted">{refundSentLine(sentCents)}</Text>}
             {stray && (
-              <Text tone="danger">
-                Stripe took {money(stray.takenCents)}
-                {strayOn}.{' '}
-                {stray.refundedCents > 0 ? `${money(stray.leftCents)} is still to refund.` : left !== null ? 'It is still to refund.' : 'Refund it in Stripe.'}
-              </Text>
+              <div role="group" aria-label="Stripe payment" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <Text tone="danger">
+                  Stripe took {money(stray.takenCents)}
+                  {strayOn}. {stray.refundedCents > 0 ? `${money(stray.leftCents)} is still to refund.` : 'It is still to refund.'}
+                </Text>
+                {refundButton}
+              </div>
             )}
+            {sent !== null && <Text tone="muted">{refundSentLine(sent.cents, sent.already)}</Text>}
+            {refused !== null && <Notice tone="danger">{refused}</Notice>}
             {differs && (
               <Text tone="danger">
                 Stripe took {money(differs.takenCents)}. The order&apos;s total is {money(differs.totalCents)}.
@@ -330,9 +349,10 @@ export default function ReceiptCard({
       </Dialog>
       <PaidDialog orderId={order.id} today={today} clearing={clearing} open={paying} onClose={() => setPaying(false)} />
       <RefundDialog
-        asking={refunding && left !== null ? { id: order.id, number: order.number, leftCents: left } : null}
+        asking={refunding && offer !== null ? { id: order.id, number: order.number, ...offer } : null}
         onClose={() => setRefunding(false)}
-        onSent={(cents) => refunds.noteSent(order.id, cents)}
+        onSent={(cents, already) => refunds.noteSent(order.id, cents, already)}
+        onStale={setRefused}
       />
     </Card>
   )

@@ -7,6 +7,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 export const REFUND_REFRESH_MS = 3_000
 export const REFUND_REFRESH_LIMIT_MS = 60_000
 
+/** A refund sent and not yet shown: its cents, and whether Stripe only repeated one it already had (refundSentLine says either). */
+export type SentRefund = { cents: number; already: boolean }
+
 /**
  * Refunds sent from this page that the order does not show yet. Admin only asks Stripe for a refund; the
  * webhook's `charge.refunded` records it a moment later, and nothing tells an open page. So the page keeps what
@@ -16,13 +19,13 @@ export const REFUND_REFRESH_LIMIT_MS = 60_000
  * the tab is shown, the page is read again every REFUND_REFRESH_MS, for at most REFUND_REFRESH_LIMIT_MS after the
  * last one was sent; after that the words stay until the page is next read.
  */
-export function useRefundSent(markOf: (orderId: string) => number | null): { sentFor: (orderId: string) => number | null; noteSent: (orderId: string, cents: number) => void } {
+export function useRefundSent(markOf: (orderId: string) => number | null): { sentFor: (orderId: string) => SentRefund | null; noteSent: (orderId: string, cents: number, already: boolean) => void } {
   const router = useRouter()
-  const [sent, setSent] = useState<ReadonlyMap<string, { cents: number; mark: number | null }>>(new Map())
+  const [sent, setSent] = useState<ReadonlyMap<string, SentRefund & { mark: number | null }>>(new Map())
   const until = useRef(0)
   const sentFor = (orderId: string) => {
     const one = sent.get(orderId)
-    return one && markOf(orderId) === one.mark ? one.cents : null
+    return one && markOf(orderId) === one.mark ? { cents: one.cents, already: one.already } : null
   }
   const waiting = [...sent.keys()].some((orderId) => sentFor(orderId) !== null)
 
@@ -40,9 +43,9 @@ export function useRefundSent(markOf: (orderId: string) => number | null): { sen
   useEffect(() => {
     read.current = markOf
   })
-  const noteSent = useCallback((orderId: string, cents: number) => {
+  const noteSent = useCallback((orderId: string, cents: number, already: boolean) => {
     until.current = Date.now() + REFUND_REFRESH_LIMIT_MS
-    setSent((now) => new Map(now).set(orderId, { cents, mark: read.current(orderId) }))
+    setSent((now) => new Map(now).set(orderId, { cents, already, mark: read.current(orderId) }))
   }, [])
   return { sentFor, noteSent }
 }

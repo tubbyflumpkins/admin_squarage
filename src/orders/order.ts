@@ -113,8 +113,10 @@ export type OrderSummary = {
   stripeHolds: boolean
   /** Of an order not paid: whether marking it paid could not be taken back (payIsFinal, rules.ts). False of any other. */
   payIsFinal: boolean
-  /** Of an order Stripe paid that still holds money: the cents left to refund (refundLeft, payments/refund.ts). Null: it gets no Refund. */
+  /** Of an order Stripe holds money of that the list can give back: the cents left to refund (refundOffer, payments/refund.ts). Null: the row offers no Refund. */
   refundLeftCents: number | null
+  /** Whether that money is a stray payment's (not how the order was paid): its words then name Stripe's payment. False with nothing to refund. */
+  refundStray: boolean
 }
 
 /**

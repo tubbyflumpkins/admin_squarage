@@ -1,11 +1,12 @@
 import {
-  REFUND_ALL_DONE, REFUND_KEYS, REFUND_NO_AMOUNT, REFUND_NOT_STRIPE, REFUND_REFUSED, REFUND_UNDONE, refundAmountProblem, refundButton, refundKey, refundLeft,
-  refundProblem, refundRefusalOf, refundSentLine, refundTitle, refundUpTo, type RefundOrder,
+  REFUND_ALL_DONE, REFUND_CHANGED, REFUND_CHOICE, REFUND_FAILED, REFUND_GONE, REFUND_KEYS, REFUND_NO_AMOUNT, REFUND_NO_ANSWER, REFUND_NONE, REFUND_REFUSED, REFUND_STRAY_CHOICE,
+  REFUND_UNREACHED, REFUND_UNREADABLE, refundAmountProblem, refundButton, refundIsStray, refundKey, refundLeft, refundOffer, refundProblem, refundRefusalOf, refundSentLine, refundStale,
+  refundTitle, refundUndone, refundUpTo, type RefundOrder,
 } from './refund'
 import { LINK_CLEARING } from './rules'
 
 /** An order Stripe paid $50.00 for, nothing refunded. */
-const paid: RefundOrder = { paidDay: '2026-12-20', paidVia: 'stripe', paymentPendingAt: null, stripePaidCents: 5000, refundedCents: null }
+const paid: RefundOrder = { paidVia: 'stripe', paymentPendingAt: null, stripePaidCents: 5000, refundedCents: null }
 
 describe('which orders get Refund, and what is left', () => {
   test('paid by Stripe with money still held: all of it, or what a part refund left', () => {
@@ -21,28 +22,42 @@ describe('which orders get Refund, and what is left', () => {
     expect(refundProblem({ ...paid, refundedCents: 5000 })).toBe(REFUND_ALL_DONE)
   })
 
-  test('paid by hand: never, even when Stripe also took money for it (a stray payment is refunded in Stripe)', () => {
-    for (const paidVia of ['cash', 'transfer', 'shopify', 'other'] as const) {
-      expect(refundLeft({ ...paid, paidVia, stripePaidCents: null })).toBeNull()
-      expect(refundLeft({ ...paid, paidVia })).toBeNull()
-      expect(refundProblem({ ...paid, paidVia })).toBe(REFUND_NOT_STRIPE)
+  test('a stray payment (Stripe took money on an order paid by hand, or on one not paid: cancelled, or with no items) is refunded too: what Stripe holds', () => {
+    for (const paidVia of ['cash', 'transfer', 'shopify', 'other', null] as const) {
+      expect(refundProblem({ ...paid, paidVia })).toBeNull()
+      expect(refundLeft({ ...paid, paidVia })).toBe(5000)
+      expect(refundLeft({ ...paid, paidVia, refundedCents: 1250 })).toBe(3750)
+      expect(refundProblem({ ...paid, paidVia, refundedCents: 5000 })).toBe(REFUND_ALL_DONE)
+      expect(refundIsStray({ paidVia })).toBe(true)
     }
+    expect(refundIsStray({ paidVia: 'stripe' })).toBe(false)
   })
 
-  test('not paid, or Stripe took nothing: never', () => {
-    expect(refundLeft({ ...paid, paidDay: null, paidVia: null })).toBeNull()
-    expect(refundLeft({ ...paid, stripePaidCents: null })).toBeNull()
-    expect(refundProblem({ ...paid, paidDay: null, paidVia: null, stripePaidCents: null })).toBe(REFUND_NOT_STRIPE)
-    expect(refundProblem({ ...paid, stripePaidCents: null })).toBe(REFUND_NOT_STRIPE)
+  test('Stripe took nothing: never, however the order was paid', () => {
+    for (const paidVia of ['stripe', 'cash', null] as const) {
+      expect(refundLeft({ ...paid, paidVia, stripePaidCents: null })).toBeNull()
+      expect(refundLeft({ ...paid, paidVia, stripePaidCents: 0 })).toBeNull()
+      expect(refundProblem({ ...paid, paidVia, stripePaidCents: null })).toBe(REFUND_NONE)
+    }
+    expect(REFUND_NONE).toBe('Stripe holds no payment for this order.')
   })
 
   test('a bank payment still clearing: never (the stored payment is the one on its way)', () => {
-    const clearing = { ...paid, paidDay: null, paidVia: null, stripePaidCents: null, paymentPendingAt: new Date('2026-12-20T10:00:00Z') }
+    const clearing = { ...paid, paidVia: null, stripePaidCents: null, paymentPendingAt: new Date('2026-12-20T10:00:00Z') }
     expect(refundLeft(clearing)).toBeNull()
     expect(refundProblem(clearing)).toBe(LINK_CLEARING)
     expect(refundLeft({ ...paid, paymentPendingAt: new Date('2026-12-20T10:00:00Z') })).toBeNull()
     expect(refundProblem({ ...paid, paymentPendingAt: new Date('2026-12-20T10:00:00Z') })).toBe(LINK_CLEARING)
   })
+})
+
+test('what a page offers: what is left and whether it is a stray payment\'s; nothing while payments are not connected (the press would only be refused)', () => {
+  expect(refundOffer(paid, true)).toEqual({ leftCents: 5000, stray: false })
+  expect(refundOffer({ ...paid, paidVia: 'cash', refundedCents: 1000 }, true)).toEqual({ leftCents: 4000, stray: true })
+  expect(refundOffer({ ...paid, paidVia: null }, true)).toEqual({ leftCents: 5000, stray: true })
+  expect(refundOffer(paid, false)).toBeNull()
+  expect(refundOffer({ ...paid, refundedCents: 5000 }, true)).toBeNull()
+  expect(refundOffer({ ...paid, stripePaidCents: null }, true)).toBeNull()
 })
 
 describe('the amount typed', () => {
@@ -137,7 +152,33 @@ test('the dialog\'s words: the amount in the title and on the button, with cents
   expect(refundTitle(21, null)).toBe('Refund order #0021?')
   expect(refundButton(110)).toBe('Refund $1.10')
   expect(refundButton(null)).toBe('Refund')
-  expect(REFUND_UNDONE).toBe('It goes back to the way the customer paid. This cannot be undone.')
+  expect(refundUndone(false)).toBe('It goes back to the way the customer paid. This cannot be undone.')
   expect(refundUpTo(3750)).toBe('Up to $37.50 can be refunded.')
   expect(refundSentLine(110)).toBe('Refund of $1.10 sent. It shows here once Stripe confirms it.')
+  expect(REFUND_CHOICE).toBe('Refund...')
+  expect(REFUND_UNREADABLE).toBe('That is not an amount.')
+})
+
+test('a stray payment\'s words name Stripe\'s payment, so nothing reads as refunding the cash the order was paid with', () => {
+  expect(refundTitle(21, 110, true)).toBe('Refund $1.10 of the Stripe payment on order #0021?')
+  expect(refundTitle(21, null, true)).toBe('Refund the Stripe payment on order #0021?')
+  expect(refundUndone(true)).toBe('It goes back to the way Stripe was paid. The order stays as it is. This cannot be undone.')
+  expect(REFUND_STRAY_CHOICE).toBe('Refund Stripe payment...')
+})
+
+test('a refund Stripe only repeats (it had it already) is said as that, not as sent again', () => {
+  expect(refundSentLine(110, true)).toBe('Stripe already has this refund of $1.10. It shows here once Stripe confirms it.')
+})
+
+test('the refusals that mean the order is not what the page showed: the dialog closes and the page says them', () => {
+  for (const words of [REFUND_CHANGED, REFUND_GONE, REFUND_NONE, REFUND_ALL_DONE, LINK_CLEARING]) expect([words, refundStale(words)]).toEqual([words, true])
+  for (const words of [REFUND_REFUSED.disputed, REFUND_REFUSED.already_refunded, REFUND_NO_ANSWER, REFUND_UNREACHED, REFUND_FAILED, 'Only $1.10 is left to refund.', REFUND_NO_AMOUNT]) expect([words, refundStale(words)]).toEqual([words, false])
+  expect(REFUND_CHANGED).toBe('This order changed. Look at it again.')
+  expect(REFUND_GONE).toBe('That order is gone.')
+})
+
+test('a failure that is not Stripe\'s never says "did not save": nothing is saved by a refund', () => {
+  expect(REFUND_FAILED).toBe('The refund could not be sent. Try again.')
+  expect(REFUND_UNREACHED).toBe('No answer came back. The refund may still have gone through. Look at the order before trying again.')
+  for (const words of [REFUND_FAILED, REFUND_UNREACHED, REFUND_NO_ANSWER]) expect(words).not.toMatch(/save/)
 })

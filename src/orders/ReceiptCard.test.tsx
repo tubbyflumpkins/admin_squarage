@@ -143,7 +143,7 @@ describe('Refund, on an order Stripe paid', () => {
   const SENT = 'Refund of $1,040.50 sent. It shows here once Stripe confirms it.'
   beforeEach(() => {
     // (braces: a hook that hands back a function has it called as its cleanup)
-    vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050 } })
+    vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, already: false } })
   })
 
   test('Refund sits under the receipt\'s sums, in the same card, and asks first, with all that is left filled in', async () => {
@@ -164,7 +164,7 @@ describe('Refund, on an order Stripe paid', () => {
     const { rerender } = render(card({ order: paid(took) }))
     await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
     await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
-    expect(refundOrder).toHaveBeenCalledExactlyOnceWith({ id: 'o1', amountCents: 104_050 })
+    expect(refundOrder).toHaveBeenCalledExactlyOnceWith({ id: 'o1', amountCents: 104_050, leftCents: 104_050 })
     expect(await screen.findByText(SENT)).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(refund()).toBeNull()
@@ -183,24 +183,109 @@ describe('Refund, on an order Stripe paid', () => {
     expect(within(screen.getByRole('dialog', { name: 'Refund $1,000.00 on order #0102?' })).getByLabelText('Amount')).toHaveValue('$1,000')
   })
 
-  test('no Refund on an order paid by hand (even one Stripe also took money for), not paid, clearing, refunded in full, or with payments not connected', () => {
-    const none = [
-      paid(), paid({ stripePaidCents: 104_050, stripePaidAt: took.stripePaidAt }), order(), order({ paymentPendingAt: new Date('2026-12-09T18:00:00Z') }),
-      paid({ ...took, refundedCents: 104_050 }), order({ cancelled: true, stripePaidCents: 104_050 }),
-    ]
+  test('no Refund on an order Stripe holds no money of (paid by hand, not paid, refunded in full), one still clearing, or with payments not connected', () => {
+    const none = [paid(), order(), order({ paymentPendingAt: new Date('2026-12-09T18:00:00Z') }), paid({ ...took, refundedCents: 104_050 }), order({ cancelled: true })]
     const { rerender } = render(card({ order: none[0] }))
     for (const one of none) {
       rerender(card({ order: one }))
       expect(refund()).toBeNull()
     }
-    rerender(card({ order: paid(took), payLink: { ...LINK, connected: false } }))
+    for (const one of [paid(took), paid({ ...took, paidVia: 'cash' })]) {
+      rerender(card({ order: one, payLink: { ...LINK, connected: false } }))
+      expect(refund()).toBeNull()
+    }
+  })
+
+  test('a refund Stripe only repeated is said as one it already has, not as sent again', async () => {
+    vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, already: true } })
+    render(card({ order: paid(took) }))
+    await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
+    expect(await screen.findByText('Stripe already has this refund of $1,040.50. It shows here once Stripe confirms it.')).toBeInTheDocument()
+    expect(screen.queryByText(SENT)).toBeNull()
     expect(refund()).toBeNull()
   })
 
-  test('a cancelled order Stripe paid: its money is said in red as still to refund, and Refund is there (cancelling refunds nothing)', () => {
-    render(card({ order: paid({ ...took, cancelled: true }) }))
-    expect(screen.getByText('Stripe took $1,040.50 on Dec 5. It is still to refund.')).toHaveClass('text-squarage-red')
-    expect(refund()).not.toBeNull()
+  test('the order is not what the card showed (a refund was recorded since): the dialog closes and the card says so under the sums, until Refund is asked again', async () => {
+    vi.mocked(refundOrder).mockResolvedValue({ ok: false, message: 'This order changed. Look at it again.' })
+    const { rerender } = render(card({ order: paid(took) }))
+    await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
+    const said = await screen.findByRole('alert')
+    expect(said).toHaveTextContent('This order changed. Look at it again.')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByText(SENT)).toBeNull()
+    // the page comes back with what the order holds: the words outlive it, and Refund starts from the new amount
+    rerender(card({ order: paid({ ...took, refundedCents: 4_050 }) }))
+    expect(screen.getByRole('alert')).toHaveTextContent('This order changed. Look at it again.')
+    await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+    expect(screen.queryByText('This order changed. Look at it again.')).toBeNull()
+    expect(within(screen.getByRole('dialog', { name: 'Refund $1,000.00 on order #0102?' })).getByLabelText('Amount')).toHaveValue('$1,000')
+  })
+
+  describe('a stray payment: money Stripe holds that is not how the order was paid', () => {
+    const strayLine = () => screen.getByRole('group', { name: 'Stripe payment' })
+    const strayRefund = () => within(strayLine()).queryByRole('button', { name: 'Refund' })
+
+    test('an order paid by hand that Stripe also took money for (that customer paid twice): Refund is on the red line, and its dialog names Stripe\'s payment', async () => {
+      render(card({ order: paid({ ...took, paidVia: 'cash' }) }))
+      expect(state()).toEqual(['Paid', 'Paid in cash on Dec 5.'])
+      expect(within(strayLine()).getByText('Stripe took $1,040.50 on Dec 5. It is still to refund.')).toHaveClass('text-squarage-red')
+      // one Refund, and it is the line's: nothing under the sums that could read as refunding the cash
+      expect(screen.getAllByRole('button', { name: 'Refund' })).toEqual([strayRefund()])
+      await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+      const dialog = screen.getByRole('dialog', { name: 'Refund $1,040.50 of the Stripe payment on order #0102?' })
+      expect(within(dialog).getByText('It goes back to the way Stripe was paid. The order stays as it is. This cannot be undone.')).toBeInTheDocument()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Refund $1,040.50' }))
+      expect(refundOrder).toHaveBeenCalledExactlyOnceWith({ id: 'o1', amountCents: 104_050, leftCents: 104_050 })
+      expect(await screen.findByText(SENT)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Refund' })).toBeNull()
+      // the order stays paid in cash
+      expect(state()).toEqual(['Paid', 'Paid in cash on Dec 5.'])
+    })
+
+    test('part of it refunded: the line says what is left, and that is what Refund gives back', async () => {
+      render(card({ order: paid({ ...took, paidVia: 'transfer', refundedCents: 4_050 }) }))
+      expect(within(strayLine()).getByText('Stripe took $1,040.50 on Dec 5. $1,000.00 is still to refund.')).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+      expect(screen.getByRole('dialog', { name: 'Refund $1,000.00 of the Stripe payment on order #0102?' })).toBeInTheDocument()
+    })
+
+    test('an order not paid that Stripe holds money on: Mark paid stays, and Refund is the red line\'s', () => {
+      render(card({ order: order({ stripePaidCents: 104_050, stripePaidAt: took.stripePaidAt }) }))
+      expect(state()).toEqual(['Unpaid', 'Not paid yet.'])
+      expect(screen.getByRole('button', { name: 'Mark paid' })).toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: 'Refund' })).toEqual([strayRefund()])
+    })
+
+    test.each([
+      ['a cancelled order never paid', () => order({ cancelled: true, stripePaidCents: 104_050, stripePaidAt: took.stripePaidAt })],
+      ['an order with no items', () => order({ items: [], stripePaidCents: 104_050, stripePaidAt: took.stripePaidAt })],
+    ])('%s that Stripe holds money on gets Refund too: Stripe holds a real person\'s money', async (_, of) => {
+      render(card({ order: of() }))
+      expect(screen.getAllByRole('button', { name: 'Refund' })).toEqual([strayRefund()])
+      await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+      expect(screen.getByRole('dialog', { name: 'Refund $1,040.50 of the Stripe payment on order #0102?' })).toBeInTheDocument()
+    })
+
+    test('a cancelled order Stripe paid: its money is said in red as still to refund, with Refund on that line (cancelling refunds nothing); the payment is the order\'s own, so the dialog says so', async () => {
+      render(card({ order: paid({ ...took, cancelled: true }) }))
+      expect(within(strayLine()).getByText('Stripe took $1,040.50 on Dec 5. It is still to refund.')).toHaveClass('text-squarage-red')
+      expect(screen.getAllByRole('button', { name: 'Refund' })).toEqual([strayRefund()])
+      await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+      expect(screen.getByRole('dialog', { name: 'Refund $1,040.50 on order #0102?' })).toBeInTheDocument()
+    })
+
+    test('money Stripe took today is said as "today", in a sentence', () => {
+      render(card({ order: paid({ ...took, paidVia: 'cash', stripePaidAt: new Date('2026-12-10T18:00:00Z') }) }))
+      expect(within(strayLine()).getByText('Stripe took $1,040.50 today. It is still to refund.')).toBeInTheDocument()
+    })
+
+    test('with payments not connected the line is there and has no Refund', () => {
+      render(card({ order: paid({ ...took, paidVia: 'cash' }), payLink: { ...LINK, connected: false } }))
+      expect(within(strayLine()).getByText('Stripe took $1,040.50 on Dec 5. It is still to refund.')).toBeInTheDocument()
+      expect(refund()).toBeNull()
+    })
   })
 
   describe('the page reads itself again while a sent refund is not shown yet', () => {
@@ -250,7 +335,7 @@ test('a cancelled order that was never paid says Not paid and offers nothing', (
 test('money Stripe took on an order paid another way, or cancelled, is said in red until it is refunded', () => {
   // Stripe took $1,040.50 on Dec 9 (an instant late in the studio's day) for an order since paid by transfer
   const took = { stripePaidCents: 104_050, stripePaidAt: new Date('2026-12-10T06:30:00Z') }
-  const STRAY = 'Stripe took $1,040.50 on Dec 9. Refund it in Stripe.'
+  const STRAY = 'Stripe took $1,040.50 on Dec 9. It is still to refund.'
   const { rerender } = render(card({ order: paid(took) }))
   expect(screen.getByText(STRAY)).toHaveClass('text-squarage-red')
   rerender(card({ order: order({ ...took, cancelled: true }) }))
@@ -542,5 +627,5 @@ test('drawn by the server on one day and zone and by the browser on another: the
   // day said is the studio's on both
   const took = await hydrationProblems(() => card({ order: paid({ stripePaidCents: 104_050, stripePaidAt: new Date('2026-12-10T06:30:00Z') }) }))
   expect(took.problems).toEqual([])
-  expect(took.words).toContain('Stripe took $1,040.50 on Dec 9. Refund it in Stripe.')
+  expect(took.words).toContain('Stripe took $1,040.50 on Dec 9. It is still to refund.')
 })

@@ -1,5 +1,6 @@
 import { compareDays, dayOfInstant, formatDay, type Day } from '@/kit/days'
 import { formatMoney } from '@/kit/money'
+import { REFUND_CHOICE, REFUND_STRAY_CHOICE } from '@/payments/refund'
 import { DELIVERY_LABELS, type Delivery, type Order, type OrderStep, type OrderSummary } from './order'
 import { HAND_PAID_VIAS, NO_ITEMS, paidLine, refundedInFull, whenDay } from './rules'
 import { STEPS_FOR, STEP_LABELS, STEP_RANK, isDone } from './steps'
@@ -171,23 +172,26 @@ const NO_MENU: { choices: MoneyChoice[]; note: string | null } = { choices: [], 
  * - Either, with no items: nothing to pick, and `note` says why in the action's own words (NO_ITEMS).
  * - Paid, or refunded in full: "Not paid after all...", asked first in the page's own dialog. Not while Stripe
  *   holds its money (`stripeHolds`): the only way back from that is a refund.
- * - Stripe paid it and still holds money (`refundLeftCents`): "Refund...", asked first in the page's own dialog
- *   (RefundDialog). Money Stripe holds on an order paid by hand has no Refund here: nothing to pick.
+ * - Stripe holds money on the order that can be given back (`refundLeftCents`; null while payments are not
+ *   connected): "Refund...", asked first in the page's own dialog (RefundDialog). Of a stray payment
+ *   (`refundStray`: Stripe took money on an order paid by hand, or on one not paid) the choice reads "Refund
+ *   Stripe payment...", so it never reads as refunding the cash; on an order not paid it comes after the ways
+ *   to pay it.
  * - Cancelled: nothing (a cancelled order is refunded from its page).
  */
-export function moneyMenu(order: Pick<OrderSummary, 'money' | 'cancelled' | 'itemsLine' | 'stripeHolds' | 'payIsFinal' | 'refundLeftCents'>): { choices: MoneyChoice[]; note: string | null } {
+export function moneyMenu(order: Pick<OrderSummary, 'money' | 'cancelled' | 'itemsLine' | 'stripeHolds' | 'payIsFinal' | 'refundLeftCents' | 'refundStray'>): { choices: MoneyChoice[]; note: string | null } {
   if (order.cancelled) return NO_MENU
   const current: MoneyChoice = { key: order.money, label: MONEY_LABELS[order.money], tone: MONEY_TONES[order.money], current: true, act: null }
+  // Stripe holds money the row can give back: of the order's own payment, or of a stray one, whose choice says so
+  const refund: MoneyChoice[] =
+    order.refundLeftCents === null ? [] : [{ key: 'ask_refund', label: order.refundStray ? REFUND_STRAY_CHOICE : REFUND_CHOICE, tone: MONEY_TONES.refunded, current: false, act: { kind: 'ask_refund' } }]
   if (owesMoney(order)) {
-    if (order.itemsLine === '') return { choices: [current], note: NO_ITEMS }
+    if (order.itemsLine === '') return { choices: [current, ...refund], note: NO_ITEMS }
     if (order.money === 'clearing') return { choices: [current, { key: 'ask_pay', label: 'Mark paid...', tone: MONEY_TONES.paid, current: false, act: { kind: 'ask_pay' } }], note: null }
     const final = order.payIsFinal
     const ways = HAND_PAID_VIAS.map((via): MoneyChoice => ({ key: via, label: final ? `${PAY_CHOICE_LABELS[via]}...` : PAY_CHOICE_LABELS[via], tone: MONEY_TONES.paid, current: false, act: { kind: 'pay', via, final } }))
-    return { choices: [current, ...ways], note: null }
+    return { choices: [current, ...ways, ...refund], note: null }
   }
-  if (order.stripeHolds) {
-    if (order.refundLeftCents === null) return NO_MENU
-    return { choices: [current, { key: 'ask_refund', label: 'Refund...', tone: MONEY_TONES.refunded, current: false, act: { kind: 'ask_refund' } }], note: null }
-  }
+  if (order.stripeHolds) return refund.length === 0 ? NO_MENU : { choices: [current, ...refund], note: null }
   return { choices: [current, { key: 'ask_unpay', label: 'Not paid after all...', tone: MONEY_TONES.unpaid, current: false, act: { kind: 'ask_unpay' } }], note: null }
 }

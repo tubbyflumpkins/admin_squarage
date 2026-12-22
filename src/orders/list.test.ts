@@ -4,7 +4,7 @@ import type { OrderSummary } from './order'
 
 const row = (number: number, over: Partial<OrderSummary> = {}): OrderSummary => ({
   id: `o${number}`, number, customerName: 'Sarah K.', delivery: 'shipping', step: 'placed', stepDays: {}, money: 'paid', cancelled: false, hasEmail: true,
-  itemsLine: '', totalCents: 0, placedDay: '2026-12-01', paidDay: '2026-12-01', dueDay: '2026-12-31', stripeHolds: false, payIsFinal: false, refundLeftCents: null, ...over,
+  itemsLine: '', totalCents: 0, placedDay: '2026-12-01', paidDay: '2026-12-01', dueDay: '2026-12-31', stripeHolds: false, payIsFinal: false, refundLeftCents: null, refundStray: false, ...over,
 })
 const unpaid = { money: 'unpaid', paidDay: null, dueDay: null } as const
 
@@ -242,12 +242,29 @@ describe('what a row\'s money menu offers', () => {
     expect(menu.note).toBeNull()
     // part refunded: the rest can be refunded
     expect(labels(of({ money: 'part_refunded', stripeHolds: true, refundLeftCents: 3000 }))).toEqual(['[Part refunded]', 'Refund...'])
-    // Stripe holds money of an order paid by hand (a stray payment): no Refund here, it is refunded in Stripe
+    // Stripe holds money and the row offers no refund (payments are not connected): nothing to pick
     expect(of({ stripeHolds: true, refundLeftCents: null })).toEqual({ choices: [], note: null })
     // refunded in full: nothing left to refund, and Not paid after all is back
     expect(labels(of({ money: 'refunded', stripeHolds: false, refundLeftCents: null }))).toEqual(['[Refunded]', 'Not paid after all...'])
     // a cancelled order's row offers nothing: it is refunded from its page
     expect(of({ cancelled: true, stripeHolds: true, refundLeftCents: 5000 })).toEqual({ choices: [], note: null })
+  })
+
+  test('a stray payment (Stripe took money on an order paid another way) is refunded from the tag too, and the choice names Stripe\'s payment', () => {
+    // paid by hand, and Stripe also took money: no way back by hand, and the refund is not of the cash
+    const paidTwice = of({ stripeHolds: true, refundLeftCents: 5000, refundStray: true })
+    expect(labels(paidTwice)).toEqual(['[Paid]', 'Refund Stripe payment...'])
+    expect(paidTwice.choices[1].act).toEqual({ kind: 'ask_refund' })
+    // not paid, and Stripe holds money (a payment that came for an order with no items, say): the ways to pay it, then the refund
+    const owing = of({ ...unpaid, itemsLine: 'Chuck', stripeHolds: true, payIsFinal: true, refundLeftCents: 5000, refundStray: true })
+    expect(labels(owing)).toEqual(['[Unpaid]', 'Paid by Shopify...', 'Paid by cash...', 'Paid by transfer...', 'Paid another way...', 'Refund Stripe payment...'])
+    expect(owing.choices.at(-1)?.act).toEqual({ kind: 'ask_refund' })
+    // with no items there is nothing to mark paid, but the money can still go back
+    const empty = of({ ...unpaid, itemsLine: '', stripeHolds: true, payIsFinal: true, refundLeftCents: 5000, refundStray: true })
+    expect(labels(empty)).toEqual(['[Unpaid]', 'Refund Stripe payment...'])
+    expect(empty.note).toBe('Add an item first.')
+    // an order not paid with nothing to refund is as before
+    expect(labels(of({ ...unpaid, itemsLine: 'Chuck' }))).toEqual(['[Unpaid]', 'Paid by Shopify', 'Paid by cash', 'Paid by transfer', 'Paid another way'])
   })
 
   test('a cancelled order has no menu, whatever its money', () => {
