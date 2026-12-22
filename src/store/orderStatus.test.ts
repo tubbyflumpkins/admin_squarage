@@ -420,6 +420,28 @@ describe('the call', () => {
       }
     })
 
+    test("version 2, a bank payment clearing: the unpaid answer says `clearing: true`, so the receipt can say it is waiting for the bank; with nothing clearing the key is not there", async () => {
+      const waiting = (await harness({ kind: 'order', order: unpaid({ clearing: true }) }).ask({ version: '2' })).body as Record<string, unknown>
+      expect(waiting).toMatchObject({ state: 'unpaid', clearing: true, payment: { status: 'unpaid' } })
+      // Also with no session left on the order (it is cleared when the bank payment starts)
+      expect((await harness({ kind: 'order', order: unpaid({ clearing: true, sessionId: null }) }).ask({ version: '2' })).body).toMatchObject({ state: 'unpaid', clearing: true })
+      const plain = (await harness({ kind: 'order', order: unpaid() }).ask({ version: '2' })).body as Record<string, unknown>
+      expect(plain.state).toBe('unpaid')
+      expect('clearing' in plain).toBe(false)
+      // The key is the only difference between the two answers
+      expect(Object.keys(waiting).filter((key) => key !== 'clearing')).toEqual(Object.keys(plain))
+    })
+
+    test('`clearing` is said of an unpaid order only: never of a paid, cancelled or refunded one, whatever the column still holds', async () => {
+      for (const one of [order({ clearing: true }), unpaid({ clearing: true, cancelled: true }), order({ clearing: true, paidCents: 71_821, refundedCents: 71_821 })]) {
+        const body = (await harness({ kind: 'order', order: one }).ask({ version: '2' })).body as Record<string, unknown>
+        expect(body.state).not.toBe('unpaid')
+        expect('clearing' in body).toBe(false)
+      }
+      // And a caller that did not ask for version 2 is never given the key: a clearing payment is `confirming` to it
+      expect((await harness({ kind: 'order', order: unpaid({ clearing: true }) }).ask()).body).toEqual({ state: 'confirming' })
+    })
+
     test('once it is paid it is the order, whatever session it still names, and Stripe is not asked', async () => {
       const { ask, readSession } = harness({ kind: 'order', order: order({ sessionId: 'cs_test_officeOrder' }) }, 'complete')
       expect((await ask()).body).toMatchObject({ state: 'paid', number: 41 })

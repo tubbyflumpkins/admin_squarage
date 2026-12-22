@@ -173,7 +173,8 @@ GET /api/store/order/<statusToken>
       placedDay, payment, steps,                  // the receipt and the tracker: the section below
       lines, subtotalCents, discountCents, shippingCents, taxCents, totalCents,
       delivery: 'shipping' | 'local_delivery' | 'pickup', shipTo: { city, state } | null,
-      shipments: Array<{ carrier, trackingNumber, trackingUrl, status }> }
+      shipments: Array<{ carrier, trackingNumber, trackingUrl, status }>,
+      clearing?: true }                           // only beside 'unpaid': a bank payment is clearing
   → 404 { problem: 'not_found' }
 ```
 
@@ -224,6 +225,7 @@ X-Store-Order-Version: 2
 
 - With the header exactly `2`: an order that is not paid (and not cancelled) is answered like any other, with `state: 'unpaid'`, `payment.status: 'unpaid'`, `payment.day: null`, `payment.how: null`, and `totalCents` the total due (lines + shipping + tax - discount). `'unpaid'` is the sixth word of `state` and only such an order has it. Its `steps` are sent like any order's (the office may move an order before it is paid).
 - Without the header, or with any other value: such an order is the JSON 404 `not_found`, as today, so a page built before this never shows an unpaid order as paid.
+- **`clearing: true` (added 2026-12-21)** is a key of the `unpaid` answer, and of no other, while a bank payment for the order has started and has not cleared (admin's `payment_pending_at`). The receipt reads it for "We are waiting for your bank." in place of "Not paid yet.". It is absent otherwise, never `false`: a parser reads `clearing === true` and treats anything else as not clearing, so an answer from an admin that does not send the key reads as before. When the payment clears the order is `paid`; when it fails the key is gone and the order is plain `unpaid` again.
 - A cancelled order that was never paid is answered to every caller, as before, with `state: 'cancelled'` and `payment.status: 'unpaid'`.
 - Everything else is the same with or without the header.
 
@@ -306,7 +308,7 @@ GET /api/store/order/<statusToken>        // unchanged, with one addition for a 
 ```
 
 - **Addition:** an order that is not paid and not cancelled was the 404 for such a caller. It still is, unless the order holds a Stripe session or a clearing bank payment. Then: `{ state: 'confirming' }` while Stripe says the session is complete or a bank payment is clearing; `{ state: 'open' }` while the session is open. So the done page reads an office order's payment exactly as it reads a checkout's: `open`, `confirming`, then the order (`paid`).
-- A caller that sends `X-Store-Order-Version: 2` is answered as before: `unpaid` until the payment is recorded (the receipt page shows "Not paid yet." for a clearing bank payment too).
+- A caller that sends `X-Store-Order-Version: 2` is answered as before: `unpaid` until the payment is recorded. While a bank payment is clearing that answer also holds `clearing: true` (section 3 of the receipt's contract above), so the receipt page can say "We are waiting for your bank." without a second call.
 
 #### What the session is
 

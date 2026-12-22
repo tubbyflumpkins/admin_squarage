@@ -187,13 +187,15 @@ function placeOf(order: OrderView): { city: string; state: string } | null {
 
 /**
  * The order's answer: every key named here, and none other (a test holds the key set). `asksUnpaid` is whether
- * the caller sent version 2: only then is an order that is not paid said to be `unpaid`.
+ * the caller sent version 2: only then is an order that is not paid said to be `unpaid`, and only such an answer
+ * may also hold `clearing: true` (a bank payment has started and has not cleared).
  */
 export function orderAnswer(order: OrderView, asksUnpaid = false) {
   const lines = answerLines(order)
   const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
+  const state = answerStateOf(order, asksUnpaid)
   return {
-    state: answerStateOf(order, asksUnpaid),
+    state,
     number: order.number,
     placedDay: order.placedDay,
     lines,
@@ -210,6 +212,9 @@ export function orderAnswer(order: OrderView, asksUnpaid = false) {
     // The row of steps to draw, each with its day; none for an order cancelled or refunded in full
     steps: customerStepsOf(order),
     shipments: customerVisible(order.shipments).map((one) => ({ carrier: one.carrier, trackingNumber: one.trackingNumber, trackingUrl: one.trackingUrl, status: one.status })),
+    // Only beside `unpaid` (so only for version 2), and only while a bank payment is clearing: the receipt then says it
+    // is waiting for the bank. The key is absent otherwise, never false
+    ...(state === 'unpaid' && order.clearing ? { clearing: true as const } : {}),
   }
 }
 

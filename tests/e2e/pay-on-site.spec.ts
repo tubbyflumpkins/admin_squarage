@@ -111,7 +111,9 @@ test("an office order is paid on the site: its own session, the address and its 
 
   // The done page's read before anything is paid: open. The receipt page's: not paid yet
   expect(await statusOf(request, order.statusToken)).toEqual({ status: 200, body: { state: 'open' } })
-  expect((await statusOf(request, order.statusToken, '2')).body).toMatchObject({ state: 'unpaid', number: order.number })
+  const receipt = (await statusOf(request, order.statusToken, '2')).body
+  expect(receipt).toMatchObject({ state: 'unpaid', number: order.number })
+  expect('clearing' in receipt).toBe(false)
 
   // The address: one update, the address and the order's one option together, at the typed amount
   const shipped = await address(request, order.token)
@@ -249,11 +251,15 @@ test('a bank payment clearing: confirming on the start call and the status call,
   expect(await deliver(request, completed.body)).toBe(200)
   expect(await storedOf(order.id)).toMatchObject({ paid: false, clearing: true })
   expect(await statusOf(request, order.statusToken)).toEqual({ status: 200, body: { state: 'confirming' } })
+  // The receipt page's read: not paid yet, and waiting for the bank
+  expect((await statusOf(request, order.statusToken, '2')).body).toMatchObject({ state: 'unpaid', clearing: true })
   expect(await start(request, order.token)).toMatchObject({ status: 409, body: { problem: 'confirming', statusToken: order.statusToken } })
   const succeeded = event('checkout.session.async_payment_succeeded', sessionObject(pay, 'paid', who))
   expect(await deliver(request, succeeded.body)).toBe(200)
   expect(await storedOf(order.id)).toMatchObject({ paid: true, via: 'stripe', took: pay.amount })
-  expect((await statusOf(request, order.statusToken)).body).toMatchObject({ state: 'paid' })
+  const cleared = (await statusOf(request, order.statusToken, '2')).body
+  expect(cleared).toMatchObject({ state: 'paid' })
+  expect('clearing' in cleared).toBe(false)
 })
 
 test.describe('the pay link base', () => {
