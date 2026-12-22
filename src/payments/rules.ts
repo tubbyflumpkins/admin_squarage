@@ -49,7 +49,7 @@ export function linkProblem(order: LinkOrder, settings: { tax: boolean }): strin
   return null
 }
 
-export const STRIPE_HOLDS_PAYMENT = 'Stripe took this payment. Refund it in Stripe first.'
+export const STRIPE_HOLDS_PAYMENT = 'Stripe took this payment. Refund it first.'
 export const STRIPE_HOLDS_ORDER = 'Stripe holds a payment for this order. Cancel it instead.'
 
 /**
@@ -75,7 +75,8 @@ export function stripeKeepsOrder(order: Pick<Order, 'paymentPendingAt' | 'stripe
  * Money Stripe took on an order whose payment is not Stripe's: the order was paid another way (or is not paid),
  * or it is cancelled. What it took, what of that was refunded, and what is left to refund. Null when Stripe took
  * nothing, took it for this order, or it has all been refunded (settled). Nothing is refunded by itself: the
- * order says so and a person refunds it in Stripe.
+ * order says so and a person refunds it: with Refund on the order's page when Stripe paid the order (a cancelled
+ * one: refundLeft, refund.ts), in Stripe otherwise (an order paid by hand, or not paid).
  */
 export function strayPayment(
   order: Pick<Order, 'paidVia' | 'cancelled' | 'stripePaidCents' | 'refundedCents'>,
