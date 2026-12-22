@@ -379,7 +379,7 @@ test('the list: its tabs are in the address; a status picked from a row\'s pill 
   await page.goto('/orders')
   await expect(tabs.getByRole('link', { name: /^Open \d+$/ })).toHaveAttribute('aria-current', 'page')
   await expect(rowIn('Placed', tracked)).toContainText('Build by')
-  await expect(rowIn('Placed', unpaid).getByText('Unpaid', { exact: true })).toBeVisible()
+  await expect(paymentPill(rowIn('Placed', unpaid), unpaid.number)).toHaveAccessibleName(`Payment of order ${orderNumber(unpaid.number)}: Unpaid`)
   await expect(page.getByRole('link', { name: `Order ${orderNumber(cancelled.number)}`, exact: true })).toHaveCount(0)
   // The status is a pill that opens a menu, not a select: its choices, the one it holds marked. Pressing it never opens the order
   await expect(page.getByRole('combobox')).toHaveCount(0)

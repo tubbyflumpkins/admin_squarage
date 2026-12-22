@@ -966,7 +966,8 @@ test("Stripe's states, from rows written straight in: a clearing order in Open w
   for (const label of ['Refunded', 'Unpaid', 'Payment clearing']) await expect(page.getByRole('heading', { level: 4, name: label })).toHaveCount(0)
   // While Stripe holds an order's money there is no way back by hand: its tag is plain, with no menu
   await expect(listRow('Placed', held.number).getByText('Paid', { exact: true })).toBeVisible()
-  await expect(listRow('Placed', held.number).getByRole('button')).toHaveCount(0)
+  await expect(paymentPill(listRow('Placed', held.number), held.number)).toHaveCount(0)
+  await expect(listRow('Placed', held.number).getByRole('button')).toHaveAccessibleName(`Status of order ${orderNumber(held.number)}: Placed`)
   // The clearing order's tag offers Mark paid..., which asks the page's own question first; Keep waiting leaves it as it was
   await paymentPill(page, clearing.number).click()
   await expect(page.getByRole('menuitemradio')).toHaveText(['Payment clearing', 'Mark paid...'])
