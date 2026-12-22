@@ -111,6 +111,8 @@ export type OrderSummary = {
   dueDay: Day | null
   /** Whether Stripe holds money of this order (stripeHolds, payments/rules.ts): such a payment is not undone by hand. */
   stripeHolds: boolean
+  /** Of an order not paid: whether marking it paid could not be taken back (payIsFinal, rules.ts). False of any other. */
+  payIsFinal: boolean
 }
 
 /**

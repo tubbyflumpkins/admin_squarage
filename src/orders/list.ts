@@ -113,11 +113,17 @@ export function stepChoices(delivery: Delivery, asks: (step: OrderStep) => boole
 
 type HandPaidVia = (typeof HAND_PAID_VIAS)[number]
 
-/** A way an order was paid by hand, as the row's money menu offers it. */
-export const PAY_CHOICE_LABELS: Record<HandPaidVia, string> = { shopify: 'Paid by Shopify', cash: 'Paid by cash', transfer: 'Paid by transfer', other: 'Paid another way' }
+/** A way an order was paid by hand, as it is said after an amount: "$1,200 by cash". */
+export const PAY_WAY_WORDS: Record<HandPaidVia, string> = { shopify: 'by Shopify', cash: 'by cash', transfer: 'by transfer', other: 'another way' }
 
-/** What picking a choice of the money menu does: pays the order this way today, or opens the order page's own question first. */
-export type MoneyAct = { kind: 'pay'; via: HandPaidVia } | { kind: 'ask_pay' } | { kind: 'ask_unpay' }
+/** A way an order was paid by hand, as the row's money menu offers it: "Paid by cash". */
+export const PAY_CHOICE_LABELS: Record<HandPaidVia, string> = { shopify: `Paid ${PAY_WAY_WORDS.shopify}`, cash: `Paid ${PAY_WAY_WORDS.cash}`, transfer: `Paid ${PAY_WAY_WORDS.transfer}`, other: `Paid ${PAY_WAY_WORDS.other}` }
+
+/**
+ * What picking a choice of the money menu does: pays the order this way today (asked first when `final`: the
+ * payment could not be taken back), or opens the order page's own question first.
+ */
+export type MoneyAct = { kind: 'pay'; via: HandPaidVia; final: boolean } | { kind: 'ask_pay' } | { kind: 'ask_unpay' }
 export type MoneyChoice = { key: string; label: string; tone: Tone; current: boolean; act: MoneyAct | null }
 
 const NO_MENU: { choices: MoneyChoice[]; note: string | null } = { choices: [], note: null }
@@ -127,19 +133,22 @@ const NO_MENU: { choices: MoneyChoice[]; note: string | null } = { choices: [], 
  * what the tag says, marked. With no choices the tag is drawn plain, with no menu.
  *
  * - Not paid: the ways an order is paid by hand (the page's Mark paid, its day today), each saved at the pick.
+ *   When the payment could not be taken back (`payIsFinal`: Not paid after all would be refused after it), each
+ *   asks once first instead, and says so with three dots.
  * - A bank payment clearing: "Mark paid...", which asks first (the page's own dialog and its question).
  * - Either, with no items: nothing to pick, and `note` says why in the action's own words (NO_ITEMS).
  * - Paid, or refunded in full: "Not paid after all...", asked first in the page's own dialog. Not while Stripe
  *   holds its money (`stripeHolds`): the page has no way back from that but a refund in Stripe.
  * - Cancelled: nothing.
  */
-export function moneyMenu(order: Pick<OrderSummary, 'money' | 'cancelled' | 'itemsLine' | 'stripeHolds'>): { choices: MoneyChoice[]; note: string | null } {
+export function moneyMenu(order: Pick<OrderSummary, 'money' | 'cancelled' | 'itemsLine' | 'stripeHolds' | 'payIsFinal'>): { choices: MoneyChoice[]; note: string | null } {
   if (order.cancelled) return NO_MENU
   const current: MoneyChoice = { key: order.money, label: MONEY_LABELS[order.money], tone: MONEY_TONES[order.money], current: true, act: null }
   if (owesMoney(order)) {
     if (order.itemsLine === '') return { choices: [current], note: NO_ITEMS }
     if (order.money === 'clearing') return { choices: [current, { key: 'ask_pay', label: 'Mark paid...', tone: MONEY_TONES.paid, current: false, act: { kind: 'ask_pay' } }], note: null }
-    const ways = HAND_PAID_VIAS.map((via): MoneyChoice => ({ key: via, label: PAY_CHOICE_LABELS[via], tone: MONEY_TONES.paid, current: false, act: { kind: 'pay', via } }))
+    const final = order.payIsFinal
+    const ways = HAND_PAID_VIAS.map((via): MoneyChoice => ({ key: via, label: final ? `${PAY_CHOICE_LABELS[via]}...` : PAY_CHOICE_LABELS[via], tone: MONEY_TONES.paid, current: false, act: { kind: 'pay', via, final } }))
     return { choices: [current, ...ways], note: null }
   }
   if (order.stripeHolds) return NO_MENU

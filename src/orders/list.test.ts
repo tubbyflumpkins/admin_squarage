@@ -1,10 +1,10 @@
-import { LIST_TABS, MONEY_LABELS, MONEY_TONES, STEP_TONES, TAB_LABELS, groupsFor, inTab, moneyMarkOf, moneyMenu, owesMoney, pickTab, rowNote, stepChoices, tabCounts } from './list'
+import { LIST_TABS, MONEY_LABELS, MONEY_TONES, PAY_WAY_WORDS, STEP_TONES, TAB_LABELS, groupsFor, inTab, moneyMarkOf, moneyMenu, owesMoney, pickTab, rowNote, stepChoices, tabCounts } from './list'
 import { ORDER_STEPS } from './order'
 import type { OrderSummary } from './order'
 
 const row = (number: number, over: Partial<OrderSummary> = {}): OrderSummary => ({
   id: `o${number}`, number, customerName: 'Sarah K.', delivery: 'shipping', step: 'placed', stepDays: {}, money: 'paid', cancelled: false, hasEmail: true,
-  itemsLine: '', totalCents: 0, placedDay: '2026-12-01', paidDay: '2026-12-01', dueDay: '2026-12-31', stripeHolds: false, ...over,
+  itemsLine: '', totalCents: 0, placedDay: '2026-12-01', paidDay: '2026-12-01', dueDay: '2026-12-31', stripeHolds: false, payIsFinal: false, ...over,
 })
 const unpaid = { money: 'unpaid', paidDay: null, dueDay: null } as const
 
@@ -162,9 +162,20 @@ describe('what a row\'s money menu offers', () => {
   test('not paid: the ways it was paid by hand, the order page\'s own, each saved at the pick', () => {
     const menu = of(unpaid)
     expect(labels(menu)).toEqual(['[Unpaid]', 'Paid by Shopify', 'Paid by cash', 'Paid by transfer', 'Paid another way'])
-    expect(menu.choices.map((choice) => choice.act)).toEqual([null, { kind: 'pay', via: 'shopify' }, { kind: 'pay', via: 'cash' }, { kind: 'pay', via: 'transfer' }, { kind: 'pay', via: 'other' }])
+    expect(menu.choices.map((choice) => choice.act)).toEqual([null, { kind: 'pay', via: 'shopify', final: false }, { kind: 'pay', via: 'cash', final: false }, { kind: 'pay', via: 'transfer', final: false }, { kind: 'pay', via: 'other', final: false }])
     expect(menu.choices.map((choice) => choice.tone)).toEqual(['orange', 'green', 'green', 'green', 'green'])
     expect(menu.note).toBeNull()
+  })
+
+  test('not paid, and paying it could not be taken back: the same ways, each asking first (three dots), never saved at the pick', () => {
+    const menu = of({ ...unpaid, step: 'delivered', payIsFinal: true })
+    expect(labels(menu)).toEqual(['[Unpaid]', 'Paid by Shopify...', 'Paid by cash...', 'Paid by transfer...', 'Paid another way...'])
+    expect(menu.choices.slice(1).map((choice) => choice.act)).toEqual([{ kind: 'pay', via: 'shopify', final: true }, { kind: 'pay', via: 'cash', final: true }, { kind: 'pay', via: 'transfer', final: true }, { kind: 'pay', via: 'other', final: true }])
+    expect(menu.note).toBeNull()
+  })
+
+  test('the way picked, as the confirm says it after the amount', () => {
+    expect(PAY_WAY_WORDS).toEqual({ shopify: 'by Shopify', cash: 'by cash', transfer: 'by transfer', other: 'another way' })
   })
 
   test('not paid and no items: nothing to pick, and the one line says why, as the order page words it', () => {

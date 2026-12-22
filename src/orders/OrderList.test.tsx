@@ -23,7 +23,7 @@ beforeEach(() => {
 
 const summary = (over: Partial<OrderSummary> = {}): OrderSummary => ({
   id: 'o1', number: 23, customerName: 'Sarah K.', delivery: 'shipping', step: 'placed', stepDays: {}, money: 'paid', cancelled: false, hasEmail: true,
-  itemsLine: 'Chuck, Green', totalCents: 104_050, placedDay: '2026-12-01', paidDay: '2026-12-02', dueDay: '2026-12-19', stripeHolds: false, ...over,
+  itemsLine: 'Chuck, Green', totalCents: 104_050, placedDay: '2026-12-01', paidDay: '2026-12-02', dueDay: '2026-12-19', stripeHolds: false, payIsFinal: false, ...over,
 })
 const unpaid = { money: 'unpaid', paidDay: null, dueDay: null } as const
 
@@ -279,6 +279,75 @@ describe('the money tag marks an order paid from the list, as the order\'s page 
     const shape = (className: string) => className.split(' ').filter((one) => ['rounded-full', 'px-2.5', 'py-0.5', 'text-[12px]', 'font-medium', 'text-squarage-green'].includes(one)).sort()
     expect(shape(plain.className)).toEqual(shape(payment('#0024').className))
     expect(shape(plain.className)).toHaveLength(6)
+  })
+
+  describe('a payment that could not be taken back (Not paid after all would be refused after it) asks once first', () => {
+    const final = { ...unpaid, step: 'delivered', payIsFinal: true } as const
+    const confirm = () => screen.getByRole('dialog', { name: 'Mark order #0023 paid?' })
+
+    test('the ways end in three dots, and a pick opens a confirm that says the amount and the way, with focus on Cancel; nothing is saved by the pick', async () => {
+      show([summary(final)])
+      expect(await choicesOf(payment('#0023'))).toEqual(['[Unpaid]', 'Paid by Shopify...', 'Paid by cash...', 'Paid by transfer...', 'Paid another way...'])
+      await userEvent.click(screen.getByRole('menuitemradio', { name: 'Paid by cash...' }))
+      expect(within(confirm()).getByText('$1,040.50 by cash. This cannot be undone here.')).toBeInTheDocument()
+      expect(within(confirm()).getAllByRole('button').map((button) => button.textContent).filter((text) => text !== '')).toEqual(expect.arrayContaining(['Cancel', 'Mark paid']))
+      await waitFor(() => expect(within(confirm()).getByRole('button', { name: 'Cancel' })).toHaveFocus())
+      expect(markOrderPaid).not.toHaveBeenCalled()
+      holds(payment('#0023'), 'Unpaid')
+    })
+
+    test('Mark paid in the confirm pays it once: in full, today, the way picked', async () => {
+      show([summary(final)])
+      await pick(payment('#0023'), 'Paid another way...')
+      expect(within(confirm()).getByText('$1,040.50 another way. This cannot be undone here.')).toBeInTheDocument()
+      await userEvent.click(within(confirm()).getByRole('button', { name: 'Mark paid' }))
+      expect(markOrderPaid).toHaveBeenCalledExactlyOnceWith({ id: 'o1', paidDay: '2026-12-10', paidVia: 'other' })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Mark order #0023 paid?' })).toBeNull())
+      expect(within(rowOf('#0023')).getByText('Paid')).toBeInTheDocument()
+    })
+
+    test('Cancel writes nothing, and neither does Escape; the tag still says Unpaid and can be asked again', async () => {
+      show([summary(final)])
+      await pick(payment('#0023'), 'Paid by cash...')
+      await userEvent.click(within(confirm()).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog', { name: 'Mark order #0023 paid?' })).toBeNull()
+      await pick(payment('#0023'), 'Paid by transfer...')
+      expect(within(confirm()).getByText('$1,040.50 by transfer. This cannot be undone here.')).toBeInTheDocument()
+      await userEvent.keyboard('{Escape}')
+      expect(screen.queryByRole('dialog', { name: 'Mark order #0023 paid?' })).toBeNull()
+      expect(markOrderPaid).not.toHaveBeenCalled()
+      holds(payment('#0023'), 'Unpaid')
+    })
+
+    test('from the keyboard: open, ArrowDown, Enter lands on the confirm, not on a write; Enter again is Cancel', async () => {
+      show([summary(final)])
+      payment('#0023').focus()
+      await userEvent.keyboard('{Enter}{ArrowDown}{Enter}')
+      expect(within(confirm()).getByText('$1,040.50 by Shopify. This cannot be undone here.')).toBeInTheDocument()
+      expect(markOrderPaid).not.toHaveBeenCalled()
+      await waitFor(() => expect(within(confirm()).getByRole('button', { name: 'Cancel' })).toHaveFocus())
+      await userEvent.keyboard('{Enter}')
+      expect(screen.queryByRole('dialog', { name: 'Mark order #0023 paid?' })).toBeNull()
+      expect(markOrderPaid).not.toHaveBeenCalled()
+    })
+
+    test('a refusal after the confirm is still a toast, and the tag goes back to Unpaid', async () => {
+      vi.mocked(markOrderPaid).mockResolvedValue({ ok: false, message: 'Stripe could not be reached. Try again.' })
+      show([summary(final)])
+      await pick(payment('#0023'), 'Paid by cash...')
+      await userEvent.click(within(confirm()).getByRole('button', { name: 'Mark paid' }))
+      expect(await screen.findByText('Stripe could not be reached. Try again.')).toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Mark order #0023 paid?' })).toBeNull()
+      holds(payment('#0023'), 'Unpaid')
+      expect(markOrderPaid).toHaveBeenCalledTimes(1)
+    })
+
+    test('one that can be taken back keeps the single press: no dots, no confirm', async () => {
+      show([summary({ ...unpaid, payIsFinal: false })])
+      await pick(payment('#0023'), 'Paid by cash')
+      expect(screen.queryByRole('dialog', { name: /paid/ })).toBeNull()
+      expect(markOrderPaid).toHaveBeenCalledExactlyOnceWith({ id: 'o1', paidDay: '2026-12-10', paidVia: 'cash' })
+    })
   })
 
   test('two rows paid one after the other are each paid once, each its own way', async () => {

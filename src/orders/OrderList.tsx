@@ -12,6 +12,7 @@ import { markOrderPaid, setOrderStep } from './actions'
 import { MONEY_LABELS, MONEY_TONES, STEP_TONES, groupsFor, moneyMenu, rowNote, stepChoices, type ListTab, type MoneyAct, type MoneyMark } from './list'
 import { orderNumber, type OrderStep, type OrderSummary } from './order'
 import PaidDialog from './PaidDialog'
+import PayConfirmDialog, { type PayAsk } from './PayConfirmDialog'
 import StepDialogs, { type StepAsk } from './StepDialogs'
 import { STEP_LABELS, asksFirst } from './steps'
 import UnpayDialog from './UnpayDialog'
@@ -72,8 +73,9 @@ const EMPTY: Record<ListTab, { title: string; hint?: string }> = {
  * Its two tags are the same control, a pill that opens a menu (the kit's PillMenu), so an order is moved on
  * without opening it. The step, at the row's end, saves as it is picked; "Shipped..." asks for the tracking
  * first. The money, in its column, does what the order's own page does and nothing it refuses (moneyMenu,
- * list.ts): a way it was paid marks it paid in full today, with the page's own action; "Mark paid..." (a bank
- * payment clearing) and "Not paid after all..." open the page's own dialogs. Where there is nothing to pick the
+ * list.ts): a way it was paid marks it paid in full today, with the page's own action, asked once first when
+ * the payment could not be taken back (PayConfirmDialog); "Mark paid..." (a bank payment clearing) and "Not paid
+ * after all..." open the page's own dialogs. Where there is nothing to pick the
  * tag is plain. A cancelled order has no step to set and no money to mark.
  */
 export default function OrderList({ rows, tab, today }: { rows: readonly OrderSummary[]; tab: ListTab; today: Day }) {
@@ -81,6 +83,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
   const moneys = usePicks<MoneyMark>(rows)
   const [asking, setAsking] = useState<StepAsk | null>(null)
   const [money, setMoney] = useState<{ kind: 'pay' | 'unpay'; row: OrderSummary } | null>(null)
+  const [paying, setPaying] = useState<PayAsk | null>(null)
 
   const stepOf = (row: OrderSummary) => steps.shown(row.id, row.step)
   const moneyOf = (row: OrderSummary) => moneys.shown(row.id, row.money)
@@ -94,11 +97,15 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
     void steps.save(row.id, step, () => callAction(setOrderStep, { id: row.id, step }))
   }
 
+  /** What the order page's Mark paid sends with nothing changed in it: the whole order, today. */
+  const pay = (id: string, via: PayAsk['via']) => void moneys.save(id, 'paid', () => callAction(markOrderPaid, { id, paidDay: today, paidVia: via }))
+
   function act(row: OrderSummary, what: MoneyAct) {
     if (what.kind === 'ask_pay') return setMoney({ kind: 'pay', row })
     if (what.kind === 'ask_unpay') return setMoney({ kind: 'unpay', row })
-    // What the order page's Mark paid sends with nothing changed in it: the whole order, today
-    void moneys.save(row.id, 'paid', () => callAction(markOrderPaid, { id: row.id, paidDay: today, paidVia: what.via }))
+    // A payment that could not be taken back asks once first; one that could is saved at the pick
+    if (what.final) return setPaying({ id: row.id, number: row.number, totalCents: row.totalCents, via: what.via })
+    pay(row.id, what.via)
   }
 
   function moneyTag(row: OrderSummary) {
@@ -174,6 +181,14 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
         empty={EMPTY[tab]}
       />
       <StepDialogs asking={asking} onClose={() => setAsking(null)} />
+      <PayConfirmDialog
+        asking={paying}
+        onCancel={() => setPaying(null)}
+        onConfirm={(asked) => {
+          setPaying(null)
+          pay(asked.id, asked.via)
+        }}
+      />
       {/* The order page's own dialogs, naming the order: one is open at a time */}
       {money && <PaidDialog orderId={money.row.id} number={money.row.number} today={today} clearing={money.row.money === 'clearing'} open={money.kind === 'pay'} onClose={() => setMoney(null)} />}
       {money && <UnpayDialog orderId={money.row.id} number={money.row.number} stripeHolds={money.row.stripeHolds} open={money.kind === 'unpay'} onClose={() => setMoney(null)} />}
