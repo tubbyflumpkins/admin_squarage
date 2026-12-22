@@ -2,7 +2,7 @@
  * The body of `scripts/fill-shipping.ts`: a first shipping set-up on the copy, from what Shopify had. Shopify had a
  * weight for every variant and the size of the piece, never a box (it priced by weight alone), so this is a guess
  * the owner refines on each product's Shipping card: the piece plus 2 in a side, Shopify's weight, one box. The
- * owner's ruling of 2026-12-22: "good start on boxes, use that for now and I will refine later".
+ * owner's ruling of 2026-12-21: "good start on boxes, use that for now and I will refine later".
  *
  * What it fills, and only where nothing is set:
  * - A product the Shipping card has a whole suggestion for: exactly what the card opens with (`suggestionFor`).
