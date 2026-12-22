@@ -23,7 +23,7 @@ const LOCAL = { enabled: true, radiusMiles: 30, feeCents: 7_500 }
 const BOX = { lengthIn: 40, widthIn: 20, heightIn: 8, weightLb: 35 }
 const FAR = { name: NAME, address: { line1: '12 Invented Street', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } }
 const NEAR = { name: NAME, address: { line1: '34 Invented Avenue', city: 'Los Angeles', state: 'CA', postal_code: '90013' } }
-/** The fake's three rates for one parcel, cheapest first, as the rule labels them. */
+/** The fake's three rates for one parcel, cheapest first, as the rule labels them. The checkout offers UPS's only; USPS's is answered and never offered. */
 const GROUND = { label: 'UPS Ground', amountCents: 1_210, serviceToken: 'ups_ground' }
 const PRIORITY = { label: 'USPS Priority Mail', amountCents: 2_655, serviceToken: 'usps_priority' }
 const SECOND_DAY = { label: 'UPS Second Day Air', amountCents: 3_480, serviceToken: 'ups_second_day_air' }
@@ -103,12 +103,15 @@ async function withTaxOff(run: () => Promise<void>) {
   }
 }
 
-test('a set-up parcel product to a far address: carrier prices, stored with carrier and service, answered without them', async ({ request }) => {
+test("a set-up parcel product to a far address: UPS's prices only, stored with carrier and service, answered without them", async ({ request }) => {
   const { variant } = await product('Boxed shelf', { kind: 'parcel', boxes: [BOX] })
   await withTaxOff(async () => {
     const answer = await priced(request, variant, FAR)
     expect(answer.status).toBe(200)
-    expect(answer.body.options.map(({ label, amountCents }) => ({ label, amountCents }))).toEqual([GROUND, PRIORITY, SECOND_DAY].map(({ label, amountCents }) => ({ label, amountCents })))
+    expect(answer.body.options.map(({ label, amountCents }) => ({ label, amountCents }))).toEqual([GROUND, SECOND_DAY].map(({ label, amountCents }) => ({ label, amountCents })))
+    // Shippo answered USPS too, cheaper than UPS's second: it is dropped, on the answer and on the row
+    expect((await fakeShippo.rates()).map((one) => one.token)).toContain(PRIORITY.serviceToken)
+    expect(JSON.stringify([answer.body, answer.offers])).not.toMatch(/USPS|Priority Mail/)
     // not the flat test rate, though it is on at this server
     expect(answer.body.options.map((option) => option.label)).not.toContain('Standard shipping (test)')
     for (const option of answer.body.options) {
@@ -117,8 +120,7 @@ test('a set-up parcel product to a far address: carrier prices, stored with carr
     expect(JSON.stringify(answer.body)).not.toMatch(/ups_ground|usps_priority|serviceToken|"carrier":/)
     expect(answer.offers!.options.map(({ id, carrier, serviceToken }) => ({ id, carrier, serviceToken }))).toEqual([
       { id: answer.body.options[0].id, carrier: 'UPS', serviceToken: GROUND.serviceToken },
-      { id: answer.body.options[1].id, carrier: 'USPS', serviceToken: PRIORITY.serviceToken },
-      { id: answer.body.options[2].id, carrier: 'UPS', serviceToken: SECOND_DAY.serviceToken },
+      { id: answer.body.options[1].id, carrier: 'UPS', serviceToken: SECOND_DAY.serviceToken },
     ])
     // one shipment to Shippo, and only where and what: the studio's address, the customer's street, city, state and ZIP, the box
     const asked = await fakeShippo.requests()
@@ -131,14 +133,14 @@ test('a set-up parcel product to a far address: carrier prices, stored with carr
   })
 })
 
-test('a near California address: local delivery first, then the carriers', async ({ request }) => {
+test("a near California address: local delivery first, then UPS's prices", async ({ request }) => {
   const { variant } = await product('Near shelf', { kind: 'parcel', boxes: [BOX] })
   await withTaxOff(async () => {
     const answer = await priced(request, variant, NEAR)
     expect(answer.status).toBe(200)
     expect(answer.body.options[0]).toMatchObject({ kind: 'local_delivery', label: 'Local delivery', amountCents: 7_500 })
     expect(answer.body.selectedId).toBe(answer.body.options[0].id)
-    expect(answer.body.options.slice(1).map((option) => option.label)).toEqual([GROUND.label, PRIORITY.label, SECOND_DAY.label])
+    expect(answer.body.options.slice(1).map((option) => option.label)).toEqual([GROUND.label, SECOND_DAY.label])
     expect(answer.offers!.options[0]).not.toHaveProperty('carrier')
   })
 })
@@ -174,6 +176,21 @@ test('ship-from not set: the same pair, though the product is set up', async ({ 
   })
 })
 
+test("Shippo answers with other carriers' rates only: no rates for a far address after a second try, local delivery alone for a near one", async ({ request }) => {
+  const { variant } = await product('Other carriers shelf', { kind: 'parcel', boxes: [BOX] })
+  await fakeShippo.answer('otheronly')
+  await withTaxOff(async () => {
+    const far = await priced(request, variant, FAR)
+    expect(far.body).toMatchObject({ options: [], problem: 'no_rates' })
+    // asked once, then once more: an answer with nothing the checkout offers is an empty one
+    expect(await fakeShippo.requests()).toHaveLength(2)
+    expect((await fakeShippo.rates()).map((one) => one.token)).toEqual(expect.arrayContaining(['usps_priority', 'fedex_ground']))
+    const near = await priced(request, variant, NEAR)
+    expect(near.body.options.map(({ kind, amountCents }) => ({ kind, amountCents }))).toEqual([{ kind: 'local_delivery', amountCents: 7_500 }])
+    expect(JSON.stringify([far.offers, near.offers])).not.toMatch(/USPS|FedEx/)
+  })
+})
+
 test('Shippo too slow: local delivery alone for a near address, no rates for a far one, inside the budget', async ({ request }) => {
   const { variant } = await product('Slow shelf', { kind: 'parcel', boxes: [BOX] })
   await fakeShippo.answer('slow', 30_000)
@@ -195,7 +212,7 @@ test('priced by the real source and paid with the second carrier offer: an order
     const { checkoutId, statusToken } = (await started.json()) as { checkoutId: string; statusToken: string }
     const offered = await request.post(`/api/store/checkout/${checkoutId}/shipping`, { headers: headers(), data: FAR })
     const { options } = (await offered.json()) as { options: Option[] }
-    expect(options.map((option) => option.label)).toEqual([GROUND.label, PRIORITY.label, SECOND_DAY.label])
+    expect(options.map((option) => option.label)).toEqual([GROUND.label, SECOND_DAY.label])
     const [row] = await database()`select stripe_session_id as session from checkouts where id = ${checkoutId}`
     await fakeStripe.sendsExpired(baseURL, 'held', EVENT_PREFIX)
     await fakeStripe.complete(row.session as string, { rate: 'second', taxCents: 0, email: EMAIL, name: NAME })
@@ -208,11 +225,11 @@ test('priced by the real source and paid with the second carrier offer: an order
     expect((await database()`select outcome from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX} and outcome <> 'ignored'`).map((r) => r.outcome)).toEqual(['paid'])
     // the carrier and service stay on the checkout's row; the status call never carries them
     const [stored] = await database()`select offers from checkouts where id = ${checkoutId}`
-    expect(stored.offers.options[1]).toMatchObject({ carrier: 'USPS', serviceToken: PRIORITY.serviceToken })
+    expect(stored.offers.options[1]).toMatchObject({ carrier: 'UPS', serviceToken: SECOND_DAY.serviceToken })
     const status = await request.get(`/api/store/order/${statusToken}`, { headers: headers() })
     expect(status.status()).toBe(200)
     const said = JSON.stringify(await status.json())
     expect(said).toContain('"state":"paid"')
-    expect(said).not.toMatch(/serviceToken|usps_priority|ups_ground|"carrier":"USPS"/)
+    expect(said).not.toMatch(/serviceToken|ups_second_day_air|ups_ground|"carrier":"UPS"/)
   })
 })

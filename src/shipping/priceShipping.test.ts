@@ -1,5 +1,5 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
-import { CARRIER_OFFERS, FREIGHT_LABEL, LOCAL_DELIVERY_LABEL, MAX_PARCELS, carrierOffers, priceShipping, type PriceInput } from './priceShipping'
+import { CARRIER_OFFERS, CHECKOUT_CARRIERS, FREIGHT_LABEL, LOCAL_DELIVERY_LABEL, MAX_PARCELS, carrierOffers, priceShipping, type PriceInput } from './priceShipping'
 import { SECOND_TRY_NEEDS_MS } from './rates'
 import type { ShippedLine } from './productShipping'
 import type { RateAddress } from './rates'
@@ -146,21 +146,45 @@ describe('carrier offers', () => {
   })
 
   test('the three cheapest after handling, labelled carrier and service, with days', async () => {
-    const rates = [rate('UPS', '2nd Day Air', 6960, 2), rate('USPS', 'Priority Mail', 5310, 3), rate('UPS', 'Ground', 2420, 5), rate('FedEx', 'Home Delivery', 3100, null), rate('UPS', 'Next Day', 9000, 1)]
+    const rates = [rate('UPS', '2nd Day Air', 6960, 2), rate('UPS', 'Ground', 2420, 5), rate('UPS', '3 Day Select', 3100, null), rate('UPS', 'Next Day', 9000, 1)]
     const result = await run({ rates, settings: settings({ handling: { cents: 350 } }) }).result
     expect(result).toEqual([
       { kind: 'carrier', label: 'UPS Ground', amountCents: 2770, minDays: 5, maxDays: 5, carrier: 'UPS', serviceToken: 'ups_ground' },
-      { kind: 'carrier', label: 'FedEx Home Delivery', amountCents: 3450, carrier: 'FedEx', serviceToken: 'fedex_home_delivery' },
-      { kind: 'carrier', label: 'USPS Priority Mail', amountCents: 5660, minDays: 3, maxDays: 3, carrier: 'USPS', serviceToken: 'usps_priority_mail' },
+      { kind: 'carrier', label: 'UPS 3 Day Select', amountCents: 3450, carrier: 'UPS', serviceToken: 'ups_3_day_select' },
+      { kind: 'carrier', label: 'UPS 2nd Day Air', amountCents: 7310, minDays: 2, maxDays: 2, carrier: 'UPS', serviceToken: 'ups_2nd_day_air' },
     ])
     expect(CARRIER_OFFERS).toBe(3)
+  })
+
+  test('the checkout offers UPS only: a mix of UPS, USPS and FedEx gives UPS offers, though the others are cheaper', async () => {
+    expect(CHECKOUT_CARRIERS).toEqual(['UPS'])
+    const rates = [rate('USPS', 'Priority Mail', 1000, 3), rate('FedEx', 'Home Delivery', 1100, 4), rate('UPS', '2nd Day Air', 6960, 2), rate('FedEx', '2Day', 3000, 2), rate('UPS', 'Ground', 2420, 5), rate('USPS', 'Ground Advantage', 900, 5)]
+    expect(await run({ rates }).result).toEqual([
+      { kind: 'carrier', label: 'UPS Ground', amountCents: 2420, minDays: 5, maxDays: 5, carrier: 'UPS', serviceToken: 'ups_ground' },
+      { kind: 'carrier', label: 'UPS 2nd Day Air', amountCents: 6960, minDays: 2, maxDays: 2, carrier: 'UPS', serviceToken: 'ups_2nd_day_air' },
+    ])
+    // Dropped before the three cheapest are picked: three UPS services stand, whatever is under them
+    const many = [rate('USPS', 'Priority Mail', 100), rate('FedEx', 'Ground', 200), rate('DHL Express', 'x', 300), rate('UPS', 'Ground', 2420), rate('UPS', '3 Day Select', 3100), rate('UPS', '2nd Day Air', 6960), rate('UPS', 'Next Day', 9000)]
+    expect(carrierOffers(many, 0).map((offer) => offer.label)).toEqual(['UPS Ground', 'UPS 3 Day Select', 'UPS 2nd Day Air'])
+  })
+
+  test('the carrier is matched as Shippo names it, case and spaces ignored, and never by a part of a name', () => {
+    const offers = carrierOffers([rate('ups', 'Ground', 1000), rate(' U P S ', 'Next Day', 3000), rate('UPS®', '2nd Day Air', 2000)], 0)
+    expect(offers.map((offer) => offer.amountCents)).toEqual([1000, 2000, 3000])
+    // USPS holds the letters "ups", and UPS has another carrier of its own name: neither is UPS
+    expect(carrierOffers([rate('USPS', 'Priority Mail', 1000), rate('UPS Mail Innovations', 'x', 900), rate('UPSN', 'x', 800), rate('', 'x', 700)], 0)).toEqual([])
+  })
+
+  test('only other carriers answered: no_rates as any empty quote, and local delivery is still offered where it applies', async () => {
+    const others = [rate('USPS', 'Priority Mail', 1000), rate('FedEx', 'Ground', 1100)]
+    expect(await run({ rates: others }).result).toBe('no_rates')
+    const near = await run({ rates: others, address: pasadena, settings: settings({ localDelivery: { enabled: true, radiusMiles: 30, feeCents: 4500 } }) }).result
+    expect(near).toEqual([{ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: 4500 }])
   })
 
   test('the same carrier and service keeps the cheapest', () => {
     const offers = carrierOffers([rate('UPS', 'Ground', 3000, 5), rate('UPS', 'Ground', 2500, 6), rate('UPS', 'Ground', 2800, 4), rate('UPS', '2nd Day Air', 4000, 2)], 0)
     expect(offers.map((offer) => [offer.label, offer.amountCents])).toEqual([['UPS Ground', 2500], ['UPS 2nd Day Air', 4000]])
-    // The same service of another carrier is another offer
-    expect(carrierOffers([rate('UPS', 'Ground', 1000), rate('FedEx', 'Ground', 1100)], 0)).toHaveLength(2)
   })
 
   test('a registered mark in a service name is dropped from the label, and the two spellings are one service', () => {
@@ -171,20 +195,20 @@ describe('carrier offers', () => {
   test('a rate that is not USD, or whose amount is not a positive whole number of cents, is dropped', () => {
     const offers = carrierOffers(
       [
-        rate('A', 'cad', 100, 3, { currency: 'CAD' as 'USD' }),
-        rate('B', 'zero', 0),
-        rate('C', 'negative', -5),
-        rate('D', 'fractional', 10.5),
-        rate('E', 'nan', Number.NaN),
-        rate('F', 'ok', 1234),
+        rate('UPS', 'cad', 100, 3, { currency: 'CAD' as 'USD' }),
+        rate('UPS', 'zero', 0),
+        rate('UPS', 'negative', -5),
+        rate('UPS', 'fractional', 10.5),
+        rate('UPS', 'nan', Number.NaN),
+        rate('UPS', 'ok', 1234),
       ],
       0,
     )
-    expect(offers.map((offer) => offer.label)).toEqual(['F ok'])
+    expect(offers.map((offer) => offer.label)).toEqual(['UPS ok'])
   })
 
   test('days Shippo gives that are not whole days from 1 are left off', () => {
-    expect(carrierOffers([rate('A', 'x', 100, 0), rate('B', 'y', 200, 400), rate('C', 'z', 300, 2.5)], 0).map((offer) => offer.minDays)).toEqual([undefined, undefined, undefined])
+    expect(carrierOffers([rate('UPS', 'x', 100, 0), rate('UPS', 'y', 200, 400), rate('UPS', 'z', 300, 2.5)], 0).map((offer) => offer.minDays)).toEqual([undefined, undefined, undefined])
   })
 
   test('more than 20 parcels: no carrier is asked, and with nothing else it is no_rates', async () => {
@@ -199,7 +223,7 @@ describe('carrier offers', () => {
 
   test('no rates from the carrier is no_rates', async () => {
     expect(await run({ rates: [] }).result).toBe('no_rates')
-    expect(await run({ rates: [rate('A', 'x', 0)] }).result).toBe('no_rates')
+    expect(await run({ rates: [rate('UPS', 'x', 0)] }).result).toBe('no_rates')
   })
 
   test('the checkout\'s signal is handed to the quote', async () => {
@@ -287,6 +311,22 @@ describe('a second try', () => {
     expect(await result).toBe('no_rates')
     expect(calls()).toBe(2)
     expect(logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 2). Try 1: rates USPS 2, other 1, messages 0. Try 2: rates USPS 2, other 1, messages 0.'])
+  })
+
+  test('only another carrier answers, twice: no_rates after the second try, and the line still counts every carrier, so what was dropped can be seen', async () => {
+    const usps = [rate('USPS', 'Priority Mail', 5310, 3), rate('USPS', 'Ground Advantage', 2900, 5)]
+    const { result, logged, calls } = tried([usps, [...usps, rate('FedEx', 'Ground', 3100, 4)], UPS])
+    expect(await result).toBe('no_rates')
+    expect(calls()).toBe(2)
+    expect(logged).toEqual(['Shipping rates: nothing to offer (parcels 2, tries 2). Try 1: rates USPS 2, messages 0. Try 2: rates USPS 2, FedEx 1, messages 0.'])
+  })
+
+  test('only another carrier, then UPS with it: the offers are UPS alone, two calls, nothing logged', async () => {
+    const usps = [rate('USPS', 'Priority Mail', 5310, 3)]
+    const { result, logged, calls } = tried([usps, [...usps, ...UPS]])
+    expect((await result as { label: string }[]).map((offer) => offer.label)).toEqual(['UPS Ground', 'UPS Second Day Air'])
+    expect(calls()).toBe(2)
+    expect(logged).toEqual([])
   })
 
   test.each([

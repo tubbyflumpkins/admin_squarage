@@ -30,7 +30,7 @@
  * - GET /__fake/requests: every shipment asked for so far, `{ auth, body }` (the JSON as sent)
  * - POST /__fake/reset: no requests, every answer back to normal
  * - POST /__fake/answer `{ mode, delayMs? }`: what comes next, until reset. `mode`: `ok`; `error` (500); `ratelimit` (429);
- *   `unauthorized` (401); `rejected` (400); `norates` (SUCCESS with an empty list); `noratesbusy` (the same, with a carrier's message that it timed out); `nonusd` (the first rate in CAD);
+ *   `unauthorized` (401); `rejected` (400); `norates` (SUCCESS with an empty list); `noratesbusy` (the same, with a carrier's message that it timed out); `otheronly` (rates, none of them UPS's: USPS and FedEx); `nonusd` (the first rate in CAD);
  *   `mixed` (the three good rates, a non-USD one, one with an amount that is not cents, one with no service level);
  *   `malformed` (an answer with no `rates` list); `notjson` (200 and not JSON); `slow` (the ok answer after `delayMs`, default 30000).
  *   `delayMs` delays any mode.
@@ -38,7 +38,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 export type FakeShippoRequest = { auth: string | null; body: unknown }
-export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'noratesbusy' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
+export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'noratesbusy' | 'otheronly' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
 
 export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results' | 'late' | 'slowsecond' | 'failsecond'
 export type FakeListMode = 'ok' | 'error' | 'short' | 'siblingserror' | 'nofilter' | 'smallpages' | 'pagesof5'
@@ -331,6 +331,7 @@ export function startFakeShippo(port: number): Promise<Server> {
         const parcels = body.parcels.length
         let rates: unknown[] = goodRates(parcels)
         if (state.mode === 'norates' || state.mode === 'noratesbusy') rates = []
+        if (state.mode === 'otheronly') rates = [goodRates(parcels)[2], rate('FedEx', 'Ground', 'fedex_ground', '19.90', 4)]
         if (state.mode === 'nonusd') rates = [rate('UPS', 'Ground', 'ups_ground', '9.00', 5, 'CAD'), ...goodRates(parcels).slice(1)]
         if (state.mode === 'mixed') {
           rates = [
