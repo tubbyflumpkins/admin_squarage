@@ -169,9 +169,10 @@ describe('carrier offers', () => {
     const rates = [rate('UPS', '2nd Day Air', 6960, 2), rate('UPS', 'Ground', 2420, 5), rate('UPS', '3 Day Select', 3100, null), rate('UPS', 'Next Day', 9000, 1)]
     const result = await run({ rates, settings: settings({ handling: { cents: 350 } }) }).result
     expect(result).toEqual([
-      { kind: 'carrier', label: 'UPS Ground', amountCents: 2770, minDays: 5, maxDays: 5, carrier: 'UPS', serviceToken: 'ups_ground' },
-      { kind: 'carrier', label: 'UPS 3 Day Select', amountCents: 3450, carrier: 'UPS', serviceToken: 'ups_3_day_select' },
-      { kind: 'carrier', label: 'UPS 2nd Day Air', amountCents: 7310, minDays: 2, maxDays: 2, carrier: 'UPS', serviceToken: 'ups_2nd_day_air' },
+      // each says the handling that is in its amount: what its tax code is decided from (payments, deliveryTaxCode)
+      { kind: 'carrier', label: 'UPS Ground', amountCents: 2770, minDays: 5, maxDays: 5, carrier: 'UPS', serviceToken: 'ups_ground', handlingCents: 350 },
+      { kind: 'carrier', label: 'UPS 3 Day Select', amountCents: 3450, carrier: 'UPS', serviceToken: 'ups_3_day_select', handlingCents: 350 },
+      { kind: 'carrier', label: 'UPS 2nd Day Air', amountCents: 7310, minDays: 2, maxDays: 2, carrier: 'UPS', serviceToken: 'ups_2nd_day_air', handlingCents: 350 },
     ])
     expect(CARRIER_OFFERS).toBe(3)
   })
@@ -180,8 +181,8 @@ describe('carrier offers', () => {
     expect(CHECKOUT_CARRIERS).toEqual(['UPS'])
     const rates = [rate('USPS', 'Priority Mail', 1000, 3), rate('FedEx', 'Home Delivery', 1100, 4), rate('UPS', '2nd Day Air', 6960, 2), rate('FedEx', '2Day', 3000, 2), rate('UPS', 'Ground', 2420, 5), rate('USPS', 'Ground Advantage', 900, 5)]
     expect(await run({ rates }).result).toEqual([
-      { kind: 'carrier', label: 'UPS Ground', amountCents: 2420, minDays: 5, maxDays: 5, carrier: 'UPS', serviceToken: 'ups_ground' },
-      { kind: 'carrier', label: 'UPS 2nd Day Air', amountCents: 6960, minDays: 2, maxDays: 2, carrier: 'UPS', serviceToken: 'ups_2nd_day_air' },
+      { kind: 'carrier', label: 'UPS Ground', amountCents: 2420, minDays: 5, maxDays: 5, carrier: 'UPS', serviceToken: 'ups_ground', handlingCents: 0 },
+      { kind: 'carrier', label: 'UPS 2nd Day Air', amountCents: 6960, minDays: 2, maxDays: 2, carrier: 'UPS', serviceToken: 'ups_2nd_day_air', handlingCents: 0 },
     ])
     // Dropped before the three cheapest are picked: three UPS services stand, whatever is under them
     const many = [rate('USPS', 'Priority Mail', 100), rate('FedEx', 'Ground', 200), rate('DHL Express', 'x', 300), rate('UPS', 'Ground', 2420), rate('UPS', '3 Day Select', 3100), rate('UPS', '2nd Day Air', 6960), rate('UPS', 'Next Day', 9000)]

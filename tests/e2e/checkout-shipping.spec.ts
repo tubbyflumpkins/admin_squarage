@@ -91,10 +91,11 @@ async function priced(request: APIRequestContext, variant: string, to: unknown, 
   return { status: response.status(), body, took, offers: (row.offers ?? null) as { options: (Option & { carrier?: string; serviceToken?: string })[] } | null }
 }
 
-/** Tax off, so the totals are the plain sums. */
-async function withTaxOff(run: () => Promise<void>) {
+/** The tax switch as given for one run, then put back as found. Off: the totals are the plain sums. */
+async function withTax(on: boolean, run: () => Promise<void>) {
   const [stored] = await database()`select value from settings where key = 'stripe_tax'`
-  await database()`insert into settings (key, value, updated_at) values ('stripe_tax', 'false', now()) on conflict (key) do update set value = 'false'`
+  const value = on ? 'true' : 'false'
+  await database()`insert into settings (key, value, updated_at) values ('stripe_tax', ${value}, now()) on conflict (key) do update set value = ${value}`
   try {
     await run()
   } finally {
@@ -102,6 +103,7 @@ async function withTaxOff(run: () => Promise<void>) {
     else await database()`update settings set value = ${stored.value} where key = 'stripe_tax'`
   }
 }
+const withTaxOff = (run: () => Promise<void>) => withTax(false, run)
 
 test("a set-up parcel product to a far address: UPS's prices only, stored with carrier and service, answered without them", async ({ request }) => {
   const { variant } = await product('Boxed shelf', { kind: 'parcel', boxes: [BOX] })
@@ -117,7 +119,9 @@ test("a set-up parcel product to a far address: UPS's prices only, stored with c
     for (const option of answer.body.options) {
       expect(Object.keys(option).sort()).toEqual(['amountCents', 'id', 'kind', ...(option.minDays === undefined ? [] : ['maxDays', 'minDays']), 'label'].sort())
     }
-    expect(JSON.stringify(answer.body)).not.toMatch(/ups_ground|usps_priority|serviceToken|"carrier":/)
+    expect(JSON.stringify(answer.body)).not.toMatch(/ups_ground|usps_priority|serviceToken|"carrier":|handling/)
+    // each stored carrier offer says the handling in its amount (none here), for its tax code
+    expect(answer.offers!.options.map((option) => (option as { handlingCents?: number }).handlingCents)).toEqual([0, 0])
     expect(answer.offers!.options.map(({ id, carrier, serviceToken }) => ({ id, carrier, serviceToken }))).toEqual([
       { id: answer.body.options[0].id, carrier: 'UPS', serviceToken: GROUND.serviceToken },
       { id: answer.body.options[1].id, carrier: 'UPS', serviceToken: SECOND_DAY.serviceToken },
@@ -142,6 +146,47 @@ test("a near California address: local delivery first, then UPS's prices", async
     expect(answer.body.selectedId).toBe(answer.body.options[0].id)
     expect(answer.body.options.slice(1).map((option) => option.label)).toEqual([GROUND.label, SECOND_DAY.label])
     expect(answer.offers!.options[0]).not.toHaveProperty('carrier')
+  })
+})
+
+test("with Stripe Tax on: UPS's price at cost carries the Shipping code, local delivery the taxed one, and with handling added every charge is taxed", async ({ request }) => {
+  const { variant } = await product('Taxed shelf', { kind: 'parcel', boxes: [BOX] })
+  /** The label and tax code of each shipping option in the last update sent to Stripe. */
+  const sent = async () => {
+    const updates = (await fakeStripe.calls()).filter((call) => call.method === 'POST' && call.path !== '/v1/checkout/sessions' && !call.path.endsWith('/expire'))
+    const form = formOf(updates.at(-1)!)
+    return [0, 1, 2].map((at) => [form[`shipping_options[${at}][shipping_rate_data][display_name]`], form[`shipping_options[${at}][shipping_rate_data][tax_code]`], form[`shipping_options[${at}][shipping_rate_data][tax_behavior]`]])
+  }
+  await withTax(true, async () => {
+    // no handling: the carrier's charge is the carrier's own
+    const plain = await priced(request, variant, NEAR)
+    expect(plain.status).toBe(200)
+    expect(await sent()).toEqual([
+      ['Local delivery', 'txcd_92010000', 'exclusive'],
+      [GROUND.label, 'txcd_92010001', 'exclusive'],
+      [SECOND_DAY.label, 'txcd_92010001', 'exclusive'],
+    ])
+    // the product lines keep the goods code
+    const created = formOf((await fakeStripe.calls()).find((call) => call.method === 'POST' && call.path === '/v1/checkout/sessions')!)
+    expect(created['line_items[0][price_data][product_data][tax_code]']).toBe('txcd_99999999')
+    expect(JSON.stringify(plain.body)).not.toMatch(/handling|txcd_/)
+
+    // handling above $0 is in each carrier price: those charges are taxed too
+    await fakeStripe.reset()
+    await set('shipping_handling', { cents: 725 })
+    const handled = await priced(request, variant, NEAR)
+    expect(handled.body.options.slice(1).map((option) => option.amountCents)).toEqual([GROUND.amountCents + 725, SECOND_DAY.amountCents + 725])
+    expect(await sent()).toEqual([
+      ['Local delivery', 'txcd_92010000', 'exclusive'],
+      [GROUND.label, 'txcd_92010000', 'exclusive'],
+      [SECOND_DAY.label, 'txcd_92010000', 'exclusive'],
+    ])
+  })
+  // tax off: no code at all
+  await fakeStripe.reset()
+  await withTaxOff(async () => {
+    await priced(request, variant, NEAR)
+    expect((await sent()).map(([, code, behaviour]) => [code, behaviour])).toEqual([[undefined, undefined], [undefined, undefined], [undefined, undefined]])
   })
 })
 

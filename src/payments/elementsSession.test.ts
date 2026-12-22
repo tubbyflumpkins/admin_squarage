@@ -137,29 +137,52 @@ test('a long name is cut to what Stripe takes', () => {
   expect(line.price_data.product_data.name).toHaveLength(PRODUCT_NAME_MAX)
 })
 
+test('a shipping option\'s tax code, by what the charge is: a carrier\'s price at cost is not taxed, every other delivery charge is', () => {
+  const code = (draft: Parameters<typeof shippingOption>[0]) => shippingOption(draft, { tax: true }).shipping_rate_data.tax_code
+  expect(code({ kind: 'carrier', label: 'UPS Ground', amountCents: 6_200, handlingCents: 0 })).toBe('txcd_92010001')
+  expect(code({ kind: 'carrier', label: 'UPS Ground', amountCents: 6_925, handlingCents: 725 })).toBe('txcd_92010000')
+  // the dev-only flat test rate says nothing of handling: taxed
+  expect(code({ kind: 'carrier', label: 'Standard shipping (test)', amountCents: 1_500 })).toBe('txcd_92010000')
+  expect(code({ kind: 'local_delivery', label: 'Local delivery', amountCents: 2_000 })).toBe('txcd_92010000')
+  expect(code({ kind: 'local_delivery', label: 'Local delivery', amountCents: 0 })).toBe('txcd_92010000')
+  expect(code({ kind: 'freight', label: 'Freight delivery', amountCents: 30_000 })).toBe('txcd_92010000')
+  expect(code({ kind: 'fixed', label: 'Shipping', amountCents: 4_000 })).toBe('txcd_92010000')
+  expect(code({ kind: 'free', label: 'Free shipping', amountCents: 0 })).toBe('txcd_92010000')
+  expect(code({ kind: 'pickup', label: 'Pickup', amountCents: 0 })).toBe('txcd_92010000')
+  // tax off: no code and no behaviour, whatever the kind
+  for (const kind of ['carrier', 'local_delivery', 'freight', 'fixed', 'free', 'pickup'] as const) {
+    const rate = shippingOption({ kind, label: 'x', amountCents: 100, handlingCents: 0 }, { tax: false }).shipping_rate_data
+    expect(rate).not.toHaveProperty('tax_code')
+    expect(rate).not.toHaveProperty('tax_behavior')
+  }
+  // the handling amount is read, never sent
+  expect(JSON.stringify(shippingOption({ kind: 'carrier', label: 'UPS Ground', amountCents: 6_200, handlingCents: 0 }, { tax: true }))).not.toContain('handling')
+})
+
 test('a shipping option: the label, the amount, the shipping tax code only with tax on, the days only when known', () => {
-  expect(shippingOption({ label: 'UPS Ground', amountCents: 6_200, minDays: 3, maxDays: 5 }, { tax: true })).toEqual({
+  expect(shippingOption({ kind: 'carrier', label: 'UPS Ground', amountCents: 6_200, minDays: 3, maxDays: 5 }, { tax: true })).toEqual({
     shipping_rate_data: {
       type: 'fixed_amount', display_name: 'UPS Ground', fixed_amount: { amount: 6_200, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000',
       delivery_estimate: { minimum: { unit: 'business_day', value: 3 }, maximum: { unit: 'business_day', value: 5 } },
     },
   })
-  expect(shippingOption({ label: 'Local delivery', amountCents: 4_500 }, { tax: false })).toEqual({
+  expect(shippingOption({ kind: 'local_delivery', label: 'Local delivery', amountCents: 4_500 }, { tax: false })).toEqual({
     shipping_rate_data: { type: 'fixed_amount', display_name: 'Local delivery', fixed_amount: { amount: 4_500, currency: 'usd' } },
   })
-  expect(shippingOption({ label: 'Post', amountCents: 1, maxDays: 7 }, { tax: false }).shipping_rate_data.delivery_estimate).toEqual({ maximum: { unit: 'business_day', value: 7 } })
+  expect(shippingOption({ kind: 'carrier', label: 'Post', amountCents: 1, maxDays: 7 }, { tax: false }).shipping_rate_data.delivery_estimate).toEqual({ maximum: { unit: 'business_day', value: 7 } })
 })
 
 const to = { name: 'Test Person', address: { line1: '1 Test St', line2: '', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' as const } }
 
 test('the shipping update carries the address and the offers together, in the order given', () => {
-  const part = shippingPart(to, [{ kind: 'local_delivery', label: 'Local delivery', amountCents: 4_500 }, { kind: 'carrier', label: 'Ground', amountCents: 6_200 }], { tax: true })
+  const part = shippingPart(to, [{ kind: 'local_delivery', label: 'Local delivery', amountCents: 4_500 }, { kind: 'carrier', label: 'Ground', amountCents: 6_200, handlingCents: 0 }], { tax: true })
   expect(part).toEqual({
     // an empty second line is left out
     collected_information: { shipping_details: { name: 'Test Person', address: { line1: '1 Test St', city: 'Austin', state: 'TX', postal_code: '78701', country: 'US' } } },
     shipping_options: [
       { shipping_rate_data: { type: 'fixed_amount', display_name: 'Local delivery', fixed_amount: { amount: 4_500, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000' } },
-      { shipping_rate_data: { type: 'fixed_amount', display_name: 'Ground', fixed_amount: { amount: 6_200, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000' } },
+      // each offer its own code: the carrier's price at cost is not taxed, local delivery is
+      { shipping_rate_data: { type: 'fixed_amount', display_name: 'Ground', fixed_amount: { amount: 6_200, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010001' } },
     ],
   })
   expect(shippingPart({ ...to, address: { ...to.address, line2: 'Unit 4' } }, [{ kind: 'carrier', label: 'Ground', amountCents: 1 }], { tax: false }).collected_information.shipping_details.address.line2).toBe('Unit 4')

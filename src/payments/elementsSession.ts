@@ -2,7 +2,7 @@ import { STATUS_TOKEN, type Delivery, type ShipAddress } from '@/store/checkout'
 import { frozenLineName, type FrozenLine } from '@/store/freeze'
 import { LINES_HASH_KEY, linesHash } from '@/store/linesHash'
 import { MAX_OFFERS, type OfferDraft } from '@/shipping/rates'
-import { INTEGRATION_IDENTIFIER, NO_ADAPTIVE_PRICING, PRODUCT_TAX_CODE, SHIPPING_TAX_CODE, productName, type SessionLineItem } from './session'
+import { INTEGRATION_IDENTIFIER, NO_ADAPTIVE_PRICING, PRODUCT_TAX_CODE, deliveryTaxCode, productName, type DeliveryCharge, type SessionLineItem } from './session'
 
 // The website checkout's Checkout Session (the design's "The Stripe session"): the second request builder, beside
 // sessionRequest. Stripe's own-page mode (`ui_mode: 'elements'`): the site's page draws everything, only the
@@ -133,8 +133,15 @@ export function linesPart(lines: ElementsCheckout['lines'], delivery: Delivery, 
   return { line_items: elementsLineItems(lines, delivery, settings), metadata: { [LINES_HASH_KEY]: linesHash(lines) } }
 }
 
-/** One shipping option: a fixed amount under its label, taxed as shipping when the switch is on (SHIPPING_TAX_CODE), with its days when known. */
-export function shippingOption(draft: Pick<OfferDraft, 'label' | 'amountCents' | 'minDays' | 'maxDays'>, settings: Pick<TaxSettings, 'tax'>): ElementsShippingOption {
+/**
+ * One shipping option: a fixed amount under its label, with its days when known. With the tax switch on it carries
+ * the tax code its kind of charge has (deliveryTaxCode: a carrier's price with no handling in it is not taxed, every
+ * other delivery charge is). The offer's `handlingCents` is read for that and never sent.
+ */
+export function shippingOption(
+  draft: Pick<OfferDraft, 'label' | 'amountCents' | 'minDays' | 'maxDays' | 'handlingCents'> & { kind: DeliveryCharge['kind'] },
+  settings: Pick<TaxSettings, 'tax'>,
+): ElementsShippingOption {
   const day = (value: number) => ({ unit: 'business_day', value }) as const
   const estimate = {
     ...(draft.minDays === undefined ? {} : { minimum: day(draft.minDays) }),
@@ -145,7 +152,7 @@ export function shippingOption(draft: Pick<OfferDraft, 'label' | 'amountCents' |
       type: 'fixed_amount',
       display_name: draft.label,
       fixed_amount: { amount: draft.amountCents, currency: 'usd' },
-      ...(settings.tax ? { tax_behavior: 'exclusive' as const, tax_code: SHIPPING_TAX_CODE } : {}),
+      ...(settings.tax ? { tax_behavior: 'exclusive' as const, tax_code: deliveryTaxCode({ kind: draft.kind, handlingCents: draft.handlingCents }) } : {}),
       ...(draft.minDays === undefined && draft.maxDays === undefined ? {} : { delivery_estimate: estimate }),
     },
   }
@@ -194,7 +201,7 @@ export function elementsSessionRequest(checkout: ElementsCheckout, settings: Tax
     // Only a cart, and only by the exact word: anything else (a link, a kind this code does not know) takes no code
     ...(checkout.kind === 'cart' ? { allow_promotion_codes: true as const } : {}),
     ...(checkout.delivery === 'pickup'
-      ? { shipping_options: [shippingOption({ label: PICKUP_LABEL, amountCents: 0 }, settings)] }
+      ? { shipping_options: [shippingOption({ kind: 'pickup', label: PICKUP_LABEL, amountCents: 0 }, settings)] }
       : { shipping_address_collection: { allowed_countries: ['US'] }, permissions: { update_shipping_details: 'server_only' } }),
     excluded_payment_method_types: [...EXCLUDED_METHODS],
     wallet_options: { link: { display: LINK_DISPLAY } },

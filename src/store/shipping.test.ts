@@ -208,7 +208,7 @@ describe('offers', () => {
       quote: async (lines, address) => {
         quoted.push([lines, address])
         // out of order on purpose: local delivery goes first, then by price
-        return [{ kind: 'carrier', label: 'Air', amountCents: 14_800, minDays: 1, maxDays: 2 }, { kind: 'carrier', label: 'Ground', amountCents: 6_200 }, { kind: 'local_delivery', label: 'Local delivery', amountCents: 9_000 }]
+        return [{ kind: 'carrier', label: 'Air', amountCents: 14_800, minDays: 1, maxDays: 2 }, { kind: 'carrier', label: 'Ground', amountCents: 6_200, handlingCents: 0 }, { kind: 'local_delivery', label: 'Local delivery', amountCents: 9_000 }]
       },
     }
     const answer = await ask()
@@ -220,12 +220,17 @@ describe('offers', () => {
       collected_information: { shipping_details: { name: CUSTOMER.name, address: { line1: CUSTOMER.line1, line2: CUSTOMER.line2, city: CUSTOMER.city, state: 'TX', postal_code: CUSTOMER.postal_code, country: 'US' } } },
       shipping_options: [
         { shipping_rate_data: { type: 'fixed_amount', display_name: 'Local delivery', fixed_amount: { amount: 9_000, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000' } },
-        { shipping_rate_data: { type: 'fixed_amount', display_name: 'Ground', fixed_amount: { amount: 6_200, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000' } },
+        // a carrier's price that says it holds no handling is the carrier's charge at cost: Stripe's Shipping code, exempt in California
+        { shipping_rate_data: { type: 'fixed_amount', display_name: 'Ground', fixed_amount: { amount: 6_200, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010001' } },
+        // one that does not say stays taxed
         { shipping_rate_data: { type: 'fixed_amount', display_name: 'Air', fixed_amount: { amount: 14_800, currency: 'usd' }, tax_behavior: 'exclusive', tax_code: 'txcd_92010000', delivery_estimate: { minimum: { unit: 'business_day', value: 1 }, maximum: { unit: 'business_day', value: 2 } } } },
       ],
     })
     // the phone is ours to keep, never Stripe's to hold on the session
     expect(JSON.stringify(update)).not.toContain(CUSTOMER.phone)
+    // what an offer says of its handling is read for the tax code and goes nowhere: not to Stripe, not to the browser
+    expect(JSON.stringify(update)).not.toContain('handling')
+    expect(JSON.stringify(answer.body)).not.toContain('handling')
     // quoted for the frozen lines and the checked address
     expect(quoted).toEqual([[[{ variantId: 'v-oak', productId: 'p1', quantity: 1, unitCents: 20_000 }], SHIP_TO.address]])
 

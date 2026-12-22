@@ -18,13 +18,34 @@ const REFERENCE_MAX = 200
  */
 export const SESSION_SECONDS = 23 * 60 * 60
 /**
- * Stripe's tax code for the shipping rate with Stripe Tax on (shipping_rate_data.tax_code): `txcd_92010000`,
- * "Shipping and Handling Combined Charge", so the delivery charge is taxed (Thomas, 2026-12-15: "We should ask for
- * tax for everything."). Tax Calculation in the sandbox (2026-12-15, Los Angeles): taxed 10.25% (`standard_rated`);
- * the old `txcd_92010001` (Shipping) was exempt (`product_exempt`), and Stripe refuses the goods code on a shipping
- * charge. One code for shipping, local delivery and a pickup's $0 charge alike.
+ * Stripe's two tax codes for a delivery charge with Stripe Tax on (shipping_rate_data.tax_code). Stripe refuses the
+ * goods code on a shipping charge, so it is one of these:
+ * - `txcd_92010000`, "Shipping and Handling Combined Charge": taxed. Tax Calculation in the sandbox (Los Angeles):
+ *   10.25% (`standard_rated`).
+ * - `txcd_92010001`, "Shipping": exempt in California (`product_exempt`).
  */
-export const SHIPPING_TAX_CODE = 'txcd_92010000'
+export const TAXED_DELIVERY_TAX_CODE = 'txcd_92010000'
+export const CARRIER_SHIPPING_TAX_CODE = 'txcd_92010001'
+
+/**
+ * What a delivery charge is, as far as its tax goes. `carrier`: a carrier's price by rate, with the handling the
+ * studio added to it when the offer says (the checkout's own carrier offers do; nothing else does). `pickup`: the
+ * $0 charge of a pickup. `office`: the amount the office typed on an order, which may be anything.
+ */
+export type DeliveryCharge = { kind: 'local_delivery' | 'carrier' | 'freight' | 'fixed' | 'free' | 'pickup' | 'office'; handlingCents?: number }
+
+/**
+ * Which tax code a delivery charge carries. Ruled 2026-12-21 from California's published guidance (CDTFA
+ * Publication 100, "Shipping and Delivery Charges"): a separately stated delivery charge by a common carrier at its
+ * actual cost is not taxable; delivery in the seller's own vehicle is taxable; handling is taxable; a charge above
+ * the carrier's cost is taxable. So only a carrier's price known to hold no handling is the Shipping code. Everything
+ * else is the taxed one: local delivery, freight (the owner's flat price), a link's fixed shipping, a carrier's price
+ * with handling in it, and whatever cannot be told apart from those (a carrier offer that does not say its handling;
+ * the office's typed amount). A $0 charge (a pickup, a link's free shipping) keeps the taxed code it always had.
+ */
+export function deliveryTaxCode(charge: DeliveryCharge): string {
+  return charge.kind === 'carrier' && charge.handlingCents === 0 ? CARRIER_SHIPPING_TAX_CODE : TAXED_DELIVERY_TAX_CODE
+}
 /**
  * Stripe's tax code for every product line with Stripe Tax on: `txcd_99999999`, "General - Tangible Goods" ("A
  * physical good that can be moved or touched", docs.stripe.com/tax/tax-codes; performance location optional).
@@ -131,7 +152,8 @@ export function productName(title: string): string {
 /**
  * The Checkout Session for an order, built fresh whenever the pay page needs a new one (checkout.ts). One line per order line;
  * shipping as one fixed rate named for the delivery (an address is collected unless it is a pickup); tax off, the
- * typed tax as a last "Sales tax" line; tax on, Stripe works it out, every amount is before tax and every product
+ * typed tax as a last "Sales tax" line; tax on, Stripe works it out, every amount is before tax, the delivery charge
+ * carries the taxed code (deliveryTaxCode: an office order's amount is typed, never known to be a carrier's cost) and every product
  * line carries PRODUCT_TAX_CODE (a pickup with the studio's tax location set: in tax_details, with that location). Stripe's label for the integration (INTEGRATION_IDENTIFIER) on every one. No list
  * of payment methods: the Stripe account's payment method settings decide what the customer is offered. The order's id names the session and its payment.
  * Embedded (UI_MODE, BRANDING): the form sits on the link's page, and Stripe sends the customer back to that page
@@ -182,7 +204,9 @@ export function sessionRequest(
           type: 'fixed_amount',
           display_name: DELIVERY_LABELS[order.delivery],
           fixed_amount: { amount: order.shippingCents, currency: 'usd' },
-          ...(settings.tax ? { ...before, tax_code: SHIPPING_TAX_CODE } : {}),
+          // The office typed this amount: the page cannot tell a carrier's cost from a price with something added, so a
+          // shipment's charge is taxed, as local delivery's is (deliveryTaxCode)
+          ...(settings.tax ? { ...before, tax_code: deliveryTaxCode({ kind: order.delivery === 'pickup' ? 'pickup' : order.delivery === 'local_delivery' ? 'local_delivery' : 'office' }) } : {}),
         },
       },
     ],

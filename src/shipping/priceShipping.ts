@@ -52,7 +52,8 @@ const offered = (carrier: string) => OFFERED.has(carrierKey(carrier))
 
 /**
  * The rates of an answer as offers: only the carriers the checkout offers (every other rate is dropped first), USD,
- * whole positive cents, the cheapest of each carrier and service, handling added, the three cheapest.
+ * whole positive cents, the cheapest of each carrier and service, handling added, the three cheapest. Each offer says
+ * the handling that is in its amount (`handlingCents`): with none, the charge is the carrier's own and is not taxed.
  */
 export function carrierOffers(rates: readonly ShippoRate[], handlingCents: number): CarrierOfferDraft[] {
   const cheapest = new Map<string, ShippoRate>()
@@ -69,7 +70,7 @@ export function carrierOffers(rates: readonly ShippoRate[], handlingCents: numbe
     const amountCents = rate.amountCents + handlingCents
     if (label.length > 100 || amountCents > MAX_AMOUNT_CENTS) continue
     const days = rate.estimatedDays !== null && Number.isInteger(rate.estimatedDays) && rate.estimatedDays >= 1 && rate.estimatedDays <= 365 ? rate.estimatedDays : null
-    offers.push({ kind: 'carrier', label, amountCents, ...(days === null ? {} : { minDays: days, maxDays: days }), carrier: rate.carrier, serviceToken: rate.serviceToken })
+    offers.push({ kind: 'carrier', label, amountCents, ...(days === null ? {} : { minDays: days, maxDays: days }), carrier: rate.carrier, serviceToken: rate.serviceToken, handlingCents })
     if (offers.length === CARRIER_OFFERS) break
   }
   return offers

@@ -64,9 +64,9 @@ describe('setupGap: the one rule that lets the flat test rate answer', () => {
 })
 
 describe('the composed source', () => {
-  test('everything set up: carriers answer, with carrier and service on the offer, and the flat rate is never used even when on', async () => {
+  test('everything set up: carriers answer, with carrier, service and the handling in it (none) on the offer, and the flat rate is never used even when on', async () => {
     const { source, asked } = build([PARCEL], SETTINGS, { STORE_TEST_FLAT_RATE_CENTS: '1500' })
-    expect(await source.quote([line('p1')], FAR)).toEqual([{ kind: 'carrier', label: 'UPS Ground', amountCents: 6_000, minDays: 4, maxDays: 4, carrier: 'UPS', serviceToken: 'ups_ground' }])
+    expect(await source.quote([line('p1')], FAR)).toEqual([{ kind: 'carrier', label: 'UPS Ground', amountCents: 6_000, minDays: 4, maxDays: 4, carrier: 'UPS', serviceToken: 'ups_ground', handlingCents: 0 }])
     expect(asked).toHaveLength(1)
   })
 
