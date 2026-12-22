@@ -72,10 +72,34 @@ const OFFERED = new Set(CHECKOUT_CARRIERS.map(carrierKey))
 /** Whether the checkout offers this carrier: its whole name is one of CHECKOUT_CARRIERS (USPS is not UPS, nor is another carrier whose name starts with it). */
 const offered = (carrier: string) => OFFERED.has(carrierKey(carrier))
 
+/** The days of a rate when they can be told to a customer: whole days from 1 to 365. Otherwise not known. */
+const daysOf = (rate: ShippoRate) => (rate.estimatedDays !== null && Number.isInteger(rate.estimatedDays) && rate.estimatedDays >= 1 && rate.estimatedDays <= 365 ? rate.estimatedDays : null)
+
+/**
+ * The rates no other rate of the list beats, in the list's order. One beats another when it costs the same or less
+ * AND takes the same days or fewer: no one would choose the other (seen on the live site 2026-12-22: UPS Ground
+ * Saver at $43.36 in 2 days beside UPS Ground at $24.68 in 1 day). Of two with the same price and days the first
+ * stands. A rate whose days are not known is kept and beats no one.
+ */
+function unbeaten(rates: readonly ShippoRate[]): ShippoRate[] {
+  return rates.filter((one, at) => {
+    const days = daysOf(one)
+    if (days === null) return true
+    return !rates.some((other, where) => {
+      const otherDays = daysOf(other)
+      if (where === at || otherDays === null || other.amountCents > one.amountCents || otherDays > days) return false
+      // the same in both: the earlier one stands
+      return other.amountCents < one.amountCents || otherDays < days || where < at
+    })
+  })
+}
+
 /**
  * The rates of an answer as offers: only the carriers the checkout offers (every other rate is dropped first), USD,
- * whole positive cents, the cheapest of each carrier and service, handling added, the three cheapest. Each offer says
- * the handling that is in its amount (`handlingCents`): with none, the charge is the carrier's own and is not taxed.
+ * whole positive cents, the cheapest of each carrier and service, then without any that another beats on price and
+ * days (unbeaten), handling added, the three cheapest. Each offer says the handling that is in its amount
+ * (`handlingCents`): with none, the charge is the carrier's own and is not taxed. This is the customer's list only:
+ * the label screen asks for its own prices and shows every service.
  */
 export function carrierOffers(rates: readonly ShippoRate[], handlingCents: number): CarrierOfferDraft[] {
   const cheapest = new Map<string, ShippoRate>()
@@ -86,16 +110,13 @@ export function carrierOffers(rates: readonly ShippoRate[], handlingCents: numbe
     const held = cheapest.get(key)
     if (held === undefined || rate.amountCents < held.amountCents) cheapest.set(key, rate)
   }
-  const offers: CarrierOfferDraft[] = []
-  for (const rate of [...cheapest.values()].sort((a, b) => a.amountCents - b.amountCents)) {
-    const label = `${plain(rate.carrier)} ${plain(rate.service)}`
-    const amountCents = rate.amountCents + handlingCents
-    if (label.length > 100 || amountCents > MAX_AMOUNT_CENTS) continue
-    const days = rate.estimatedDays !== null && Number.isInteger(rate.estimatedDays) && rate.estimatedDays >= 1 && rate.estimatedDays <= 365 ? rate.estimatedDays : null
-    offers.push({ kind: 'carrier', label, amountCents, ...(days === null ? {} : { minDays: days, maxDays: days }), carrier: rate.carrier, serviceToken: rate.serviceToken, handlingCents })
-    if (offers.length === CARRIER_OFFERS) break
-  }
-  return offers
+  const labelOf = (rate: ShippoRate) => `${plain(rate.carrier)} ${plain(rate.service)}`
+  // Only a rate that can itself be offered stands against the others: one that cannot (a label or an amount no offer can hold) beats no one
+  const fit = [...cheapest.values()].filter((rate) => labelOf(rate).length <= 100 && rate.amountCents + handlingCents <= MAX_AMOUNT_CENTS).sort((a, b) => a.amountCents - b.amountCents)
+  return unbeaten(fit).slice(0, CARRIER_OFFERS).map((rate) => {
+    const days = daysOf(rate)
+    return { kind: 'carrier', label: labelOf(rate), amountCents: rate.amountCents + handlingCents, ...(days === null ? {} : { minDays: days, maxDays: days }), carrier: rate.carrier, serviceToken: rate.serviceToken, handlingCents }
+  })
 }
 
 /** One try of the carrier: what it answered (and whether a carrier the checkout offers said it was busy), or what was thrown. */

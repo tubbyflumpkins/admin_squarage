@@ -185,12 +185,12 @@ describe('carrier offers', () => {
       { kind: 'carrier', label: 'UPS 2nd Day Air', amountCents: 6960, minDays: 2, maxDays: 2, carrier: 'UPS', serviceToken: 'ups_2nd_day_air', handlingCents: 0 },
     ])
     // Dropped before the three cheapest are picked: three UPS services stand, whatever is under them
-    const many = [rate('USPS', 'Priority Mail', 100), rate('FedEx', 'Ground', 200), rate('DHL Express', 'x', 300), rate('UPS', 'Ground', 2420), rate('UPS', '3 Day Select', 3100), rate('UPS', '2nd Day Air', 6960), rate('UPS', 'Next Day', 9000)]
+    const many = [rate('USPS', 'Priority Mail', 100), rate('FedEx', 'Ground', 200), rate('DHL Express', 'x', 300), rate('UPS', 'Ground', 2420, 5), rate('UPS', '3 Day Select', 3100, 3), rate('UPS', '2nd Day Air', 6960, 2), rate('UPS', 'Next Day', 9000, 1)]
     expect(carrierOffers(many, 0).map((offer) => offer.label)).toEqual(['UPS Ground', 'UPS 3 Day Select', 'UPS 2nd Day Air'])
   })
 
   test('the carrier is matched as Shippo names it, case and spaces ignored, and never by a part of a name', () => {
-    const offers = carrierOffers([rate('ups', 'Ground', 1000), rate(' U P S ', 'Next Day', 3000), rate('UPS®', '2nd Day Air', 2000)], 0)
+    const offers = carrierOffers([rate('ups', 'Ground', 1000, 5), rate(' U P S ', 'Next Day', 3000, 1), rate('UPS®', '2nd Day Air', 2000, 2)], 0)
     expect(offers.map((offer) => offer.amountCents)).toEqual([1000, 2000, 3000])
     // USPS holds the letters "ups", and UPS has another carrier of its own name: neither is UPS
     expect(carrierOffers([rate('USPS', 'Priority Mail', 1000), rate('UPS Mail Innovations', 'x', 900), rate('UPSN', 'x', 800), rate('', 'x', 700)], 0)).toEqual([])
@@ -209,8 +209,59 @@ describe('carrier offers', () => {
   })
 
   test('a registered mark in a service name is dropped from the label, and the two spellings are one service', () => {
-    const offers = carrierOffers([rate('UPS', 'Next Day Air®', 9000, 1), rate('UPS', 'Next Day Air', 8000, 1), rate('UPS', '2nd Day Air A.M.®', 9500, 2)], 0)
-    expect(offers.map((offer) => [offer.label, offer.amountCents])).toEqual([['UPS Next Day Air', 8000], ['UPS 2nd Day Air A.M.', 9500]])
+    const offers = carrierOffers([rate('UPS', 'Next Day Air®', 9000, 1), rate('UPS', 'Next Day Air', 8000, 1), rate('UPS', '2nd Day Air A.M.®', 7500, 2)], 0)
+    expect(offers.map((offer) => [offer.label, offer.amountCents])).toEqual([['UPS 2nd Day Air A.M.', 7500], ['UPS Next Day Air', 8000]])
+  })
+
+  // Seen on the live site 2026-12-22, for one box of 50 lb: UPS Ground Saver at $43.36 in 2 days beside UPS Ground at
+  // $24.68 in 1 day. No one would choose the first, and it took one of the three places.
+  describe('an offer that another beats', () => {
+    const labels = (rates: ShippoRate[]) => carrierOffers(rates, 0).map((offer) => offer.label)
+
+    test('dearer and slower: dropped, and the place goes to the next service', () => {
+      const near = [rate('UPS', 'Ground', 2468, 1), rate('UPS', 'Ground Saver', 4336, 2), rate('UPS', '3 Day Select', 5210, 3), rate('UPS', '2nd Day Air', 6110, 2), rate('UPS', 'Next Day Air Saver', 9020, 1), rate('UPS', 'Next Day Air', 9900, 1)]
+      // Ground in one day at the lowest price beats every other service to a near address
+      expect(labels(near)).toEqual(['UPS Ground'])
+      const far = [rate('UPS', 'Ground', 5062, 4), rate('UPS', 'Ground Saver', 7089, 5), rate('UPS', '3 Day Select', 9900, 3), rate('UPS', '2nd Day Air', 14_000, 2), rate('UPS', 'Next Day Air', 21_000, 1)]
+      expect(labels(far)).toEqual(['UPS Ground', 'UPS 3 Day Select', 'UPS 2nd Day Air'])
+    })
+
+    test('cheaper though slower, or faster though dearer: both stand', () => {
+      expect(labels([rate('UPS', 'Ground Saver', 2656, 2), rate('UPS', 'Ground', 2940, 1)])).toEqual(['UPS Ground Saver', 'UPS Ground'])
+    })
+
+    test('dearer or equal, and not faster: the same days at a higher price goes, and so does the same price in more days', () => {
+      expect(labels([rate('UPS', 'Ground', 3000, 3), rate('UPS', '3 Day Select', 3500, 3)])).toEqual(['UPS Ground'])
+      expect(labels([rate('UPS', 'Slow', 3000, 5), rate('UPS', 'Quick', 3000, 2)])).toEqual(['UPS Quick'])
+      expect(labels([rate('UPS', 'Quick', 3000, 2), rate('UPS', 'Slow', 3000, 5)])).toEqual(['UPS Quick'])
+    })
+
+    test('the same price and the same days: one stands, the first met', () => {
+      expect(labels([rate('UPS', 'One', 3000, 2), rate('UPS', 'Other', 3000, 2)])).toEqual(['UPS One'])
+    })
+
+    test('days unknown: the offer is kept, and it beats no one', () => {
+      expect(labels([rate('UPS', 'Ground', 2468, 1), rate('UPS', 'Ground Saver', 4336, null)])).toEqual(['UPS Ground', 'UPS Ground Saver'])
+      expect(labels([rate('UPS', 'Ground', 2468, null), rate('UPS', 'Ground Saver', 4336, 2)])).toEqual(['UPS Ground', 'UPS Ground Saver'])
+      // days that are not whole days from 1 are unknown days
+      expect(labels([rate('UPS', 'Ground', 2468, 1), rate('UPS', 'Odd', 4336, 0), rate('UPS', 'Half', 5000, 2.5)])).toEqual(['UPS Ground', 'UPS Odd', 'UPS Half'])
+    })
+
+    test('a rate that cannot itself be offered (a label too long) beats no one', () => {
+      expect(labels([rate('UPS', 'x'.repeat(120), 1000, 1), rate('UPS', 'Ground', 2468, 3)])).toEqual(['UPS Ground'])
+    })
+
+    test('another carrier\'s rate beats no one: it is dropped first', () => {
+      expect(labels([rate('USPS', 'Priority Mail', 100, 1), rate('UPS', 'Ground', 2468, 3), rate('UPS', '2nd Day Air', 6110, 2)])).toEqual(['UPS Ground', 'UPS 2nd Day Air'])
+    })
+
+    test('only a carrier\'s offer is ever dropped: local delivery stands though a carrier is cheaper and as fast, and so does freight', async () => {
+      const local = settings({ localDelivery: { enabled: true, radiusMiles: 50, feeCents: 9900 } })
+      const near = await run({ rates: [rate('UPS', 'Ground', 2468, 1), rate('UPS', 'Ground Saver', 4336, 2)], settings: local, address: pasadena }).result
+      expect((near as { label: string }[]).map((offer) => offer.label)).toEqual([LOCAL_DELIVERY_LABEL, 'UPS Ground'])
+      const both = await run({ lines: [line(freight(50_000)), line(parcel)], settings: local, address: pasadena }).result
+      expect((both as { label: string }[]).map((offer) => offer.label)).toEqual([LOCAL_DELIVERY_LABEL, FREIGHT_LABEL])
+    })
   })
 
   test('a rate that is not USD, or whose amount is not a positive whole number of cents, is dropped', () => {
