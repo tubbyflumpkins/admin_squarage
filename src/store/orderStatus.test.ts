@@ -27,7 +27,7 @@ const order = (over: Partial<OrderView> = {}): OrderView => ({
   number: 41, placedDay: '2026-12-10', paidDay: '2026-12-10', paidVia: 'stripe', cancelled: false, paidCents: 71_500, refundedCents: null, step: null, stepDays: {}, delivery: 'shipping', shippingCents: 1500, taxCents: 321, discountCents: 0,
   shipTo: JSON.stringify({ name: NAME, phone: PHONE, address: { line1: STREET, city: 'Austin', state: 'TX', postal_code: ZIP, country: 'US' } }),
   lines: [{ title: 'Shelf, Oak', quantity: 2, unitCents: 30_000 }, { title: 'Stool', quantity: 1, unitCents: 10_000 }],
-  frozen: FROZEN, shipments: [], ...over,
+  frozen: FROZEN, shipments: [], sessionId: null, clearing: false, ...over,
 })
 
 const NOW = new Date('2026-12-16T15:00:00Z')
@@ -377,6 +377,72 @@ describe('the call', () => {
 
   test('an order that was never paid has nothing to show: the 404', async () => {
     expect(await harness({ kind: 'order', order: order({ paidDay: null, paidVia: null, paidCents: null }) }).ask()).toEqual(NOT_FOUND)
+  })
+
+  describe('an office order being paid on the website (it is not paid, and it holds a Stripe session or a clearing bank payment)', () => {
+    const unpaid = (over: Partial<OrderView> = {}) => order({ paidDay: null, paidVia: null, paidCents: null, frozen: null, sessionId: 'cs_test_officeOrder', ...over })
+
+    test('open while its session is open at Stripe, and while that session is over: the link can still be paid', async () => {
+      for (const session of ['open', 'expired'] as const) {
+        const { ask, readSession } = harness({ kind: 'order', order: unpaid() }, session)
+        expect(await ask()).toEqual({ status: 200, body: { state: 'open' } })
+        expect(readSession).toHaveBeenCalledExactlyOnceWith('cs_test_officeOrder')
+      }
+    })
+
+    test('confirming once Stripe says the session is complete, before the payment is recorded: never the 404 between the two', async () => {
+      const { ask, readSession } = harness({ kind: 'order', order: unpaid() }, 'complete')
+      expect(await ask()).toEqual({ status: 200, body: { state: 'confirming' } })
+      // Kept a few seconds: a done page polling asks Stripe once
+      expect(await ask()).toEqual({ status: 200, body: { state: 'confirming' } })
+      expect(readSession).toHaveBeenCalledTimes(1)
+    })
+
+    test('confirming while a bank payment is clearing, with or without a session, and Stripe is not asked', async () => {
+      for (const sessionId of ['cs_test_officeOrder', null]) {
+        const { ask, readSession } = harness({ kind: 'order', order: unpaid({ sessionId, clearing: true }) })
+        expect(await ask()).toEqual({ status: 200, body: { state: 'confirming' } })
+        expect(readSession).not.toHaveBeenCalled()
+      }
+    })
+
+    test('with no session and nothing clearing it is the 404, as before', async () => {
+      const { ask, readSession } = harness({ kind: 'order', order: unpaid({ sessionId: null }) })
+      expect(await ask()).toEqual(NOT_FOUND)
+      expect(readSession).not.toHaveBeenCalled()
+    })
+
+    test('a caller that asks for version 2 is answered as before: unpaid, with the order, and Stripe is not asked', async () => {
+      for (const over of [{}, { clearing: true }]) {
+        const { ask, readSession } = harness({ kind: 'order', order: unpaid(over) }, 'complete')
+        expect((await ask({ version: '2' })).body).toMatchObject({ state: 'unpaid', number: 41 })
+        expect(readSession).not.toHaveBeenCalled()
+      }
+    })
+
+    test('once it is paid it is the order, whatever session it still names, and Stripe is not asked', async () => {
+      const { ask, readSession } = harness({ kind: 'order', order: order({ sessionId: 'cs_test_officeOrder' }) }, 'complete')
+      expect((await ask()).body).toMatchObject({ state: 'paid', number: 41 })
+      expect(readSession).not.toHaveBeenCalled()
+    })
+
+    test('a cancelled order is answered as cancelled, never as open', async () => {
+      const { ask, readSession } = harness({ kind: 'order', order: unpaid({ cancelled: true }) })
+      expect((await ask()).body).toMatchObject({ state: 'cancelled' })
+      expect(readSession).not.toHaveBeenCalled()
+    })
+
+    test('503 retry when Stripe cannot be asked or payments are off; the log names the session by its last 6 characters only', async () => {
+      const failing = harness({ kind: 'order', order: unpaid() }, new Error(`No such session ${EMAIL}`))
+      expect(await failing.ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+      expect(failing.logs).toHaveLength(1)
+      expect(failing.logs[0]).toContain('…eOrder')
+      expect(failing.logs[0]).not.toContain('cs_test_officeOrder')
+      expect(failing.logs[0]).not.toContain(EMAIL)
+      expect(failing.logs[0]).not.toContain(TOKEN)
+      const off = harness({ kind: 'order', order: unpaid() })
+      expect(await off.ask({}, { ...off.deps, payments: null })).toEqual({ status: 503, body: { problem: 'retry' } })
+    })
   })
 
   test('version 2 asks about an order that is not paid: answered as unpaid, with the total due and its steps; any other header value is the 404', async () => {

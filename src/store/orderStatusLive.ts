@@ -31,7 +31,8 @@ export function liveReads(): StatusReads {
         await db.execute(sql`
           select o.id, o.number, o.placed_day::text as placed_day, o.paid_day::text as paid_day, o.paid_via, o.cancelled_at is not null as cancelled,
             o.stripe_paid_cents as paid_cents, o.refunded_cents, o.step, o.step_days,
-            o.delivery, o.shipping_cents, o.tax_cents, o.discount_cents, o.ship_to::text as ship_to, o.checkout_id
+            o.delivery, o.shipping_cents, o.tax_cents, o.discount_cents, o.ship_to::text as ship_to, o.checkout_id,
+            o.stripe_session_id, o.payment_pending_at is not null as clearing
           from orders o where o.status_token = ${token} limit 1`)
       ).rows
       if (order !== undefined) {
@@ -58,6 +59,8 @@ export function liveReads(): StatusReads {
           shipTo: text(order.ship_to),
           lines: lines.rows.map((row) => ({ title: String(row.title), quantity: Number(row.quantity), unitCents: Number(row.unit_cents) })),
           frozen: frozen === null ? null : text(frozen.rows[0]?.lines),
+          sessionId: text(order.stripe_session_id),
+          clearing: order.clearing === true,
           shipments: shipments.rows.map((row) => ({ carrier: text(row.carrier), trackingNumber: text(row.tracking_number), trackingUrl: text(row.tracking_url), status: String(row.status), shippedAt: when(row.shipped_at), deliveredAt: when(row.delivered_at) })),
         }
         return { kind: 'order', order: view }
