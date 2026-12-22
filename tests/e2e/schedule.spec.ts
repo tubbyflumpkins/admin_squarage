@@ -7,7 +7,7 @@ import { lockOrder, orderWrite, payOrder, reconcileBuildTasks, setLineState } fr
 import { e2eDatabase as database } from './database'
 import {
   CHAIRS_TASK, CHUCK_TASK, PREFIX, addShapedLines, addTwoLines, callAction, card, errorsOf, expectSettled, holdOrder, linesOf, makeOrder, ownRows,
-  send, storedOrder, tasksIn, whileOrderLocked,
+  pickFrom, send, statusPill, storedOrder, tasksIn, whileOrderLocked,
 } from './orders'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
@@ -108,7 +108,7 @@ test('a line and its build task follow each other: ticked on Home it is Built on
   await expect(listRow('Built')).toHaveCount(1)
 
   // Delivered, picked in the list's own row: every line is delivered, and the order leaves Open for Done
-  await listRow('Built').getByLabel(`Status of order ${orderNumber(order.number)}`, { exact: true }).selectOption('delivered')
+  await pickFrom(page, statusPill(listRow('Built'), order.number), 'Delivered')
   await expect.poll(async () => (await linesOf(order.id)).map((line) => [line.state, line.done])).toEqual([['delivered', true], ['delivered', true]])
   await expect(page.getByRole('row').filter({ hasText: customer })).toHaveCount(0)
   await page.goto('/orders?tab=done')

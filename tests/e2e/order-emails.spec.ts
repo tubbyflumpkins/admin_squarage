@@ -4,7 +4,7 @@ import { addDays, todayInStudio } from '@/kit/days'
 import { orderNumber, type Delivery, type OrderStep } from '@/orders/order'
 import { orderWrite, payOrder } from '@/orders/statements'
 import { e2eDatabase as database } from './database'
-import { PREFIX, addTwoLines, callAction, card, errorsOf, makeOrder, ownRows, send } from './orders'
+import { PREFIX, addTwoLines, callAction, card, errorsOf, makeOrder, ownRows, pickFrom, send, statusPill } from './orders'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
 
@@ -188,8 +188,8 @@ test('Ready for pickup asks whether to email the customer, on the order\'s page 
   const unticked = await orderAt('Ready unticked', { delivery: 'pickup', step: 'built' })
   const noEmail = await orderAt('Ready no email', { delivery: 'pickup', step: 'built', email: false })
   await page.goto('/orders')
-  const menu = (order: { number: number }) => page.getByLabel(`Status of order ${orderNumber(order.number)}`, { exact: true })
-  await menu(unticked).selectOption({ label: 'Ready for pickup...' })
+  const menu = (order: { number: number }) => statusPill(page, order.number)
+  await pickFrom(page, menu(unticked), 'Ready for pickup...')
   const listDialog = page.getByRole('dialog', { name: `Order ${orderNumber(unticked.number)} ready for pickup` })
   await listDialog.getByRole('switch', { name: 'Email the customer' }).click()
   await listDialog.getByRole('button', { name: 'Mark ready' }).click()
@@ -197,7 +197,7 @@ test('Ready for pickup asks whether to email the customer, on the order\'s page 
   await expect.poll(() => stepOf(unticked.id)).toBe('ready_for_pickup')
   expect(await mailOf(unticked.id)).toEqual([])
   // With no email address there is nothing to ask: no dots, saved at once
-  await menu(noEmail).selectOption({ label: 'Ready for pickup' })
+  await pickFrom(page, menu(noEmail), 'Ready for pickup')
   await expect.poll(() => stepOf(noEmail.id)).toBe('ready_for_pickup')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect(await mailOf(noEmail.id)).toEqual([])

@@ -10,7 +10,7 @@ import { Client } from '@neondatabase/serverless'
 import { LINKS_PREFIX, deleteCollectionsNamed, deleteE2ELinks, deleteProductsNamed, e2eDatabase as database, e2eDatabaseAddress, insertE2ELink } from './database'
 import {
   CHAIRS_TASK, CHUCK_TASK, PREFIX, SHAPES, addShapedLines, addTwoLines, callAction, card, errorsOf, expectSettled, linesOf, makeOrder, ownRows,
-  paidOf, putSetting, readNumbers, readSetting, send, storedOrder, tasksIn, type StoredOrder,
+  paidOf, paymentPill, putSetting, readNumbers, readSetting, send, storedOrder, tasksIn, type StoredOrder,
 } from './orders'
 import { sessionCookie } from './session'
 import { admin, creator } from './users'
@@ -112,16 +112,14 @@ test('an order: made, two lines, shipping, the total on the page and the list, t
   // The page has no to-do list, links or notes of its own
   for (const title of ['To-do', 'Links', 'Notes', 'Items', 'Money']) await expect(card(page, title)).toHaveCount(0)
 
-  // The list: on Open under Placed, marked Unpaid, with its lines and total; on the Unpaid tab too
+  // The list: on Open under Placed, its money a pill that says Unpaid, with its lines and total. There is no Unpaid tab
   await page.goto('/orders')
   const placed = page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: 'Placed', exact: true }) })
   const row = placed.getByRole('row').filter({ hasText: name })
   await expect(row).toContainText('$1,040.50')
   await expect(row).toContainText('Chuck, Green')
-  await expect(row.getByText('Unpaid', { exact: true })).toBeVisible()
-  await page.getByRole('navigation', { name: 'Which orders' }).getByRole('link', { name: /^Unpaid/ }).click()
-  await expect(page).toHaveURL(/\/orders\?tab=unpaid$/)
-  await expect(page.getByRole('row').filter({ hasText: name })).toBeVisible()
+  await expect(paymentPill(row, number)).toHaveAccessibleName(`Payment of order ${orderNumber(number)}: Unpaid`)
+  await expect(page.getByRole('navigation', { name: 'Which orders' }).getByRole('link', { name: /Unpaid/ })).toHaveCount(0)
   await page.getByRole('row').filter({ hasText: name }).getByRole('link', { name: `Order ${orderNumber(number)}` }).click()
   await expect(page).toHaveURL(new RegExp(`/orders/${orderId}$`))
 
@@ -938,7 +936,7 @@ test('a Receipt form saved over an order that changed while it was open is refus
   expect(errors).toEqual([])
 })
 
-test("Stripe's states, from rows written straight in: a clearing order in Unpaid with its badge, asking before Mark paid; one refunded in full in To make, on the Schedule and its own page with Refunded", async ({ page, context, baseURL }) => {
+test("Stripe's states, from rows written straight in: a clearing order in Open with its tag, asking before Mark paid on the list and on its page; one Stripe holds money of has no money menu; one refunded in full in To make, on the Schedule and its own page with Refunded", async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
   const today = todayInStudio()
@@ -954,13 +952,31 @@ test("Stripe's states, from rows written straight in: a clearing order in Unpaid
   await sql`update orders set paid_day = ${today}, paid_via = 'stripe', due_day = ${addDays(today, 30)},
     stripe_paid_cents = 45000, stripe_paid_at = now(), refunded_cents = 45000 where id = ${refunded.id}`
 
-  // The list: both under Placed (money is never a group), each with its mark
+  // Paid by Stripe, nothing refunded: Stripe holds its money
+  const held = await makeOrder(`${PREFIX}Held Hal`)
+  await sql`insert into order_items (id, order_id, position, title, quantity, unit_cents) values (${crypto.randomUUID()}, ${held.id}, 0, ${`${PREFIX}Mateo`}, 1, 45000)`
+  await sql`update orders set paid_day = ${today}, paid_via = 'stripe', due_day = ${addDays(today, 30)}, stripe_paid_cents = 45000, stripe_paid_at = now() where id = ${held.id}`
+
+  // The list: all under Placed (money is never a group), each with its tag
   await page.goto('/orders')
   const group = (label: string) => page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: label, exact: true }) })
   const listRow = (label: string, number: number) => group(label).getByRole('row').filter({ has: page.getByRole('link', { name: `Order ${orderNumber(number)}`, exact: true }) })
-  await expect(listRow('Placed', clearing.number).getByText('Payment clearing', { exact: true })).toBeVisible()
-  await expect(listRow('Placed', refunded.number).getByText('Refunded', { exact: true })).toBeVisible()
+  await expect(paymentPill(listRow('Placed', clearing.number), clearing.number)).toHaveAccessibleName(`Payment of order ${orderNumber(clearing.number)}: Payment clearing`)
+  await expect(paymentPill(listRow('Placed', refunded.number), refunded.number)).toHaveAccessibleName(`Payment of order ${orderNumber(refunded.number)}: Refunded`)
   for (const label of ['Refunded', 'Unpaid', 'Payment clearing']) await expect(page.getByRole('heading', { level: 4, name: label })).toHaveCount(0)
+  // While Stripe holds an order's money there is no way back by hand: its tag is plain, with no menu
+  await expect(listRow('Placed', held.number).getByText('Paid', { exact: true })).toBeVisible()
+  await expect(listRow('Placed', held.number).getByRole('button')).toHaveCount(0)
+  // The clearing order's tag offers Mark paid..., which asks the page's own question first; Keep waiting leaves it as it was
+  await paymentPill(page, clearing.number).click()
+  await expect(page.getByRole('menuitemradio')).toHaveText(['Payment clearing', 'Mark paid...'])
+  await page.getByRole('menuitemradio', { name: 'Mark paid...', exact: true }).click()
+  const fromList = page.getByRole('dialog', { name: `Mark order ${orderNumber(clearing.number)} paid` })
+  await expect(fromList.getByText('A bank payment is clearing. Mark it paid anyway?')).toBeVisible()
+  await fromList.getByRole('button', { name: 'Keep waiting' }).click()
+  await expect(fromList).toBeHidden()
+  expect((await paidOf(clearing.id)).paid).toBeNull()
+  await expect(page).toHaveURL(/\/orders$/)
 
   // The Schedule keeps the refunded order's line, marked
   await page.goto('/orders/schedule')
