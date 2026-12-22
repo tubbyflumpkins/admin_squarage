@@ -63,6 +63,8 @@ function stand(read: (id: string) => CheckoutRead | Promise<CheckoutRead>, answe
     chargeOrder: vi.fn(async () => ({ held: true, named: null, paying: false })),
     now: () => new Date('2026-12-16T15:00:00Z'),
     production: false,
+    // The website's order page is on, as it is wherever a website checkout exists (only an office order's payment asks: paidLink.test.ts runs a checkout's path with it off)
+    siteUrl: 'https://www.site.test',
     readCheckout: vi.fn(async (id: string) => {
       reads.push(id)
       return read(id)

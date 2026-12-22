@@ -94,6 +94,8 @@ function stand(found: CheckoutRead, options: { rows?: LinkRow[]; others?: string
     chargeOrder: vi.fn(async () => ({ held: true, named: null, paying: false })),
     now: () => new Date('2026-12-16T15:00:00Z'),
     production: false,
+    // Off, and a checkout's order still queues its confirmation here: only an office order's payment asks this
+    siteUrl: null,
     readCheckout: vi.fn(async (id: string) => {
       reads.push(id)
       return found
@@ -338,10 +340,14 @@ describe('the glue', () => {
   })
 
   test('a paid link makes the route schedule its confirmation: the order number comes back, as a cart\'s does', async () => {
-    const { deps } = stand({ row: row(), projectId: 'project-link' })
+    const { deps, sent } = stand({ row: row(), projectId: 'project-link' })
     expect((await post(deps)).paidOrderNumber).toBe(52)
     const cart = stand({ row: row({ kind: 'cart', shareToken: null, shareOption: null, shareFingerprint: null }), projectId: 'project-link' })
     expect((await post(cart.deps)).paidOrderNumber).toBe(52)
+    // Queued in the batch for both, whatever the webhook's `siteUrl` (off in this file's stand): only an office
+    // order's payment asks whether the website's order page is on
+    expect(deps.siteUrl).toBeNull()
+    for (const batches of [sent, cart.sent]) expect(batches.flat().map(textOf).filter((one) => one.sql.includes('insert into order_emails'))).toHaveLength(1)
   })
 
   test('a session that cannot be expired is logged by its last six characters and the order stands: 200', async () => {

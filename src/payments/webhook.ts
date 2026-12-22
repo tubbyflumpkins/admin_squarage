@@ -4,6 +4,7 @@ import type { SQL } from 'drizzle-orm'
 import { dayOfInstant, todayInStudio } from '@/kit/days'
 import { postgresCodeOf } from '@/lib/action'
 import { revalidateOffice } from '@/lib/revalidate'
+import { orderPageOn, orderSiteUrl } from '@/mail/orderPage'
 import { dueDayFor } from '@/orders/rules'
 import { database, type Row } from '@/orders/write'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
@@ -52,6 +53,11 @@ export type WebhookDeps = {
   chargeOrder: (paymentIntentId: string, orderId: string | null) => Promise<ChargeOrder>
   /** This is production (isProduction, src/lib/production.ts): only live events act there, and only test events elsewhere. */
   production: boolean
+  /**
+   * The website's origin as order emails read it (orderSiteUrl), or null: its order page is not switched on, and a
+   * paid office order queues no confirmation (orderPageOn, the test buildOrderEmail refuses by).
+   */
+  siteUrl: string | null
   /** A website checkout's row, as the webhook reads it before a paid session is checked against it (liveReadCheckout when left out). */
   readCheckout?: CheckoutReader
   /** A link's world for a paid link checkout: the link as it is now, and its other sessions (liveLinkWebhook when left out). */
@@ -96,6 +102,7 @@ export function liveWebhookDeps(env: { [name: string]: string | undefined } = pr
       }
     },
     production: isProduction(env),
+    siteUrl: orderSiteUrl(env),
     readCheckout: liveReadCheckout,
     orderNumber: liveOrderNumber,
   }
@@ -194,7 +201,7 @@ export async function fulfilPaidSession(paid: PaidSession, event: StripeEvent, d
   const [ownerId, leadDays] = await Promise.all([deps.buildOwnerId(), deps.leadTimeDays()])
   const paidDay = dayOfInstant(new Date(event.created * 1000))
   const at = { created: event.created, paidDay, dueDay: dueDayFor(paidDay, leadDays), ownerId, today: todayInStudio(deps.now()) }
-  return run(paidSessionBatch(rowOf(event), paid, at), deps)
+  return run(paidSessionBatch(rowOf(event), paid, at, { confirmation: orderPageOn(deps.siteUrl) }), deps)
 }
 
 /**

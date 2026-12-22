@@ -1,6 +1,7 @@
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { ORDER_EMAIL_KINDS } from '@/db/schema'
 import { EMAIL_KINDS, OFFICE_KINDS, buildOrderEmail, emailKindOf, sendOrderEmail, type EmailRow, type MailDeps, type OrderFacts } from './orderMail'
+import { orderPageOn } from './orderPage'
 import { queueOfficeEmail } from './orderMailStatements'
 import { sendAnswer, testSendAnswer } from './outcome'
 import type { MailMessage } from './send'
@@ -105,6 +106,9 @@ test.each(['in_production', 'built', 'receipt'] as const)('%s is not built for a
   expect(buildOrderEmail(kind, facts({ statusToken: null }), SITE)).toEqual({ problem: 'Not sent: the order has no page to link to.' })
   // Words the office reads on an order's page for the weeks before the website's switch: no variable's name, no "this machine"
   expect(buildOrderEmail(kind, facts(), null)).toEqual({ problem: "Not sent: the website's order page is not switched on yet." })
+  // The one test of "switched on" (orderPageOn): the webhook queues no confirmation for an office order by it
+  expect(orderPageOn(null)).toBe(false)
+  expect(orderPageOn('https://www.site.test')).toBe(true)
 })
 
 // THE SENDER'S OWN CHECK OF THE STEP: the queue checks it when a row is made (queueOfficeEmail); a row that

@@ -1,6 +1,7 @@
 import { PHOTO_PATH } from '@/store/feed'
 import { storeOrigin } from '@/store/origin'
 import { PHOTO_ID } from '@/store/photoFile'
+import { orderSiteUrl } from './orderPage'
 
 // Where an email's own pictures load from. Ruled 2026-12-21: no customer sees this app's host, so once the
 // website's address is set (STORE_SITE_URL) an email loads them from the website, which serves the same files at
@@ -13,7 +14,7 @@ export const WORDMARK_PATH = '/images/email/wordmark.png'
 export const WELCOME_LOGO_PATH = '/images/logo_main.png'
 
 /** The website's origin (STORE_SITE_URL), or null when it is unset or not an address. */
-export const pictureOrigin = (env: { [name: string]: string | undefined } = process.env): string | null => storeOrigin(env.STORE_SITE_URL)
+export const pictureOrigin = (env: { [name: string]: string | undefined } = process.env): string | null => orderSiteUrl(env)
 
 /** The wordmark's address on the website, or nothing: a template given nothing keeps its own default (WORDMARK_URL). */
 export const wordmarkOf = (siteUrl: string | null): string | undefined => (siteUrl === null ? undefined : `${siteUrl}${WORDMARK_PATH}`)

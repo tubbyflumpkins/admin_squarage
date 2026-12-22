@@ -4,6 +4,7 @@ import type { SQL } from 'drizzle-orm'
 import { apiVersionTitle, personTaskTitle, refundAheadId, refundAheadNotes, refundAheadTitle } from './payment'
 import { apiVersionTask, chargeOrderRead } from './statements'
 import { STRIPE_API_VERSION, eventReader, testSignatureHeader, type EventReader } from './stripe'
+import { orderPageOn, orderSiteUrl } from '@/mail/orderPage'
 import { EARLY_CHARGE_RETRY_SECONDS, handleWebhook, liveWebhookDeps, otherApiVersion, readRawBody, waitsForItsPayment, type WebhookDeps } from './webhook'
 
 // The handler with every dependency stood in: a reader built on a signing secret this test owns (events signed by
@@ -58,6 +59,8 @@ function deps(answer: (statements: SQL[]) => unknown[][] | Promise<unknown[][]> 
     chargeOrder: vi.fn(async () => ({ held: true, named: null, paying: false })),
     now: () => new Date('2026-12-14T15:00:00Z'),
     production: false,
+    // The website's order page is on unless a test says otherwise
+    siteUrl: 'https://www.site.test',
     ...over,
   }
   return { stand, sent }
@@ -152,6 +155,30 @@ describe("the payer's confirmation, for an order paid through a pay link", () =>
     for (const never of ['cancelled', 'paid_by_hand', 'no_items', 'paid_twice', 'already_paid']) expect(queue.params).not.toContain(never)
     // Nothing of the order is written by it: the order's own typed email is never replaced by the payer's
     expect(queue.sql).not.toContain('update orders')
+  })
+
+  // Ruled 2026-12-22: until the website's order page is switched on (STORE_SITE_URL unset: Production until the
+  // website's push), a paid office order is as it is live today. The email would only be refused when built
+  // (buildOrderEmail, by the same test: orderPageOn), and every paid order's page would read "Confirmation failed"
+  test("the website's order page not switched on: no confirmation is queued, and the rest of the batch is the same, statement for statement", async () => {
+    for (const type of ['checkout.session.completed', 'checkout.session.async_payment_succeeded']) {
+      const on = deps()
+      const off = deps(undefined, { siteUrl: null })
+      const payload = body(type)
+      expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), off.stand)).toEqual({ status: 200, paidOrderNumber: 12 })
+      await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), on.stand)
+      expect(queues(off.sent[0]), type).toEqual([])
+      expect(off.sent[0].map(textOf)).toEqual(on.sent[0].map(textOf).slice(0, -1))
+      expect(queues(on.sent[0])).toHaveLength(1)
+    }
+  })
+
+  test("this server reads the order page's switch as the emails do: STORE_SITE_URL as an origin, or off", () => {
+    expect(liveWebhookDeps({}).siteUrl).toBeNull()
+    expect(liveWebhookDeps({ STORE_SITE_URL: '  ' }).siteUrl).toBeNull()
+    expect(liveWebhookDeps({ STORE_SITE_URL: 'not an address' }).siteUrl).toBeNull()
+    expect(liveWebhookDeps({ STORE_SITE_URL: 'https://www.site.test/' }).siteUrl).toBe('https://www.site.test')
+    for (const env of [{}, { STORE_SITE_URL: 'https://www.site.test' }]) expect(orderPageOn(liveWebhookDeps(env).siteUrl)).toBe(orderPageOn(orderSiteUrl(env)))
   })
 
   test('a bank payment that cleared (async_payment_succeeded) queues it too', async () => {

@@ -2,10 +2,10 @@ import 'server-only'
 import { sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { revalidateOffice } from '@/lib/revalidate'
-import { storeOrigin } from '@/store/origin'
 import { textNumberOf } from '@/orders/customer'
 import { emailKindOf, sendOrderEmail, type EmailRow, type MailDeps, type MailStore, type OrderFacts, type SendOutcome, type WaitingReader } from './orderMail'
 import { claimStatement, recordStatement } from './orderMailStatements'
+import { orderSiteUrl } from './orderPage'
 import { photoOriginOf } from './pictures'
 import { sendMail } from './send'
 
@@ -77,7 +77,7 @@ export function liveMailDeps(): MailDeps {
   return {
     store: liveStore,
     sendMail,
-    siteUrl: storeOrigin(process.env.STORE_SITE_URL),
+    siteUrl: orderSiteUrl(),
     configured: () => Boolean(process.env.RESEND_API_KEY),
     now: () => new Date(),
     // The studio's number for texts is a setting of the server, never written in the code

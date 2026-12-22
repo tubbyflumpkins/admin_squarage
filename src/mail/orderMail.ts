@@ -3,6 +3,7 @@ import { stepOf } from '@/orders/steps'
 import { answerLines } from '@/store/orderStatus'
 import type { MailMessage, MailResult } from './send'
 import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, receiptEmail, shippedEmail, type RenderedEmail } from './orderEmails.email'
+import { orderPageOn } from './orderPage'
 import { emailPhoto, wordmarkOf } from './pictures'
 
 // The sender of order_emails rows. One row, one send: the row is CLAIMED in one statement that returns it (two
@@ -127,7 +128,8 @@ export function buildOrderEmail(
   // (facts read by older code say nothing of how the order was paid: Stripe's money then counts, as it always did)
   if (refundedAll(money)) return { problem: 'Not sent: the order was refunded in full.' }
   if (facts.cancelled) return { problem: 'Not sent: the order was cancelled.' }
-  if (siteUrl === null) return { problem: "Not sent: the website's order page is not switched on yet." }
+  // The same test the webhook asks before it queues an office order's confirmation (orderPage.ts)
+  if (!orderPageOn(siteUrl)) return { problem: "Not sent: the website's order page is not switched on yet." }
   if (facts.statusToken === null) return { problem: 'Not sent: the order has no page to link to.' }
   const link = orderUrl(siteUrl, facts.statusToken)
   // A photo on this app's own photo route is shown from the website's path for it: never this app's host (pictures.ts)

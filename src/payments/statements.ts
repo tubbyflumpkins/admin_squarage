@@ -395,9 +395,12 @@ export function recordOnly(event: EventRow, outcome: Outcome): EventBatch {
  * on the order, a refund task for a payment where it should not be, then payOrder (paid via `stripe`, only for an
  * outcome that pays) and the reconcile of its build tasks: orderWrite, the same statements as paying by hand.
  * A refund of this payment recorded ahead of it is applied in the same batch (setPaidSession, refundAheadApplied).
- * Then the payer's confirmation is queued (queueConfirmation). No order named: the event alone, `no_order`.
+ * Then the payer's confirmation is queued (queueConfirmation), only with `confirmation`: the website's order page is
+ * switched on (orderPageOn, src/mail/orderPage.ts). Off, the batch is as it was before an office order mailed its
+ * payer: the email could only be refused when built, and the order's page would read "Confirmation failed".
+ * No order named: the event alone, `no_order`.
  */
-export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt): EventBatch {
+export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt, opts: { confirmation: boolean }): EventBatch {
   if (paid.orderId === null) return recordOnly(event, 'no_order')
   const order = { id: paid.orderId }
   const guard = [
@@ -411,7 +414,8 @@ export function paidSessionBatch(event: EventRow, paid: PaidSession, at: PayAt):
   const pay = payOrder({ id: paid.orderId, paidDay: at.paidDay, paidVia: 'stripe', dueDay: at.dueDay }, recordedAs(event.id, PAYS))
   // The payment's lock first, then the order's (lockPayment): a refund of this payment recorded ahead of it is found
   // Last, the payer's confirmation: after the order's own statements, so nothing before it moves
-  return { statements: [lockPayment(paid.paymentIntentId), ...orderWrite(paid.orderId, pay, at.ownerId, guard), queueConfirmation(event.id, paid, paid.orderId)], recordAt: 2 }
+  const confirmation = opts.confirmation ? [queueConfirmation(event.id, paid, paid.orderId)] : []
+  return { statements: [lockPayment(paid.paymentIntentId), ...orderWrite(paid.orderId, pay, at.ownerId, guard), ...confirmation], recordAt: 2 }
 }
 
 /**
