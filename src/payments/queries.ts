@@ -1,8 +1,8 @@
 import 'server-only'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, max, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
-import type { Day } from '@/kit/days'
+import { dayOfInstant, type Day } from '@/kit/days'
 import { DELIVERIES, PAID_VIAS } from '@/orders/order'
 import { orders, stripeEvents } from '@/db/schema'
 import { getStripeSettings } from '@/settings/queries'
@@ -70,6 +70,22 @@ export async function refundRead(orderId: string): Promise<(RefundOrder & { numb
     .where(eq(orders.id, orderId))
     .limit(1)
   return row ? { ...row, paidDay: row.paidDay as Day | null } : null
+}
+
+const REFUNDED: Outcome = 'refunded'
+
+/**
+ * The day the order's last refund was recorded: its newest `refunded` event, by when admin recorded it, as a day
+ * in the studio. Null when none was recorded against the order (a refund kept ahead of its payment and applied
+ * with it is one such): the Receipt card then says the amount alone.
+ */
+export async function refundedDayOf(orderId: string): Promise<Day | null> {
+  if (!db) throw new Error('No database: the Stripe events cannot be read.')
+  const [row] = await db
+    .select({ at: max(stripeEvents.createdAt) })
+    .from(stripeEvents)
+    .where(and(eq(stripeEvents.orderId, orderId), eq(stripeEvents.outcome, REFUNDED)))
+  return row?.at ? dayOfInstant(row.at) : null
 }
 
 /**
