@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { E2E_NO_PUBLISHABLE_PORT, E2E_STORE_API_SECRET, E2E_TEST_FLAT_RATE_CENTS } from '../../scripts/e2eEnv'
+import { BUSY_WAIT_MS } from '../../src/shipping/priceShipping'
 import { RATE_BUDGET_MS } from '../../src/shipping/rates'
 import { deleteOrdersNamed, deleteProductsNamed, e2eDatabase as database } from './database'
 import { fakeShippo } from './fakeShippo'
@@ -280,7 +281,7 @@ test("Shippo answers with other carriers' rates only: no rates for a far address
   })
 })
 
-test('Shippo too slow: local delivery alone for a near address, no rates for a far one, inside the budget', async ({ request }) => {
+test('Shippo too slow: local delivery alone for a near address, "try again" for a far one (never no rates), inside the budget', async ({ request }) => {
   const { variant } = await product('Slow shelf', { kind: 'parcel', boxes: [BOX] })
   await fakeShippo.answer('slow', 30_000)
   await withTaxOff(async () => {
@@ -288,9 +289,48 @@ test('Shippo too slow: local delivery alone for a near address, no rates for a f
     expect(near.body.options.map(({ kind, amountCents }) => ({ kind, amountCents }))).toEqual([{ kind: 'local_delivery', amountCents: 7_500 }])
     expect(near.took).toBeLessThan(RATE_BUDGET_MS)
     const far = await priced(request, variant, FAR)
-    expect(far.body).toMatchObject({ options: [], problem: 'no_rates' })
-    // a real no_rates stays one: the flat test rate never fills in for a carrier that failed
+    // nothing is known of the address, so the page is asked to try again; the flat test rate never fills in for a carrier that failed
+    expect([far.status, far.body]).toEqual([503, { problem: 'retry' }])
+    expect(far.offers).toBeNull()
     expect(far.took).toBeLessThan(RATE_BUDGET_MS)
+  })
+})
+
+// Met on the live site 2026-12-22: UPS answered "too many requests" (through Shippo: status SUCCESS, no rates) to the
+// second address typed on a checkout. The session was ended under the customer and the page said the address could
+// not be priced. Now: asked once more after a wait, then "try again", with the session, its address and its offers kept.
+test('UPS says "too many requests" to a second address: try again, the session and what it held are kept, and asked again it is priced on the same session', async ({ request }) => {
+  const { variant } = await product('Busy carrier shelf', { kind: 'parcel', boxes: [BOX] })
+  await withTaxOff(async () => {
+    const started = await request.post('/api/store/checkout', { headers: headers(), data: { source: { kind: 'cart', lines: [{ variantId: variant, quantity: 1 }] }, delivery: 'ship' } })
+    const { checkoutId } = (await started.json()) as { checkoutId: string }
+    const held = async () => (await database()`select stripe_session_id as session, ship_to->'address'->>'line1' as line1, jsonb_array_length(offers->'options') as offers from checkouts where id = ${checkoutId}`)[0]
+    const first = await request.post(`/api/store/checkout/${checkoutId}/shipping`, { headers: headers(), data: FAR })
+    expect(first.status()).toBe(200)
+    const before = await held()
+    expect(before.offers).toBeGreaterThan(0)
+    const expired = (await fakeStripe.calls()).filter((call) => call.path.endsWith('/expire')).length
+
+    await fakeShippo.reset()
+    await fakeShippo.answer('noratestoomany')
+    const other = { ...FAR, address: { ...FAR.address, line1: '2 Other Rd' } }
+    const begun = Date.now()
+    const busy = await request.post(`/api/store/checkout/${checkoutId}/shipping`, { headers: headers(), data: other })
+    expect([busy.status(), await busy.json()]).toEqual([503, { problem: 'retry' }])
+    // asked, left alone for the wait, asked once more: two requests and never a third
+    expect(await fakeShippo.requests()).toHaveLength(2)
+    expect(Date.now() - begun).toBeGreaterThanOrEqual(BUSY_WAIT_MS)
+    expect(await held()).toEqual(before)
+    expect((await fakeStripe.calls()).filter((call) => call.path.endsWith('/expire'))).toHaveLength(expired)
+    expect((await fakeStripe.calls()).filter((call) => call.method === 'POST' && call.path === '/v1/checkout/sessions')).toHaveLength(1)
+
+    await fakeShippo.answer('ok')
+    const again = await request.post(`/api/store/checkout/${checkoutId}/shipping`, { headers: headers(), data: other })
+    expect(again.status()).toBe(200)
+    const body = (await again.json()) as { options: Option[]; clientSecret?: string }
+    expect(body.options.length).toBeGreaterThan(0)
+    expect(body.clientSecret).toBeUndefined()
+    expect(await held()).toMatchObject({ session: before.session, line1: '2 Other Rd' })
   })
 })
 

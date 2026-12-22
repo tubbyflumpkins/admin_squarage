@@ -130,6 +130,11 @@ export function createShippingHandler(limits: ReturnType<typeof storeLimits>, in
       }
     }
     const drafts = await quoteFor(deps.rates, rule, row.lines, shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`), deps.rateBudgetMs)
+    // The carrier could not say (busy, slow, not reached): nothing is known of this address. Nothing is written and
+    // no session is ended: the one the customer's card form holds still stands, with the address and offers it had
+    // (the page does not let it be paid while the address typed is not the one priced), and the page asks again.
+    // Answering `no_rates` here ended that session under the customer and told them the address could not be priced.
+    if (drafts === 'unknown') return RETRY
     if (drafts === 'no_rates') {
       // Never had an address: the session is left alone (it cannot be confirmed), and nothing is stored
       if (row.shipTo === null) return { status: 200, body: { options: [], problem: 'no_rates' } }

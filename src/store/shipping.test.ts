@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { RatesUnknown } from '@/shipping/rates'
 import { TEST_FLAT_RATE_LABEL, testFlatRateSource } from '@/shipping/testFlatRate'
 import { CHECKOUT_SECONDS } from './checkout'
 import { createTurns, storeLimits } from './checkoutCore'
@@ -271,13 +272,13 @@ describe('offers', () => {
     expect(row().offers!.options[1]).not.toHaveProperty('carrier')
   })
 
-  test('a rate source that is too slow is no_rates (never address, never a 500): told to stop, given up on, logged once by its class only', async () => {
+  test('a rate source that is too slow is "try again" (never no_rates, never address, never a 500): told to stop, given up on, logged once by its class only', async () => {
     const { ask, deps, id, row } = await begun()
     deps.rateBudgetMs = 20
     let signal: AbortSignal | undefined
     deps.quote.rates = { quote: async (_lines, _address, given) => { signal = given; await new Promise((resolve) => setTimeout(resolve, 300)); return [{ kind: 'carrier', label: 'Late', amountCents: 100 }] } }
     const started = Date.now()
-    expect(await ask()).toEqual({ status: 200, body: { options: [], problem: 'no_rates' } })
+    expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
     expect(Date.now() - started).toBeLessThan(250)
     expect(signal?.aborted).toBe(true)
     expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: the rates could not be read: RateSourceTimeout`])
@@ -301,7 +302,7 @@ describe('offers', () => {
     const { ask, deps } = await begun()
     deps.rateBudgetMs = 20
     deps.quote.rates = { quote: async () => { await new Promise((resolve) => setTimeout(resolve, 60)); throw new Error('carrier down') } }
-    expect((await ask()).body).toEqual({ options: [], problem: 'no_rates' })
+    expect((await ask()).body).toEqual({ problem: 'retry' })
     await new Promise((resolve) => setTimeout(resolve, 80))
     deps.quote.rates = { quote: async () => [{ kind: 'carrier', label: 'Quick', amountCents: 100 }] }
     expect(((await ask()).body as Offered).options).toHaveLength(1)
@@ -487,6 +488,62 @@ describe('no rates', () => {
     expect(await ask(withAddress({ line1: '2 Other Rd' }))).toEqual({ status: 409, body: { problem: 'closed' } })
     expect({ ...row(), marker: '' }).toEqual({ ...before, marker: '' })
     expect(deps.stripe.of('create')).toEqual([])
+  })
+})
+
+// "No rates" says this address cannot be priced: the page tells the customer so, and a session that held another
+// address is ended. A carrier that could not say (busy, slow, not reached: RatesUnknown, or the call's own time
+// spent) says nothing of the address. Met on the live site 2026-12-22: UPS answered "too many requests" to the
+// second address typed on a checkout, the session was ended under the customer, and the page said the address
+// could not be priced. So it is "try again": nothing is written, nothing is ended, and the page asks again itself.
+describe('rates that are not known', () => {
+  const slow = async () => { await new Promise((resolve) => setTimeout(resolve, 300)); return [{ kind: 'carrier' as const, label: 'Late', amountCents: 100 }] }
+  const unknown = [['the carrier could not say', async () => { throw new RatesUnknown() }, 8_000, 'RatesUnknown'], ['the source is too slow', slow, 20, 'RateSourceTimeout']] as const
+
+  test.each(unknown)('a checkout that never had an address (%s): try again, the session left alone, nothing stored', async (_name, quote, budgetMs, named) => {
+    const { ask, deps, id, row } = await begun()
+    const before = structuredClone(row())
+    deps.rateBudgetMs = budgetMs
+    deps.quote.rates = { quote }
+    expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(deps.stripe.calls).toEqual([])
+    expect(row()).toEqual(before)
+    expect(deps.stripe.open()).toEqual([before.sessionId])
+    expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: the rates could not be read: ${named}`])
+    expectCleanLogs(deps)
+  })
+
+  test.each(unknown)('a checkout that had an address (%s): try again, and its session is NOT ended: the row keeps the address and the offers it had, and the same client secret still pays', async (_name, quote, budgetMs) => {
+    const { ask, deps, row, session } = await begun()
+    const priced = (await ask()).body as Offered
+    const before = structuredClone(row())
+    deps.stripe.calls.length = 0
+    deps.rateBudgetMs = budgetMs
+    deps.quote.rates = { quote }
+    expect(await ask(withAddress({ line1: '2 Other Rd' }))).toEqual({ status: 503, body: { problem: 'retry' } })
+    expect(deps.stripe.calls).toEqual([])
+    expect(row()).toEqual(before)
+    expect(row().shipTo).not.toBeNull()
+    expect(row().offers!.options.map((offer) => offer.id)).toEqual(priced.options.map((offer) => offer.id))
+    expect(session().status).toBe('open')
+    expect(deps.stripe.open()).toEqual([before.sessionId])
+    expectCleanLogs(deps)
+  })
+
+  test('asked again once the carrier answers: the new address is priced on the same session', async () => {
+    const { ask, deps, row } = await begun()
+    await ask()
+    const held = row().sessionId
+    const real = deps.quote.rates
+    deps.quote.rates = { quote: async () => { throw new RatesUnknown() } }
+    expect((await ask(withAddress({ line1: '2 Other Rd' }))).status).toBe(503)
+    deps.quote.rates = real
+    const again = await ask(withAddress({ line1: '2 Other Rd' }))
+    expect(again.status).toBe(200)
+    expect((again.body as Offered).options.length).toBeGreaterThan(0)
+    expect(again.body).not.toHaveProperty('clientSecret')
+    expect(row().sessionId).toBe(held)
+    expect(row().shipTo).toMatchObject({ address: { line1: '2 Other Rd' } })
   })
 })
 

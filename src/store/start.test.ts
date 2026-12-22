@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { RatesUnknown } from '@/shipping/rates'
 import { testFlatRateSource } from '@/shipping/testFlatRate'
 import { CHECKOUT_SECONDS, STATUS_TOKEN, newStatusToken } from './checkout'
 import { createTurns, storeLimits } from './checkoutCore'
@@ -472,6 +473,22 @@ describe('the same checkout', () => {
     expect(answer).toMatchObject({ shipTo: null, options: [] })
     expect(row()).toMatchObject({ shipTo: null, offers: null })
     expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: the rates could not be read: RateSourceTimeout`])
+  })
+
+  // The start call keeps this rule for a carrier that could not say too (the shipping call answers "try again"
+  // then): a "try again" here would make the page put the customer's edit of the order back. The new lines go on a
+  // new session with no address, and the page posts the address again through the shipping call, which asks again.
+  test('changed lines with an address and a carrier that could not say: the session is replaced and the address cleared, as for no rates', async () => {
+    const { ask, address, deps, first, id, row } = await begun()
+    await address(deps, id)
+    deps.stripe.calls.length = 0
+    deps.quote.rates = { quote: async () => { throw new RatesUnknown() } }
+    const answer = body(await ask(deps, cart([{ variantId: 'v-oak', quantity: 2 }], { checkoutId: id })))
+    expect(deps.stripe.calls.map((call) => call.op)).toEqual(['read', 'expire', 'create'])
+    expect(answer.clientSecret).not.toBe(first.clientSecret)
+    expect(answer).toMatchObject({ shipTo: null, options: [], subtotalCents: 40_000 })
+    expect(row()).toMatchObject({ shipTo: null, offers: null, status: 'open' })
+    expect(deps.logs).toEqual([`Store checkout …${id.slice(-6)}: the rates could not be read: RatesUnknown`])
   })
 
   test('changed lines and Stripe refuses the stored address: the session is replaced, the address and offers cleared, a new client secret (never a retry that repeats)', async () => {
