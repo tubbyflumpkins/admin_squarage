@@ -10,7 +10,10 @@ import type { RefundAnswer, Refunds } from './stripe'
  * refusal Stripe only REPEATED (`replayed`), that key's one run made no refund and never will, so the next key is
  * tried (`attempt`), at most REFUND_KEYS in all. A key is never passed on any other answer: a refund sent, one
  * that did not go through, a failure or no answer (the refund may exist), a refusal given now (it is the
- * answer), or the same refund already on its way.
+ * answer), the same refund already on its way, or a refund Stripe holds for approval (`held`, repeated or not:
+ * Stripe makes it by itself once it is approved, so the same ask under another key would be a second request for
+ * the same money. While one waits Stripe refuses that itself; once the first is approved and made, nothing
+ * would).
  */
 export async function sendRefund(stripe: Refunds, of: { paymentIntentId: string; refundedCents: number; amountCents: number; orderId: string }): Promise<RefundAnswer> {
   for (let attempt = 0; ; attempt++) {

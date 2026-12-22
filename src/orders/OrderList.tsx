@@ -130,7 +130,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
     const menu = moneys.saving(row.id)
       ? { choices: [], note: null }
       : sent !== null
-        ? { choices: [], note: refundSentLine(sent.cents, sent.already) }
+        ? { choices: [], note: refundSentLine(sent.cents, sent.how) }
         : moneyMenu({ ...row, money: mark, payIsFinal: final })
     return (
       <PillMenu
@@ -204,10 +204,10 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
       <RefundDialog
         asking={refunding}
         onClose={() => setRefunding(null)}
-        onSent={(cents, already) => {
+        onSent={(cents, how) => {
           if (!refunding) return
-          refunds.noteSent(refunding.id, cents, already)
-          toast.show(refundSentLine(cents, already))
+          refunds.noteSent(refunding.id, cents, how)
+          toast.show(refundSentLine(cents, how))
         }}
         // The order is not what the row showed: the dialog has closed, and the rows are being read afresh
         onStale={(message) => toast.show(message, 'danger')}

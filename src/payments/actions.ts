@@ -16,7 +16,7 @@ import { newPayToken, payAddress } from './payment'
 import { payLinkOf, refundRead } from './queries'
 import {
   REFUND_CHANGED, REFUND_FAILED, REFUND_FAILED_BEFORE, REFUND_GONE, REFUND_NO_AMOUNT, REFUND_NO_ANSWER, REFUND_NOT_THROUGH, REFUND_REFUSED, refundAmountProblem, refundLeft,
-  refundProblem,
+  refundProblem, type RefundHow,
 } from './refund'
 import { sendRefund } from './refundSend'
 import { linkProblem } from './rules'
@@ -150,12 +150,17 @@ const refundInput = z.object({
  * told as one Stripe already has); a repeat after it is refused; a second part refund from a fresh page goes
  * through.
  *
+ * Stripe may hold the refund for approval instead of making it (an agent-tagged key under Stripe's approval rule:
+ * REFUND_HELD). That is answered as `how: 'held'`, not as a failure: no refund exists, Stripe makes it by itself
+ * when a reviewer approves it, and `charge.refunded` then records it as any other. Pressed again while it waits,
+ * the ask goes out under the same key, Stripe files no second request, and the answer is `held` again.
+ *
  * It writes NOTHING. The webhook's `charge.refunded` stays the one writer of `refunded_cents`, so a refund is
  * never counted twice: this answers that the refund was sent, and the order shows it once that event lands. A
  * refund cancels nothing: the order, its step and its builds stay as they are. A refusal of Stripe's is told in
  * plain words (REFUND_REFUSED) with nothing changed; only its kind is logged, with the order's number.
  */
-export async function refundOrder(input: unknown): Promise<ActionResult<{ sentCents: number; already: boolean }>> {
+export async function refundOrder(input: unknown): Promise<ActionResult<{ sentCents: number; how: RefundHow }>> {
   try {
     await requireSectionForAction('orders')
     const { id, amountCents, leftCents: shownLeftCents } = refundInput.parse(input)
@@ -174,7 +179,13 @@ export async function refundOrder(input: unknown): Promise<ActionResult<{ sentCe
     if (order.paymentIntentId === null) return fail(REFUND_REFUSED.no_payment)
     const answer = await sendRefund(stripe, { paymentIntentId: order.paymentIntentId, refundedCents: order.refundedCents ?? 0, amountCents, orderId: id })
     // `already`: Stripe only repeated its answer to this very refund (the same key), so no second one was made
-    if (answer.kind === 'sent') return ok({ sentCents: amountCents, already: answer.replayed })
+    if (answer.kind === 'sent') return ok({ sentCents: amountCents, how: answer.replayed ? 'already' : 'sent' })
+    if (answer.kind === 'held') {
+      // Not a refusal and not an error: Stripe keeps the ask for a reviewer and makes the refund itself once it is
+      // approved. Nothing is stored for it here (the webhook is the one writer): the page says it at the press
+      console.warn(`Refund held by Stripe for approval: order #${order.number}`)
+      return ok({ sentCents: amountCents, how: 'held' })
+    }
     if (answer.kind === 'refused') {
       console.error(`Refund refused by Stripe: order #${order.number}, ${answer.why}`)
       // The pages are read afresh: a refusal often means the order is not what the page showed (refunded already)

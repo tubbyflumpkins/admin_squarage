@@ -1,6 +1,6 @@
 import {
   REFUND_ALL_DONE, REFUND_CHANGED, REFUND_CHOICE, REFUND_FAILED, REFUND_GONE, REFUND_KEYS, REFUND_NO_AMOUNT, REFUND_NO_ANSWER, REFUND_NONE, REFUND_REFUSED, REFUND_STRAY_CHOICE,
-  REFUND_UNREACHED, REFUND_UNREADABLE, refundAmountProblem, refundButton, refundIsStray, refundKey, refundLeft, refundOffer, refundProblem, refundRefusalOf, refundSentLine, refundStale,
+  REFUND_HELD, REFUND_UNREACHED, REFUND_UNREADABLE, refundAmountProblem, refundButton, refundIsStray, refundKey, refundLeft, refundOffer, refundProblem, refundRefusalOf, refundSentLine, refundStale,
   refundTitle, refundUndone, refundUpTo, type RefundOrder,
 } from './refund'
 import { LINK_CLEARING } from './rules'
@@ -129,6 +129,40 @@ describe('what Stripe refused, read from the fields the SDK error carries (never
     expect(refundRefusalOf(Object.assign(new Error('x'), { type: 'StripeIdempotencyError', rawType: 'idempotency_error', statusCode: 400 }))).toBe('busy')
   })
 
+  describe('held for approval (an agent-tagged key, and Stripe\'s rule for "Refund is created")', () => {
+    const MESSAGE = 'There is already an approval request waiting to be reviewed by an administrator for this action.'
+
+    test('the first ask: Stripe\'s code approval_required, wherever the SDK carries it and whatever the status, read before a 403 is taken for a missing permission', () => {
+      // as the live key's first press was mislabelled: a 403, which the SDK makes a StripePermissionError
+      expect(refundRefusalOf(Object.assign(new Error('x'), { type: 'StripePermissionError', rawType: 'invalid_request_error', code: 'approval_required', statusCode: 403 }))).toBe('approval')
+      expect(refundRefusalOf(invalid({ code: 'approval_required' }))).toBe('approval')
+      expect(refundRefusalOf(Object.assign(new Error('x'), { type: 'StripeInvalidRequestError', statusCode: 402, raw: { code: 'approval_required' } }))).toBe('approval')
+      expect(refundRefusalOf(Object.assign(new Error('x'), { type: 'StripeUnknownError', rawType: 'approval_required', statusCode: 400 }))).toBe('approval')
+      expect(refundRefusalOf(Object.assign(new Error('x'), { type: 'StripeUnknownError', statusCode: 403, raw: { type: 'approval_required' } }))).toBe('approval')
+      expect(refundRefusalOf(Object.assign(new Error('x'), { type: 'StripeAPIError', code: 'approval_required', statusCode: 409 }))).toBe('approval')
+    })
+
+    test('a second identical ask while one waits: a 400 with no code, known by Stripe\'s words alone', () => {
+      expect(refundRefusalOf(Object.assign(new Error(MESSAGE), { type: 'StripeInvalidRequestError', rawType: 'invalid_request_error', statusCode: 400 }))).toBe('approval')
+      // only that: a 400 with no code and other words, the same words on another status, or with a code of its own
+      expect(refundRefusalOf(Object.assign(new Error('An approval is needed.'), { type: 'StripeInvalidRequestError', rawType: 'invalid_request_error', statusCode: 400 }))).toBe('other')
+      expect(refundRefusalOf(Object.assign(new Error(MESSAGE), { type: 'StripeInvalidRequestError', code: 'charge_disputed', statusCode: 400 }))).toBe('disputed')
+      expect(refundRefusalOf(Object.assign(new Error(MESSAGE), { type: 'StripeAPIError', statusCode: 500 }))).toBeNull()
+    })
+
+    test('a key truly without the permission keeps its own words', () => {
+      expect(refundRefusalOf(Object.assign(new Error('The provided key does not have the required permissions'), { type: 'StripePermissionError', rawType: 'invalid_request_error', statusCode: 403 }))).toBe('permission')
+      expect(refundRefusalOf(Object.assign(new Error('x'), { type: 'StripePermissionError', code: 'something_else', statusCode: 403 }))).toBe('permission')
+    })
+
+    test('its words say where to approve it, and are not an error\'s', () => {
+      expect(REFUND_HELD).toBe('Stripe is holding this refund for approval. Approve it in Stripe, under Settings, Approvals. It shows here once Stripe confirms it.')
+      expect(REFUND_REFUSED.approval).toBe(REFUND_HELD)
+      expect(refundSentLine(110, 'held')).toBe(REFUND_HELD)
+      expect(refundStale(REFUND_HELD)).toBe(false)
+    })
+  })
+
   test('no answer, a failure of Stripe, too many requests, or an error that is not Stripe\'s: not a refusal (nobody knows)', () => {
     expect(refundRefusalOf(Object.assign(new Error('x'), { type: 'StripeAPIError', statusCode: 500 }))).toBeNull()
     expect(refundRefusalOf(Object.assign(new Error('x'), { type: 'StripeConnectionError' }))).toBeNull()
@@ -167,7 +201,8 @@ test('a stray payment\'s words name Stripe\'s payment, so nothing reads as refun
 })
 
 test('a refund Stripe only repeats (it had it already) is said as that, not as sent again', () => {
-  expect(refundSentLine(110, true)).toBe('Stripe already has this refund of $1.10. It shows here once Stripe confirms it.')
+  expect(refundSentLine(110, 'already')).toBe('Stripe already has this refund of $1.10. It shows here once Stripe confirms it.')
+  expect(refundSentLine(110, 'sent')).toBe(refundSentLine(110))
 })
 
 test('the refusals that mean the order is not what the page showed: the dialog closes and the page says them', () => {

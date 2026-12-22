@@ -929,6 +929,20 @@ describe('refunds (asked for from an order)', () => {
     expect(JSON.stringify(answered)).not.toContain('Words that may quote')
   })
 
+  test('a refund Stripe holds for approval is neither sent nor refused: held, in both forms Stripe says it', async () => {
+    // the first ask: the code, on the 403 the live key got
+    answer = () => refused(403, { type: 'invalid_request_error', code: 'approval_required' })
+    expect(await refunds(env())!.refund(ask)).toEqual({ kind: 'held', replayed: false })
+    answer = () => refused(403, { type: 'invalid_request_error', code: 'approval_required' }, { 'idempotent-replayed': 'true' })
+    expect(await refunds(env())!.refund(ask)).toEqual({ kind: 'held', replayed: true })
+    // a second identical ask while one waits: a 400 with no code, and Stripe's words
+    answer = () => ({ status: 400, body: { error: { type: 'invalid_request_error', message: 'There is already an approval request waiting to be reviewed by an administrator for this action.' } } })
+    expect(await refunds(env())!.refund(ask)).toEqual({ kind: 'held', replayed: false })
+    // a 403 without the code is still the key's missing permission
+    answer = () => refused(403, { type: 'invalid_request_error' })
+    expect(await refunds(env())!.refund(ask)).toMatchObject({ kind: 'refused', refusal: 'permission' })
+  })
+
   test('a failure of Stripe is not a refusal: nobody knows, and it says whether Stripe only repeated an old answer', async () => {
     answer = () => refused(500, { type: 'api_error' }, { 'stripe-should-retry': 'false' })
     expect(await refunds(env())!.refund(ask)).toMatchObject({ kind: 'unknown', replayed: false })

@@ -289,7 +289,7 @@ describe('the money tag marks an order paid from the list, as the order\'s page 
     const held = { stripeHolds: true, refundLeftCents: 104_050 } as const
     const SENT = 'Refund of $1,040.50 sent. It shows here once Stripe confirms it.'
     beforeEach(() => {
-      vi.mocked(refundOrder).mockReset().mockResolvedValue({ ok: true, data: { sentCents: 104_050, already: false } })
+      vi.mocked(refundOrder).mockReset().mockResolvedValue({ ok: true, data: { sentCents: 104_050, how: 'sent' } })
     })
 
     test('its menu is Paid and Refund...; the pick asks first with all that is left, and Cancel sends nothing', async () => {
@@ -339,7 +339,7 @@ describe('the money tag marks an order paid from the list, as the order\'s page 
     })
 
     test('a part refund: the rows come back with less left, and that can be refunded next', async () => {
-      vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 4_050, already: false } })
+      vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 4_050, how: 'sent' } })
       const { rerender } = show([summary(held)])
       await pick(payment('#0023'), 'Refund...')
       await userEvent.clear(screen.getByLabelText('Amount'))
@@ -365,12 +365,25 @@ describe('the money tag marks an order paid from the list, as the order\'s page 
     })
 
     test('a refund Stripe only repeated is said as one it already has, not as sent again', async () => {
-      vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, already: true } })
+      vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, how: 'already' } })
       show([summary(held)])
       await pick(payment('#0023'), 'Refund...')
       await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
       expect(await screen.findByText('Stripe already has this refund of $1,040.50. It shows here once Stripe confirms it.')).toBeInTheDocument()
       expect(screen.queryByText(SENT)).toBeNull()
+    })
+
+    test('a refund Stripe holds for approval: a quiet toast says so and where to approve it, and the tag\'s menu holds those words, with no second Refund', async () => {
+      vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, how: 'held' } })
+      show([summary(held)])
+      await pick(payment('#0023'), 'Refund...')
+      await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
+      expect((await screen.findAllByText('Stripe is holding this refund for approval. Approve it in Stripe, under Settings, Approvals. It shows here once Stripe confirms it.')).length).toBeGreaterThan(0)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByText(SENT)).toBeNull()
+      await userEvent.click(payment('#0023'))
+      expect(screen.queryAllByRole('menuitemradio')).toEqual([])
     })
 
     test('the order is not what the row showed (a refund was recorded since): the dialog closes, the words are a toast, nothing is said as sent', async () => {

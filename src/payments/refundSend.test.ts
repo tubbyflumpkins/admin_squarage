@@ -57,6 +57,8 @@ test.each<[string, RefundAnswer]>([
   ['a failure of Stripe, repeated: the refund may have been made', { kind: 'unknown', why: 'a kind', replayed: true }],
   ['no answer', { kind: 'unknown', why: 'a kind', replayed: false }],
   ['the same refund already on its way', refused('busy', true)],
+  ['a refund Stripe holds for approval: it will be made if a reviewer approves it', { kind: 'held', replayed: false }],
+  ['a refund Stripe holds for approval, repeated: another key would be a second request for the same money', { kind: 'held', replayed: true }],
 ])('never past a key that could have made a refund: %s', async (_, answer) => {
   const fake = stripe([answer])
   expect(await sendRefund(fake, of)).toEqual(answer)

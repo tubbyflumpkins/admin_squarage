@@ -42,7 +42,7 @@ const made = () => control('refunds') as Promise<FakeRefund[]>
 const refundCalls = async () => ((await control('requests')) as FakeCall[]).filter((call) => call.path === '/v1/refunds')
 /** The action, asked as a page asks it: the amount typed, and what that page showed as left to refund ($50.00 unless told). */
 const ask = (amountCents: unknown, leftCents: unknown = 5000, id = ORDER) => refundOrder({ id, amountCents, leftCents })
-const sent = (sentCents: number, already = false) => ({ ok: true, data: { sentCents, already } })
+const sent = (sentCents: number, how: 'sent' | 'already' | 'held' = 'sent') => ({ ok: true, data: { sentCents, how } })
 let logged: ReturnType<typeof vi.spyOn>
 
 beforeAll(async () => {
@@ -97,9 +97,9 @@ describe('a refund sent', () => {
 
   test('pressed twice, or tried again before the first is recorded: the same key, so Stripe makes one refund; the repeat is told Stripe already has it, not that it was sent again', async () => {
     expect(await ask(1250)).toEqual(sent(1250))
-    expect(await ask(1250)).toEqual(sent(1250, true))
+    expect(await ask(1250)).toEqual(sent(1250, 'already'))
     const both = await Promise.all([ask(1250), ask(1250)])
-    expect(both).toEqual([sent(1250, true), sent(1250, true)])
+    expect(both).toEqual([sent(1250, 'already'), sent(1250, 'already')])
     expect((await made()).map((one) => one.amount)).toEqual([1250])
   })
 
@@ -239,9 +239,63 @@ describe('Stripe refuses', () => {
     await control('answer', { refund: 'ok' })
     expect(await ask(5000)).toEqual(sent(5000))
     // and a double press after that is still one refund
-    expect(await ask(5000)).toEqual(sent(5000, true))
+    expect(await ask(5000)).toEqual(sent(5000, 'already'))
     const of = { paymentIntentId: INTENT, refundedCents: 0, amountCents: 5000 }
     expect((await made()).map((one) => one.key)).toEqual([refundKey(of, 1)])
+  })
+})
+
+describe('Stripe holds the refund for approval (an agent-tagged key under Stripe\'s approval rule)', () => {
+  const waiting = () => control('approvals') as Promise<{ intent: string; amount: number }[]>
+  beforeEach(async () => {
+    await control('answer', { refund: 'approval' })
+  })
+
+  test('it is not refused and not sent: the answer says held, no refund is made, one request waits at Stripe, and nothing is logged as an error', async () => {
+    const noted = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await ask(5000)).toEqual(sent(5000, 'held'))
+    expect(await made()).toEqual([])
+    expect(await waiting()).toEqual([{ intent: INTENT, amount: 5000 }])
+    expect(logged).not.toHaveBeenCalled()
+    // one line for the log, with the order's number and never the payment
+    const line = noted.mock.calls.map((call: unknown[]) => String(call[0])).join('\n')
+    expect(line).toContain('order #21')
+    expect(line).toContain('approval')
+    expect(line).not.toContain(INTENT)
+    // nothing changed, so no page is read afresh
+    expect(revalidatePath).not.toHaveBeenCalled()
+    noted.mockRestore()
+  })
+
+  test('pressed again while it waits: the same words, and still one request (Stripe files no second one, and no other key is tried)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await ask(5000)).toEqual(sent(5000, 'held'))
+    expect(await ask(5000)).toEqual(sent(5000, 'held'))
+    expect(await ask(5000)).toEqual(sent(5000, 'held'))
+    expect(await waiting()).toEqual([{ intent: INTENT, amount: 5000 }])
+    expect(await made()).toEqual([])
+  })
+
+  test('approved in Stripe, the refund is the one first asked for: its key, its order, made once', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await ask(1250)
+    await ask(1250)
+    await control('approve', {})
+    expect(await made()).toEqual([{ id: expect.stringMatching(/^re_fake/), intent: INTENT, amount: 1250, key: refundKey({ paymentIntentId: INTENT, refundedCents: 0, amountCents: 1250 }), orderId: ORDER }])
+    expect(await waiting()).toEqual([])
+  })
+
+  test('denied, nothing was refunded and nothing is: the order is as it was', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await ask(1250)
+    await control('approve', { deny: true })
+    expect(await made()).toEqual([])
+    expect(refundRead).toHaveBeenCalledTimes(1)
+  })
+
+  test('a key that truly lacks the permission still says so', async () => {
+    await control('answer', { refund: 'permission' })
+    expect(await ask(5000)).toEqual({ ok: false, message: REFUND_REFUSED.permission })
   })
 })
 
