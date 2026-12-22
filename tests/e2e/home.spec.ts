@@ -17,7 +17,7 @@ async function cleanUp() {
 test.beforeAll(cleanUp)
 test.afterEach(cleanUp)
 
-const CARDS = ['This week', 'Quick links', 'Notes']
+const CARDS = ['Quick links', 'This week', 'Notes']
 
 /** A card on the page, by its title. */
 function card(page: Page, title: string | RegExp) {
@@ -68,6 +68,9 @@ for (const [who, user] of [
     await expect(card(page, 'This week').getByRole('link', { name: 'This week' })).toHaveAttribute('href', '/calendar')
     const widths = await Promise.all([todo, ...CARDS.map((title) => card(page, title))].map(async (c) => (await c.boundingBox())!.width))
     for (const width of widths.slice(1)) expect(widths[0]).toBeGreaterThan(width * 1.8)
+    // The side column: Quick links first, This week below where Quick links was, Notes last
+    const tops = await Promise.all(CARDS.map(async (title) => (await card(page, title).boundingBox())!.y))
+    expect(tops).toEqual([...tops].sort((a, b) => a - b))
     expect(errors).toEqual([])
   })
 }
@@ -194,6 +197,21 @@ async function addSpecLink(name: string) {
     values (${randomUUID()}, ${name}, 'https://example.com/e2e', null, (select coalesce(max(order_index), -1) + 1 from quick_links), now(), now())
   `
 }
+
+test('a quick link whose icon is on an outside host never holds the page: load fires at once, and the test browser never reaches an outside host', async ({ page, baseURL }) => {
+  await signIn(page, admin, baseURL)
+  const name = `${PREFIX}outside icon`
+  await database()`
+    insert into quick_links (id, name, url, favicon_url, order_index, created_at, updated_at)
+    values (${randomUUID()}, ${name}, 'https://example.com/e2e', 'https://icons.example.com/e2e.png', (select coalesce(max(order_index), -1) + 1 from quick_links), now(), now())
+  `
+  // load fires within a few seconds, whatever the outside host does
+  await page.goto('/', { waitUntil: 'load', timeout: 8_000 })
+  const tile = card(page, 'Quick links').getByRole('link', { name, exact: true })
+  await expect(tile.locator('img, [aria-hidden="true"]').first()).toBeVisible()
+  // The config's proxy: a request to any host but this machine fails (no-cors, so a reached host would answer, opaque)
+  expect(await page.evaluate(() => fetch('https://example.com/', { mode: 'no-cors' }).then(() => 'reached', () => 'blocked'))).toBe('blocked')
+})
 
 for (const width of [1440, 1024]) {
   test(`at ${width} wide, a long name's tooltip on the last tile of a row never widens the page, on hover or focus`, async ({ page, baseURL }) => {

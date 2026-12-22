@@ -57,7 +57,7 @@ test('New link puts a different token in place: the old one finds nothing; Turn 
   expect((await stored(order.id)).pay_token).toBeNull()
 })
 
-test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a paid, cancelled, empty, 49-cent or too large order, or one past 100 Stripe lines, or one where Stripe holds a stray payment, takes no token', async () => {
+test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a paid, cancelled, empty, 49-cent or too large order, or one past 100 Stripe lines, or one where Stripe holds a stray payment, or one that holds a discount, takes no token', async () => {
   const today = todayInStudio()
   const shapes: { name: string; make: (orderId: string) => Promise<void> }[] = [
     { name: 'open', make: async (id) => void (await addTwoLines(id)) },
@@ -106,6 +106,14 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
         await database()`update orders set stripe_payment_intent_id = ${`pi_e2eInventedStray${crypto.randomUUID().slice(0, 8)}`}, stripe_paid_cents = 125000, stripe_paid_at = now(), refunded_cents = 125000 where id = ${id}`
       },
     },
+    {
+      // An order the website took with a code, not paid any more (its payment refunded in full and marked not paid)
+      name: 'a discount held',
+      make: async (id) => {
+        await addTwoLines(id)
+        await database()`update orders set discount_cents = 500 where id = ${id}`
+      },
+    },
     { name: '$999,999.99', make: async (id) => void (await send(orderWrite(id, addLine({ id: crypto.randomUUID(), orderId: id, title: `${PREFIX}Big`, unitCents: 99_999_999 }), null))) },
     { name: 'a cent past $999,999.99', make: async (id) => void (await send(orderWrite(id, addLine({ id: crypto.randomUUID(), orderId: id, title: `${PREFIX}Big`, unitCents: 100_000_000 }), null))) },
     {
@@ -122,7 +130,7 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
     const order = await makeOrder(`${PREFIX}Link rule, ${shape.name}`)
     await shape.make(order.id)
     // What linkProblem says of the order as stored
-    const [row] = await database()`select paid_day::text as paid, cancelled_at is not null as cancelled, payment_pending_at as pending, stripe_paid_cents, refunded_cents, shipping_cents, tax_cents from orders where id = ${order.id}`
+    const [row] = await database()`select paid_day::text as paid, cancelled_at is not null as cancelled, payment_pending_at as pending, stripe_paid_cents, refunded_cents, shipping_cents, tax_cents, discount_cents from orders where id = ${order.id}`
     const items = await database()`select quantity, unit_cents from order_items where order_id = ${order.id}`
     const stored = {
       paidDay: row.paid,
@@ -132,6 +140,7 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
       refundedCents: row.refunded_cents,
       shippingCents: row.shipping_cents,
       taxCents: row.tax_cents,
+      discountCents: row.discount_cents,
       items: items.map((item) => ({ quantity: item.quantity, unitCents: item.unit_cents })),
     }
     // With the Stripe Tax switch off and on: on, the typed tax is no Stripe line of its own
@@ -147,6 +156,11 @@ test('the link\'s write holds linkProblem in SQL, with Stripe Tax off and on: a 
   // The switch decides one shape: 100 lines and a typed tax are 101 Stripe lines with it off, 100 with it on
   expect(verdicts).toContain('100 lines and a typed tax, tax off: false')
   expect(verdicts).toContain('100 lines and a typed tax, tax on: true')
+  // A discount decides too: the same lines with none take a token (the shape `open`)
+  for (const tax of ['off', 'on']) {
+    expect(verdicts).toContain(`open, tax ${tax}: true`)
+    expect(verdicts).toContain(`a discount held, tax ${tax}: false`)
+  }
   // Stripe holding a stray payment decides too: held or part refunded, no link; refunded in full, a link
   for (const tax of ['off', 'on']) {
     expect(verdicts).toContain(`a stray Stripe payment held, tax ${tax}: false`)
@@ -184,7 +198,7 @@ test('with Stripe connected the card offers Get payment link; the link it makes 
   const order = await makeOrder(`${PREFIX}With Stripe`)
   await addTwoLines(order.id)
   await page.goto(`/orders/${order.id}`)
-  const link = card(page, 'Payment link')
+  const link = card(page, 'Receipt').getByRole('group', { name: 'Payment link' })
   await expect(link.getByText('Payments are not connected yet.')).toHaveCount(0)
   // The run's key is a test key: the card says no real money is taken
   await expect(link.getByText('Test mode. No real money is taken.')).toBeVisible()

@@ -61,6 +61,14 @@ export const BRANDING = {
   display_name: 'Squarage',
 } as const
 
+/**
+ * Adaptive Pricing off, on every session either builder makes (SessionCreateParams.adaptive_pricing.enabled, which
+ * "defaults to your dashboard setting" when left out; docs.stripe.com/api/checkout/sessions/create). Sent always, so
+ * the Dashboard's switch can never let a customer abroad pay in another currency: the webhook matches a refund or a
+ * dispute to its order only in US dollars (events.ts), and every amount an order holds is in cents of a dollar.
+ */
+export const NO_ADAPTIVE_PRICING = { enabled: false } as const
+
 /** What sessionRequest reads of an order. The pay token is not on it: it is passed apart, and never on a type a page holds. */
 export type SessionOrder = Pick<Order, 'id' | 'customerEmail' | 'delivery' | 'shippingCents' | 'taxCents'> & {
   items: readonly Pick<OrderItem, 'title' | 'quantity' | 'unitCents'>[]
@@ -94,6 +102,7 @@ export type SessionRequest = {
   shipping_address_collection?: { allowed_countries: ['US'] }
   customer_email?: string
   automatic_tax?: { enabled: true }
+  adaptive_pricing: typeof NO_ADAPTIVE_PRICING
   client_reference_id: string
   /** The order; and the request's fingerprint, added by the checkout (fingerprint.ts), never by sessionRequest. */
   metadata: { order_id: string; request_fingerprint?: string }
@@ -114,7 +123,7 @@ export function stripeLineCount(order: { items: readonly unknown[]; taxCents: nu
 }
 
 /** A name Stripe takes: cut to PRODUCT_NAME_MAX characters, never through one (code points, so an emoji stays whole). */
-function productName(title: string): string {
+export function productName(title: string): string {
   const characters = Array.from(title)
   return characters.length > PRODUCT_NAME_MAX ? characters.slice(0, PRODUCT_NAME_MAX).join('') : title
 }
@@ -180,6 +189,7 @@ export function sessionRequest(
     ...(order.delivery === 'pickup' ? {} : { shipping_address_collection: { allowed_countries: ['US'] } }),
     ...(email ? { customer_email: email } : {}),
     ...(settings.tax ? { automatic_tax: { enabled: true } } : {}),
+    adaptive_pricing: NO_ADAPTIVE_PRICING,
     client_reference_id: order.id,
     metadata: { order_id: order.id },
     payment_intent_data: { metadata: { order_id: order.id } },

@@ -1,5 +1,9 @@
-/** The old route's origins when ALLOWED_ORIGINS is unset: the website, and its two local dev servers. */
-export const DEFAULT_ALLOWED_ORIGINS: readonly string[] = ['http://localhost:3000', 'http://localhost:3001', 'https://squarage.com']
+/**
+ * The origins when ALLOWED_ORIGINS is unset: the old route's (the website's two local dev servers and its bare
+ * host), and the website's canonical host, www, which the old list lacked (the popup's page is served from www, so
+ * without it an unset variable refused the popup). The first one is still what a caller that is not allowed is answered with.
+ */
+export const DEFAULT_ALLOWED_ORIGINS: readonly string[] = ['http://localhost:3000', 'http://localhost:3001', 'https://squarage.com', 'https://www.squarage.com']
 
 /** ALLOWED_ORIGINS split on commas (not trimmed, as before), or the defaults when it is unset. */
 export function allowedOrigins(value: string | undefined): readonly string[] {

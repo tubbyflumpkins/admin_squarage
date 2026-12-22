@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react'
 import BarChart from '../BarChart'
+import ShareBars from '../ShareBars'
 import Button from '../Button'
 import Card from '../Card'
 import Divider from '../Divider'
+import EmailFrame from '../EmailFrame'
 import EmptyState from '../EmptyState'
 import Facts from '../Facts'
 import IconButton from '../IconButton'
@@ -16,9 +18,12 @@ import Notice from '../Notice'
 import PersonChip from '../PersonChip'
 import Receipt from '../Receipt'
 import Photo from '../Photo'
+import Pager from '../Pager'
 import Pill from '../Pill'
 import SectionLabel from '../SectionLabel'
 import Stat from '../Stat'
+import Steps from '../Steps'
+import Swatch from '../Swatch'
 import Text from '../Text'
 import TextLink from '../TextLink'
 
@@ -157,7 +162,7 @@ export default function DisplayDemo() {
             meta="$380"
             pill={<Pill>Off the website</Pill>}
           />
-          <MediaCard href="/kit" photo={{ src: null, alt: 'The Holly table' }} title="Holly table" meta="$1,850" />
+          <MediaCard href="/kit" photo={{ src: null, alt: 'The Holly table' }} title="Holly table" meta="$1,850" note="Boxes" />
           <MediaCard
             href="/kit"
             photo={{ src: '/images/kit/missing.png', alt: 'The Warped shelf' }}
@@ -279,6 +284,53 @@ export default function DisplayDemo() {
         </Card>
       </Part>
 
+      <Part name="Swatch">
+        {/* A colour's name with a splotch of the colour: a flat colour, a wood from a small picture, and none on file */}
+        <Card>
+          <div className="flex flex-col gap-3">
+            <Row>
+              <span className="flex items-center gap-2">
+                <Swatch colour="#01BAD5" />
+                <Text size="sm">Blue</Text>
+              </span>
+              <span className="flex items-center gap-2">
+                <Swatch colour="#FFFFFF" />
+                <Text size="sm">White</Text>
+              </span>
+              <span className="flex items-center gap-2">
+                <Swatch colour="#7B3542" />
+                <Text size="sm">Merlot</Text>
+              </span>
+              <span className="flex items-center gap-2">
+                <Swatch image="/swatches/walnut.webp" />
+                <Text size="sm">Walnut</Text>
+              </span>
+              <span className="flex items-center gap-2">
+                <Swatch />
+                <Text size="sm">Teal</Text>
+                <Text size="sm" tone="muted">
+                  No colour on file
+                </Text>
+              </span>
+            </Row>
+            <Row>
+              <span className="flex items-center gap-1.5">
+                <Swatch colour="#4A9B4E" size="sm" />
+                <Text size="sm" tone="muted">
+                  Green, small
+                </Text>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <Swatch image="/swatches/oak.webp" size="sm" />
+                <Text size="sm" tone="muted">
+                  Oak, small
+                </Text>
+              </span>
+            </Row>
+          </div>
+        </Card>
+      </Part>
+
       <Part name="Person">
         <Card>
           <Row>
@@ -317,6 +369,23 @@ export default function DisplayDemo() {
         </Card>
       </Part>
 
+      <Part name="Share bars">
+        <div className="max-w-xl">
+          <Card title="By category">
+            <ShareBars
+              label="Money out by category"
+              rows={[
+                { label: 'Materials', value: 412_300 },
+                { label: 'Tools and a very long category name', value: 98_000 },
+                { label: 'Shipping', value: 41_250 },
+                { label: 'Snacks', value: 1_200 },
+              ]}
+              format={(cents) => formatMoney(Math.round(cents / 100) * 100)}
+            />
+          </Card>
+        </div>
+      </Part>
+
       <Part name="Receipt">
         <div className="max-w-sm">
           <Card title="Order #1042">
@@ -334,6 +403,40 @@ export default function DisplayDemo() {
             />
           </Card>
         </div>
+      </Part>
+
+      <Part name="Steps">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <Steps
+              label="Where the order stands"
+              current="built"
+              steps={[
+                { key: 'placed', label: 'Order placed', note: 'Dec 5' },
+                { key: 'in_production', label: 'In production', note: 'Dec 8' },
+                { key: 'built', label: 'Built', note: 'Dec 16' },
+                { key: 'shipped', label: 'Shipped' },
+                { key: 'delivered', label: 'Delivered' },
+              ]}
+            />
+            <Text size="sm" tone="muted">Where something stands: the step it is at and every one before it are green. Showing only. The kind you press is under Inputs.</Text>
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="EmailFrame">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <EmailFrame title="A sample email at phone width" width="phone" html='<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#fffaf4;font-family:sans-serif"><h1 style="font-size:24px;margin:0 0 8px">Thank you</h1><p style="margin:0;color:#6f6a62">An email as a phone shows it.</p></body></html>' />
+            <Text size="sm" tone="muted">An email in a frame as wide as a phone (390px) or a desktop reader (680px). Sandboxed: nothing in it can run.</Text>
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Pager">
+        <Card>
+          <Pager label="Demo pages" page={2} pages={5} hrefFor={(n) => `#page-${n}`} />
+        </Card>
       </Part>
 
       <Part name="Facts">

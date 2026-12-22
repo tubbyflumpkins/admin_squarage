@@ -33,10 +33,11 @@ async function send(statements: SQL[]): Promise<{ rows: Row[] }[]> {
 
 /**
  * One transaction on one order: its row locked, this write, then its build tasks reconciled, owned by whoever
- * build tasks go to now. Hands back the write's rows.
+ * build tasks go to now, then `after` (stepFollowsLines, for a write that changes a line). Hands back the
+ * write's rows.
  */
-export async function writeOrder(orderId: string, write: SQL): Promise<Row[]> {
-  const answers = await send(orderWrite(orderId, write, await getBuildOwnerId()))
+export async function writeOrder(orderId: string, write: SQL, after: readonly SQL[] = []): Promise<Row[]> {
+  const answers = await send([...orderWrite(orderId, write, await getBuildOwnerId()), ...after])
   return answers[1].rows
 }
 
@@ -58,12 +59,12 @@ export async function writeNewOrder(orderId: string, rows: SQL[], write?: SQL, a
 /**
  * writeOrder for a write that closed the order's open session first (closeFirst): the lock, then the guard
  * (the stored session must still be `closed`; it is cleared and the order marked changed), the write, the
- * reconcile. Hands back the write's rows, or null when the guard stopped it: nothing was written, and the
- * action answers ORDER_CHANGED.
+ * reconcile, then `after` (stepFollowsLines, for a write that changes a line). Hands back the write's rows, or
+ * null when the guard stopped it: nothing was written, and the action answers ORDER_CHANGED.
  */
-export async function writeClosedOrder(orderId: string, write: SQL, closed: string | null): Promise<Row[] | null> {
+export async function writeClosedOrder(orderId: string, write: SQL, closed: string | null, after: readonly SQL[] = []): Promise<Row[] | null> {
   const guard = sessionGuard(orderId, closed)
-  const statements = orderWrite(orderId, write, await getBuildOwnerId(), guard)
+  const statements = [...orderWrite(orderId, write, await getBuildOwnerId(), guard), ...after]
   const answers = await sendGuarded(() => send(statements))
   return answers ? answers[1 + guard.length].rows : null
 }
@@ -76,6 +77,25 @@ export async function sendClosedOrder(orderId: string, statements: SQL[], closed
   const guard = sessionGuard(orderId, closed)
   const answers = await sendGuarded(() => send([lockOrder(orderId), ...guard, ...statements]))
   return answers ? answers.slice(1 + guard.length).map((answer) => answer.rows) : null
+}
+
+/**
+ * Statements of an order's own (no reconcile) behind its lock, for a write that closes no Stripe session: the
+ * lock, then these, in one transaction. Each of these statements' rows.
+ */
+export async function sendOrder(orderId: string, statements: SQL[]): Promise<Row[][]> {
+  const answers = await send([lockOrder(orderId), ...statements])
+  return answers.slice(1).map((answer) => answer.rows)
+}
+
+/**
+ * sendOrder for statements that carry a check of their own that may stop the transaction (a division by zero on
+ * purpose, as the session's guard: detailsAsRead). Each statement's rows, or null when a check stopped it:
+ * nothing was written, and the action answers ORDER_CHANGED.
+ */
+export async function sendCheckedOrder(orderId: string, statements: SQL[]): Promise<Row[][] | null> {
+  const answers = await sendGuarded(() => send([lockOrder(orderId), ...statements]))
+  return answers ? answers.slice(1).map((answer) => answer.rows) : null
 }
 
 /**

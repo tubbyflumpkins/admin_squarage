@@ -16,6 +16,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { section: 'orders', label: 'Orders', href: '/orders' },
   { section: 'products', label: 'Products', href: '/products' },
   { section: 'expenses', label: 'Expenses', href: '/expenses' },
+  { section: 'emails', label: 'Emails', href: '/emails' },
 ]
 
 /** The items this role may open, in bar order. */
@@ -28,3 +29,10 @@ export function isActive(href: string, pathname: string): boolean {
   if (href === '/') return pathname === '/'
   return pathname === href || pathname.startsWith(`${href}/`)
 }
+
+/**
+ * The width from which the whole top bar fits with every section (the admin's): below it the logo and the sections scroll sideways inside the bar
+ * (Navigation.tsx, `max-[1120px]:`, the same number written out for Tailwind). Measured: the admin's seven sections need 1079 px, so 1120 leaves room.
+ * A section added to the bar means measuring again: the e2e in shell.spec.ts fails when the bar no longer fits at this width.
+ */
+export const BAR_FITS_FROM = 1120

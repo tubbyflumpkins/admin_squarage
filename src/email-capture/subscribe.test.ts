@@ -1,3 +1,5 @@
+import { type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { UNREADABLE_BODY } from './request'
 import { handleSubscribe, keyMatches, type SubscribeDeps } from './subscribe'
 
@@ -259,6 +261,35 @@ describe('7, 8, 9. an existing subscriber', () => {
     expect(d.sendWelcomeEmail).not.toHaveBeenCalled()
   })
 
+  test('a row stored with capitals or spaces (the old admin) is found and updated, never a second subscriber', async () => {
+    fake.results = [[{ id: 'subscriber-old-1', consentMarketing: false, discountCode: 'WELCOME10-OLD111' }]]
+    await call({ email: EMAIL, consentMarketing: true })
+    const dialect = new PgDialect()
+    const lookup = fake.calls[0]
+    const found = dialect.sqlToQuery(lookup.args[lookup.chain.indexOf('where')][0] as SQL)
+    // The lookup compares the stored address trimmed and lower-cased with the typed one, made the same way
+    expect(found.sql).toBe('lower(btrim("email_subscribers"."email")) = $1')
+    expect(found.params).toEqual([EMAIL])
+    expect(writes().map((w) => w.chain[0])).toEqual(['update'])
+  })
+
+  test('two rows of one address (stored before addresses were matched without case): the oldest is the one read, and the update changes that row alone', async () => {
+    fake.results = [[{ id: 'subscriber-old-1', consentMarketing: false, discountCode: 'WELCOME10-OLD111' }]]
+    await call({ email: EMAIL, consentMarketing: true })
+    const dialect = new PgDialect()
+    const lookup = fake.calls[0]
+    // A stated order, oldest first, and one row: which row answers is never the database's choice
+    expect(lookup.chain).toEqual(['select', 'from', 'where', 'orderBy', 'limit'])
+    expect(lookup.args[lookup.chain.indexOf('orderBy')].map((one) => dialect.sqlToQuery(one as SQL).sql)).toEqual(['"email_subscribers"."created_at" asc', '"email_subscribers"."id" asc'])
+    expect(lookup.args[lookup.chain.indexOf('limit')]).toEqual([1])
+    expect(Object.keys(lookup.args[0][0] as object)).toContain('id')
+    // The update names the row it read by its id: never every row of that address
+    const update = writes()[0]
+    const where = dialect.sqlToQuery(update.args[update.chain.indexOf('where')][0] as SQL)
+    expect(where.sql).toBe('"email_subscribers"."id" = $1')
+    expect(where.params).toEqual(['subscriber-old-1'])
+  })
+
   test("consent turned off: unsubscribed, the timestamp cleared, the body's code and source kept", async () => {
     fake.results = [[{ consentMarketing: true, discountCode: 'WELCOME10-OLD111' }]]
     expect(await call({ email: EMAIL, consentMarketing: false, source: ' Footer ', discountCode: ' mine ' })).toEqual({
@@ -266,6 +297,25 @@ describe('7, 8, 9. an existing subscriber', () => {
       body: { success: true, message: "You've been unsubscribed from our newsletter.", isExisting: true },
     })
     expect(written()).toMatchObject({ consentMarketing: false, consentTimestamp: null, source: 'footer', discountCode: 'MINE' })
+  })
+
+  test('a row that holds a Stripe promotion code keeps its code: the body\'s code never takes its place, either way the consent turns', async () => {
+    for (const consentMarketing of [true, false]) {
+      fake.calls = []
+      fake.results = [[{ consentMarketing: !consentMarketing, discountCode: 'WELCOME10-STRIPE', stripePromotionCodeId: 'promo_unitHeld1' }]]
+      const answer = await call({ email: EMAIL, consentMarketing, discountCode: ' mine ' })
+      expect(answer.body).toMatchObject({ success: true, isExisting: true })
+      expect(written()).toMatchObject({ consentMarketing, discountCode: 'WELCOME10-STRIPE' })
+      // The promotion code's id is never written here: it stays beside the code it names
+      expect(written()).not.toHaveProperty('stripePromotionCodeId')
+    }
+  })
+
+  test('the lookup reads whether the row holds a promotion code; a row that holds none takes the body\'s code as before', async () => {
+    fake.results = [[{ consentMarketing: true, discountCode: 'WELCOME10-OLD111', stripePromotionCodeId: null }]]
+    await call({ email: EMAIL, consentMarketing: false, discountCode: ' mine ' })
+    expect(Object.keys(fake.calls[0].args[0][0] as object)).toContain('stripePromotionCodeId')
+    expect(written()).toMatchObject({ discountCode: 'MINE' })
   })
 
   test('consent unchanged: the stored code is answered, nothing is written', async () => {
@@ -384,5 +434,76 @@ describe('13, 14. failures', () => {
     expect(await call({ email: EMAIL, consentMarketing: true })).toEqual({ status: 500, body: { success: false, message: 'Internal server error' } })
     fake.results = [[], new Error('unique-looking message, no code')]
     expect((await call({ email: EMAIL, consentMarketing: false })).status).toBe(500)
+  })
+})
+
+// Stripe codes (DISCOUNT_CODES=stripe): the route hands in createStripeCode too, and it is used in place of the
+// Shopify maker. Every test above runs without it and is as it was: with the setting unset nothing changed.
+describe('a new subscriber with Stripe codes', () => {
+  const PROMOTION = 'promo_unit0001'
+  const stripeDeps = (createStripeCode: SubscribeDeps['createStripeCode'] = vi.fn(async () => ({ code: CODE, promotionCodeId: PROMOTION }))) => ({ ...deps(), createStripeCode })
+
+  test('consenting: one code made for the row about to be saved, by its id alone; the promotion code\'s id stored beside the code; then one welcome email', async () => {
+    const d = stripeDeps()
+    expect(await call({ email: EMAIL, consentMarketing: true }, d)).toEqual({ status: 200, body: { success: true, message: 'Successfully subscribed to newsletter', discountCode: CODE } })
+    const row = written()
+    expect(row.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    // The id, and nothing else: the email never goes to the maker
+    expect(d.createStripeCode).toHaveBeenCalledExactlyOnceWith(row.id)
+    expect(d.createDiscountCode).not.toHaveBeenCalled()
+    expect(row).toMatchObject({ email: EMAIL, discountCode: CODE, stripePromotionCodeId: PROMOTION, consentMarketing: true })
+    // A code made at Stripe is mailed with its link's code in the fragment (welcomeEmail.ts)
+    expect(d.sendWelcomeEmail).toHaveBeenCalledExactlyOnceWith(EMAIL, CODE, 'fragment')
+  })
+
+  test('a Shopify code (createStripeCode not handed in) is mailed by the call it always was: two arguments, so the link is the query it always was', async () => {
+    const d = deps()
+    await call({ email: EMAIL, consentMarketing: true }, d)
+    expect(vi.mocked(d.sendWelcomeEmail).mock.calls).toEqual([[EMAIL, CODE]])
+  })
+
+  test.each([
+    ['no code', async () => null],
+    ['Stripe throwing', async () => Promise.reject(new Error(`Stripe said no for ${EMAIL}`))],
+    ['a code with no text', async () => ({ code: '', promotionCodeId: PROMOTION })],
+  ])('consenting, %s: PENDING is stored with no promotion code id, no code answered, no email, and Shopify is not asked instead', async (_, createStripeCode) => {
+    const d = stripeDeps(vi.fn(createStripeCode))
+    const answer = await call({ email: EMAIL, consentMarketing: true, discountCode: 'mine' }, d)
+    expect(answer).toEqual({ status: 200, body: { success: true, message: 'Successfully subscribed to newsletter' } })
+    expect(written()).toMatchObject({ discountCode: 'PENDING', consentMarketing: true })
+    expect(written()).not.toHaveProperty('stripePromotionCodeId')
+    expect(d.createDiscountCode).not.toHaveBeenCalled()
+    expect(d.sendWelcomeEmail).not.toHaveBeenCalled()
+  })
+
+  // The body's own `discountCode` is the old route's field (the website sends none). With Stripe codes it is not read at all
+  test('the body\'s code is not read: a new subscriber who does not consent is stored with no code, and none is answered', async () => {
+    const d = stripeDeps()
+    expect(await call({ email: EMAIL, consentMarketing: false, discountCode: ' mine ' }, d)).toEqual({
+      status: 200,
+      body: { success: true, message: 'Successfully subscribed to newsletter', discountCode: null },
+    })
+    expect(written()).toMatchObject({ discountCode: null, consentMarketing: false })
+    expect(JSON.stringify(written())).not.toContain('MINE')
+  })
+
+  test('the body\'s code is not read: a consent change keeps the stored code, on a row with no promotion code id too (an old Shopify code, PENDING)', async () => {
+    for (const stored of ['WELCOME10-OLD111', 'PENDING', null]) {
+      fake.calls = []
+      fake.results = [[{ id: 'subscriber-old-1', consentMarketing: true, discountCode: stored, stripePromotionCodeId: null }]]
+      await call({ email: EMAIL, consentMarketing: false, discountCode: ' mine ' }, stripeDeps())
+      expect(written()).toMatchObject({ consentMarketing: false, discountCode: stored })
+    }
+  })
+
+  test('not consenting, or already subscribed: no code is made at all', async () => {
+    const d = stripeDeps()
+    await call({ email: EMAIL, consentMarketing: false }, d)
+    expect(written()).not.toHaveProperty('stripePromotionCodeId')
+    fake.results = [[{ consentMarketing: true, discountCode: 'PENDING' }]]
+    // A PENDING subscriber is left alone: no code is made for them later
+    expect((await call({ email: EMAIL, consentMarketing: true }, d)).body).toMatchObject({ isExisting: true })
+    expect(d.createStripeCode).not.toHaveBeenCalled()
+    expect(d.createDiscountCode).not.toHaveBeenCalled()
   })
 })

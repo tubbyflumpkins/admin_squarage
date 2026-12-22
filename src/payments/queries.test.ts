@@ -94,6 +94,7 @@ const row = {
   pending_ms: null,
   stripe_paid_cents: null,
   refunded_cents: null,
+  discount_cents: 0,
   stripe_session_id: 'cs_test_e2eInventedOpenSession',
   marker: '2026-12-14 17:00:00.123456+00',
   items: JSON.stringify([{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }]),
@@ -122,6 +123,7 @@ describe('readPayOrder', () => {
         paymentPendingAt: new Date('2026-12-10T15:00:00Z'),
         stripePaidCents: null,
         refundedCents: null,
+        discountCents: 0,
         items: [{ title: 'Tiled side table', quantity: 2, unitCents: 45_000 }],
       },
       marker: '2026-12-14 17:00:00.123456+00',
@@ -131,6 +133,8 @@ describe('readPayOrder', () => {
     expect(query.params).toEqual([TOKEN])
     expect(query.sql).toContain('where o.pay_token = $1')
     expect(query.sql).toContain('o.updated_at::text as marker')
+    // The discount is read: an order that holds one is closed to its link (linkProblem)
+    expect(query.sql).toContain('o.discount_cents')
     // No name and no address are read
     expect(query.sql).not.toContain('customer_name')
     expect(query.sql).not.toContain('address')

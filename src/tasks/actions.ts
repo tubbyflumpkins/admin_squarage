@@ -9,7 +9,7 @@ import { isDay } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { NOT_ALLOWED, mayWriteInProject } from '@/orders/projectAccess'
 import { buildTaskProblem } from '@/orders/rules'
-import { buildTitleOf, lockOrderOfTask } from '@/orders/statements'
+import { buildTitleOf, lockOrderOfTask, stepFollowsLinesOfTask } from '@/orders/statements'
 import { fail, ok, type ActionResult } from '@/lib/result'
 import { revalidateOffice } from '@/lib/revalidate'
 import { TASK_NOTES_MAX, TASK_TITLE_MAX } from './limits'
@@ -233,7 +233,8 @@ export async function completeTask(input: unknown): Promise<ActionResult> {
         select done.project_id, (select id from next) as next_id from done
       `
       // One transaction: the order locked when a line points at the task (no row, and no lock, otherwise), then the write
-      const [, result] = (await store.batch([store.execute(lockOrderOfTask(taskId)), store.execute(complete)])) as { rows: Record<string, unknown>[] }[]
+      // Last, the order's step follows its lines (the last build task ticked makes it built)
+      const [, result] = (await store.batch([store.execute(lockOrderOfTask(taskId)), store.execute(complete), store.execute(stepFollowsLinesOfTask(taskId))])) as { rows: Record<string, unknown>[] }[]
       const [completed] = result.rows
       if (completed) {
         revalidateOffice()
@@ -295,7 +296,8 @@ export async function reopenTask(input: unknown): Promise<ActionResult> {
       from (select 1) one left join build on true
     `
     // One transaction: the order locked when a line points at the task (no row, and no lock, otherwise), then the write
-    const [, result] = (await store.batch([store.execute(lockOrderOfTask(taskId)), store.execute(reopen)])) as { rows: Record<string, unknown>[] }[]
+    // Last, the order's step follows its lines (a built order with a task reopened is in production again)
+    const [, result] = (await store.batch([store.execute(lockOrderOfTask(taskId)), store.execute(reopen), store.execute(stepFollowsLinesOfTask(taskId))])) as { rows: Record<string, unknown>[] }[]
     revalidateOffice()
     const [answer] = result.rows
     // A finished build task the write left finished: it says why. (`paid` is null for a task no line points at.)

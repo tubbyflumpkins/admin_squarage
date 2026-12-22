@@ -8,6 +8,8 @@ export const PUBLIC_PREFIXES: readonly string[] = [
   '/pay',
   // Stripe's events (stage 5): the route verifies Stripe's signature itself
   '/api/stripe/webhook',
+  // The website's server (the product feed, photos; later checkout): each route checks its own bearer secret, or serves a product photo only
+  '/api/store',
   '/_next',
   '/fonts',
   '/images',

@@ -108,7 +108,7 @@ const NOT_CONNECTED = 'Payments are not connected yet.'
 
 const order = (over: Partial<Order> = {}): Order => ({
   id: 'o1', number: 23, source: 'manual', customerName: 'Sarah K.', customerEmail: '', delivery: 'shipping', address: '', channel: '',
-  shippingCents: 0, taxCents: 0, placedDay: '2026-12-08', paidDay: null, paidVia: null, dueDay: null, cancelled: false, projectId: 'p1',
+  shippingCents: 0, taxCents: 0, placedDay: '2026-12-08', paidDay: null, paidVia: null, dueDay: null, cancelled: false, step: 'placed', stepDays: {}, projectId: 'p1',
   items: [{ id: 'i1', title: 'Chuck', collection: 'Tiled', quantity: 1, unitCents: 45_000, fromStock: false, state: 'to_build', taskId: null, productId: null }],
   paymentPendingAt: null, stripePaymentWaiting: false, stripePaidCents: null, stripePaidAt: null, refundedCents: null,
   ...over,
@@ -188,6 +188,7 @@ describe.each(makers)('%s', (_, act) => {
     ['a 49-cent order', order({ items: lines(1, 49) }), 'The total is under 50 cents.'],
     ['an order whose bank payment is clearing', order({ paymentPendingAt: new Date('2026-12-11T18:00:00Z') }), 'A bank payment is clearing.'],
     ['an order past 100 Stripe lines', order({ items: lines(100), taxCents: 500 }), 'This order has too many items for a payment link.'],
+    ['an order that holds a discount', order({ discountCents: 4_500 }), 'This order was paid with a discount code. A payment link would charge the full price.'],
   ])('%s has no link: refused, nothing asked of Stripe, nothing written', async (__, stored, message) => {
     const expire = stripe()
     vi.mocked(getOrder).mockResolvedValue(stored)
@@ -220,7 +221,7 @@ describe.each(makers)('%s', (_, act) => {
     expect(tokenOf(path)).toMatch(PAY_TOKEN)
     const write = written()
     expect(write.text).toContain('update orders o set pay_token = $1, updated_at = now() where o.id = $2')
-    expect(write.text).toContain('and o.cancelled_at is null and o.paid_day is null and o.payment_pending_at is null and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0) and exists (select 1 from order_items i where i.order_id = o.id)')
+    expect(write.text).toContain('and o.cancelled_at is null and o.paid_day is null and o.payment_pending_at is null and coalesce(o.stripe_paid_cents, 0) <= coalesce(o.refunded_cents, 0) and o.discount_cents = 0 and exists (select 1 from order_items i where i.order_id = o.id)')
     expect(write.text).toContain('between $3 and $4')
     expect(write.text).toContain('+ case when not $5::boolean and o.tax_cents > 0 then 1 else 0 end <= $6 returning o.pay_token')
     expect(write.params).toEqual([tokenOf(path), 'o1', 50, 99_999_999, false, 100])
@@ -418,13 +419,17 @@ describe('addLinkToOrders: a paid labs link becomes an order', () => {
     fake.results = [madeAnswers(1)]
     expect(await addLinkToOrders({ token: TOKEN })).toEqual({ ok: true, data: { id: 'made', number: 42, already: false } })
     expect(transactions()).toBe(1)
-    const [project, made, named, add, save, lock, pay, remove, make, paidCheck, ...more] = executed()
+    const [linkLock, project, made, named, add, save, lock, pay, remove, make, paidCheck, ...more] = executed()
     expect(more).toEqual([])
     const orderId = made.params[0]
     const projectId = project.params[0]
+    // First of all, the link's advisory lock (the same one a website payment of the link takes), keyed on the token
+    expect(linkLock.text).toContain('pg_advisory_xact_lock')
+    expect(linkLock.params).toEqual(['link:' + TOKEN])
     expect(project.text).toBe("insert into projects (id, name) values ($1, '')")
     // custom_link, the link's name, no email, shipping 0 (labs left it to Shopify), placed and paid on labs' day, the token
-    expect(made.params).toEqual([orderId, 'custom_link', NAME, '', 0, '2026-12-02', projectId, TOKEN])
+    // ...and the order's own receipt link, new with it
+    expect(made.params).toEqual([orderId, 'custom_link', NAME, '', 0, '2026-12-02', projectId, TOKEN, expect.stringMatching(/^[A-Za-z0-9_-]{32}$/)])
     expect(named.params).toEqual([orderId, projectId])
     expect(add.text).toMatch(/^insert into order_items \(id, order_id, position, title, unit_cents\)/)
     const lineId = add.params[0]

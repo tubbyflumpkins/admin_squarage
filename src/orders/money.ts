@@ -12,18 +12,25 @@ export function lineCents(item: { quantity: number; unitCents: number }): number
   return item.quantity * item.unitCents
 }
 
-/** The lines added up (the subtotal), and the total with shipping and tax. */
+/**
+ * The lines added up (the subtotal), and the total with shipping and tax, less the order's discount when it has
+ * one (`discountCents`: what Stripe took off for a discount code on the website's checkout; absent is none). The
+ * subtotal is before the discount. The total is never below zero, as the customer is shown it (customerTotalOf).
+ * A caller that must not count a discount (the pay page charges lines, shipping and tax) hands in no discount.
+ */
 export function totalsOf(order: {
   items: readonly { quantity: number; unitCents: number }[]
   shippingCents: number
   taxCents: number
+  discountCents?: number
 }): { subtotalCents: number; shippingCents: number; taxCents: number; totalCents: number } {
   const subtotalCents = order.items.reduce((sum, item) => sum + lineCents(item), 0)
-  return { subtotalCents, shippingCents: order.shippingCents, taxCents: order.taxCents, totalCents: subtotalCents + order.shippingCents + order.taxCents }
+  const totalCents = Math.max(0, subtotalCents + order.shippingCents + order.taxCents - (order.discountCents ?? 0))
+  return { subtotalCents, shippingCents: order.shippingCents, taxCents: order.taxCents, totalCents }
 }
 
 /**
- * What the studio keeps of an order: its total less what Stripe refunded, never below 0. Only a refund of the
+ * What the studio keeps of an order: its total (after a discount) less what Stripe refunded, never below 0. Only a refund of the
  * payment that paid the order counts (paid via Stripe): a stray Stripe payment on an order paid another way was
  * never its revenue, so refunding it takes nothing off.
  */

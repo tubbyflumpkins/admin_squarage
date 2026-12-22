@@ -193,6 +193,15 @@ test('the order is named on the session and on the payment; the customer comes b
   expect(request.expires_at).toBe(Math.floor(NOW.getTime() / 1000) + 23 * 60 * 60)
 })
 
+test('Adaptive Pricing is switched off on every session, so the Dashboard never decides the currency a customer pays in', () => {
+  for (const settings of [off, { tax: true }, { tax: true, pickupLocation: 'taxloc_studio' }]) {
+    for (const delivery of ['shipping', 'local_delivery', 'pickup'] as const) {
+      // Sent, and false: left out, Stripe falls back to the Dashboard's setting
+      expect(sessionRequest({ ...order, delivery }, settings, at).adaptive_pricing).toEqual({ enabled: false })
+    }
+  }
+})
+
 test("every session is embedded Checkout (Stripe's form on the pay page), branded, with Stripe's label for this integration", () => {
   expect(UI_MODE).toBe('embedded_page')
   expect(INTEGRATION_IDENTIFIER).toBe('hosted_web_0001')

@@ -1,4 +1,4 @@
-import { effectOf, type Effect } from './events'
+import { effectOf, objectIdOf, type Effect } from './events'
 import type { StripeEvent } from './stripe'
 
 // Every event the webhook acts on, as Stripe sends it at API 2026-11-18.endive (the fields named in events.ts,
@@ -178,8 +178,36 @@ describe('charges', () => {
   })
 })
 
+describe('charge.dispute.closed', () => {
+  const closed = (over: Record<string, unknown> = {}) => ({ id: 'du_unitInvented', object: 'dispute', currency: 'usd', amount: 105_000, charge: 'ch_unitInvented', payment_intent: 'pi_unitInvented', status: 'lost', ...over })
+
+  test('lost, won, and an inquiry closed (warning_closed): dispute_closed, with how it ended and the disputed amount', () => {
+    for (const [status, result] of [['lost', 'lost'], ['won', 'won'], ['warning_closed', 'closed']] as const) {
+      expect(effectOf(event('charge.dispute.closed', closed({ status })))).toEqual({ kind: 'dispute_closed', disputeId: 'du_unitInvented', paymentIntentId: 'pi_unitInvented', result, amountCents: 105_000 })
+    }
+  })
+
+  test('an amount that is missing or not whole cents is null, never a refusal: the dispute is still closed', () => {
+    for (const amount of [undefined, null, -1, 10.5, '105000']) {
+      expect(effectOf(event('charge.dispute.closed', closed({ amount })))).toMatchObject({ kind: 'dispute_closed', result: 'lost', amountCents: null })
+    }
+  })
+
+  test('a status that closes nothing (or none, or a name from Object.prototype), and no payment intent: ignore; not in USD: unmatched', () => {
+    for (const status of ['needs_response', 'under_review', 'warning_needs_response', 'prevented', 'constructor', 'toString', '', undefined, 7]) {
+      expect(effectOf(event('charge.dispute.closed', closed({ status }))), String(status)).toEqual({ kind: 'ignore' })
+    }
+    expect(effectOf(event('charge.dispute.closed', closed({ payment_intent: null })))).toEqual({ kind: 'ignore' })
+    expect(effectOf(event('charge.dispute.closed', closed({ currency: 'gbp' })))).toEqual({ kind: 'unmatched' })
+  })
+
+  test('its object id is the dispute\'s', () => {
+    expect(objectIdOf(event('charge.dispute.closed', closed()))).toBe('du_unitInvented')
+  })
+})
+
 test('anything else is ignore', () => {
-  for (const type of ['payment_intent.succeeded', 'charge.dispute.closed', 'refund.created', 'checkout.session.unknown', '']) {
+  for (const type of ['payment_intent.succeeded', 'charge.dispute.updated', 'charge.dispute.funds_withdrawn', 'refund.created', 'checkout.session.unknown', '']) {
     expect(effectOf(event(type, session()))).toEqual({ kind: 'ignore' })
   }
 })

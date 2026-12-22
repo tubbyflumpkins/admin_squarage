@@ -1,6 +1,16 @@
 import 'server-only'
 import { randomInt } from 'node:crypto'
+import { refusalOf } from '@/payments/refusal'
+import { promotionCodes, welcomeCoupon, type PromotionCodes } from '@/payments/stripe'
 import { DeadlineError, withDeadline } from './deadline'
+import type { SubscribeDeps } from './subscribe'
+import type { WelcomeLink } from './welcomeEmail'
+
+// The welcome discount a new subscriber gets: 10% off, valid 30 days. Two makers, chosen by DISCOUNT_CODES:
+// - `shopify` (and unset): a code in Shopify, exactly as the old admin made it (makeCreateDiscountCode). While the
+//   website's checkout is Shopify's this is the only code that works there.
+// - `stripe`: a Stripe promotion code under one coupon (makeCreateStripeCode), for the website's own checkout.
+// The Shopify maker below is not changed by the Stripe one beside it: its tests are as they were.
 
 /** The Admin API version the old admin calls. Shopify answers a retired version with its oldest supported one. */
 const SHOPIFY_API_VERSION = '2024-10'
@@ -140,3 +150,98 @@ export function makeCreateDiscountCode({ fetch, env, now, newCode = newWelcomeCo
 
 /** The live one: Shopify, with the old admin's environment variable names. */
 export const createDiscountCode = makeCreateDiscountCode({ fetch: (...args) => fetch(...args), env: process.env, now: () => new Date() })
+
+// Stripe codes
+
+type Env = { [name: string]: string | undefined }
+
+/**
+ * Which kind of code a new subscriber gets (DISCOUNT_CODES, server only): `stripe` only when it is exactly that
+ * word (trimmed); unset, empty or anything else is `shopify`, the code path as it always was.
+ */
+export function discountCodesKind(env: Env = process.env): 'shopify' | 'stripe' {
+  return env.DISCOUNT_CODES?.trim() === 'stripe' ? 'stripe' : 'shopify'
+}
+
+/**
+ * The form of the welcome email's link a code made now is mailed with (welcomeEmail.ts): the fragment for a Stripe
+ * code, the query for a Shopify one. For the Emails tab's sample and its test send, so the owner reads what a
+ * subscriber is sent; a real send goes by the code itself (handleSubscribe), not by this.
+ */
+export function welcomeLinkOf(env: Env = process.env): WelcomeLink {
+  return discountCodesKind(env) === 'stripe' ? 'fragment' : 'query'
+}
+
+export type StripeCodeOptions = {
+  /** Stripe's promotion codes, or null with no key (promotionCodes, src/payments/stripe.ts). */
+  /** Only the making: the subscribe endpoint can never switch a code off. */
+  codes: () => Pick<PromotionCodes, 'createPromotionCode'> | null
+  /** The coupon every code is made under, or null when it is not set (welcomeCoupon). */
+  coupon: () => string | null
+  now: () => Date
+  newCode?: () => string
+}
+
+/**
+ * The welcome discount as a Stripe promotion code: one per subscriber under the one coupon (10% off, once), its
+ * text `WELCOME10-` and six as the Shopify codes, valid 30 days from now. No limit on its uses is sent: Stripe
+ * counts a use when Pay is pressed, paid or not, so admin switches the code off itself once an order paid with it
+ * is recorded (src/store/paidFulfil.ts). It takes the subscriber
+ * row's id and nothing else, so nothing of a person can reach Stripe: the id is the code's only metadata.
+ * Resolves to the code and the promotion code's id (stored beside it: the paid webhook finds the code by it), or
+ * null when none was made: no coupon set, no key, a refusal, Stripe not answering, an answer that is another
+ * code, or no code within 15 seconds for all tries together. A 400 with no code and no param (the shape Stripe
+ * answers a text already taken) is tried again with a new text, three tries in all; any other refusal is one try. Never throws. Logs short reasons only: never a code, an id or Stripe's message.
+ */
+export function makeCreateStripeCode({ codes, coupon, now, newCode = newWelcomeCode }: StripeCodeOptions) {
+  return async function createStripeCode(subscriberId: string): Promise<{ code: string; promotionCodeId: string } | null> {
+    const under = coupon()
+    if (under === null) {
+      console.warn('Stripe discount: no coupon is set')
+      return null
+    }
+    const stripe = codes()
+    if (!stripe) {
+      console.warn('Stripe discount: not configured')
+      return null
+    }
+    try {
+      return await withDeadline(TOTAL_TIMEOUT_MS, async (signal) => {
+        // The SDK takes no signal: a call under way when the deadline passes ends by its own timeout, and no try is begun after it
+        for (let tries = 1; tries <= MAX_TRIES && !signal.aborted; tries++) {
+          const code = newCode()
+          const answer = await stripe.createPromotionCode({ code, coupon: under, expiresAt: new Date(now().getTime() + VALID_DAYS * DAY_MS), subscriberId })
+          if (answer.kind === 'taken') {
+            console.error(`Stripe discount: refused (the text may be taken: ${answer.why})`)
+            continue
+          }
+          if (answer.kind === 'refused') {
+            console.error(`Stripe discount: refused (${answer.why})`)
+            return null
+          }
+          if (answer.code.toUpperCase() !== code) {
+            console.error('Stripe discount: the code made does not match the code asked for')
+            return null
+          }
+          return { code, promotionCodeId: answer.id }
+        }
+        return null
+      })
+    } catch (error) {
+      console.error(error instanceof DeadlineError ? 'Stripe discount: no answer in time' : `Stripe discount: the request failed (${refusalOf(error)})`)
+      return null
+    }
+  }
+}
+
+/** The live one: Stripe, with the key and the coupon read when a code is asked for. */
+export const createStripeCode = makeCreateStripeCode({ codes: () => promotionCodes(), coupon: () => welcomeCoupon(), now: () => new Date() })
+
+/**
+ * The code makers the subscribe route hands to handleSubscribe, by DISCOUNT_CODES as it is at this request: the
+ * Shopify maker alone (unset: the call is then exactly what it always was), or the Stripe maker beside it, which
+ * handleSubscribe uses in its place.
+ */
+export function discountDeps(env: Env = process.env): Pick<SubscribeDeps, 'createDiscountCode' | 'createStripeCode'> {
+  return discountCodesKind(env) === 'stripe' ? { createDiscountCode, createStripeCode } : { createDiscountCode }
+}

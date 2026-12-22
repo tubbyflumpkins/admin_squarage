@@ -8,7 +8,9 @@ const common = {
 }
 
 test("the old route's defaults, and ALLOWED_ORIGINS split as it was", () => {
-  expect(allowedOrigins(undefined)).toEqual(['http://localhost:3000', 'http://localhost:3001', 'https://squarage.com'])
+  // the website's canonical host is www (the bare host only redirects to it): the default names both
+  expect(allowedOrigins(undefined)).toEqual(['http://localhost:3000', 'http://localhost:3001', 'https://squarage.com', 'https://www.squarage.com'])
+  expect(corsHeaders('https://www.squarage.com', allowedOrigins(undefined))['Access-Control-Allow-Origin']).toBe('https://www.squarage.com')
   expect(allowedOrigins('https://www.squarage.com,https://squarage.com')).toEqual(['https://www.squarage.com', 'https://squarage.com'])
   expect(allowedOrigins('')).toEqual([''])
 })

@@ -22,7 +22,14 @@ export type ProductSummary = {
 
 export type Variant = { id: string; optionValues: string[]; priceCents: number; weightLb: number | null; forSale: boolean }
 
-export type ProductPhoto = PhotoRef & { id: string; position: number; isDimensions: boolean; variantId: string | null }
+export type ProductPhoto = PhotoRef & {
+  id: string
+  position: number
+  isDimensions: boolean
+  variantId: string | null
+  /** The option values the photo shows: what the website uses to pick it for a finish, a size or a colour. */
+  optionValues: string[]
+}
 
 /** One product on its own page, its variants and photos in their order. */
 export type Product = {
@@ -35,6 +42,8 @@ export type Product = {
   tags: string[]
   collectionId: string | null
   collectionTitle: string | null
+  /** Its collection's handle, or null: the website picks the page that draws a product by it (website.ts). */
+  collectionHandle: string | null
   optionNames: string[]
   /** The labs design it is made from (a preset's id or a saved design's), or null. */
   designId: string | null

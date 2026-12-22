@@ -1,10 +1,14 @@
 // public: called by the website's welcome-code popup; checks X-API-Key itself
 import type { NextRequest } from 'next/server'
 import { allowedOrigins, corsHeaders } from '@/email-capture/cors'
-import { createDiscountCode } from '@/email-capture/discount'
+import { discountDeps } from '@/email-capture/discount'
 import { clientIp, readJsonBody } from '@/email-capture/request'
 import { handleSubscribe } from '@/email-capture/subscribe'
 import { sendWelcomeEmail } from '@/email-capture/welcomeEmail'
+
+// The function limit, in seconds: the welcome code (15 s in all, src/email-capture/discount.ts), then the welcome
+// email (Resend, 10 s, src/mail/send.ts).
+export const maxDuration = 30
 
 // The website's popup calls this; its address, request and answers are the old admin's (the email-capture skill)
 
@@ -24,7 +28,8 @@ export async function POST(request: NextRequest) {
         ip: clientIp(request.headers),
         userAgent: request.headers.get('user-agent') || undefined,
       },
-      { createDiscountCode, sendWelcomeEmail, now: () => new Date() },
+      // The code maker by DISCOUNT_CODES: Shopify's alone while it is unset, exactly as before
+      { ...discountDeps(), sendWelcomeEmail, now: () => new Date() },
     )
     return new Response(JSON.stringify(answer.body), { status: answer.status, headers })
   } catch {

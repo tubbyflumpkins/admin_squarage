@@ -1,7 +1,13 @@
-import { collectionChoices, itemLabel, itemsLine, orderLabel } from './order'
+import { collectionChoices, itemLabel, itemsLine, orderDigits, orderLabel, orderNumber } from './order'
 
-test('an order is labelled by its number and its customer', () => {
-  expect(orderLabel(23, 'Sarah K.')).toBe('Order 23 · Sarah K.')
+test('an order is labelled by its number, at least four digits, and its customer', () => {
+  expect(orderLabel(23, 'Sarah K.')).toBe('Order #0023 · Sarah K.')
+  expect(orderLabel(12345, 'Sarah K.')).toBe('Order #12345 · Sarah K.')
+})
+
+test('the number as it is written everywhere: at least four digits, a longer one whole', () => {
+  expect([1, 12, 102, 1042, 12345].map(orderDigits)).toEqual(['0001', '0012', '0102', '1042', '12345'])
+  expect([1, 12, 102, 1042, 12345].map(orderNumber)).toEqual(['#0001', '#0012', '#0102', '#1042', '#12345'])
 })
 
 test('the lines in a few words: two named, then how many more', () => {

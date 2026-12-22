@@ -21,6 +21,9 @@ afterEach(() => vi.unstubAllGlobals())
 
 test('Card with href links its title to the full page', () => { render(<Card title="To-do" href="/projects">x</Card>); expect(screen.getByRole('link', { name: 'To-do' })).toHaveAttribute('href', '/projects') })
 test('Button with href is a link, without it a button', () => { render(<><Button href="/a">Go</Button><Button>Save</Button></>); expect(screen.getByRole('link', { name: 'Go' })).toBeInTheDocument(); expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('type', 'button') })
+test('Button external opens an https address in a new tab with rel noopener; anything else is a disabled button', () => { render(<><Button href="https://a.test/l.pdf" external>Print label</Button><Button href="javascript:alert(1)" external>Bad</Button></>); const link = screen.getByRole('link', { name: /Print label/ }); expect(link).toHaveAttribute('href', 'https://a.test/l.pdf'); expect(link).toHaveAttribute('target', '_blank'); expect(link).toHaveAttribute('rel', 'noopener noreferrer'); expect(screen.getByRole('button', { name: 'Bad' })).toBeDisabled() })
+test('Button external, disabled or busy, is no live link', () => { render(<><Button href="https://a.test/l.pdf" external disabled>Off</Button><Button href="https://a.test/l.pdf" external busy>Working</Button></>); expect(screen.queryAllByRole('link')).toHaveLength(0); expect(screen.getByRole('button', { name: 'Off' })).toBeDisabled(); expect(screen.getByRole('button', { name: 'Working' })).toBeDisabled() })
+test('Text breakAnywhere lets a long unbroken word wrap', () => { render(<Text breakAnywhere>1234567890123456789012</Text>); expect(screen.getByText('1234567890123456789012').className).toContain('overflow-wrap:anywhere') })
 test('PersonChip shows Nobody for no owner', () => { render(<PersonChip name={null} />); expect(screen.getByText('Nobody')).toBeInTheDocument() })
 test('PageHeader has the one h1', () => { render(<PageHeader title="Orders" />); expect(screen.getByRole('heading', { level: 1, name: 'Orders' })).toBeInTheDocument() })
 test('DisplayDemo renders no h1 and logs no errors', () => { const err = vi.spyOn(console, 'error'); render(<DisplayDemo />); expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0); expect(err).not.toHaveBeenCalled() })
@@ -125,4 +128,11 @@ test('a still logo skips its animation in its layout effect, not while rendering
   expect(fresh.hasAnimatedThisPageLoad).toBe(false)
   render(<FreshLogo instanceId="t" still />)
   expect(fresh.hasAnimatedThisPageLoad).toBe(true)
+})
+
+test('a Button with download is a plain link that saves a file, not a page change', () => {
+  render(<Button href="/emails/subscribers.csv" download="subscribers.csv">Export CSV</Button>)
+  const link = screen.getByRole('link', { name: 'Export CSV' })
+  expect(link).toHaveAttribute('href', '/emails/subscribers.csv')
+  expect(link).toHaveAttribute('download', 'subscribers.csv')
 })

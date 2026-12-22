@@ -11,6 +11,7 @@ import Text from '@/kit/Text'
 import TextLink from '@/kit/TextLink'
 import { useToast } from '@/kit/Toast'
 import { callAction } from '@/lib/useAction'
+import { orderNumber } from '@/orders/order'
 import { addLinkToOrders } from './actions'
 import { LINKS_SHOWN, optionTitle, type CustomLink, type LinkOption, type LinkState } from './links'
 
@@ -57,7 +58,7 @@ export default function CustomLinksCard({ links, labsAddress, today }: { links: 
     setAdding(link.token)
     const result = await callAction(addLinkToOrders, { token: link.token })
     setAdding(null)
-    if (result.ok) toast.show(result.data.already ? `Already order ${result.data.number}.` : `Added as order ${result.data.number}.`)
+    if (result.ok) toast.show(result.data.already ? `Already order ${orderNumber(result.data.number)}.` : `Added as order ${orderNumber(result.data.number)}.`)
     else toast.show(result.message, 'danger')
   }
 
@@ -119,7 +120,7 @@ export default function CustomLinksCard({ links, labsAddress, today }: { links: 
             return (
               <Text as="span" size="sm">
                 <TextLink href={`/orders/${link.order.id}`} tone="default">
-                  Order {link.order.number}
+                  Order {orderNumber(link.order.number)}
                 </TextLink>
               </Text>
             )

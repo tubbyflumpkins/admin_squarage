@@ -72,6 +72,11 @@ test('no order (an unknown, replaced or malformed token), a cancelled one, or pa
   expect(payViewOf({ ...order, paidDay: '2026-12-01', paidVia: 'cash' }, off, false)).toEqual({ state: 'closed' })
 })
 
+test('an order that holds a discount is closed: the page would charge the full price', () => {
+  expect(payViewOf({ ...order, discountCents: 4_500 }, off, true)).toEqual({ state: 'closed' })
+  expect(payViewOf({ ...order, discountCents: 0 }, off, true)).toMatchObject({ state: 'open' })
+})
+
 test('an unpaid order that may no longer have a link is closed: no lines, under 50 cents, too large, too many lines', () => {
   expect(payViewOf({ ...order, items: [] }, off, true)).toEqual({ state: 'closed' })
   expect(payViewOf({ ...order, items: [{ title: 'Pin', quantity: 1, unitCents: 49 }], shippingCents: 0, taxCents: 0 }, off, true)).toEqual({ state: 'closed' })

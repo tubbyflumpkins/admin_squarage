@@ -62,7 +62,7 @@ export const CLEARING_ASK = 'A bank payment is clearing. Mark it paid anyway?'
 
 /**
  * Before the form, on an order with a bank payment clearing: whether to mark it paid anyway. If the bank payment
- * then succeeds, Stripe's money lands on an order already paid and the Money card flags it to refund.
+ * then succeeds, Stripe's money lands on an order already paid and the receipt flags it to refund.
  */
 function ClearingAsk({ onYes, onNo }: { onYes: () => void; onNo: () => void }) {
   return (

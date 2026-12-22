@@ -34,3 +34,14 @@ test('with nothing to build the card says so', () => {
   render(<ToBuildCard rows={[]} today={TODAY} />)
   expect(screen.getByText('Nothing to build.')).toBeInTheDocument()
 })
+
+test('a long customer name is cut short, never the card made wider: the column is a share of the card, and the whole name is on hover', () => {
+  const long = 'Test Customer With A Very Long Name That Would Not Fit Beside The Item'
+  const { container } = render(<ToBuildCard rows={[line({ customerName: long })]} today={TODAY} />)
+  // no track is sized by the name: the item and the customer are shares that may shrink to nothing, the day its own width
+  expect(container.querySelector<HTMLElement>('[data-list-grid]')!.style.gridTemplateColumns).toBe('minmax(0,2fr) minmax(0,1fr) max-content')
+  const cell = container.querySelector<HTMLElement>('[data-list-cell="customer"]')!
+  expect(cell.className).toContain('truncate')
+  expect(cell.className).toContain('min-w-0')
+  expect(within(cell).getByTitle(long)).toHaveTextContent(long)
+})

@@ -22,9 +22,12 @@ export async function deliver(request: APIRequestContext, body: string, signatur
   return response.status()
 }
 
-/** An event's body as Stripe sends it (a snapshot event at the pinned API version). */
-export function eventBody(type: string, object: Record<string, unknown>, over: { id: string; livemode?: boolean }): { id: string; body: string } {
-  const body = JSON.stringify({ id: over.id, object: 'event', api_version: '2026-11-18.endive', created: Math.floor(Date.now() / 1000), livemode: over.livemode ?? false, pending_webhooks: 1, request: null, type, data: { object } })
+/** The API version the app is pinned to (STRIPE_API_VERSION in src/payments/stripe.ts, which a spec cannot import): the version every event here says it is at. */
+export const PINNED_API_VERSION = '2026-11-18.endive'
+
+/** An event's body as Stripe sends it (a snapshot event at the pinned API version, or at `apiVersion`). */
+export function eventBody(type: string, object: Record<string, unknown>, over: { id: string; livemode?: boolean; apiVersion?: string | null }): { id: string; body: string } {
+  const body = JSON.stringify({ id: over.id, object: 'event', api_version: over.apiVersion === undefined ? PINNED_API_VERSION : over.apiVersion, created: Math.floor(Date.now() / 1000), livemode: over.livemode ?? false, pending_webhooks: 1, request: null, type, data: { object } })
   return { id: over.id, body }
 }
 

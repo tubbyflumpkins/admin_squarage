@@ -27,14 +27,14 @@ export type Numbers = {
 }
 
 /** What countedLines reads of an order. */
-export type CountedOrder = Pick<Order, 'id' | 'channel' | 'paidDay' | 'paidVia' | 'cancelled' | 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents'> & {
+export type CountedOrder = Pick<Order, 'id' | 'channel' | 'paidDay' | 'paidVia' | 'cancelled' | 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents' | 'discountCents'> & {
   items: readonly Pick<OrderItem, 'collection' | 'quantity' | 'unitCents' | 'state'>[]
 }
 
 /**
  * What one order adds to Numbers, a PaidLine per line. Only an order to make or delivered counts: unpaid,
  * clearing, refunded in full and cancelled add nothing. Its lines add up to revenueCents of the lines alone
- * (shipping and tax are not revenue, so a refund comes off the lines), shared among them by their size, to the
+ * (shipping and tax are not revenue, so a refund comes off the lines, as a discount does), shared among them by their size, to the
  * cent: each line its rounded-down share, the cents left over to the largest remainders, the first line first.
  */
 export function countedLines(order: CountedOrder): PaidLine[] {
@@ -44,7 +44,7 @@ export function countedLines(order: CountedOrder): PaidLine[] {
   if (paidDay === null) return []
   const cents = order.items.map(lineCents)
   const subtotal = cents.reduce((sum, c) => sum + c, 0)
-  const kept = revenueCents({ items: order.items, shippingCents: 0, taxCents: 0, paidVia: order.paidVia, refundedCents: order.refundedCents })
+  const kept = revenueCents({ items: order.items, shippingCents: 0, taxCents: 0, discountCents: order.discountCents, paidVia: order.paidVia, refundedCents: order.refundedCents })
   const shares = kept === subtotal ? cents : shareOut(cents, subtotal, kept)
   return order.items.map((item, i) => ({ paidDay, collection: item.collection, channel: order.channel, cents: shares[i], orderId: order.id }))
 }

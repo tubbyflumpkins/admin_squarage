@@ -1,4 +1,5 @@
 import type { Day } from '@/kit/days'
+import type { StoredShipTo } from '@/shipping/labels'
 
 // Pure and client-safe: no database, no schema. The lists below mirror the schema's (a test holds them equal),
 // so client code never imports src/db/schema.ts.
@@ -7,15 +8,18 @@ export const ORDER_SOURCES = ['manual', 'legacy', 'stripe', 'custom_link'] as co
 export const DELIVERIES = ['shipping', 'local_delivery', 'pickup'] as const
 export const PAID_VIAS = ['shopify', 'cash', 'transfer', 'stripe', 'other'] as const
 export const ITEM_STATES = ['to_build', 'building', 'ready', 'delivered'] as const
+/** Where an order stands, the one saved step (steps.ts has the rules). Which of them an order can be at depends on its delivery. */
+export const ORDER_STEPS = ['placed', 'in_production', 'built', 'shipped', 'ready_for_pickup', 'delivered', 'picked_up'] as const
 
 export type OrderSource = (typeof ORDER_SOURCES)[number]
 export type Delivery = (typeof DELIVERIES)[number]
 export type PaidVia = (typeof PAID_VIAS)[number]
 export type ItemState = (typeof ITEM_STATES)[number]
+export type OrderStep = (typeof ORDER_STEPS)[number]
+/** The day each step was reached, where it is known ('YYYY-MM-DD'). Placed has no entry: it is the order's placed day. */
+export type StepDays = Partial<Record<OrderStep, Day>>
 /** Where an order stands (rules.ts works it out). `clearing`: a bank payment on its way; `refunded`: Stripe gave it all back. */
 export type OrderStatus = 'unpaid' | 'clearing' | 'to_make' | 'delivered' | 'refunded' | 'cancelled'
-/** The list's groups. Stripe's two states have none of their own: each sits in another, with a badge. */
-export type ListGroup = Exclude<OrderStatus, 'clearing' | 'refunded'>
 
 export const DELIVERY_LABELS: Record<Delivery, string> = { shipping: 'Shipping', local_delivery: 'Local delivery', pickup: 'Pickup' }
 
@@ -48,11 +52,21 @@ export type Order = {
   channel: string
   shippingCents: number
   taxCents: number
+  /**
+   * What Stripe took off for a discount code on the website's checkout, and the code: its text, or the Stripe
+   * promotion code id for a code admin did not make. Only a website order has them: absent, or 0 and null, is none.
+   * Never edited here: the total is after it (totalsOf).
+   */
+  discountCents?: number
+  discountCode?: string | null
   placedDay: Day
   paidDay: Day | null
   paidVia: PaidVia | null
   dueDay: Day | null
   cancelled: boolean
+  /** The saved step, as one of its delivery's (stepOf): what the owner set, or what a build to-do or a shipment moved it to. */
+  step: OrderStep
+  stepDays: StepDays
   projectId: string
   items: OrderItem[]
   // Stripe (stage 5), null until Stripe touches the order
@@ -69,6 +83,11 @@ export type Order = {
   stripePaidAt: Date | null
   /** What Stripe has refunded of what it took. */
   refundedCents: number | null
+  /** A website order's phone and the delivery choice the customer picked ("Standard shipping"); null on any other. Left out where a page never reads them. */
+  customerPhone?: string | null
+  shippingService?: string | null
+  /** The address as data (`orders.ship_to`, as the shipping's rules read it), or null: an order with none, or with only an address typed as text. Read with one order (getOrder), for its Customer form. */
+  shipTo?: StoredShipTo | null
 }
 
 /** One order as the list shows it. */
@@ -76,9 +95,15 @@ export type OrderSummary = {
   id: string
   number: number
   customerName: string
-  status: OrderStatus
-  /** Where the list puts it (listGroupOf): a clearing order with Unpaid, a refunded one in its paid group. */
-  group: ListGroup
+  delivery: Delivery
+  /** Where it stands (steps.ts), and the day each step was reached where that is known. */
+  step: OrderStep
+  stepDays: StepDays
+  /** Its money, beside the step (moneyMarkOf, list.ts). */
+  money: 'paid' | 'unpaid' | 'clearing' | 'refunded'
+  cancelled: boolean
+  /** Whether a customer email could be sent: the order has an address for one. Never the address itself. */
+  hasEmail: boolean
   itemsLine: string
   totalCents: number
   placedDay: Day
@@ -96,9 +121,19 @@ export function collectionChoices(catalog: readonly string[], stored: string): s
   return choices
 }
 
-/** "Order 23 · Sarah K.": the order's title, and always its project's name. */
+/** The digits of an order's number as written: at least four ("0102"); a longer number whole. (orderDigitsOf, in SQL: src/orders/statements.ts.) */
+export function orderDigits(number: number): string {
+  return String(number).padStart(4, '0')
+}
+
+/** An order's number as a person reads it, everywhere: "#0102". At least four digits; a longer number is shown whole. The stored number is the plain one. */
+export function orderNumber(number: number): string {
+  return `#${orderDigits(number)}`
+}
+
+/** "Order #0023 · Sarah K.": the order's title, and always its project's name (projectNameOf writes the same in SQL: change both together). */
 export function orderLabel(number: number, customerName: string): string {
-  return `Order ${number} · ${customerName}`
+  return `Order ${orderNumber(number)} · ${customerName}`
 }
 
 /** One line in a few words: "Chuck, Green"; more than one says how many: "4 × Mateo chair". */

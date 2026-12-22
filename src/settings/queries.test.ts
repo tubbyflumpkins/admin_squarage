@@ -1,5 +1,5 @@
 import { getTableName, type Table } from 'drizzle-orm'
-import { BUILD_OWNER_KEY, getBuildOwnerId, getLeadTimeDays, getStripeSettings, listUsers } from './queries'
+import { BUILD_OWNER_KEY, getBuildOwnerId, getLeadTimeDays, getShippingSettings, getStripeSettings, listUsers } from './queries'
 
 // The settings table: the rows a read finds (lead_time_days, or the Stripe switches), or no database at all. The users table: its rows, and
 // what listUsers asked for (the columns it selected, the table it read). `owners` is what the build owner's read
@@ -157,4 +157,39 @@ test('the Stripe switches with no database, or a failed read, throw', async () =
   table.broken = false
   table.connected = false
   await expect(getStripeSettings()).rejects.toThrow()
+})
+
+// The shipping settings: three rows, each JSON, read in one query
+
+const SHIP_FROM = { name: 'Test Studio', street1: '1 Test St', street2: '', city: 'Los Angeles', state: 'CA', zip: '90012', phone: '555 010 0100' }
+
+test('nothing stored: ship-from and local delivery are not set, handling is 0', async () => {
+  expect(await getShippingSettings()).toEqual({ shipFrom: null, localDelivery: null, handling: { cents: 0 } })
+})
+
+test('the three rows as stored', async () => {
+  table.rows = [
+    { key: 'ship_from', value: JSON.stringify(SHIP_FROM) },
+    { key: 'local_delivery', value: JSON.stringify({ enabled: true, radiusMiles: 15, feeCents: 2500 }) },
+    { key: 'shipping_handling', value: '{"cents":300}' },
+  ]
+  expect(await getShippingSettings()).toEqual({ shipFrom: SHIP_FROM, localDelivery: { enabled: true, radiusMiles: 15, feeCents: 2500 }, handling: { cents: 300 } })
+  expect(table.selected[0].from).toBe('settings')
+})
+
+test('a row that is not valid JSON, or not a valid value, reads as not set', async () => {
+  table.rows = [
+    { key: 'ship_from', value: '{"name":"x"}' },
+    { key: 'local_delivery', value: 'not json' },
+    { key: 'shipping_handling', value: '{"cents":-5}' },
+  ]
+  expect(await getShippingSettings()).toEqual({ shipFrom: null, localDelivery: null, handling: { cents: 0 } })
+})
+
+test('the shipping settings with no database, or a failed read, throw', async () => {
+  table.broken = true
+  await expect(getShippingSettings()).rejects.toThrow('the query failed')
+  table.broken = false
+  table.connected = false
+  await expect(getShippingSettings()).rejects.toThrow()
 })

@@ -1,4 +1,5 @@
-import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page, type Route } from '@playwright/test'
+import { orderNumber } from '@/orders/order'
 import { addLine, orderWrite } from '@/orders/statements'
 import { PAY_CHANGED, PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_LOADING, PAY_PAID, PAY_RETRY, PAY_SHOW_FORM } from '@/payments/payWords'
 import { PAY_TOKEN, personTaskTitle } from '@/payments/payment'
@@ -99,7 +100,7 @@ test('an open link: the order, then the payment form under it by itself (no butt
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/)
   await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer')
 
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${order.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(order.number)}`)
   await expect(page.getByRole('img', { name: 'Squarage' })).toBeVisible()
   await expect(page.getByRole('listitem')).toHaveText([`${PAY}Chuck$450.00`, `${PAY}Mateo chair4 × $200.00$800.00`])
   await expect(page.getByRole('definition')).toHaveText(['$125.00', '$0.00', '$1,375.00'])
@@ -141,9 +142,10 @@ test('an open link: the order, then the payment form under it by itself (no butt
   expect(kept.marker).toBe(before.marker)
 
   // Nothing of the customer, and not the client secret, in what shows or in the page's markup
+  // The markup itself is never handed to expect: a failure names what was found, not the page
   const html = await page.content()
-  for (const detail of ['Invented Customer', EMAIL, '12 Invented Street', 'Portland', order.id, kept.session!]) expect(html).not.toContain(detail)
-  expect(html).not.toContain((await fakeStripe.clientSecretOf(kept.session!))!)
+  expect(['Invented Customer', EMAIL, '12 Invented Street', 'Portland', order.id, kept.session!].filter((detail) => html.includes(detail))).toEqual([])
+  expect(html.includes((await fakeStripe.clientSecretOf(kept.session!))!), 'the client secret in the markup').toBe(false)
   // No office: no bar, no sign-in. And Stripe.js was never loaded
   await expect(page.getByRole('navigation')).toHaveCount(0)
   expect(stripeAsked).toEqual([])
@@ -236,7 +238,7 @@ test('back from Stripe and not yet paid: thanks, confirming, no form, a way back
   await expect(page.getByText(PAY_LOADING)).toHaveCount(0)
   // Confirming asks nothing of Stripe, and says nothing of the session it knows of
   expect(await fakeStripe.calls()).toEqual([])
-  expect(await page.content()).not.toContain(STALE_SESSION)
+  expect((await page.content()).includes(STALE_SESSION), 'the stale session in the markup').toBe(false)
   await expect(page.getByRole('link', { name: PAY_SHOW_FORM })).toHaveAttribute('href', `/pay/${token}`)
 
   await fakeStripe.session(STALE_SESSION, 'complete')
@@ -249,6 +251,110 @@ test('back from Stripe and not yet paid: thanks, confirming, no form, a way back
   await expect(page).toHaveURL(new RegExp(`/pay/${token}$`))
   await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
   await expect(standIn(page)).toHaveCount(0)
+})
+
+test("back from Stripe a moment before the payment's event lands: confirming, then the page says paid by itself, with no reload", async ({ page, request, baseURL }) => {
+  const errors = errorsOf(page)
+  const token = tokenFor(27)
+  const order = await linkedOrder(token)
+  expect((await ask(request, token)).body.clientSecret).toMatch(/_secret_/)
+  const session = (await storedOf(order.id)).session!
+  await open(page, `/pay/${token}?note=back`)
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  // A mark a reload or a navigation would lose
+  await page.evaluate(() => Object.assign(window, { e2eStayed: true }))
+
+  // The event lands after the page was drawn (about a second later against real Stripe): 1 × $450, 4 × $200, $125 shipping
+  const paid = eventBody('checkout.session.completed', sessionObject({ orderId: order.id, session, intent: `pi_e2ePay${unique()}`, amount: 137_500 }, 'paid', { email: EMAIL, street: '12 Invented Street' }), { id: `${EVENT_PREFIX}${unique()}` })
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect((await database()`select outcome from stripe_events where id = ${paid.id}`)[0]?.outcome).toBe('paid')
+
+  // The page reads itself again every 3 seconds: paid, no form, the same document at the same address
+  await expect(page.getByText(PAY_PAID)).toBeVisible()
+  await expect(page.getByText(PAY_CONFIRMING)).toHaveCount(0)
+  await expect(standIn(page)).toHaveCount(0)
+  expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
+  expect(page.url()).toBe(`${baseURL}/pay/${token}?note=back`)
+  expect(errors).toEqual([])
+})
+
+test("a re-read that fails (the limit's 429, a server failure, no connection, an action this build does not know) leaves the confirming page as it is, and the next one that works says paid", async ({ page, request, baseURL }) => {
+  test.setTimeout(60_000)
+  const token = tokenFor(28)
+  const order = await linkedOrder(token)
+  expect((await ask(request, token)).body.clientSecret).toMatch(/_secret_/)
+  const session = (await storedOf(order.id)).session!
+  await open(page, `/pay/${token}?note=back`)
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  // A mark a reload or a navigation would lose; and nothing the page's own code throws goes unheard
+  await page.evaluate(() => Object.assign(window, { e2eStayed: true }))
+  const thrown: string[] = []
+  page.on('pageerror', (error) => thrown.push(error.message))
+
+  // From here every request for the page fails, each way in turn: the limit's own answer, a gateway's, no
+  // connection at all, and the answer of a build that does not know the action (a deployment landed while the page
+  // was open: Next's action ids change with a build). The last is the server's own answer, not a made-up one: the
+  // ask goes on to the run's real server with an action id no build has. A navigation the page fell back to would
+  // meet the same failures and show them in place of the page
+  const UNKNOWN_ACTION = '00'.repeat(21)
+  const failures: ((route: Route) => Promise<void>)[] = [
+    (route) => route.fulfill({ status: 429, contentType: 'text/plain; charset=utf-8', body: 'Too many tries. Wait a minute and try again.' }),
+    (route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' }),
+    (route) => route.abort('internetdisconnected'),
+    (route) => route.continue({ headers: { ...route.request().headers(), 'next-action': UNKNOWN_ACTION } }),
+  ]
+  let failed = 0
+  const thePage = (url: URL) => url.pathname === `/pay/${token}`
+  /** What the server itself answered an ask: its status, and Next's mark for an action it does not know. */
+  const answered: [number, string | null][] = []
+  page.on('response', (response) => {
+    if (response.request().method() === 'POST' && thePage(new URL(response.url()))) answered.push([response.status(), response.headers()['x-nextjs-action-not-found'] ?? null])
+  })
+  await page.route(thePage, (route) => failures[failed++ % failures.length](route))
+
+  // The payment lands while nothing gets through
+  const paid = eventBody('checkout.session.completed', sessionObject({ orderId: order.id, session, intent: `pi_e2ePay${unique()}`, amount: 137_500 }, 'paid', { email: EMAIL, street: '12 Invented Street' }), { id: `${EVENT_PREFIX}${unique()}` })
+  expect(await deliver(request, paid.body)).toBe(200)
+  // Each kind of failure met at least once (a read every 3 seconds), and the page is as it was: the same words,
+  // the same document, the same address
+  await expect.poll(() => failed, { timeout: 30_000 }).toBeGreaterThanOrEqual(failures.length)
+  // The stale-build answer was the real one: 404, marked by Next as an action it did not find
+  await expect.poll(() => answered, { timeout: 10_000 }).toContainEqual([404, '1'])
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  await expect(page.getByRole('link', { name: PAY_SHOW_FORM })).toBeVisible()
+  expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
+  expect(page.url()).toBe(`${baseURL}/pay/${token}?note=back`)
+
+  // The connection is back: the next read says paid, still the same document
+  await page.unroute(thePage)
+  await expect(page.getByText(PAY_PAID)).toBeVisible()
+  await expect(page.getByText(PAY_CONFIRMING)).toHaveCount(0)
+  expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
+  expect(page.url()).toBe(`${baseURL}/pay/${token}?note=back`)
+  expect(thrown).toEqual([])
+})
+
+test("the page's own limit met while it is confirming: the ask is counted as a view and refused, and the page stays as it is", async ({ page, request, baseURL }) => {
+  const token = tokenFor(29)
+  const order = await linkedOrder(token)
+  await database()`update orders set stripe_session_id = ${STALE_SESSION} where id = ${order.id}`
+  // One address for the page and for every view below: the limiter's key
+  const viewer = freshAddress()
+  await page.setExtraHTTPHeaders({ 'x-forwarded-for': viewer })
+  await page.goto(`/pay/${token}?note=back`)
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  await page.evaluate(() => Object.assign(window, { e2eStayed: true }))
+  const asks: number[] = []
+  page.on('response', (response) => {
+    if (response.request().method() === 'POST' && new URL(response.url()).pathname === `/pay/${token}`) asks.push(response.status())
+  })
+
+  // The rest of the minute's 60 views, from the same address (other tabs, say): the page's next asks are over it
+  for (let i = 0; i < 59; i++) await request.get(`/pay/${tokenFor(31)}`, { headers: { 'x-forwarded-for': viewer } })
+  await expect.poll(() => asks.filter((status) => status === 429).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(2)
+  await expect(page.getByText(PAY_CONFIRMING)).toBeVisible()
+  expect(await page.evaluate(() => (window as { e2eStayed?: boolean }).e2eStayed)).toBe(true)
+  expect(page.url()).toBe(`${baseURL}/pay/${token}?note=back`)
 })
 
 test('Stripe failing, or a session with no client secret: try again, the session let go, and the order as it was', async ({ page, request }) => {
@@ -303,6 +409,97 @@ test('the keep and the reuse are compare-and-set on the real database: by the ma
   // A keep for another link takes nothing either
   expect((await send([storeSession(order.id, { token: tokenFor(7), marker: after.marker, read: null }, 'cs_test_e2eInventedOther')]))[0]).toHaveLength(0)
   expect((await storedOf(order.id)).session).toBeNull()
+
+  // A replacement (the checkout read a session, expired it and made another). The order now holds none: Stripe's
+  // expiry event for the one read got there first (it leaves the marker alone). The new one is kept all the same
+  expect((await send([storeSession(order.id, { token, marker: after.marker, read: 'cs_test_e2eInventedRead' }, 'cs_test_e2eInventedNew')]))[0]).toHaveLength(1)
+  // A second replacement from the same read (another tab): the order holds a session that is not the one read, so it takes nothing
+  expect((await send([storeSession(order.id, { token, marker: after.marker, read: 'cs_test_e2eInventedRead' }, 'cs_test_e2eInventedLoser')]))[0]).toHaveLength(0)
+  expect((await storedOf(order.id)).session).toBe('cs_test_e2eInventedNew')
+  // Still holding the one read (the event has not landed yet): the replacement takes its place
+  expect((await send([storeSession(order.id, { token, marker: after.marker, read: 'cs_test_e2eInventedNew' }, 'cs_test_e2eInventedNewer')]))[0]).toHaveLength(1)
+  // An absent session does not excuse a changed order: after a line change, a replacement from before it takes nothing
+  await send(orderWrite(order.id, addLine({ id: crypto.randomUUID(), orderId: order.id, title: `${PAY}Blue`, unitCents: 1_000 }), null, sessionGuard(order.id, 'cs_test_e2eInventedNewer')))
+  expect((await send([storeSession(order.id, { token, marker: after.marker, read: 'cs_test_e2eInventedNewer' }, 'cs_test_e2eInventedLate')]))[0]).toHaveLength(0)
+  expect((await storedOf(order.id)).session).toBeNull()
+})
+
+// Replacing a stored session, with Stripe's own expiry event for the old one in the way. Real Stripe sends
+// `checkout.session.expired` about half a second after the checkout expires the stored session: it was seen landing
+// on the webhook while the new session was still being made, clearing the order's stored session before the
+// checkout kept the new one (2026-12-15). The fake sends that event here, at either moment.
+
+/** An open order holding a session Stripe has open that the app did not build as it builds one now: no fingerprint, as every session made before fingerprints. */
+async function orderWithOldSession(token: string, baseURL: string | undefined) {
+  const order = await linkedOrder(token)
+  const old = await fakeStripe.make({ mode: 'payment', ui_mode: 'embedded_page', client_reference_id: order.id, 'metadata[order_id]': order.id, return_url: `${baseURL}/pay/${token}?note=back` })
+  await database()`update orders set stripe_session_id = ${old} where id = ${order.id}`
+  return { order, old, before: await storedOf(order.id) }
+}
+const outcomeOf = async (eventId: string) => (await database()`select outcome from stripe_events where id = ${eventId}`)[0]?.outcome as string | undefined
+
+test("a stored session replaced on the first load, with Stripe's expiry event for the old one landing before the new one is kept: the form's secret, and the new session is the stored one", async ({ request, baseURL }) => {
+  const token = tokenFor(24)
+  const { order, old, before } = await orderWithOldSession(token, baseURL)
+  await fakeStripe.sendsExpired(baseURL, 'at_create', EVENT_PREFIX)
+
+  const asked = await ask(request, token)
+  // The old session's event landed between the expire and the keep, and forgot the session the order then held
+  const sent = await fakeStripe.sent()
+  expect(sent).toEqual([{ id: expect.stringContaining(EVENT_PREFIX), type: 'checkout.session.expired', session: old, status: 200 }])
+  expect(await outcomeOf(sent[0].id)).toBe('expired')
+  // And the replacement was kept all the same: its secret answered, the order holding it, open at Stripe
+  expect([asked.status, Object.keys(asked.body)]).toEqual([200, ['clientSecret']])
+  const kept = await storedOf(order.id)
+  expect(kept.session).not.toBe(old)
+  expect(kept.session).toMatch(/^cs_test_fake/)
+  expect(kept.marker).toBe(before.marker)
+  expect(asked.body.clientSecret).toBe(await fakeStripe.clientSecretOf(kept.session!))
+  expect((await fakeStripe.sessions()).sort((a, b) => a.status.localeCompare(b.status))).toEqual([{ id: old, status: 'expired' }, { id: kept.session, status: 'open' }])
+  // A reload hands the same one back: nothing more made, nothing more expired
+  expect((await ask(request, token)).body).toEqual(asked.body)
+  expect((await callsSaid()).filter((call) => call.startsWith('POST'))).toEqual(['POST /v1/checkout/sessions', `POST /v1/checkout/sessions/${old}/expire`, 'POST /v1/checkout/sessions'])
+})
+
+test("the same, with the old session's expiry event landing after the new one is kept: it is not the order's, and clears nothing", async ({ request, baseURL }) => {
+  const token = tokenFor(25)
+  const { order, old } = await orderWithOldSession(token, baseURL)
+  await fakeStripe.sendsExpired(baseURL, 'held', EVENT_PREFIX)
+
+  const asked = await ask(request, token)
+  expect([asked.status, Object.keys(asked.body)]).toEqual([200, ['clientSecret']])
+  const kept = await storedOf(order.id)
+  expect(kept.session).not.toBe(old)
+  expect(asked.body.clientSecret).toBe(await fakeStripe.clientSecretOf(kept.session!))
+
+  const sent = await fakeStripe.deliverHeld()
+  expect(sent).toEqual([{ id: expect.stringContaining(EVENT_PREFIX), type: 'checkout.session.expired', session: old, status: 200 }])
+  expect(await outcomeOf(sent[0].id)).toBe('ignored')
+  expect(await storedOf(order.id)).toEqual(kept)
+  expect((await ask(request, token)).body).toEqual(asked.body)
+})
+
+test("two loads at once replacing one stored session, Stripe's expiry events landing as they go: one session stored and open, every other expired, and no secret answered but the stored one's", async ({ request, baseURL }) => {
+  const token = tokenFor(26)
+  const { order, old } = await orderWithOldSession(token, baseURL)
+  await fakeStripe.sendsExpired(baseURL, 'at_create', EVENT_PREFIX)
+
+  const answers = await Promise.all([ask(request, token), ask(request, token)])
+  await fakeStripe.deliverHeld()
+  const kept = await storedOf(order.id)
+  expect(kept.session).toMatch(/^cs_test_fake/)
+  expect(kept.session).not.toBe(old)
+  const secret = await fakeStripe.clientSecretOf(kept.session!)
+  // Each load got the stored session's secret or the try-again words, and at least one got the secret
+  for (const answer of answers) expect([{ clientSecret: secret }, { problem: PAY_RETRY }]).toContainEqual(answer.body)
+  expect(answers.map((answer) => answer.body)).toContainEqual({ clientSecret: secret })
+  // Exactly one open session at Stripe, the stored one: the old one and any loser are expired
+  expect((await fakeStripe.sessions()).filter((session) => session.status === 'open')).toEqual([{ id: kept.session, status: 'open' }])
+  // No event cleared the session the order keeps: the old session's own was the order's when it landed (before any
+  // new one was made), and a loser's is not the order's
+  const sent = await fakeStripe.sent()
+  expect(sent.filter((event) => event.session === old)).toHaveLength(1)
+  for (const event of sent) expect(await outcomeOf(event.id), event.session === old ? 'the old session' : 'a loser').toBe(event.session === old ? 'expired' : 'ignored')
 })
 
 test('a link that never existed, a malformed one, a replaced one, one turned off and a cancelled order all answer alike: 404 and the calm words, no form', async ({ page, request }) => {
@@ -336,7 +533,7 @@ test('a link that never existed, a malformed one, a replaced one, one turned off
   expect(await fakeStripe.calls()).toEqual([])
   // The new token works
   await open(page, `/pay/${tokenFor(8)}`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${replaced.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(replaced.number)}`)
   await expect(standIn(page)).toBeVisible()
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
@@ -374,7 +571,7 @@ test('a paid order and one whose bank payment is clearing say so, with no form',
   for (const [token, words, number] of [[tokenFor(13), PAY_PAID, paid.number], [tokenFor(14), PAY_CLEARING, clearing.number]] as const) {
     const response = (await open(page, `/pay/${token}?note=back`))!
     expect(response.status()).toBe(200)
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${number}`)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(number)}`)
     await expect(page.getByText(words)).toBeVisible()
     await expect(page.getByRole('button')).toHaveCount(0)
     await expect(standIn(page)).toHaveCount(0)
@@ -388,10 +585,10 @@ test("two links never show each other's order", async ({ page }) => {
   const a = await linkedOrder(tokenFor(15), [{ title: `${PAY}Only on A`, quantity: 1, unitCents: 10_000 }])
   const b = await linkedOrder(tokenFor(16), [{ title: `${PAY}Only on B`, quantity: 1, unitCents: 20_000 }])
   await open(page, `/pay/${tokenFor(15)}`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${a.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(a.number)}`)
   await expect(page.getByRole('listitem')).toHaveText([`${PAY}Only on A$100.00`])
   await open(page, `/pay/${tokenFor(16)}`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${b.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(b.number)}`)
   await expect(page.getByRole('listitem')).toHaveText([`${PAY}Only on B$200.00`])
   await expect(page.getByText('Only on A')).toHaveCount(0)
 })
@@ -431,6 +628,14 @@ test('the limits: the 61st view in a minute from one address and the 6th ask are
   const refused = await request.get(`/pay/${tokenFor(18)}`, { headers: { 'x-forwarded-for': viewer } })
   expect(refused.status()).toBe(429)
   expect(await refused.text()).toBe('Too many tries. Wait a minute and try again.')
+  // Any other request to the page is a view too (Next would draw the page for it): a bare post, a form post
+  for (const more of [{}, { data: '{}' }, { multipart: { field: 'e2eInvented' } }]) {
+    const posted = await request.post(`/pay/${tokenFor(18)}`, { headers: { 'x-forwarded-for': viewer }, ...more })
+    expect(posted.status()).toBe(429)
+    expect(await posted.text()).toBe('Too many tries. Wait a minute and try again.')
+  }
+  // The form's own ask is not: its route counts it, so the page's limit being met does not stop a payment
+  expect((await request.post(`/pay/${tokenFor(18)}/checkout`, { headers: { 'x-forwarded-for': viewer } })).status()).toBe(200)
 
   const payer = freshAddress()
   for (let i = 0; i < 5; i++) expect((await request.post(`/pay/${tokenFor(19)}/checkout`, { headers: { 'x-forwarded-for': payer } })).status()).toBe(200)
@@ -473,7 +678,7 @@ test('the publishable key missing (the second server, the same build, the key bl
   expect((await storedOf(order.id)).session).toBeNull()
   // The same order on the run's own server, with its key: open, with its form
   await open(page, `/pay/${token}`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order #${order.number}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(order.number)}`)
   await expect(standIn(page)).toBeVisible()
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
@@ -500,7 +705,7 @@ async function unlinkedOrder() {
 /** The admin gets the order's link on its page; the path to it (the link's address is never printed). */
 async function getLink(page: Page, orderId: string): Promise<string> {
   await page.goto(`/orders/${orderId}`)
-  const link = card(page, 'Payment link')
+  const link = card(page, 'Receipt').getByRole('group', { name: 'Payment link' })
   await link.getByRole('button', { name: 'Get payment link' }).click()
   const field = link.getByRole('textbox')
   await expect(field).toHaveValue(/\/pay\/[A-Za-z0-9_-]{22}$/)
@@ -569,14 +774,17 @@ test.describe('the whole payment path, with Stripe stood in', () => {
 
     const customer = await customerPage(browser, baseURL)
     await openToPay(customer, path)
-    await expect(customer.getByRole('heading', { level: 1 })).toHaveText(`Order #${order.number}`)
+    await expect(customer.getByRole('heading', { level: 1 })).toHaveText(`Order ${orderNumber(order.number)}`)
     await expect(customer.getByRole('definition').last()).toHaveText('$1,250.00')
 
     await stripeSays(request, 'checkout.session.completed', await paymentFor(order.id), 'paid', 'paid')
 
     await page.goto(`/orders/${order.id}`)
-    await expect(card(page, 'Money').getByText(/by Stripe$/)).toBeVisible()
-    await expect(page.getByText('To make', { exact: true }).first()).toBeVisible()
+    await expect(card(page, 'Receipt').getByText(/by Stripe$/)).toBeVisible()
+    // Paid and still to make: the order is at its first step, with the day to build it by
+    const status = card(page, 'Status')
+    await expect(status.getByRole('list', { name: 'Status of the order' }).locator('button[aria-current="step"]')).toHaveText('Placed')
+    await expect(status.getByText(/^Build by/)).toBeVisible()
     await expectOnSchedule(page)
     // Back from Stripe's form, as its return address brings the customer: paid, no form
     await customer.goto(`${path}?note=back`)
@@ -597,14 +805,14 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     await stripeSays(request, 'checkout.session.completed', pay, 'unpaid', 'pending')
     await page.goto(`/orders/${order.id}`)
     await expect(page.getByText('Payment clearing', { exact: true }).first()).toBeVisible()
-    await expect(card(page, 'Payment link').getByText(/^A bank payment is clearing\./)).toBeVisible()
+    await expect(card(page, 'Receipt').getByRole('group', { name: 'Payment link' }).getByText(/^A bank payment is clearing\./)).toBeVisible()
     await customer.goto(path)
     await expect(customer.getByText(PAY_CLEARING)).toBeVisible()
     await expect(standIn(customer)).toHaveCount(0)
 
     await stripeSays(request, 'checkout.session.async_payment_succeeded', pay, 'paid', 'paid')
     await page.goto(`/orders/${order.id}`)
-    await expect(card(page, 'Money').getByText(/by Stripe$/)).toBeVisible()
+    await expect(card(page, 'Receipt').getByText(/by Stripe$/)).toBeVisible()
     await expect(page.getByText('Payment clearing', { exact: true })).toHaveCount(0)
     await expectOnSchedule(page)
     await customer.goto(path)
@@ -629,9 +837,13 @@ test.describe('the whole payment path, with Stripe stood in', () => {
     await page.goto(`/orders/${order.id}`)
     await expect(page.getByText('Unpaid', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('Payment clearing', { exact: true })).toHaveCount(0)
-    await expect(card(page, 'Money').getByRole('button', { name: 'Mark paid' })).toBeVisible()
+    await expect(card(page, 'Receipt').getByRole('button', { name: 'Mark paid' })).toBeVisible()
+    // The project's address leads to the order, whose page says the to-do in its notice (one sentence, so not an exact match)
     await page.goto(`/projects/${order.projectId}`)
-    await expect(page.getByText(personTaskTitle('failed', order.number), { exact: true })).toBeVisible()
+    await expect(page).toHaveURL(new RegExp(`/orders/${order.id}$`))
+    await expect(page.getByText(`Stripe needs you. ${personTaskTitle('failed', order.number)}.`)).toBeVisible()
+    // and it is an open to-do of the order's project
+    expect(await database()`select count(*)::int as n from tasks where project_id = ${order.projectId} and title = ${personTaskTitle('failed', order.number)} and completed_at is null`).toEqual([{ n: 1 }])
     // No build task went onto the Schedule
     expect(Number((await database()`select count(t.id)::int as n from order_items i join tasks t on t.id = i.task_id where i.order_id = ${order.id}`)[0].n)).toBe(0)
 

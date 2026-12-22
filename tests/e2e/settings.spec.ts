@@ -190,7 +190,7 @@ test('an admin saves lead time 31, then 30', async ({ page, context, baseURL }) 
 
   for (const days of ['31', '30']) {
     await field.fill(days)
-    await page.getByRole('button', { name: 'Save' }).click()
+    await page.locator('section').filter({ has: page.getByRole('heading', { name: 'Orders' }) }).getByRole('button', { name: 'Save' }).click()
     await expect.poll(stored).toBe(days)
     await page.reload()
     await expect(field).toHaveValue(days)
@@ -384,7 +384,8 @@ test.describe('with JavaScript off', () => {
     expect(response.request().url()).not.toContain('?')
     expect(new URL(page.url()).search).toBe('')
     expect(response.status()).toBe(200)
-    expect(await response.text()).not.toContain(FAKE)
+    // a yes or no, never the page's text: a failed assertion prints what it was given
+    expect((await response.text()).includes(FAKE)).toBe(false)
   }
 
   test('the sign-in form posts: no password in the address', async ({ page }) => {

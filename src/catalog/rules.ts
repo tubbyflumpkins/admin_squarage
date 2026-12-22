@@ -122,6 +122,49 @@ export function sameValues(a: readonly string[], b: readonly string[]): boolean 
   return a.length === b.length && a.every((value, at) => keyOf(value) === keyOf(b[at]))
 }
 
+/**
+ * What is wrong with option values the website would read as one another, or null. The website's pages find a
+ * photo for a finish or a size by looking for the value in the photo's text, so no value of a product may be
+ * part of another value of the same product (`Oak` in `Dark Oak`, `Large` in `Extra Large`), whichever option it
+ * is in. Compared trimmed and without case, as text; a value equal to another is the same value, not a clash.
+ * `existing` is every value the product already has. Only a clash that involves one of `incoming` is reported:
+ * a product already in this state is never made to fix it by saving something else. `had` is the values the
+ * variant being saved held before: keeping one of them is not new either, so a price edit on a clashing product saves.
+ */
+export function containedValuesProblem(existing: readonly string[], incoming: readonly string[], had: readonly string[] = []): string | null {
+  const known = new Map<string, string>()
+  for (const value of [...existing, ...incoming]) if (!known.has(keyOf(value))) known.set(keyOf(value), value.trim())
+  // a value the product already has is not new, whatever it clashes with
+  const alreadyThere = new Set([...existing, ...had].map(keyOf))
+  const fresh = new Set(incoming.map(keyOf).filter((key) => !alreadyThere.has(key)))
+  for (const [a, shownA] of known) {
+    for (const [b, shownB] of known) {
+      if (a === b || a === '' || b === '' || !a.includes(b)) continue
+      if (!fresh.has(a) && !fresh.has(b)) continue
+      return `"${shownB}" is part of "${shownA}". Use names that are not part of each other.`
+    }
+  }
+  return null
+}
+
+/**
+ * The option values a photo's alt text names that the photo is not marked as showing. The website reads the alt
+ * text to pick a photo for a finish, size or colour, so an alt that says `Oak` on a photo that shows Birch would
+ * put it with the wrong option. Compared as text, without case. `all` is every value the product has; `shows`
+ * is the photo's own `optionValues`. A warning for the editor, never a refusal.
+ */
+export function altNamesOtherValues(alt: string, shows: readonly string[], all: readonly string[]): string[] {
+  const text = foldCase(alt)
+  const own = new Set(shows.map(keyOf))
+  const named: string[] = []
+  for (const value of all) {
+    const key = keyOf(value)
+    if (key === '' || own.has(key) || !text.includes(key) || named.some((n) => keyOf(n) === key)) continue
+    named.push(value.trim())
+  }
+  return named
+}
+
 /** What is wrong with a product's option names, or null: two at most, none blank, no two alike without case. */
 export function optionNamesProblem(names: readonly string[]): string | null {
   if (names.length > MAX_OPTIONS) return 'Two options at most.'

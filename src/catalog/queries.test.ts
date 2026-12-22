@@ -168,8 +168,8 @@ describe('photo addresses with the backup', () => {
   const BACKUP = '/photo-backup/catalog/shopify/the-chuck/1-front.png.jpg'
   const OWN = 'https://teststore123.public.blob.vercel-storage.com/catalog/p1/desk-Ab12.jpg'
   const photoRows = () => [
-    { id: 'ph1', productId: 'p1', url: STORED, pathname: 'catalog/shopify/the-chuck/1-front.png', alt: 'front', position: 0, isDimensions: false, variantId: null },
-    { id: 'ph2', productId: 'p1', url: OWN, pathname: 'catalog/p1/desk-Ab12.jpg', alt: '', position: 1, isDimensions: false, variantId: null },
+    { id: 'ph1', productId: 'p1', url: STORED, pathname: 'catalog/shopify/the-chuck/1-front.png', alt: 'front', position: 0, isDimensions: false, variantId: null, optionValues: ['Black'] },
+    { id: 'ph2', productId: 'p1', url: OWN, pathname: 'catalog/p1/desk-Ab12.jpg', alt: '', position: 1, isDimensions: false, variantId: null, optionValues: [] },
   ]
   // getProduct selects no productId
   const productPhotos = () => photoRows().map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'productId')))
@@ -192,10 +192,10 @@ describe('photo addresses with the backup', () => {
     fake.results = [[product], [], productPhotos()]
     const found = await getProduct('p1')
     expect(found!.photos).toEqual([
-      { id: 'ph1', url: BACKUP, alt: 'front', position: 0, isDimensions: false, variantId: null },
-      { id: 'ph2', url: OWN, alt: '', position: 1, isDimensions: false, variantId: null },
+      { id: 'ph1', url: BACKUP, alt: 'front', position: 0, isDimensions: false, variantId: null, optionValues: ['Black'] },
+      { id: 'ph2', url: OWN, alt: '', position: 1, isDimensions: false, variantId: null, optionValues: [] },
     ])
-    expect(columnsOf(fake.queries[2].fields)).toEqual(['id', 'url', 'pathname', 'alt', 'position', 'is_dimensions', 'variant_id'])
+    expect(columnsOf(fake.queries[2].fields)).toEqual(['id', 'url', 'pathname', 'alt', 'position', 'is_dimensions', 'variant_id', 'option_values'])
   })
 
   test('off: exactly the stored addresses', async () => {

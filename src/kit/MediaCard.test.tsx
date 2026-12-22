@@ -49,3 +49,14 @@ test('ListDemo shows media cards that open', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Green' }))
   expect(screen.getByText('Opened: The stool in green')).toBeInTheDocument()
 })
+
+test('MediaCard with a note shows it under the meta and describes the card with both', () => {
+  render(<MediaCard href="/products/p3" photo={{ src: null, alt: '' }} title="Chuck" meta="$450" note="Boxes" />)
+  const link = screen.getByRole('link', { name: 'Chuck' })
+  expect(link).toHaveAccessibleDescription('$450 Boxes')
+  expect(screen.getByText('Boxes')).toBeInTheDocument()
+})
+test('MediaCard with a note and no meta is described by the note alone', () => {
+  render(<MediaCard href="/products/p4" photo={{ src: null, alt: '' }} title="Chuck" note={<Pill tone="orange">Shipping not set</Pill>} />)
+  expect(screen.getByRole('link', { name: 'Chuck' })).toHaveAccessibleDescription('Shipping not set')
+})

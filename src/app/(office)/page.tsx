@@ -25,7 +25,7 @@ const TO_BUILD_SHOWN = 5
 
 /**
  * Home: the to-do list, two thirds wide (the same list as /tasks, Mine or Everyone in the address), and beside
- * it the rest of this week, the next lines to build, this month's sales, the quick links and the person's notes.
+ * it the quick links, the next lines to build, this month's sales, the rest of this week and the person's notes.
  * Everything is read at once, then drawn. To build and Sales this month are for someone who can see orders only:
  * for anyone else no order is read at all.
  */
@@ -71,10 +71,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           </Card>
         </div>
         <div className="flex min-w-0 flex-col gap-6">
-          <ThisWeekCard items={week} today={today} />
+          <LinksCard links={links} />
           {toBuild && <ToBuildCard rows={toBuild} today={today} />}
           {sales && <SalesMonthCard revenueCents={sales.revenueCents} orders={sales.orders} today={today} />}
-          <LinksCard links={links} />
+          <ThisWeekCard items={week} today={today} />
           <NotesCard notes={notes} />
         </div>
       </div>

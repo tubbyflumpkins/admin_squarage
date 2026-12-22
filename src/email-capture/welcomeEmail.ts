@@ -1,71 +1,73 @@
 import 'server-only'
-import { randomUUID } from 'node:crypto'
-import { Resend } from 'resend'
-import { DeadlineError, withDeadline } from './deadline'
+import { makeSendMail, type SendMailOptions } from '@/mail/send'
 import { AFTER_LINK, BEFORE_CODE, BETWEEN } from './welcomeEmail.email'
 
 /** The subject the old admin sends the welcome email with. */
 export const WELCOME_SUBJECT = 'Welcome to Squarage! Your 10% discount is inside'
-
-/** The old admin's sender and reply-to when RESEND_FROM_EMAIL and RESEND_REPLY_TO are unset. */
-const DEFAULT_SENDER = 'hello@squarage.com'
-
-/** A send that has not answered by then is given up (logged; the subscriber's answer is unchanged). */
-const SEND_TIMEOUT_MS = 10_000
 
 /** Text made safe inside HTML, attributes included. */
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#x27;')
 }
 
-/** The welcome email's HTML for one code: escaped in the text, encoded and escaped in the link. Pure. */
-export function welcomeEmailHtml(code: string): string {
-  return BEFORE_CODE + escapeHtml(code) + BETWEEN + escapeHtml(encodeURIComponent(code)) + AFTER_LINK
-}
+/**
+ * How the Shop Now link carries the code, both to the website's products page, a page that exists (ruled in the
+ * final fix wave: the old admin's link, `https://squarage.com/collections?discount=<code>`, went to a page the
+ * website does not have). `query`: `https://www.squarage.com/products?discount=<code>`, for a code made in
+ * Shopify. `fragment`: `https://www.squarage.com/products#discount=<code>`, for a code made at Stripe
+ * (DISCOUNT_CODES=stripe): a fragment never reaches a server, a Referer or the page's data, the website reads
+ * either form, and the host is the site's canonical one (every absolute address uses www; the bare host only
+ * redirects to it). With `fragment` the footer's Website link takes www too; with `query` it stays as the old
+ * admin's email has it.
+ */
+export type WelcomeLink = 'query' | 'fragment'
 
-/** What sending needs of Resend: its emails.send, as the SDK has it. */
-type Mailer = Pick<Resend, 'emails'>
-
-export type WelcomeEmailOptions = {
-  env: { RESEND_API_KEY?: string; RESEND_FROM_EMAIL?: string; RESEND_REPLY_TO?: string; [name: string]: string | undefined }
-  mailer?: (apiKey: string) => Mailer
-}
+// The places of the generated template (welcomeEmail.email.ts, the old admin's rendering, never edited) an email
+// sent now differs: the end of the part before the link's code (both forms), and the footer's link to the site
+// (a Stripe code's only)
+const OLD_LINK = 'href="https://squarage.com/collections?discount='
+const QUERY_LINK = 'href="https://www.squarage.com/products?discount='
+const FRAGMENT_LINK = 'href="https://www.squarage.com/products#discount='
+const BARE_SITE = 'href="https://squarage.com"'
+const CANONICAL_SITE = 'href="https://www.squarage.com"'
 
 /**
- * Sends the welcome email through Resend, once: the old admin's sender, reply-to, subject, HTML and tag, and the
- * code as Resend's idempotency key, so a retry never sends it twice, and a 10-second deadline. Never throws: a
- * send that cannot be made (no RESEND_API_KEY, Resend refusing it, the network, the deadline) is logged as a
- * short reason, never the address or code.
+ * The welcome email's HTML for one code: escaped in the text, encoded and escaped in the link. Pure. With `query`
+ * (or no form named) it is the old admin's rendering, byte for byte, but for the host and path of the Shop Now
+ * link; `fragment` changes that link and the footer's and nothing else. Throws if the template no longer holds
+ * them as expected, sooner than send the wrong link.
  */
-export function makeSendWelcomeEmail({ env, mailer = (apiKey) => new Resend(apiKey) }: WelcomeEmailOptions) {
-  return async function sendWelcomeEmail(to: string, code: string): Promise<void> {
-    if (!env.RESEND_API_KEY) {
-      console.warn('Welcome email: not sent, Resend is not configured')
-      return
-    }
-    const from = env.RESEND_FROM_EMAIL || DEFAULT_SENDER
-    const apiKey = env.RESEND_API_KEY
-    try {
-      const { error } = await withDeadline(SEND_TIMEOUT_MS, (signal) =>
-        mailer(apiKey).emails.send(
-          {
-            from: `Squarage <${from}>`,
-            to,
-            replyTo: env.RESEND_REPLY_TO || DEFAULT_SENDER,
-            subject: WELCOME_SUBJECT,
-            html: welcomeEmailHtml(code),
-            headers: { 'X-Entity-Ref-ID': randomUUID() },
-            tags: [{ name: 'category', value: 'marketing' }],
-          },
-          { idempotencyKey: `welcome-email/${code}`, signal },
-        ),
-      )
-      if (error) console.error(`Welcome email: Resend refused it (${String(error.name).slice(0, 40)})`)
-    } catch (error) {
-      console.error(error instanceof DeadlineError ? 'Welcome email: no answer from Resend in time' : 'Welcome email: the send failed')
-    }
+export function welcomeEmailHtml(code: string, link: WelcomeLink = 'query'): string {
+  if (!BETWEEN.endsWith(OLD_LINK) || AFTER_LINK.split(BARE_SITE).length !== 2) throw new Error('The welcome email template no longer holds its two links to the site as expected.')
+  const before = BETWEEN.slice(0, -OLD_LINK.length)
+  if (link === 'query') return BEFORE_CODE + escapeHtml(code) + before + QUERY_LINK + escapeHtml(encodeURIComponent(code)) + AFTER_LINK
+  return BEFORE_CODE + escapeHtml(code) + before + FRAGMENT_LINK + escapeHtml(encodeURIComponent(code)) + AFTER_LINK.replace(BARE_SITE, CANONICAL_SITE)
+}
+
+export type WelcomeEmailOptions = SendMailOptions
+
+/**
+ * Sends the welcome email through the one guarded sender (src/mail/send.ts): the old admin's sender, reply-to,
+ * subject, HTML and tag, and the code as the idempotency key, so a retry never sends it twice. `link` is how the
+ * Shop Now link carries the code (the query unless told `fragment`: a Stripe code's). Never throws: a
+ * send that cannot be made (no RESEND_API_KEY, the guard holding it, Resend refusing it, the network, the
+ * deadline) is logged as a short reason, never the address or code.
+ */
+export function makeSendWelcomeEmail(options: WelcomeEmailOptions) {
+  const send = makeSendMail(options)
+  return async function sendWelcomeEmail(to: string, code: string, link: WelcomeLink = 'query'): Promise<void> {
+    const result = await send({
+      to,
+      subject: WELCOME_SUBJECT,
+      html: welcomeEmailHtml(code, link),
+      idempotencyKey: `welcome-email/${code}`,
+      tags: [{ name: 'category', value: 'marketing' }],
+    })
+    if (result.kind === 'off') console.warn('Welcome email: not sent, Resend is not configured')
+    else if (result.kind === 'held') console.warn(`Welcome email: ${result.reason}`)
+    else if (result.kind === 'failed') console.error(`Welcome email: ${result.reason}`)
   }
 }
 
-/** The live one, with the old admin's environment variable names. */
+/** The live one. */
 export const sendWelcomeEmail = makeSendWelcomeEmail({ env: process.env })

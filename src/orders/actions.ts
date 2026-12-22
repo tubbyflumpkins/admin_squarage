@@ -1,22 +1,25 @@
 'use server'
 
 import { eq, sql } from 'drizzle-orm'
-import { z } from 'zod'
+import { ZodError, z } from 'zod'
 import { requireSectionForAction } from '@/auth/access'
 import { catalogVariants, orderItems, orders } from '@/db/schema'
 import { compareDays, isDay, todayInStudio, type Day } from '@/kit/days'
 import { failureOf } from '@/lib/action'
 import { fail, ok, type ActionResult } from '@/lib/result'
-import { revalidateOffice } from '@/lib/revalidate'
 import { ORDER_CHANGED as CHANGED, closeFirst } from '@/payments/close'
 import { STRIPE_HOLDS_ORDER, STRIPE_HOLDS_PAYMENT, stripeHolds, stripeKeepsOrder } from '@/payments/rules'
 import { getLeadTimeDays } from '@/settings/queries'
+import { addressFormSchema, addressTextOf, parseShipTo } from '@/shipping/labels'
+import { changeAddress } from '@/shipping/shipStatements'
+import { addressFieldsOf, noAddress, sameFields } from './address'
 import { MAX_ORDER_CENTS, TOO_MUCH } from './money'
-import { DELIVERIES, ITEM_STATES, type ItemState } from './order'
-import { getBuildOrder, type BuildOrder } from './queries'
+import { DELIVERIES, ITEM_STATES, ORDER_STEPS, type Delivery, type ItemState, type OrderStep } from './order'
+import { getBuildOrder, orderHasLabel, orderHasShipment, type BuildOrder } from './queries'
 import { HAND_PAID_VIAS, ORDER_CANCELLED as CANCELLED, ORDER_NOT_PAID as NOT_PAID, dueDayFor, dueDayProblem, stateProblem, unpayProblem } from './rules'
-import { addLine, cancelOrderRow, deleteOrderRows, linesOf, newOrderRows, payOrder, projectNameOf, removeLine, saveLine, setDueDay, setLineState, stripePaymentWaiting, unpayOrder } from './statements'
-import { database, fromRead, sendClosedOrder, writeClosedOrder, writeNewOrder, writeOrder } from './write'
+import { addLine, cancelOrderRow, deleteOrderRows, detailsAsRead, linesOf, newOrderRows, payOrder, projectNameOf, removeLine, saveLine, saveReceipt, setDueDay, setLineState, setStep, stepFollowsLines, stripePaymentWaiting, unpayOrder } from './statements'
+import { stepOf, stepProblem } from './steps'
+import { database, fromRead, sendCheckedOrder, sendClosedOrder, writeClosedOrder, writeNewOrder, writeOrder } from './write'
 
 // Every action here is the orders section's (admin only). An order owns its project from the moment it is
 // made: the project's name is always `Order <number> · <customer name>`, written here in SQL because the
@@ -27,6 +30,10 @@ import { database, fromRead, sendClosedOrder, writeClosedOrder, writeNewOrder, w
 // (writeOrder): the order's row locked, its own guarded write, then the build tasks reconciled in SQL from the
 // rows as they are (statements.ts). What an action reads before that only chooses the words of a refusal:
 // nothing it read decides what the transaction writes.
+//
+// The step (steps.ts): one saved step per order. A write that changes a line's state, or which lines there are,
+// ends with stepFollowsLines in the same transaction, so the step and the lines never disagree; setOrderStep
+// moves the lines the other way.
 //
 // Stripe (src/payments): a write that changes what a customer would pay (a line, shipping or tax) or what the
 // open session was made with (the email, the delivery), pays the order, cancels it or deletes it first closes the order's open Checkout Session (closeFirst), and its
@@ -43,6 +50,13 @@ const ALREADY_PAID = 'This order is already paid.'
 const NO_ITEMS = 'Add an item first.'
 const LAST_ITEM = 'A paid order keeps at least one item.'
 const SAVE_FAILED = 'That did not save. Try again.'
+const ITEM_CHANGED = 'An item on this order was removed. Close this and open it again.'
+// A form saved over an order that is no longer what it opened with: nothing is written, and the form is opened again on what is there now
+const STALE = 'This order changed. Close this and open it again.'
+const TOO_MANY = 'Keep an order under 100 items.'
+const NAME_ALONE = 'Add the street, city, state and ZIP.'
+// A shipment's row is the record of a label (money at Shippo), so its order stays: it is cancelled, never unpaid or deleted
+const HAS_SHIPMENT = 'This order has a shipping record. Cancel it instead.'
 
 const id = z.string().min(1).max(255)
 const customerName = z
@@ -69,24 +83,50 @@ const amount = z
 const QUANTITY = 'Use a whole number from 1 to 999.'
 
 const createSchema = z.object({ customerName })
+// What a form opened with, sent back as it was stored: read as it is, never trimmed or checked as a new value would be
+const stored = z.string().max(2000)
+const storedCents = z.number().int()
 const detailsSchema = z.object({
   id,
   customerName,
   customerEmail,
+  customerPhone: z.string().trim().max(40, 'Keep the phone under 40 characters.'),
   delivery: z.enum(DELIVERIES, { error: 'Pick shipping, local delivery or pickup.' }),
-  address: z.string().trim().max(2000, 'Keep the address under 2,000 characters.'),
   channel: z.string().trim().max(100, 'Keep this under 100 characters.'),
+  // The address, as its form's fields. All five empty: none was typed, and the stored address stays as it is
+  shipName: z.string().trim().max(100, 'Keep the name under 100 characters.'),
+  line1: z.string().trim().max(100, 'Keep the street under 100 characters.'),
+  line2: z.string().trim().max(100, 'Keep line 2 under 100 characters.'),
+  city: z.string().trim().max(60, 'Keep the city under 60 characters.'),
+  state: z.string().trim().max(20, 'Write the two-letter state.'),
+  postalCode: z.string().trim().max(20, 'Write a 5 digit ZIP.'),
+  // What the form opened with, each field as it showed it: the save is refused when the order no longer reads so.
+  // Required: the form holds every field, so no caller may save without saying what it read
+  opened: z.object({
+    customerName: stored, customerEmail: stored, customerPhone: stored, delivery: stored, channel: stored,
+    shipName: stored, line1: stored, line2: stored, city: stored, state: stored, postalCode: stored,
+  }),
 })
 const moneySchema = z.object({ id, shippingCents: amount, taxCents: amount })
 const addItemSchema = z.object({ orderId: id, title, unitCents })
 const pickedItemSchema = z.object({ orderId: id, variantId: id })
-const updateItemSchema = z.object({
+const quantity = z.number({ error: QUANTITY }).int(QUANTITY).min(1, QUANTITY).max(999, QUANTITY)
+const collection = z.string().trim().max(100, 'Keep the collection under 100 characters.')
+const fromStock = z.boolean({ error: 'Say whether it is from stock.' })
+const updateItemSchema = z.object({ id, title, collection, quantity, unitCents, fromStock })
+const receiptSchema = z.object({
   id,
-  title,
-  collection: z.string().trim().max(100, 'Keep the collection under 100 characters.'),
-  quantity: z.number({ error: QUANTITY }).int(QUANTITY).min(1, QUANTITY).max(999, QUANTITY),
-  unitCents,
-  fromStock: z.boolean({ error: 'Say whether it is from stock.' }),
+  lines: z.array(z.object({ id: id.nullable(), variantId: id.nullable(), title, collection, quantity, unitCents, fromStock })).max(100, TOO_MANY),
+  removed: z.array(id).max(200, TOO_MANY),
+  shippingCents: amount,
+  taxCents: amount,
+  // The order as the form opened with it: the save is refused when it is no longer so (saveReceipt, `changed`)
+  opened: z.object({
+    lines: z.array(z.object({ id, title: stored, collection: stored, quantity: z.number().int(), unitCents: storedCents, fromStock: z.boolean() })).max(300, TOO_MANY),
+    shippingCents: storedCents,
+    taxCents: storedCents,
+    paid: z.boolean(),
+  }),
 })
 const byId = z.object({ id })
 const paidSchema = z.object({
@@ -99,6 +139,7 @@ const paidSchema = z.object({
 })
 const dueSchema = z.object({ id, dueDay: z.string({ error: 'Pick a day.' }).refine(isDay, 'Pick a real day.') })
 const stateSchema = z.object({ id, state: z.enum(ITEM_STATES, { error: 'Pick a state.' }) })
+const stepSchema = z.object({ id, step: z.enum(ORDER_STEPS, { error: 'Pick a step.' }) })
 
 
 /** Whether the order is still there: what a write that changed nothing tells apart (gone, or too much). */
@@ -125,11 +166,21 @@ export async function createOrder(input: unknown): Promise<ActionResult<{ id: st
 }
 
 /**
- * The customer: name, email, delivery, address, where the order came from. The project's name follows the name,
- * in the same statement. The order's open Stripe session was made with its email (the receipt goes there) and
- * its delivery (the rate's name, and whether an address is asked for), so a change to either closes it first and
- * the save carries its guard, as the other writers do. A name, address or channel change alone asks Stripe
- * nothing. Whether either changed is read before the save: a session stored after that read is the guard's.
+ * The customer, from the one Customer form: name, email, phone, delivery, where the order came from, and the
+ * address as its fields. The project's name follows the name, in the same statement. The order's open Stripe
+ * session was made with its email (the receipt goes there) and its delivery (the rate's name, and whether an
+ * address is asked for), so a change to either closes it first and the save carries its guard, as the other
+ * writers do. A name, phone, address or channel change alone asks Stripe nothing. Whether either changed is read
+ * before the save: a session stored after that read is the guard's.
+ *
+ * The address: with none of its fields typed, or on a pickup (which has none), the stored address stays as it
+ * is. So does one the form sent back as it opened with it (addressFieldsOf, worked out again here from the
+ * stored row): it is not checked, not written, and nothing is marked. An address that was changed must be whole
+ * (a street, a city, a two-letter state, a ZIP: addressFormSchema, the rules a label needs), and is written as
+ * data and as text together by the shipping's own statement (changeAddress: `ship_to` and `address` in one
+ * update, a paid order marked changed after payment), in the same transaction as the rest. So the order's
+ * address is changed in one place, and the label reads what this form saved. A name to ship to with no address
+ * typed or stored is refused on its field (NAME_ALONE), never dropped quietly.
  */
 export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
   try {
@@ -137,15 +188,36 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
     const data = detailsSchema.parse(input)
     const store = database()
     const [before] = await store
-      .select({ customerEmail: orders.customerEmail, delivery: orders.delivery })
+      .select({
+        customerName: orders.customerName, customerEmail: orders.customerEmail, customerPhone: orders.customerPhone, delivery: orders.delivery, channel: orders.channel,
+        address: orders.address, shipTo: orders.shipTo, shipToText: sql<string | null>`${orders.shipTo}::text`, cancelledAt: orders.cancelledAt,
+      })
       .from(orders)
       .where(eq(orders.id, data.id))
       .limit(1)
     if (!before) return fromRead(fail(GONE))
+    const storedAddress = addressFieldsOf(parseShipTo(before.shipTo), before.address ?? '', before.customerName)
+    // The form holds every field, so saved over an order that changed while it was open (another tab)
+    // it would put the old values back without a word: refused, from what it says it opened with
+    const now: Record<keyof typeof data.opened, string> = {
+      customerName: before.customerName, customerEmail: before.customerEmail, customerPhone: before.customerPhone ?? '', delivery: before.delivery, channel: before.channel ?? '', ...storedAddress,
+    }
+    if ((Object.keys(now) as (keyof typeof now)[]).some((key) => data.opened[key] !== now[key])) return fromRead(fail(STALE))
+    const typed = data.delivery !== 'pickup' && !noAddress(data)
+    // A name to ship to, typed with no address to go with it (none typed, none stored as fields): it would be dropped without a word
+    if (data.delivery !== 'pickup' && !typed && noAddress(storedAddress) && data.shipName !== '' && data.shipName !== data.customerName) {
+      return fail(CHECK, { shipName: NAME_ALONE })
+    }
+    // The name a label goes to is the customer's unless another was typed
+    const sent = { shipName: data.shipName === '' ? data.customerName : data.shipName, line1: data.line1, line2: data.line2, city: data.city, state: data.state, postalCode: data.postalCode }
+    const moved = typed && !sameFields(sent, storedAddress)
+    const to = moved ? addressFormSchema.parse({ ...sent, name: sent.shipName }) : null
+    // The shipping's statement leaves a cancelled order's address alone: said here, before anything is written
+    if (to !== null && before.cancelledAt !== null) return fromRead(fail(CANCELLED))
     const save = sql`
       with saved as (
-        update orders set customer_name = ${data.customerName}, customer_email = ${data.customerEmail}, delivery = ${data.delivery},
-          address = ${data.address}, channel = ${data.channel}, updated_at = now()
+        update orders set customer_name = ${data.customerName}, customer_email = ${data.customerEmail}, customer_phone = nullif(${data.customerPhone}, ''),
+          delivery = ${data.delivery}, channel = ${data.channel}, updated_at = now()
         where id = ${data.id}
         returning project_id, number, customer_name
       ), named as (
@@ -156,19 +228,40 @@ export async function saveOrderDetails(input: unknown): Promise<ActionResult> {
       )
       select project_id from saved
     `
+    // What was just read decided all of the above: the save is stopped if the row is no longer that (detailsAsRead)
+    const asRead = detailsAsRead(data.id, {
+      customerName: before.customerName, customerEmail: before.customerEmail, customerPhone: before.customerPhone ?? '', delivery: before.delivery, channel: before.channel ?? '',
+      address: before.address ?? '', shipTo: before.shipToText ?? null, cancelled: before.cancelledAt !== null,
+    })
+    const statements = [
+      asRead,
+      save,
+      ...(to !== null
+        ? [
+            changeAddress({
+              orderId: data.id,
+              name: to.name,
+              address: { line1: to.line1, ...(to.line2 === '' ? {} : { line2: to.line2 }), city: to.city, state: to.state, postal_code: to.postalCode, country: 'US' },
+              text: addressTextOf(to),
+              at: new Date(),
+            }),
+          ]
+        : []),
+    ]
     let saved: Record<string, unknown>[]
     if (before.customerEmail !== data.customerEmail || before.delivery !== data.delivery) {
       const shut = await closeFirst(data.id)
       if ('refusal' in shut) return fail(shut.refusal)
-      const answers = await sendClosedOrder(data.id, [save], shut.closed)
+      const answers = await sendClosedOrder(data.id, statements, shut.closed)
       if (!answers) return fail(CHANGED)
-      saved = answers[0]
+      saved = answers[1]
     } else {
-      saved = (await store.execute(save)).rows
+      const answers = await sendCheckedOrder(data.id, statements)
+      if (!answers) return fail(CHANGED)
+      saved = answers[1]
     }
     // Nothing saved: the order is gone, and the page that asked still shows it
     if (saved.length === 0) return fromRead(fail(GONE))
-    revalidateOffice()
     return ok()
   } catch (error) {
     return failureOf(error)
@@ -202,6 +295,61 @@ export async function saveOrderMoney(input: unknown): Promise<ActionResult> {
   }
 }
 
+/**
+ * A refusal of the receipt's form with each line's fields marked by where they are (`lines.2.title`): failureOf
+ * marks a field by the first part of its path alone, which would give every line one mark between them.
+ */
+function receiptFailure(error: ZodError): ActionResult<never> {
+  const fields: Record<string, string> = {}
+  for (const issue of error.issues) if (issue.path.length > 0) fields[issue.path.join('.')] ??= issue.message
+  return fail(fields.lines ?? fields.removed ?? CHECK, fields)
+}
+
+/**
+ * The whole receipt, from its one form, saved at once or not at all: each line as it now is (a stored one by its
+ * id; a new one with none, which may point at the product variant it was picked from), the lines removed,
+ * shipping and tax. One transaction behind the order's lock (saveReceipt, one statement), then the build tasks
+ * reconciled and the step following the lines, as after every write that changes a line. The order's open
+ * Stripe session is closed first, and the transaction carries its guard. Refused, with nothing written, when a
+ * listed line is no longer the order's (removed in another tab), when the order is no longer what the form
+ * opened with (`opened`: a line it showed, shipping, tax, or whether it is paid changed in another tab or by a
+ * payment while the form was open; STALE), when the total would pass what an order can hold, or when it would
+ * leave a paid order with no line: the statement itself decides each, from the rows as they are. Nothing here charges or refunds: an order Stripe paid then says, on its page, that Stripe took
+ * another amount (stripeDifference), and the form says so before the save.
+ */
+export async function saveOrderReceipt(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const parsed = receiptSchema.safeParse(input)
+    if (!parsed.success) return receiptFailure(parsed.error)
+    const data = parsed.data
+    const kept = data.lines.flatMap((line) => (line.id === null ? [] : [line.id]))
+    // A line listed twice, or listed and removed: no form of this app sends that
+    if (new Set([...kept, ...data.removed]).size !== kept.length + data.removed.length) return fail(SAVE_FAILED)
+    // Every stored line the form keeps or removes is one it opened with: no form of this app sends another
+    const shown = new Set(data.opened.lines.map((line) => line.id))
+    if (shown.size !== data.opened.lines.length || [...kept, ...data.removed].some((line) => !shown.has(line))) return fail(SAVE_FAILED)
+    const shut = await closeFirst(data.id)
+    if ('refusal' in shut) return fail(shut.refusal)
+    // A new line's id is made here, never taken from the form
+    const lines = data.lines.map((line) => ({ ...line, id: line.id ?? crypto.randomUUID(), isNew: line.id === null, variantId: line.id === null ? line.variantId : null }))
+    const receipt = saveReceipt({ orderId: data.id, lines, removed: data.removed, shippingCents: data.shippingCents, taxCents: data.taxCents, opened: data.opened })
+    const answers = await writeClosedOrder(data.id, receipt, shut.closed, [stepFollowsLines(data.id)])
+    if (!answers) return fail(CHANGED)
+    const [answer] = answers
+    if (!answer) return fail(GONE)
+    if (Number(answer.saved) !== 1) {
+      if (Number(answer.missing) > 0) return fail(ITEM_CHANGED)
+      if (Number(answer.changed) > 0) return fail(STALE)
+      if (answer.over === true) return fail(TOO_MUCH)
+      return fail(answer.last === true ? LAST_ITEM : SAVE_FAILED)
+    }
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
 /** Whether the variant is still there: what a picked line that was not added tells apart (gone, or too much). */
 async function variantExists(variantId: string): Promise<boolean> {
   const [row] = await database().select({ id: catalogVariants.id }).from(catalogVariants).where(eq(catalogVariants.id, variantId)).limit(1)
@@ -223,7 +371,7 @@ export async function addOrderItem(input: unknown): Promise<ActionResult<{ id: s
     const shut = await closeFirst(data.orderId)
     if ('refusal' in shut) return fail(shut.refusal)
     const newId = crypto.randomUUID()
-    const added = await writeClosedOrder(data.orderId, addLine({ id: newId, ...data }), shut.closed)
+    const added = await writeClosedOrder(data.orderId, addLine({ id: newId, ...data }), shut.closed, [stepFollowsLines(data.orderId)])
     if (!added) return fail(CHANGED)
     if (added.length === 0) {
       if (!(await orderExists(data.orderId))) return fail(GONE)
@@ -251,7 +399,7 @@ export async function updateOrderItem(input: unknown): Promise<ActionResult> {
     if (!order) return fromRead(fail(ITEM_GONE))
     const shut = await closeFirst(order.id)
     if ('refusal' in shut) return fail(shut.refusal)
-    const saved = await writeClosedOrder(order.id, saveLine(data), shut.closed)
+    const saved = await writeClosedOrder(order.id, saveLine(data), shut.closed, [stepFollowsLines(order.id)])
     if (!saved) return fail(CHANGED)
     if (saved.length === 0) {
       const [line] = await database().select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.id, data.id)).limit(1)
@@ -276,7 +424,7 @@ export async function removeOrderItem(input: unknown): Promise<ActionResult> {
     if (order.paidDay !== null && order.items.length === 1) return fromRead(fail(LAST_ITEM))
     const shut = await closeFirst(order.id)
     if ('refusal' in shut) return fail(shut.refusal)
-    const removing = await writeClosedOrder(order.id, removeLine(data.id), shut.closed)
+    const removing = await writeClosedOrder(order.id, removeLine(data.id), shut.closed, [stepFollowsLines(order.id)])
     if (!removing) return fail(CHANGED)
     const [removed] = removing
     // Not removed and still there: it had become the paid order's last line
@@ -311,7 +459,8 @@ export async function markOrderPaid(input: unknown): Promise<ActionResult> {
     const dueDay = dueDayFor(data.paidDay, await getLeadTimeDays())
     const shut = await closeFirst(order.id)
     if ('refusal' in shut) return fail(shut.refusal)
-    const paying = await writeClosedOrder(order.id, payOrder({ id: order.id, paidDay: data.paidDay, paidVia: data.paidVia, dueDay }), shut.closed)
+    // The step then follows the lines: an old order paid with lines already started is in production, not placed, at once
+    const paying = await writeClosedOrder(order.id, payOrder({ id: order.id, paidDay: data.paidDay, paidVia: data.paidVia, dueDay }), shut.closed, [stepFollowsLines(order.id)])
     if (!paying) return fail(CHANGED)
     const [answer] = paying
     // Not paid by this call: the order changed after it was read. It is read again to say how
@@ -345,11 +494,14 @@ export async function markOrderUnpaid(input: unknown): Promise<ActionResult> {
     const problem = unpayRefusal(order)
     if (!order || problem) return fromRead(fail(problem ?? GONE))
     if (order.paidDay === null) return fromRead(ok())
+    if (await orderHasShipment(order.id)) return fromRead(fail(HAS_SHIPMENT))
     const unpaid = await writeOrder(order.id, unpayOrder(order.id))
     if (unpaid.length === 0) {
       const now = await getBuildOrder({ orderId: data.id })
       const refusal = unpayRefusal(now)
       if (refusal) return fail(refusal)
+      // A label bought in the meantime: the write's own WHERE refused it
+      if (now && now.paidDay !== null && (await orderHasShipment(order.id))) return fail(HAS_SHIPMENT)
       if (now?.paidDay !== null) return fail(SAVE_FAILED)
     }
     return ok()
@@ -411,7 +563,7 @@ export async function setItemState(input: unknown): Promise<ActionResult> {
     const order = await getBuildOrder({ itemId: data.id })
     const refused = stateRefusal(order, data.id, data.state)
     if (!order || refused) return fromRead(fail(refused ?? ITEM_GONE))
-    const [answer] = await writeOrder(order.id, setLineState(data.id, data.state))
+    const [answer] = await writeOrder(order.id, setLineState(data.id, data.state), [stepFollowsLines(order.id)])
     // Not moved: the order or the line changed after it was read. It is read again to say how
     if (Number(answer?.moved) !== 1) return fail(stateRefusal(await getBuildOrder({ itemId: data.id }), data.id, data.state) ?? SAVE_FAILED)
     return ok()
@@ -420,11 +572,61 @@ export async function setItemState(input: unknown): Promise<ActionResult> {
   }
 }
 
+/** The order as a step change reads it: only to word a refusal. */
+async function readStep(orderId: string): Promise<{ delivery: Delivery; step: OrderStep; cancelled: boolean } | null> {
+  const [row] = await database().select({ delivery: orders.delivery, step: orders.step, cancelledAt: orders.cancelledAt }).from(orders).where(eq(orders.id, orderId)).limit(1)
+  return row ? { delivery: row.delivery, step: stepOf(row.delivery, row.step), cancelled: row.cancelledAt !== null } : null
+}
+
+/** Why this order cannot be set to this step, or null when it can: it is there, not cancelled, and its delivery has the step. */
+function stepRefusal(order: Awaited<ReturnType<typeof readStep>>, step: OrderStep): string | null {
+  if (!order) return GONE
+  if (order.cancelled) return CANCELLED
+  return stepProblem(order.delivery, step)
+}
+
+/**
+ * The order's step, set by hand: forward or back, to any step its delivery has, paid or not. One transaction
+ * behind the order's lock, as every order write is: the step, then on a paid order every line takes the state
+ * the step means and its build task follows (ticked from built on, reopened before it), and the reconcile gives
+ * a line set back to build the task it lacks. It changes nothing a customer pays, so the order's open Stripe
+ * session is left alone. Already at the step is fine. No email is sent from here.
+ */
+export async function setOrderStep(input: unknown): Promise<ActionResult> {
+  try {
+    await requireSectionForAction('orders')
+    const data = stepSchema.parse(input)
+    const order = await readStep(data.id)
+    const refused = stepRefusal(order, data.step)
+    if (!order || refused) return fromRead(fail(refused ?? GONE))
+    const moved = await writeOrder(data.id, setStep(data.id, data.step), [stepFollowsLines(data.id)])
+    if (moved.length === 0) {
+      // Not moved: it was there already (fine), or the order changed after it was read. It is read again to say how
+      const now = await readStep(data.id)
+      const refusal = stepRefusal(now, data.step)
+      if (refusal) return fail(refusal)
+      if (now?.step !== data.step) return fail(SAVE_FAILED)
+    }
+    return ok()
+  } catch (error) {
+    return failureOf(error)
+  }
+}
+
+/** What a cancel answers when the order holds a label that can still be given back (the final review's M4). */
+const HAS_LABEL = 'This order has a label. Void it if it will not ship.'
+
 /**
  * Cancels an order, paid or not, for good: there is no way back. The reconcile removes its open build tasks in
  * the same transaction; finished ones stay. One already cancelled is fine.
+ *
+ * A shipment never refuses a cancel (it does refuse not-paid and delete: the record of the label must stay, and a
+ * cancelled order keeps it). But a label bought stays live at Shippo, and paid for, until someone voids it, so the
+ * answer carries a `note` saying so when the order holds one or is buying one (orderHasLabel). Asked after the
+ * write, and only then: the order is cancelled whatever that read says, and one that fails says nothing.
+ * The cancelled order's Shipping card still offers Void label.
  */
-export async function cancelOrder(input: unknown): Promise<ActionResult> {
+export async function cancelOrder(input: unknown): Promise<ActionResult<{ note: string } | undefined>> {
   try {
     await requireSectionForAction('orders')
     const data = byId.parse(input)
@@ -437,7 +639,8 @@ export async function cancelOrder(input: unknown): Promise<ActionResult> {
     if (!cancelled) return fail(CHANGED)
     // Taken by nothing: cancelled by another call (fine), or deleted
     if (cancelled.length === 0 && !(await orderExists(data.id))) return fail(GONE)
-    return ok()
+    const labelled = await orderHasLabel(order.id).catch(() => false)
+    return labelled ? ok({ note: HAS_LABEL }) : ok()
   } catch (error) {
     return failureOf(error)
   }
@@ -473,6 +676,8 @@ export async function deleteOrder(input: unknown): Promise<ActionResult> {
     if (!order) return fromRead(fail(GONE))
     if (order.paidDay !== null) return fromRead(fail(PAID))
     if (stripeKeepsOrder(order)) return fromRead(fail(STRIPE_HOLDS_ORDER))
+    // Before the Stripe session is closed: an order with a shipment is not deleted, so nothing of it is touched
+    if (await orderHasShipment(data.id)) return fromRead(fail(HAS_SHIPMENT))
     const shut = await closeFirst(data.id)
     if ('refusal' in shut) return fail(shut.refusal)
     const answers = await sendClosedOrder(data.id, deleteOrderRows(data.id, order.projectId), shut.closed)
@@ -483,7 +688,8 @@ export async function deleteOrder(input: unknown): Promise<ActionResult> {
       const [still] = await read()
       if (!still) return fail(GONE)
       if (still.paidDay !== null) return fail(PAID)
-      return fail(stripeKeepsOrder(still) ? STRIPE_HOLDS_ORDER : SAVE_FAILED)
+      if (stripeKeepsOrder(still)) return fail(STRIPE_HOLDS_ORDER)
+      return fail((await orderHasShipment(data.id)) ? HAS_SHIPMENT : SAVE_FAILED)
     }
     return ok()
   } catch (error) {

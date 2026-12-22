@@ -29,8 +29,10 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# local env files
-.env*.local
+# env files: every one, by name (a plain .env, or a pulled .env.production, holds real values too).
+# An example file holds names only and may be tracked.
+.env*
+!.env.example
 
 # vercel
 .vercel

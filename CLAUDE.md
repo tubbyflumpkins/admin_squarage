@@ -4,7 +4,7 @@ Squarage's admin (`admin.squarage.com`): the office of a three-person furniture 
 
 ## Where this is
 
-- This folder, `~/code/admin_rebuild`, is the branch `rebuild`. The live admin is `main`, in `~/code/admin_squarage`. That folder, `~/code/labs` and `~/code/squarage` are read-only.
+- **Since the swap (2026-12-15) this repo's code is the live admin**: `main` is the merge of `rebuild`, and a push to `main` deploys Production, so nothing goes to `main` without Dylan's word. The old admin is the branch `deprecated` (tags `admin-v1`, `admin-v1-2026-12-15`). The website's backend (product feed, checkout, Stripe, shipping, the customer's emails) is built on `storefront` and branches off it, each in a worktree folder of its own: `git branch --show-current` says where you are, not the folder's name. `~/code/admin_squarage` still holds the old code, and its `.env.local` names production: run nothing there. That folder, `~/code/labs` and `~/code/squarage` are read-only. What the swap still owes is in `docs/swap-checklist.md`; the website's go-live is `docs/go-live-checklist.md`.
 - Stages: 1 foundation and kit, 2 office tools, 3 orders and schedule, 4 products, 5 Stripe, each in the spec.
 
 ## Stack and commands
@@ -51,6 +51,8 @@ The routes, roles, guards and the shape of an action are in the `architecture` s
 - Days are `'YYYY-MM-DD'` strings in the studio's time zone (`src/kit/days.ts`). Money is integer cents (`src/kit/money.ts`).
 - Every page has exactly one h1, from `PageHeader`.
 - Copy a person reads: short sentences, plain words, no em dashes.
+- A shipping label spends money: it is bought only through `src/shipping/buy.ts` (a `buying` row first, a marked purchase, a row released only on Shippo's plain word), never from a page. See the `shipping` skill.
+- All mail leaves through one function, `sendMail` in `src/mail/send.ts` (nothing else imports `resend`). Outside production it mails only the one address in `MAIL_ALLOWED_TO`, and nobody if that is unset. See the `emails` skill.
 - Git: small commits, one change each, as the work goes. Never push unasked.
 - No secrets, connection strings, database ids or email addresses in docs or code comments.
 
@@ -64,8 +66,11 @@ The routes, roles, guards and the shape of an action are in the `architecture` s
 - `.claude/skills/home`: Home's cards, quick links, notes
 - `.claude/skills/expenses`: expenses, their sign, the import script
 - `.claude/skills/orders`: orders, their lines and money, the Schedule, Numbers, the project an order owns
-- `.claude/skills/products`: the catalog, collections, a product's page, handles, its labs design
+- `.claude/skills/products`: the catalog, collections, a product's page, handles, its labs design, the website's product feed and photo addresses
+- `.claude/skills/storefront`: the website's checkout: the start and shipping calls, the checkouts row, shipping offers, the flat test rate
 - `.claude/skills/payments`: Stripe: the flow, an order's payment states, the traps, local and preview testing, the going-live runbook (test keys only until Dylan says)
 - `.claude/skills/settings`: users, roles, passwords, the lead time, who build tasks go to
+- `.claude/skills/shipping`: shipping an order: labels through Shippo, the buy rule (never twice, never lost), the Shipping card and page, shipment states
+- `.claude/skills/emails`: the customer's emails, the one guarded sender, the Emails tab
 - `.claude/skills/email-capture`: the website's public endpoint
-- `.claude/skills/carry-over`: old to-dos, events and sales, copied at the swap
+- `.claude/skills/carry-over`: old to-dos, events and sales, copied at the swap (done 2026-12-15)

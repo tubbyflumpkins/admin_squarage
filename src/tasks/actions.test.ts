@@ -86,6 +86,18 @@ const plain = { finished: true, from_stock: null, paid: null, cancelled: null }
 // The statement on one line, without the spaces inside its brackets
 const flat = (text: string) => text.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')').trim()
 
+/** What ends a tick or a reopen: the step of the order whose line points at the task follows its lines (no order, for a task no line points at). */
+function followsTheLines(more: { sql: string; params: unknown[] }[], taskId = 't1') {
+  expect(more).toHaveLength(1)
+  const text = flat(more[0].sql)
+  expect(text).toMatch(/^update orders o set step = said\.step, step_days = /)
+  // every line of the order is read (all delivered is handed over), the lines to make decide the rest
+  expect(text).toContain('from orders ord where ord.id = (select line.order_id from order_items line where line.task_id = $1)')
+  expect(text).toContain('from order_items it where it.order_id = (select line.order_id from order_items line where line.task_id = $2) having count(*) > 0')
+  expect(text).toContain('where o.id = (select line.order_id from order_items line where line.task_id = $3) and o.paid_day is not null and o.cancelled_at is null')
+  expect(more[0].params).toEqual([taskId, taskId, taskId])
+}
+
 const someone = { id: 'u1', name: 'Dylan', email: 'd@example.com', role: 'admin' as const }
 
 beforeEach(() => {
@@ -218,12 +230,12 @@ test('completing a completed task makes no successor and returns ok', async () =
   expect(writes()).toEqual([])
 })
 
-test('completing a repeating task is one transaction of two statements: the lock, then the guarded update with the insert only from the row it returned', async () => {
+test('completing a repeating task is one transaction: the lock, then the guarded update with the insert only from the row it returned, then the order step following its lines', async () => {
   fake.results = [[{ ...task, repeatAnchorDay: 31, completedAt: null }], answered([{ project_id: null, next_id: 'n1' }])]
   expect((await completeTask({ id: 't1' })).ok).toBe(true)
   expect(transactions()).toBe(1)
   const [lock, statement, ...more] = executed()
-  expect(more).toEqual([])
+  followsTheLines(more)
   expect({ text: flat(lock.sql), params: lock.params }).toEqual({ text: LOCK, params: ['t1'] })
   const text = flat(statement.sql)
   expect(text).toMatch(/^with done as \(update tasks set completed_at = now\(\), updated_at = now\(\) where id = \$1 and completed_at is null and /)
@@ -248,9 +260,9 @@ test('a completion that loses the race makes no successor: it reads the task aga
 test('reopening deletes the successor it made only if still open and unedited, in the same statement; nothing is read first', async () => {
   fake.results = [answered([{ reopened: 1, ...plain }])]
   expect((await reopenTask({ id: 't1' })).ok).toBe(true)
-  expect(fake.calls.map((c) => c.chain[0])).toEqual(['execute', 'execute', 'batch'])
+  expect(fake.calls.map((c) => c.chain[0])).toEqual(['execute', 'execute', 'execute', 'batch'])
   const [lock, statement, ...more] = executed()
-  expect(more).toEqual([])
+  followsTheLines(more)
   expect({ text: flat(lock.sql), params: lock.params }).toEqual({ text: LOCK, params: ['t1'] })
   const text = flat(statement.sql)
   expect(text).toContain('update tasks set completed_at = null')
@@ -387,12 +399,12 @@ test("a build task keeps its project and stays without a repeat, whatever a save
 
 const openBuild = { ...build, completedAt: null, fromStock: false, orderPaidDay: '2026-12-05', orderCancelledAt: null }
 
-test("ticking a build task makes its line ready in the same statement, behind the order's lock; a ready or delivered line stays", async () => {
+test("ticking a build task makes its line ready in the same statement, behind the order's lock; a ready or delivered line stays; then the order's step follows", async () => {
   fake.results = [[openBuild], answered([{ project_id: 'p-order', next_id: null }], [{ id: 'o1' }])]
   expect(await completeTask({ id: 't1' })).toEqual({ ok: true, data: undefined })
   expect(transactions()).toBe(1)
   const [lock, statement, ...more] = executed()
-  expect(more).toEqual([])
+  followsTheLines(more)
   expect({ text: flat(lock.sql), params: lock.params }).toEqual({ text: LOCK, params: ['t1'] })
   const text = flat(statement.sql)
   expect(text).toContain("moved as (update order_items it set state = 'ready', updated_at = now() from done where it.task_id = done.id and it.state in ('to_build', 'building') returning it.id)")

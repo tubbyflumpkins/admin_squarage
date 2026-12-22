@@ -2,7 +2,7 @@ import type { Role } from './roles'
 
 // Pure: no next-auth, no database, no next imports, so client components can use it
 
-export const SECTIONS = ['home', 'projects', 'calendar', 'orders', 'products', 'expenses', 'settings', 'account', 'kit'] as const
+export const SECTIONS = ['home', 'projects', 'calendar', 'orders', 'products', 'expenses', 'emails', 'settings', 'account', 'kit'] as const
 export type Section = (typeof SECTIONS)[number]
 
 const CREATOR_SECTIONS: readonly Section[] = ['home', 'projects', 'calendar', 'account']

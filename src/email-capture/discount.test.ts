@@ -1,4 +1,5 @@
-import { makeCreateDiscountCode, newWelcomeCode, shopHost } from './discount'
+import { fakePromotionCodes } from '@/store/checkoutFakes'
+import { createDiscountCode, discountCodesKind, discountDeps, makeCreateDiscountCode, makeCreateStripeCode, newWelcomeCode, shopHost, welcomeLinkOf } from './discount'
 
 const EMAIL = 'someone@squarage.test'
 const TOKEN = 'fake-admin-token'
@@ -136,5 +137,157 @@ describe('the deadline: 15 seconds for all tries together', () => {
     await vi.advanceTimersByTimeAsync(15_000)
     expect(settled).toBeNull()
     expect(calls).toBe(3)
+  })
+})
+
+// Stripe codes (DISCOUNT_CODES=stripe): one promotion code per subscriber under one coupon. Everything above this
+// line is the Shopify path, and none of it changed when this was added: that is the proof it is as it was.
+describe('DISCOUNT_CODES: which kind of code a new subscriber gets', () => {
+  test('shopify unless it is exactly stripe', () => {
+    expect(discountCodesKind({})).toBe('shopify')
+    for (const value of ['', '  ', 'shopify', 'Shopify', 'STRIPE', 'Stripe', 'stripe!', 'true', '1']) expect(discountCodesKind({ DISCOUNT_CODES: value })).toBe('shopify')
+    expect(discountCodesKind({ DISCOUNT_CODES: 'stripe' })).toBe('stripe')
+    expect(discountCodesKind({ DISCOUNT_CODES: ' stripe\n' })).toBe('stripe')
+    // The form of the welcome email's link a code made now would be mailed with: what the Emails tab's sample shows
+    expect(welcomeLinkOf({})).toBe('query')
+    expect(welcomeLinkOf({ DISCOUNT_CODES: 'shopify' })).toBe('query')
+    expect(welcomeLinkOf({ DISCOUNT_CODES: 'STRIPE' })).toBe('query')
+    expect(welcomeLinkOf({ DISCOUNT_CODES: ' stripe\n' })).toBe('fragment')
+  })
+
+  test('unset: the route is handed the Shopify maker alone, the very function it always had, and nothing that could ask Stripe', () => {
+    for (const env of [{}, { DISCOUNT_CODES: 'shopify' }, { STRIPE_SECRET_KEY: 'sk_test_unit', STRIPE_WELCOME_COUPON: 'unit-welcome-10' }]) {
+      const deps = discountDeps(env)
+      expect(Object.keys(deps)).toEqual(['createDiscountCode'])
+      expect(deps.createDiscountCode).toBe(createDiscountCode)
+    }
+  })
+
+  test('stripe: the Stripe maker is handed over too (the subscribe call then uses it in place of the Shopify one)', () => {
+    const deps = discountDeps({ DISCOUNT_CODES: 'stripe' })
+    expect(Object.keys(deps).sort()).toEqual(['createDiscountCode', 'createStripeCode'])
+    expect(deps.createDiscountCode).toBe(createDiscountCode)
+  })
+})
+
+describe('a Stripe welcome code', () => {
+  const ROW = 'subscriber-row-0001'
+  const COUPON = 'fake-welcome-10'
+
+  function stripeSetup(codes = ['WELCOME10-AAAAAA', 'WELCOME10-BBBBBB', 'WELCOME10-CCCCCC', 'WELCOME10-DDDDDD'], over: { coupon?: string | null; none?: boolean } = {}) {
+    const queue = [...codes]
+    const stripe = fakePromotionCodes([COUPON])
+    const create = makeCreateStripeCode({ codes: () => (over.none ? null : stripe.codes), coupon: () => (over.coupon === undefined ? COUPON : over.coupon), now: () => NOW, newCode: () => queue.shift()! })
+    return { stripe, create }
+  }
+
+  test('one code under the coupon: WELCOME10 and six, 30 days from now, no limit on its uses, the subscriber row\'s id and nothing else of theirs; the promotion code\'s id comes back beside the code', async () => {
+    const { stripe, create } = stripeSetup()
+    expect(await create(ROW)).toEqual({ code: 'WELCOME10-AAAAAA', promotionCodeId: 'promo_fake1' })
+    expect(stripe.calls).toEqual([{ code: 'WELCOME10-AAAAAA', coupon: COUPON, expiresAt: new Date('2027-01-07T18:00:00.000Z'), subscriberId: ROW }])
+    expect(stripe.calls[0]).not.toHaveProperty('maxRedemptions')
+    // The email is not an argument at all: nothing of it can reach Stripe
+    expect(create.length).toBe(1)
+    expect(logs).toBe('')
+  })
+
+  test('a code already taken is tried again with a new one, three tries in all', async () => {
+    const ok = stripeSetup()
+    ok.stripe.hold('welcome10-aaaaaa')
+    expect(await ok.create(ROW)).toEqual({ code: 'WELCOME10-BBBBBB', promotionCodeId: 'promo_fake2' })
+    expect(ok.stripe.calls.map((call) => call.code)).toEqual(['WELCOME10-AAAAAA', 'WELCOME10-BBBBBB'])
+    const never = stripeSetup()
+    const taken = { kind: 'taken' as const, why: 'StripeInvalidRequestError (type invalid_request_error, HTTP 400)' }
+    never.stripe.next.push(taken, taken, taken, taken)
+    expect(await never.create(ROW)).toBeNull()
+    expect(never.stripe.calls).toHaveLength(3)
+    expect(never.stripe.made).toEqual([])
+    // Each try says the refusal's kind, so a run of them can be told from a taken text
+    expect(logs).toContain('Stripe discount: refused (the text may be taken: StripeInvalidRequestError (type invalid_request_error, HTTP 400))')
+  })
+
+  test('a refusal that names what is wrong (a 400 with a code or a param) is one try, and its kind is logged', async () => {
+    const { stripe, create } = stripeSetup()
+    stripe.next.push({ kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, code coupon_expired, HTTP 400)' })
+    expect(await create(ROW)).toBeNull()
+    expect(stripe.calls).toHaveLength(1)
+    expect(logs).toContain('Stripe discount: refused (StripeInvalidRequestError (type invalid_request_error, code coupon_expired, HTTP 400))')
+  })
+
+  test('a refusal is null after one try, never a throw; so is Stripe failing (its message quoting what was sent is never logged)', async () => {
+    const refused = stripeSetup()
+    refused.stripe.next.push({ kind: 'refused', why: 'StripeInvalidRequestError (type invalid_request_error, param expires_at, HTTP 400)' })
+    expect(await refused.create(ROW)).toBeNull()
+    expect(refused.stripe.calls).toHaveLength(1)
+    expect(logs).toContain('refused (StripeInvalidRequestError (type invalid_request_error, param expires_at, HTTP 400))')
+    logs = ''
+    const failing = stripeSetup()
+    failing.stripe.next.push(Object.assign(new Error(`No such thing for ${EMAIL}: WELCOME10-AAAAAA`), { name: 'StripeAPIError', type: 'StripeAPIError', rawType: 'api_error', statusCode: 500 }))
+    expect(await failing.create(ROW)).toBeNull()
+    expect(failing.stripe.calls).toHaveLength(1)
+    expect(logs).toContain('the request failed (StripeAPIError (type api_error, HTTP 500))')
+  })
+
+  test('a coupon Stripe does not know is a refusal: null', async () => {
+    const { stripe, create } = stripeSetup(undefined, { coupon: 'some-other-coupon' })
+    expect(await create(ROW)).toBeNull()
+    expect(stripe.made).toEqual([])
+  })
+
+  test('no coupon set, or no Stripe key: null, and Stripe is never asked', async () => {
+    const noCoupon = stripeSetup(undefined, { coupon: null })
+    expect(await noCoupon.create(ROW)).toBeNull()
+    expect(noCoupon.stripe.calls).toEqual([])
+    expect(logs).toContain('no coupon is set')
+    const noKey = stripeSetup(undefined, { none: true })
+    expect(await noKey.create(ROW)).toBeNull()
+    expect(noKey.stripe.calls).toEqual([])
+    expect(logs).toContain('not configured')
+  })
+
+  test('the key guard throwing (a live key outside production) is null too', async () => {
+    const create = makeCreateStripeCode({ codes: () => ({ createPromotionCode: async () => Promise.reject(new Error('Only a Stripe test key is used outside production.')) }), coupon: () => COUPON, now: () => NOW })
+    expect(await create(ROW)).toBeNull()
+  })
+
+  test('an answer that is another code than the one asked for is not mailed: null', async () => {
+    const { stripe, create } = stripeSetup()
+    stripe.next.push({ kind: 'made', id: 'promo_fake9', code: 'WELCOME10-ZZZZZZ' })
+    expect(await create(ROW)).toBeNull()
+  })
+
+  describe('the deadline: 15 seconds for all tries together', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+
+    test('no answer is null at 15 s', async () => {
+      const calls: unknown[] = []
+      const create = makeCreateStripeCode({ codes: () => ({ createPromotionCode: (request) => (calls.push(request), new Promise(() => {})) }), coupon: () => COUPON, now: () => NOW })
+      let settled: unknown
+      void create(ROW).then((v) => (settled = v))
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(settled).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBeNull()
+      expect(calls).toHaveLength(1)
+      expect(logs).toContain('no answer in time')
+    })
+
+    test('taken codes that each answer slowly end at 15 s in all, and no try is begun after it', async () => {
+      let calls = 0
+      const create = makeCreateStripeCode({
+        codes: () => ({ createPromotionCode: async () => (calls++, await new Promise((resolve) => setTimeout(resolve, 8_000)), { kind: 'taken' as const, why: 'invented' }) }),
+        coupon: () => COUPON,
+        now: () => NOW,
+      })
+      let settled: unknown
+      void create(ROW).then((v) => (settled = v))
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(settled).toBeNull()
+      expect(calls).toBe(2)
+      // The second try answers at 16 s: the deadline has passed, so a third is never begun
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(calls).toBe(2)
+    })
   })
 })

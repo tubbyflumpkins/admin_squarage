@@ -8,9 +8,10 @@
  * generated types there would fail the typecheck once a route is renamed. The build and the server get
  * DATABASE_URL set to the tests' own database (e2eDatabaseUrl, which refuses the copy); Next's own reading of
  * .env.local never replaces a variable already set, so nothing in the run reads the copy. The same way the run has no
- * photo store and an invented photo host (e2eEnv.ts), whatever .env.local holds, and a fake Stripe (fakeStripe.ts),
- * started here on 127.0.0.1 before the server and stopped with it. A second `next start` of the same build, on
- * E2E_NO_PUBLISHABLE_PORT with the publishable key blank, serves the one spec that needs it missing; it is up
+ * photo store and an invented photo host (e2eEnv.ts), whatever .env.local holds, and a fake Stripe (fakeStripe.ts)
+ * and a fake Shippo (fakeShippo.ts), started here on 127.0.0.1 before the server and stopped with it. A second `next start` of the same build, on
+ * E2E_NO_PUBLISHABLE_PORT with the publishable key blank, serves the specs that need another setting than the main
+ * server's (no publishable key, the repo backup, no rate source, welcome codes made at Stripe: e2eEnv.ts); it is up
  * before the main server starts, and stopped with it.
  */
 import { spawn, spawnSync } from 'node:child_process'
@@ -20,7 +21,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
 import { e2eDatabaseUrl } from './e2eDatabase'
-import { E2E_FAKE_STRIPE_PORT, E2E_NO_PUBLISHABLE_PORT, E2E_STORE_ENV, E2E_STRIPE_ENV } from './e2eEnv'
+import { E2E_FAKE_SHIPPO_PORT, E2E_FAKE_STRIPE_PORT, E2E_NO_PUBLISHABLE_PORT, keylessServerEnv, mainServerEnv } from './e2eEnv'
+import { startFakeShippo } from './fakeShippo'
 import { startFakeStripe } from './fakeStripe'
 import { safeErrorLine } from './migrations'
 
@@ -40,7 +42,7 @@ try {
 }
 // The photo store stood out, an invented photo host and the fake Stripe (e2eEnv.ts): Next's reading of .env.local
 // keeps a variable already set, so the run never has the store's token or a real Stripe key
-const env = { ...process.env, ...E2E_STORE_ENV, ...E2E_STRIPE_ENV, DATABASE_URL: databaseUrl, NEXT_DIST_DIR: DIST, NEXTAUTH_URL: `http://127.0.0.1:${E2E_PORT}` }
+const env = mainServerEnv(process.env, databaseUrl, DIST, E2E_PORT)
 
 function removeOutput() {
   rmSync(outDir, { recursive: true, force: true })
@@ -52,6 +54,7 @@ function removeOutput() {
 let server: ReturnType<typeof spawn> | null = null
 let keyless: ReturnType<typeof spawn> | null = null
 let fakeStripe: Awaited<ReturnType<typeof startFakeStripe>> | null = null
+let fakeShippo: Awaited<ReturnType<typeof startFakeShippo>> | null = null
 let stopping = false
 function stop() {
   if (stopping) return
@@ -63,6 +66,7 @@ function stop() {
     return
   }
   fakeStripe?.close()
+  fakeShippo?.close()
   removeOutput()
   process.exit(0)
 }
@@ -91,6 +95,14 @@ try {
   removeOutput()
   process.exit(1)
 }
+try {
+  fakeShippo = await startFakeShippo(E2E_FAKE_SHIPPO_PORT)
+} catch (error) {
+  console.error(safeErrorLine(error, `The fake Shippo could not listen on ${E2E_FAKE_SHIPPO_PORT}.`))
+  fakeStripe.close()
+  removeOutput()
+  process.exit(1)
+}
 
 /**
  * The run cannot go on: says why, stops whatever was started, and exits 1, so Playwright reports a failed web
@@ -102,6 +114,7 @@ function failRun(message: string): never {
   keyless?.kill('SIGKILL')
   server?.kill('SIGKILL')
   fakeStripe?.close()
+  fakeShippo?.close()
   removeOutput()
   process.exit(1)
 }
@@ -121,7 +134,7 @@ if (!(await portFree(E2E_NO_PUBLISHABLE_PORT))) failRun(`Port ${E2E_NO_PUBLISHAB
 keyless = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_NO_PUBLISHABLE_PORT)], {
   cwd: root,
   stdio: 'inherit',
-  env: { ...env, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: '', NEXTAUTH_URL: `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}` },
+  env: keylessServerEnv(env, E2E_NO_PUBLISHABLE_PORT),
 })
 // Ending at any time before the run stops fails the run, before the main server starts or after
 keyless.on('exit', (code, signal) => {
@@ -140,6 +153,7 @@ server = spawn(next, ['start', '-H', '127.0.0.1', '-p', String(E2E_PORT)], { cwd
 server.on('exit', (code) => {
   keyless?.kill('SIGKILL')
   fakeStripe?.close()
+  fakeShippo?.close()
   removeOutput()
   process.exit(stopping ? 0 : (code ?? 1))
 })

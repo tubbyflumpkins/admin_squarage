@@ -47,3 +47,38 @@ test('DisplayDemo shows LinkIcon, with an icon and with a letter', () => {
   render(<DisplayDemo />)
   expect(screen.getByRole('heading', { level: 2, name: 'Link icon' })).toBeInTheDocument()
 })
+
+test('LinkIcon is lazy and decoded apart, so an outside icon never holds the page load', () => {
+  const { container } = render(<LinkIcon src="https://example.com/icon.png" name="Amex" />)
+  const img = container.querySelector('img')!
+  expect(img).toHaveAttribute('loading', 'lazy')
+  expect(img).toHaveAttribute('decoding', 'async')
+})
+
+describe('an image that reads as complete with no width as it mounts', () => {
+  const before = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode')
+  afterEach(() => {
+    vi.restoreAllMocks()
+    if (before) Object.defineProperty(HTMLImageElement.prototype, 'decode', before)
+    else delete (HTMLImageElement.prototype as { decode?: unknown }).decode
+  })
+  function mountWith(decode: () => Promise<void>) {
+    vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true)
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(0)
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: decode })
+    return render(<LinkIcon src="https://example.com/icon.png" name="Amex" />)
+  }
+
+  test('a lazy one not asked for yet (decode still waiting) stays the image, never marked failed', async () => {
+    const { container } = mountWith(() => new Promise(() => {}))
+    await Promise.resolve()
+    expect(container.querySelector('img')).toHaveAttribute('src', 'https://example.com/icon.png')
+    expect(screen.queryByText('A')).toBeNull()
+  })
+
+  test('one that failed before the page woke up (decode rejects) falls back to the letter', async () => {
+    const { container } = mountWith(() => Promise.reject(new Error('broken')))
+    expect(await screen.findByText('A')).toBeInTheDocument()
+    expect(container.querySelector('img')).toBeNull()
+  })
+})

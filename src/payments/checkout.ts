@@ -10,7 +10,7 @@ import { linkProblem } from './rules'
 import { sessionRequest, type SessionRequest } from './session'
 import { sessionStill, storeSession } from './statements'
 import { payBaseUrl } from './site'
-import { payments, publishableKeyProblem, taxPickupLocation, type Payments, type StoredSession } from './stripe'
+import { payments, publishableKeyProblem, STRIPE_API_VERSION, taxPickupLocation, type Payments, type StoredSession } from './stripe'
 
 // What the customer's page asks for when it loads (POST /pay/[token]/checkout): the client secret of the order's
 // one open embedded Checkout Session, which the page mounts Stripe's form with. The Neon HTTP driver holds no lock
@@ -18,7 +18,9 @@ import { payments, publishableKeyProblem, taxPickupLocation, type Payments, type
 // and its stored session. A stored session still open, made for the order as it is now, is handed back again
 // (reuse: no new session, nothing written, not counted against the link's hourly limit). Otherwise: close the
 // stored session, make a new one at Stripe, and keep it only if the order is still as it was read (storeSession,
-// one statement); if anything moved in between, the new session is expired and the page says to reload. Never
+// one statement); if anything moved in between, the new session is expired and the page says to reload. Stripe's
+// own `checkout.session.expired` for the session closed here may land on the webhook before the new one is kept,
+// or after: storeSession keeps it either way, and the event never clears the new one (expiredBatch). Never
 // log the token or a client secret; an order is named by its number, a session by its id's last 6 characters.
 
 /** Why there is no form to show, for the page's words: nothing to pay here now, a payment being confirmed, or try again. */
@@ -65,10 +67,11 @@ async function letGo(stripe: Payments, sessionId: string, number: number) {
 
 /**
  * Whether a stored session may be handed back for `request` (fingerprinted): open, embedded (it has a client
- * secret), built from this very request (its fingerprint equals the one computed now: a deploy that changed
- * sessionRequest, a changed pickup location, or any change to what is sent makes it unfit; a session with no
- * fingerprint, made before them, is unfit too), returning the customer to the same address, with Stripe Tax as
- * the switch is now, and not about to expire. An unfit one is closed and replaced, as an order change would be.
+ * secret), built from this very request at the API version requests are made at now (its fingerprint equals the
+ * one computed now: a deploy that changed sessionRequest, a changed pickup location, a bump of STRIPE_API_VERSION,
+ * or any change to what is sent makes it unfit; a session with no fingerprint, made before them, is unfit too),
+ * returning the customer to the same address, with Stripe Tax as the switch is now, and not about to expire. An
+ * unfit one is closed and replaced, as an order change would be.
  */
 function reusable(found: StoredSession, request: SessionRequest, now: Date): found is StoredSession & { clientSecret: string } {
   return (
@@ -102,7 +105,7 @@ export async function checkout(token: string, deps: CheckoutDeps): Promise<Check
   let request: SessionRequest
   try {
     if (!deps.baseUrl) throw new Error('No base address: NEXTAUTH_URL is unset.')
-    request = fingerprinted(sessionRequest(order, settings, { baseUrl: deps.baseUrl, token, now: deps.now }))
+    request = fingerprinted(sessionRequest(order, settings, { baseUrl: deps.baseUrl, token, now: deps.now }), STRIPE_API_VERSION)
   } catch (error) {
     console.error(`Pay: order #${order.number}: no session request could be built: ${why(error)}`)
     return RETRY

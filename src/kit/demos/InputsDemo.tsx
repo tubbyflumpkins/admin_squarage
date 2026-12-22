@@ -7,9 +7,11 @@ import DateField from '../DateField'
 import FilePicker from '../FilePicker'
 import type { Day } from '../days'
 import MoneyField from '../MoneyField'
+import MeasureField from '../MeasureField'
 import NumberField from '../NumberField'
 import SectionLabel from '../SectionLabel'
 import Segmented from '../Segmented'
+import Steps from '../Steps'
 import Select from '../Select'
 import Text from '../Text'
 import TextField from '../TextField'
@@ -55,6 +57,11 @@ function LiveNumber({ label, initial = null, min, max, suffix, error }: { label:
   return <NumberField label={label} value={value} onChange={setValue} min={min} max={max} suffix={suffix} error={error} />
 }
 
+function LiveMeasure({ label, initial = '', unit, unitName, invalid }: { label: string; initial?: string; unit: string; unitName: string; invalid?: boolean }) {
+  const [value, setValue] = useState(initial)
+  return <MeasureField label={label} value={value} onChange={setValue} unit={unit} unitName={unitName} invalid={invalid} />
+}
+
 const owners = [
   { value: 'thomas', label: 'Thomas' },
   { value: 'mateo', label: 'Mateo' },
@@ -92,6 +99,19 @@ const views = [
   { value: 'month', label: 'Month' },
   { value: 'year', label: 'Year' },
 ] as const
+
+const stages = [
+  { key: 'placed', label: 'Placed', note: 'Dec 5' },
+  { key: 'in_production', label: 'In production' },
+  { key: 'built', label: 'Built' },
+  { key: 'ready_for_pickup', label: 'Ready for pickup' },
+  { key: 'picked_up', label: 'Picked up' },
+] as const
+
+function LiveSteps() {
+  const [value, setValue] = useState<(typeof stages)[number]['key']>('in_production')
+  return <Steps label="Status" steps={stages} current={value} onPick={setValue} />
+}
 
 function LiveSegmented({ compact = false }: { compact?: boolean }) {
   const [value, setValue] = useState<(typeof views)[number]['value']>('month')
@@ -181,6 +201,21 @@ export default function InputsDemo() {
         </Card>
       </Part>
 
+      <Part name="Measure field">
+        <Card>
+          <div className="flex flex-col gap-4">
+            <Grid>
+              <LiveMeasure label="Length" initial="28.5" unit="in" unitName="inches" />
+              <LiveMeasure label="Weight" unit="lb" unitName="pounds" />
+              <LiveMeasure label="Height" initial="200" unit="in" unitName="inches" invalid />
+            </Grid>
+            <Text size="sm" tone="muted">
+              Typed text, one decimal place. The unit sits inside the box. What is wrong with it is said under the row of boxes, not here.
+            </Text>
+          </div>
+        </Card>
+      </Part>
+
       <Part name="Number field">
         <Card>
           <div className="flex flex-col gap-6">
@@ -239,6 +274,15 @@ export default function InputsDemo() {
               <LiveSegmented />
             </div>
             <LiveSegmented compact />
+          </div>
+        </Card>
+      </Part>
+
+      <Part name="Steps">
+        <Card>
+          <div className="flex flex-col gap-3">
+            <LiveSteps />
+            <Text size="sm" tone="muted">Press a step to stand there, forward or back.</Text>
           </div>
         </Card>
       </Part>

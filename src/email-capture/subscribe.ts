@@ -1,15 +1,23 @@
 import 'server-only'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { emailSubscribers } from '@/db/schema'
 import { createRateLimit } from '@/lib/rateLimit'
 import { checkEmail } from './validate'
+import type { WelcomeLink } from './welcomeEmail'
 
-/** The outside calls, handed in so tests never reach Shopify or Resend. */
+/** The outside calls, handed in so tests never reach Shopify, Stripe or Resend. */
 export type SubscribeDeps = {
   createDiscountCode(email: string): Promise<string | null>
-  sendWelcomeEmail(to: string, code: string): Promise<void>
+  /**
+   * Handed in only while new subscribers get Stripe codes (DISCOUNT_CODES=stripe, discount.ts): then it is asked in
+   * place of createDiscountCode, with the id of the row about to be saved and never the email, and the promotion
+   * code's id it answers is stored beside the code. Left out, everything here is as it was before Stripe codes.
+   */
+  createStripeCode?(subscriberId: string): Promise<{ code: string; promotionCodeId: string } | null>
+  /** `link` is named only for a code made at Stripe (`fragment`); a Shopify code's call is the two arguments it always was. */
+  sendWelcomeEmail(to: string, code: string, link?: WelcomeLink): Promise<void>
   now(): Date
 }
 
@@ -20,6 +28,14 @@ export type SubscribeDeps = {
 export type SubscribeInput = { body: unknown; apiKey: string | null; ip: string; userAgent: string | undefined }
 
 export type SubscribeAnswer = { status: number; body: Record<string, unknown> }
+
+/**
+ * The stored address is the one typed when the row was made: matched trimmed and without case (the typed one is
+ * both already, checkEmail), so an old row stored with capitals or spaces is found and never doubled. No row rewritten.
+ * Two old rows may match one address (stored when only the exact text was unique): the lookup takes the oldest, and
+ * a write names that row by its id, so the other is never changed.
+ */
+const sameAddress = (email: string) => eq(sql`lower(btrim(${emailSubscribers.email}))`, email)
 
 /** Stored instead of a code when Shopify made none, as the old route stores it. */
 const PENDING = 'PENDING'
@@ -83,14 +99,17 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
     if (typeof consentMarketing !== 'boolean') return refused(400, 'Marketing consent is required')
 
     const source = cleaned(body.source, 'lower') ?? 'popup'
-    const bodyCode = cleaned(body.discountCode, 'upper')
+    // The body's own code is the old route's field (the website sends none). While codes are made at Stripe it is not
+    // read at all: a code is Stripe's or there is none. With Shopify codes it is read as it always was
+    const bodyCode = deps.createStripeCode ? null : cleaned(body.discountCode, 'upper')
 
     if (!db) return refused(500, 'Database connection error')
 
     const [existing] = await db
-      .select({ consentMarketing: emailSubscribers.consentMarketing, discountCode: emailSubscribers.discountCode })
+      .select({ id: emailSubscribers.id, consentMarketing: emailSubscribers.consentMarketing, discountCode: emailSubscribers.discountCode, stripePromotionCodeId: emailSubscribers.stripePromotionCodeId })
       .from(emailSubscribers)
-      .where(eq(emailSubscribers.email, email))
+      .where(sameAddress(email))
+      .orderBy(asc(emailSubscribers.createdAt), asc(emailSubscribers.id))
       .limit(1)
 
     if (existing) {
@@ -101,12 +120,14 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
             consentMarketing,
             consentTimestamp: consentMarketing ? now : null,
             source,
-            discountCode: bodyCode || existing.discountCode,
+            // A code made at Stripe stays: its promotion code's id is beside it, and a paid order finds the text by that id.
+            // The body's own code (read only with Shopify codes, above) may replace only a row that holds no such id
+            discountCode: existing.stripePromotionCodeId ? existing.discountCode : bodyCode || existing.discountCode,
             ipAddress: input.ip,
             userAgent: input.userAgent,
             updatedAt: now,
           })
-          .where(eq(emailSubscribers.email, email))
+          .where(eq(emailSubscribers.id, existing.id))
         return answer(200, {
           success: true,
           message: consentMarketing ? "Welcome back! You've been resubscribed to our newsletter." : "You've been unsubscribed from our newsletter.",
@@ -121,12 +142,22 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
       })
     }
 
+    // The row's id, made before the code: a Stripe code names its subscriber by it
+    const id = randomUUID()
     let madeCode: string | null = null
+    let promotionCodeId: string | null = null
     if (consentMarketing) {
       try {
-        madeCode = (await deps.createDiscountCode(email)) || null
+        if (deps.createStripeCode) {
+          const made = await deps.createStripeCode(id)
+          madeCode = made?.code || null
+          promotionCodeId = madeCode && made?.promotionCodeId ? made.promotionCodeId : null
+        } else {
+          madeCode = (await deps.createDiscountCode(email)) || null
+        }
       } catch {
         madeCode = null
+        promotionCodeId = null
       }
       if (!madeCode) {
         console.warn('Email capture: no discount code was made; stored PENDING')
@@ -136,10 +167,12 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
     const discountCode = madeCode || bodyCode
 
     await db.insert(emailSubscribers).values({
-      id: randomUUID(),
+      id,
       email,
       source,
       discountCode,
+      // Only beside a Stripe code that was made: never with a Shopify code, PENDING or the body's own
+      ...(promotionCodeId === null ? {} : { stripePromotionCodeId: promotionCodeId }),
       consentMarketing,
       consentTimestamp: consentMarketing ? now : null,
       ipAddress: input.ip,
@@ -150,7 +183,9 @@ export async function handleSubscribe(input: SubscribeInput, deps: SubscribeDeps
 
     if (consentMarketing && discountCode && discountCode !== PENDING) {
       try {
-        await deps.sendWelcomeEmail(email, discountCode)
+        // A code made at Stripe rides in the link's fragment, which never reaches a server; a Shopify code's email is as it was
+        if (promotionCodeId === null) await deps.sendWelcomeEmail(email, discountCode)
+        else await deps.sendWelcomeEmail(email, discountCode, 'fragment')
       } catch {
         console.error('Email capture: the welcome email was not sent')
       }

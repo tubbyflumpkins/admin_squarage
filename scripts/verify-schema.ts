@@ -45,6 +45,12 @@ async function main(): Promise<number> {
     catalog_variants: schema.catalogVariants,
     catalog_photos: schema.catalogPhotos,
     stripe_events: schema.stripeEvents,
+    checkouts: schema.checkouts,
+    shipments: schema.shipments,
+    order_emails: schema.orderEmails,
+    shared_designs: schema.sharedDesigns,
+    // The old admin's table, with the one column migration 0007 adds: the subscribe endpoint's insert names it
+    email_subscribers: schema.emailSubscribers,
   }
   let failed = 0
   for (const [name, table] of Object.entries(tables)) {

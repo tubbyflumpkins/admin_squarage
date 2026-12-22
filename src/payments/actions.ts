@@ -16,7 +16,7 @@ import { newPayToken, payAddress } from './payment'
 import { payLinkOf } from './queries'
 import { linkProblem } from './rules'
 import { requirePayBaseUrl } from './site'
-import { clearPayToken, newOrderPaid, setPayToken, stopWaiting } from './statements'
+import { clearPayToken, lockLink, newOrderPaid, setPayToken, stopWaiting } from './statements'
 import { payments } from './stripe'
 
 // The payment link on an order (the orders section's, admin only). One link per order: a token on the order,
@@ -154,6 +154,9 @@ export async function addLinkToOrders(input: unknown): Promise<ActionResult<{ id
     if ('problem' in order) return fromRead(fail(order.problem))
     const orderId = crypto.randomUUID()
     const rows = [
+      // The link's lock first, as a website payment of the same link takes it: of the two, one decides after the other has committed,
+      // so a payment racing this press is recorded paid_twice in SQL and its insert never meets orders_share_token_unique
+      lockLink(order.shareToken),
       ...newOrderRows({
         id: orderId,
         projectId: crypto.randomUUID(),

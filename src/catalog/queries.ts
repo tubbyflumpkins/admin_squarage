@@ -130,6 +130,7 @@ export async function getProduct(id: string): Promise<Product | null> {
         tags: catalogProducts.tags,
         collectionId: catalogProducts.collectionId,
         collectionTitle: catalogCollections.title,
+        collectionHandle: catalogCollections.handle,
         optionNames: catalogProducts.optionNames,
         designId: catalogProducts.designId,
         onWebsite: catalogProducts.onWebsite,
@@ -158,6 +159,7 @@ export async function getProduct(id: string): Promise<Product | null> {
         position: catalogPhotos.position,
         isDimensions: catalogPhotos.isDimensions,
         variantId: catalogPhotos.variantId,
+        optionValues: catalogPhotos.optionValues,
       })
       .from(catalogPhotos)
       .where(eq(catalogPhotos.productId, id))

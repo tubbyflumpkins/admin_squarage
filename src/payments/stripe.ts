@@ -1,6 +1,10 @@
 import 'server-only'
+import { isProduction } from '@/lib/production'
 import Stripe from 'stripe'
+import type { ElementsSessionRequest, ElementsUpdate } from './elementsSession'
 import { FINGERPRINT_KEY } from './fingerprint'
+import { refusalOf } from './refusal'
+import { linesHashOf } from '@/store/linesHash'
 import type { SessionRequest } from './session'
 
 // The one file that talks to Stripe, and the only importer of the `stripe` package (scripts/stripeImports.ts
@@ -29,9 +33,11 @@ export class BadSignature extends Error {
 
 /**
  * An event, as the event reader hands it on: the handler checks `data.object` itself (with zod) before reading a
- * field. `livemode`: Stripe's own word on whether it is a live event (Event.livemode).
+ * field. `livemode`: Stripe's own word on whether it is a live event (Event.livemode). `apiVersion`: the API version
+ * its `data.object` was rendered at (Event.api_version: the endpoint's own, chosen when the endpoint was made), or
+ * null when the event names none; the webhook says so when it is not STRIPE_API_VERSION (webhook.ts).
  */
-export type StripeEvent = { id: string; type: string; created: number; livemode: boolean; data: { object: unknown } }
+export type StripeEvent = { id: string; type: string; created: number; livemode: boolean; apiVersion?: string | null; data: { object: unknown } }
 
 /** Reads a webhook body. Needs only the signing secret, never the API key. */
 export interface EventReader {
@@ -66,7 +72,79 @@ export interface Payments {
   expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
 }
 
-/** The environment read here: STRIPE_SECRET_KEY, STRIPE_API_BASE, VERCEL_ENV (payments); STRIPE_WEBHOOK_SECRET (eventReader). */
+/**
+ * A website checkout's session as Stripe has it now (CheckoutPayments.readSession): its status (`gone`: Stripe has
+ * no such session), its client secret (an own-page session's, while Stripe gives one; null otherwise), the request
+ * fingerprint in its metadata, and the shipping rate chosen on it now (the first of the last update, or the
+ * customer's own pick since; null with none). And what a checkout's row is checked against (the row is the
+ * truth, a session that disagrees is repaired): the lines' subtotal (`amount_subtotal`, null when Stripe gave
+ * none), the hash of the lines it was last written with (`metadata.lines_hash`, src/store/linesHash.ts; null on a
+ * session made before the hash was written), whether an address is on it, and the ids of its shipping options, in order.
+ */
+export type ElementsSession = {
+  status: 'open' | 'complete' | 'expired' | 'gone'
+  clientSecret: string | null
+  fingerprint: string | null
+  linesHash: string | null
+  selectedRateId: string | null
+  subtotalCents: number | null
+  hasShipTo: boolean
+  rateIds: string[]
+}
+
+/**
+ * What Stripe answered an update: its own numbers (never our sums: tax is Stripe's alone; `subtotalCents` is before a
+ * discount, `totalCents` after it), the ids it gave the shipping options, in the order they were sent, and the one it
+ * selected (the first).
+ */
+export type UpdatedSession = {
+  subtotalCents: number
+  /** What a discount code the customer applied on the page takes off (`total_details.amount_discount`; 0 with none). Stripe's figure: kept with the totals, never compared here. */
+  discountCents: number
+  shippingCents: number
+  taxCents: number
+  totalCents: number
+  rates: { id: string; amountCents: number }[]
+  selectedRateId: string | null
+}
+
+/** An update refused because the session is no longer open: paid (`complete`), `expired`, or `gone` from Stripe. */
+export class SessionNotOpen extends Error {
+  constructor(readonly status: 'complete' | 'expired' | 'gone') {
+    super('The Checkout Session is not open.')
+    this.name = 'SessionNotOpen'
+  }
+}
+
+/**
+ * An update that carried the lines' hash (`metadata.lines_hash`) and whose answer does not carry that hash: Stripe
+ * took the call, so the session may hold the new lines under the old hash, or none. Such a session is never kept:
+ * the start call replaces it with a new one, whose hash is written when it is made.
+ */
+export class LinesHashNotKept extends Error {
+  constructor() {
+    super('Stripe answered an update without the hash of the lines it was sent.')
+    this.name = 'LinesHashNotKept'
+  }
+}
+
+/** The website checkout's Stripe (own-page sessions, `ui_mode: 'elements'`): the four calls it makes. */
+export interface CheckoutPayments {
+  /** Makes an own-page Checkout Session; its id and the client secret the site's page mounts the payment fields with. */
+  createSession(request: ElementsSessionRequest): Promise<{ id: string; clientSecret: string }>
+  /** Reads a session, to reuse it while it is open. Throws when Stripe cannot be asked. */
+  readSession(id: string): Promise<ElementsSession>
+  /**
+   * Updates an open session: its lines, its address and offers, or all at once (one call). Throws SessionNotOpen
+   * when the session is paid, expired or gone; anything else Stripe refuses, or Stripe not answering, throws as it is.
+   * An address with no offer is refused here, before any call: such a session could be paid with no shipping charged.
+   */
+  updateSession(id: string, update: ElementsUpdate): Promise<UpdatedSession>
+  /** As Payments.expireSession. */
+  expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
+}
+
+/** The environment read here: STRIPE_SECRET_KEY, STRIPE_API_BASE, and what isProduction reads (payments); STRIPE_WEBHOOK_SECRET (eventReader). */
 type Env = { [name: string]: string | undefined }
 
 const TEST_KEY = /^(?:sk|rk)_test_/
@@ -94,15 +172,18 @@ export function paymentsMode(env: Env = process.env): PaymentsMode {
 }
 
 /**
- * The key and the SDK's options. Outside production only a test key is taken: anything else throws, before any
- * call. STRIPE_API_BASE (an http://127.0.0.1:<port> address) points the SDK at the browser tests' fake, but only
- * with a test key and never in production; otherwise it is ignored.
+ * The key and the SDK's options. Outside production only a test key is taken, and in production only a live one
+ * (sk_live_, rk_live_; the final review's M6: a test key there would send real customers' details to the sandbox
+ * and take no money): anything else throws, before any call, in words that never hold the key. Production is isProduction (VERCEL_ENV and NODE_ENV both): a laptop holding Production's settings file is
+ * outside it, so its live key throws here. STRIPE_API_BASE (an http://127.0.0.1:<port> address) points the SDK at
+ * the browser tests' fake, but only with a test key and never in production; otherwise it is ignored.
  */
 export function clientOptions(env: Env = process.env): { key: string; options: Stripe.StripeConfig } {
   const key = keyOf(env)
-  const production = env.VERCEL_ENV === 'production'
+  const production = isProduction(env)
   const test = TEST_KEY.test(key)
   if (!test && !production) throw new Error('Only a Stripe test key is used outside production.')
+  if (production && !LIVE_KEY.test(key)) throw new Error('Only a live Stripe key is used in production.')
   const options: Stripe.StripeConfig = { apiVersion: STRIPE_API_VERSION, timeout: STRIPE_TIMEOUT_MS, maxNetworkRetries: STRIPE_RETRIES }
   const local = test && !production ? LOCAL_BASE.exec(env.STRIPE_API_BASE?.trim() ?? '') : null
   const port = local ? Number(local[1]) : 0
@@ -119,7 +200,7 @@ function client(env: Env): Stripe {
   return made.stripe
 }
 
-function isStripeError(error: unknown): error is { type: string; statusCode?: number; code?: string } {
+function isStripeError(error: unknown): error is { type: string; statusCode?: number; code?: string; param?: string } {
   return error instanceof Stripe.errors.StripeError
 }
 
@@ -195,6 +276,241 @@ export function payments(env: Env = process.env): Payments | null {
   }
 }
 
+const rateIdOf = (rate: string | { id: string } | null | undefined): string | null => (typeof rate === 'string' ? rate : (rate?.id ?? null))
+
+/** What an update's answer says (UpdatedSession). Throws when it carries no totals or an option with no id: nothing to trust. */
+function updatedOf(session: Stripe.Checkout.Session): UpdatedSession {
+  if (typeof session.amount_subtotal !== 'number' || typeof session.amount_total !== 'number') throw new Error('Stripe answered an update with no totals.')
+  const rates = (session.shipping_options ?? []).map((option) => ({ id: rateIdOf(option.shipping_rate), amountCents: option.shipping_amount }))
+  if (!rates.every((rate): rate is { id: string; amountCents: number } => rate.id !== null)) throw new Error('Stripe answered a shipping option with no id.')
+  const discount = session.total_details?.amount_discount
+  return {
+    subtotalCents: session.amount_subtotal,
+    discountCents: typeof discount === 'number' && Number.isInteger(discount) && discount > 0 ? discount : 0,
+    shippingCents: session.total_details?.amount_shipping ?? 0,
+    taxCents: session.total_details?.amount_tax ?? 0,
+    totalCents: session.amount_total,
+    rates,
+    selectedRateId: rateIdOf(session.shipping_cost?.shipping_rate),
+  }
+}
+
+/**
+ * The website checkout's Stripe, or null when STRIPE_SECRET_KEY is unset or does not look like a secret key
+ * (as payments()). The key is checked at each call, before it is made: outside production a live one throws there.
+ */
+export function checkoutPayments(env: Env = process.env): CheckoutPayments | null {
+  const base = payments(env)
+  if (!base) return null
+  return {
+    async createSession(request) {
+      const params: Stripe.Checkout.SessionCreateParams = request
+      const stripe = client(env)
+      const session = await stripe.checkout.sessions.create(params)
+      if (!session.client_secret) {
+        // No page could mount it: let it go (best effort) rather than leave an open session no one holds
+        await stripe.checkout.sessions.expire(session.id).catch(() => {})
+        throw new Error('Stripe made a session with no client secret.')
+      }
+      return { id: session.id, clientSecret: session.client_secret }
+    },
+
+    async readSession(id) {
+      if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
+      let session: Stripe.Checkout.Session
+      try {
+        session = await client(env).checkout.sessions.retrieve(id)
+      } catch (error) {
+        if (isMissing(error)) return { status: 'gone', clientSecret: null, fingerprint: null, linesHash: null, selectedRateId: null, subtotalCents: null, hasShipTo: false, rateIds: [] }
+        throw error
+      }
+      // A status this API version does not name counts as expired: never handed back, never taken as paid
+      const status: ElementsSession['status'] = session.status === 'open' ? 'open' : session.status === 'complete' ? 'complete' : 'expired'
+      return {
+        status,
+        clientSecret: session.ui_mode === 'elements' ? session.client_secret : null,
+        fingerprint: session.metadata?.[FINGERPRINT_KEY] ?? null,
+        linesHash: linesHashOf(session.metadata),
+        selectedRateId: rateIdOf(session.shipping_cost?.shipping_rate),
+        subtotalCents: typeof session.amount_subtotal === 'number' ? session.amount_subtotal : null,
+        hasShipTo: session.collected_information?.shipping_details != null,
+        rateIds: (session.shipping_options ?? []).flatMap((option) => rateIdOf(option.shipping_rate) ?? []),
+      }
+    },
+
+    async updateSession(id, update) {
+      if (!SESSION_ID.test(id)) throw new Error('Not a Checkout Session id.')
+      // The last line before Stripe: an address goes only with at least one offer, in the same call
+      if ('collected_information' in update && !(Array.isArray(update.shipping_options) && update.shipping_options.length >= 1)) {
+        throw new Error('An address is never sent without an offer.')
+      }
+      const params: Stripe.Checkout.SessionUpdateParams = update
+      const stripe = client(env)
+      let session: Stripe.Checkout.Session
+      try {
+        session = await stripe.checkout.sessions.update(id, params)
+      } catch (error) {
+        if (isMissing(error)) throw new SessionNotOpen('gone')
+        if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
+        // Only an open session can be updated: ask what it is now, by its status and never by Stripe's words.
+        // Still open: the refusal was about the request itself.
+        let status: Stripe.Checkout.Session.Status | null
+        try {
+          status = (await stripe.checkout.sessions.retrieve(id)).status
+        } catch (inner) {
+          if (isMissing(inner)) throw new SessionNotOpen('gone')
+          throw error
+        }
+        if (status === 'open') throw error
+        throw new SessionNotOpen(status === 'complete' ? 'complete' : 'expired')
+      }
+      // The lines and their hash go in one call: an answer without the hash sent means the session cannot be trusted to say which lines it holds
+      if ('metadata' in update && linesHashOf(session.metadata) !== update.metadata.lines_hash) throw new LinesHashNotKept()
+      return updatedOf(session)
+    },
+
+    expireSession: (id) => base.expireSession(id),
+  }
+}
+
+// Promotion codes: the welcome discount (src/email-capture/discount.ts) and the one-time import of the codes already
+// mailed (scripts/import-welcome-codes.ts). A customer types a code on the website's own checkout page and Stripe.js
+// applies it to the session (made with `allow_promotion_codes`, elementsSession.ts): this server makes codes, and
+// switches its own code off once an order paid with it is recorded (src/store/paidFulfil.ts). A code carries no
+// `max_redemptions`: Stripe counts a use when Pay is pressed, paid or not, so a declined card would use the code up
+// (seen on the sandbox, 2026-12-20).
+
+/** A coupon's id: Stripe's own (letters and digits) or one the owner chose (`squarage-welcome-10`). */
+const COUPON_ID = /^[A-Za-z0-9_-]{1,200}$/
+/** A promotion code's id as Stripe writes them. */
+const PROMOTION_ID = /^promo_[A-Za-z0-9_]{1,250}$/
+/** A code a customer types: letters, digits, `-` and `_` (Stripe matches it without regard to case). */
+const PROMOTION_TEXT = /^[A-Za-z0-9_-]{1,200}$/
+
+/**
+ * The coupon every welcome code is made under (STRIPE_WELCOME_COUPON, server only): 10% off, once, made by hand in
+ * each Stripe environment, so its id is configuration, never a constant (the sandbox's and live's may differ).
+ * Trimmed; null when unset or when it does not look like a coupon's id (it then counts as not set: no code is made).
+ * Not a secret.
+ */
+export function welcomeCoupon(env: Env = process.env): string | null {
+  const value = env.STRIPE_WELCOME_COUPON?.trim() ?? ''
+  return COUPON_ID.test(value) ? value : null
+}
+
+/**
+ * How long one call for a promotion code may take, and how many times it is tried again: 5 seconds and none (the
+ * SDK's RequestOptions), so the three tries of a welcome code fit the subscribe call's 15 seconds.
+ */
+export const PROMOTION_TIMEOUT_MS = 5_000
+export const PROMOTION_RETRIES = 0
+
+/** One promotion code to make: its text, the coupon it is made under, when it stops working, and the subscriber's row it is for. */
+export type PromotionCodeRequest = { code: string; coupon: string; expiresAt: Date; subscriberId: string }
+
+/**
+ * What Stripe answered. `made`: the code exists and is active, with its id and its text as Stripe keeps it.
+ * `taken`: Stripe answered a 400 with no code and no param, the shape it gives when an active code of that text
+ * exists already (seen on the sandbox, 2026-12-20). Only that shape is this answer: the words are never read (try
+ * another text, a few times at most). `refused`: Stripe would not make it and another text would not help (no such
+ * coupon, a 400 that names a code or a param, an answer that is not the code asked for). `why` is for a log line
+ * and holds the kind of the refusal (type, code, param, status), never Stripe's message, the code or anything of a
+ * customer's.
+ */
+export type PromotionCodeAnswer = { kind: 'made'; id: string; code: string } | { kind: 'taken'; why: string } | { kind: 'refused'; why: string }
+
+/** A promotion code Stripe holds, as the import reads one: its id, whether it is active, and the subscriber row its metadata names (null with none). */
+export type FoundPromotionCode = { id: string; active: boolean; subscriberId: string | null }
+
+/** The most codes of one text that are read: Stripe's page limit. More than that is not decided on (the read throws). */
+const PROMOTION_PAGE = 100
+
+export interface PromotionCodes {
+  /**
+   * Makes one promotion code. Its metadata is the subscriber row's id and nothing else: never an email. Throws
+   * when Stripe cannot be asked (no answer, Stripe failing, a key without the permission) or the request is not one.
+   */
+  createPromotionCode(request: PromotionCodeRequest): Promise<PromotionCodeAnswer>
+  /**
+   * The promotion codes of a text (Stripe matches it without regard to case), active or not: one read. For the
+   * one-time import only, after a 400 at creation: to tell a code an earlier run made for the same row from a
+   * code of another's. Throws when Stripe cannot be asked, when there are more than one page of them, or when the
+   * text is not a code's.
+   */
+  findPromotionCodes(code: string): Promise<FoundPromotionCode[]>
+  /**
+   * Switches one promotion code off (`active: false`), by its id. `off`: Stripe answered the code, no longer active.
+   * `refused`: Stripe would not (no such code), with the kind of refusal for a log line, never its message. Throws
+   * when Stripe cannot be asked, or the id is not a promotion code's. A code switched off cannot be switched on again.
+   */
+  deactivatePromotionCode(id: string): Promise<{ kind: 'off' } | { kind: 'refused'; why: string }>
+}
+
+/**
+ * Promotion codes through Stripe, or null when STRIPE_SECRET_KEY is unset or does not look like a secret key (as
+ * payments()). The key is checked at each call, before it is made: outside production a live one throws there.
+ * A restricted key needs Promotion codes: Write (making one and switching one off; Write includes the import's read) and Coupons: Read.
+ */
+export function promotionCodes(env: Env = process.env): PromotionCodes | null {
+  const mode = paymentsMode(env)
+  if (mode === 'off' || mode === 'invalid') return null
+  return {
+    async createPromotionCode(request) {
+      const expiresAt = Math.floor(request.expiresAt.getTime() / 1000)
+      const shaped = PROMOTION_TEXT.test(request.code) && COUPON_ID.test(request.coupon) && Number.isInteger(expiresAt) && expiresAt > 0
+        && request.subscriberId !== '' && request.subscriberId.length <= 255
+      if (!shaped) throw new Error('Not a promotion code request.')
+      const stripe = client(env)
+      const quick: Stripe.RequestOptions = { timeout: PROMOTION_TIMEOUT_MS, maxNetworkRetries: PROMOTION_RETRIES }
+      const params: Stripe.PromotionCodeCreateParams = {
+        promotion: { type: 'coupon', coupon: request.coupon },
+        code: request.code,
+        expires_at: expiresAt,
+        // The subscriber's row, by its id alone: never the email, never a name
+        metadata: { subscriber_id: request.subscriberId },
+      }
+      let made: Stripe.PromotionCode
+      try {
+        made = await stripe.promotionCodes.create(params, quick)
+      } catch (error) {
+        if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
+        const why = refusalOf(error)
+        // A 400 with no code and no param: the shape Stripe answers a text that is already an active code (seen on
+        // the sandbox). Its message is never read: the caller tries another text, a few times at most. Any other
+        // refusal names what is wrong (a missing coupon, a parameter), and another text would not help
+        const bare = error.statusCode === 400 && (error.code ?? null) === null && (error.param ?? null) === null
+        return bare ? { kind: 'taken', why } : { kind: 'refused', why }
+      }
+      // Only the code asked for, active, is one to mail (Stripe matches a code's text without regard to case)
+      const same = typeof made.code === 'string' && made.code.toLowerCase() === request.code.toLowerCase()
+      if (typeof made.id !== 'string' || !PROMOTION_ID.test(made.id) || !same || made.active !== true) return { kind: 'refused', why: 'the answer is not the code asked for' }
+      return { kind: 'made', id: made.id, code: made.code }
+    },
+    async findPromotionCodes(code) {
+      if (!PROMOTION_TEXT.test(code)) throw new Error('Not a promotion code text.')
+      const found = await client(env).promotionCodes.list({ code, limit: PROMOTION_PAGE }, { timeout: PROMOTION_TIMEOUT_MS, maxNetworkRetries: PROMOTION_RETRIES })
+      if (found.has_more) throw new Error('More promotion codes than one page.')
+      return found.data.flatMap((one) => {
+        if (typeof one.id !== 'string' || !PROMOTION_ID.test(one.id) || typeof one.code !== 'string' || one.code.toLowerCase() !== code.toLowerCase()) return []
+        const subscriberId = one.metadata?.subscriber_id
+        return [{ id: one.id, active: one.active === true, subscriberId: typeof subscriberId === 'string' && subscriberId !== '' ? subscriberId : null }]
+      })
+    },
+    async deactivatePromotionCode(id) {
+      if (!PROMOTION_ID.test(id)) throw new Error('Not a promotion code id.')
+      const stripe = client(env)
+      let answered: Stripe.PromotionCode
+      try {
+        answered = await stripe.promotionCodes.update(id, { active: false }, { timeout: PROMOTION_TIMEOUT_MS, maxNetworkRetries: PROMOTION_RETRIES })
+      } catch (error) {
+        if (!isStripeError(error) || error.type !== 'StripeInvalidRequestError') throw error
+        return { kind: 'refused', why: refusalOf(error) }
+      }
+      return answered.active === false ? { kind: 'off' } : { kind: 'refused', why: 'the answer is a code still active' }
+    },
+  }
+}
+
 /** A publishable key (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY): public by design, it only lets a page mount Stripe's form. */
 const PUBLISHABLE_KEY = /^pk_(test|live)_[A-Za-z0-9]{1,250}$/
 
@@ -226,10 +542,10 @@ export function publishableKey(env: Env = process.env): string | null {
 /**
  * The browser tests' one seam: true only when STRIPE_API_BASE is honoured (clientOptions: a test key, outside
  * production, an http://127.0.0.1:<port> address), so the customer's page mounts a plain stand-in in place of
- * Stripe's form and never loads Stripe.js. A live key, or VERCEL_ENV production, can never switch it on.
+ * Stripe's form and never loads Stripe.js. A live key, or production (isProduction), can never switch it on.
  */
 export function embeddedStandIn(env: Env = process.env): boolean {
-  if (paymentsMode(env) !== 'test' || env.VERCEL_ENV === 'production') return false
+  if (paymentsMode(env) !== 'test' || isProduction(env)) return false
   const local = LOCAL_BASE.exec(env.STRIPE_API_BASE?.trim() ?? '')
   const port = local ? Number(local[1]) : 0
   return port >= 1 && port <= 65_535
@@ -301,10 +617,10 @@ export function eventReader(env: Env = process.env): EventReader | null {
       } catch {
         throw new BadSignature()
       }
-      const { id, type, created, livemode, data } = (event ?? {}) as Partial<StripeEvent>
+      const { id, type, created, livemode, data, api_version: apiVersion } = (event ?? {}) as Partial<StripeEvent> & { api_version?: unknown }
       if (typeof id !== 'string' || typeof type !== 'string' || typeof created !== 'number' || typeof livemode !== 'boolean') throw new BadSignature()
       if (!data || typeof data !== 'object' || !('object' in data)) throw new BadSignature()
-      return { id, type, created, livemode, data: { object: data.object } }
+      return { id, type, created, livemode, apiVersion: typeof apiVersion === 'string' && apiVersion !== '' ? apiVersion : null, data: { object: data.object } }
     },
   }
 }

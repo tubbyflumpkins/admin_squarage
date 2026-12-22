@@ -8,6 +8,8 @@ export interface ListColumn<Row> {
   /** A grid track: '1fr', '120px'. Default '1fr' for the first column, 'max-content' after. */
   width?: string
   align?: 'left' | 'right'
+  /** The cell wraps (a long unbroken word breaks where it must) instead of being cut with an ellipsis: for a tracking number that must be read whole. Not for the first column, which is the row's link. */
+  wrap?: boolean
   render: (row: Row) => ReactNode
 }
 
@@ -32,6 +34,8 @@ interface ListBaseProps<Row> {
   showHeader?: boolean
   /** The Home card size. */
   dense?: boolean
+  /** Rows of two lines (a name with a quiet line beneath): at least 56px tall and growing with their content, not the fixed 44px. */
+  roomy?: boolean
   empty: { title: string; hint?: string }
   /** e.g. a "Done (14)" link. */
   footer?: ReactNode
@@ -115,6 +119,7 @@ export default function List<Row>({
   trailing,
   showHeader = false,
   dense = false,
+  roomy = false,
   empty,
   footer,
   markedKey = null,
@@ -124,7 +129,7 @@ export default function List<Row>({
     ? groups.filter((g) => g.rows.length > 0)
     : [{ key: '', label: '', rows: rows ?? [] }].filter((g) => g.rows.length > 0)
   const colCount = columns.length + (leading ? 1 : 0) + (trailing ? 1 : 0)
-  const rowHeight = dense ? 'h-9 text-[13px]' : 'h-11 text-[15px]'
+  const rowHeight = dense ? 'h-9 text-[13px]' : roomy ? 'min-h-14 py-2 text-[15px]' : 'h-11 text-[15px]'
 
   function renderRow(row: Row, index: number) {
     const href = rowHref?.(row)
@@ -167,7 +172,7 @@ export default function List<Row>({
             )
           }
           return (
-            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 truncate *:align-middle ${align} ${pressable ? raised : ''}`}>
+            <div key={column.key} role="cell" data-list-cell={column.key} className={`min-w-0 ${column.wrap ? '[overflow-wrap:anywhere]' : 'truncate *:align-middle'} ${align} ${pressable ? raised : ''}`}>
               {column.render(row)}
             </div>
           )

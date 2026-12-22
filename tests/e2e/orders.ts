@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { Client } from '@neondatabase/serverless'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Response } from '@playwright/test'
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { shortMonth, todayInStudio, type Day } from '@/kit/days'
 import { parseMoney } from '@/kit/money'
 import { buildTaskTitle, planBuildTasks, type BuildItem } from '@/orders/buildTasks'
 import { ITEM_STATES, orderLabel } from '@/orders/order'
+import { answerOf } from '../../scripts/e2eAnswer'
+import { safePaths, tagsOnly } from '../../scripts/e2eTags'
 import { deleteEventsTitled, deleteOrdersNamed, deleteTasksTitled, e2eDatabase as database, e2eDatabaseAddress } from './database'
 
 // What the specs that make orders share (orders.spec.ts, schedule.spec.ts). Not a spec itself.
@@ -48,19 +50,86 @@ export function ownRows() {
   })
 }
 
+/** A hydration error: React's own (418 and its kin), or the stream script failing to find its place ("parentNode"). */
+const HYDRATION = /Minified React error #4(?:18|19|2[0-5])|[Hh]ydrat|reading 'parentNode'/
+
+/**
+ * Runs in the page before anything else. Keeps a short log of what was put into and taken out of <body> and <main>
+ * while the page streamed in and React took it over: tag names, React's stream ids (S:1, B:0, P:1) and `hidden`
+ * only, never text or an attribute's value, so no name can be in it. When the page reports a hydration error it
+ * says the log once, as one more console error, so the failing test prints the evidence with the error. (By the
+ * time React reports the error it has drawn the page again, so what was there before can only be told from a log.)
+ */
+const STREAM_LOG = `(() => {
+  try {
+    const log = [];
+    const t0 = performance.now();
+    const name = (n) => n.nodeType === 1 ? n.tagName.toLowerCase() + (/^((S|B|P):[0-9a-f]+|_R_)$/.test(n.id) ? '#' + n.id : '') + (n.hidden ? '[hidden]' : '') : n.nodeType === 8 ? '<!--' + (/^(\\$[?~!]?|\\/\\$|&|\\/&)$/.test(n.data) ? n.data : '') + '-->' : '#text';
+    new MutationObserver((list) => {
+      for (const m of list) {
+        const at = m.target === document.body ? 'body' : m.target.nodeName === 'MAIN' ? 'main' : /^(S|B|P):/.test(m.target.id || '') ? name(m.target) : null;
+        if (at === null || log.length >= 120) continue;
+        const added = [...m.addedNodes].map(name), removed = [...m.removedNodes].map(name);
+        log.push(Math.round(performance.now() - t0) + ' ' + at + (added.length ? ' +' + added.join(',').slice(0, 90) : '') + (removed.length ? ' -' + removed.join(',').slice(0, 90) : ''));
+      }
+    }).observe(document, { childList: true, subtree: true });
+    let said = false;
+    const say = (text) => {
+      if (said || !${HYDRATION}.test(String(text))) return;
+      said = true;
+      const took = document.querySelector('main') && Object.keys(document.querySelector('main')).some((k) => k.startsWith('__react'));
+      consoleError.call(console, '[stream log] at ' + Math.round(performance.now() - t0) + ' ms, ' + document.readyState + ', React ' + (took ? 'had' : 'had not') + ' taken <main>: ' + log.join(' ; '));
+    };
+    const consoleError = console.error;
+    console.error = function (...args) { const out = consoleError.apply(this, args); try { say(args[0] && args[0].message || args[0]) } catch {} return out };
+    window.addEventListener('error', (event) => { try { say(event.message) } catch {} });
+  } catch {}
+})()`
+
 /**
  * The page's errors, collected while it runs, so a test can say there were none. A resource from another site
  * that fails to load is not the page's: Home draws the real quick links' site icons, and one can answer 404.
+ *
+ * A hydration error brings its evidence, as more entries: where the error was thrown (a script written into the
+ * page, or a file), the page's own log of what streamed in (STREAM_LOG), and the shape of the document the server
+ * sent for it (tagsOnly). Tag names and React's stream ids only: nothing here can print a name. The error is rare
+ * and has only been seen with the machine under load (2026-12-20), so the next one must say what it was.
  */
 export function errorsOf(page: Page): string[] {
   const errors: string[] = []
+  void page.addInitScript(STREAM_LOG).catch(() => {})
+  // The page's own documents as the server sent them, newest last
+  const documents: Response[] = []
+  page.on('response', (response) => {
+    try {
+      if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) documents.push(response)
+    } catch {
+      // a response with no frame (a worker's) is not a document
+    }
+  })
+  let sentShown = false
+  const evidence = (text: string) => {
+    if (sentShown || !HYDRATION.test(text)) return
+    sentShown = true
+    const sent = documents.at(-1)
+    if (sent) void sent.text().then((html) => errors.push(`[what the server sent, tags only] ${tagsOnly(html).slice(0, 6000)}`), () => {})
+  }
   page.on('console', (message) => {
     if (message.type() !== 'error') return
     const from = message.location().url
-    if (from && new URL(from).origin !== new URL(page.url()).origin) return
-    errors.push(message.text())
+    // The page's own stream log is said from a script this helper put in: it has no address of the site's
+    if (!message.text().startsWith('[stream log]') && from && new URL(from).origin !== new URL(page.url()).origin) return
+    // A console line or an error's text can name an address: a token page's path is a bearer, so only its route's words are kept (safePaths)
+    errors.push(safePaths(message.text()))
+    evidence(message.text())
   })
-  page.on('pageerror', (error) => errors.push(error.message))
+  page.on('pageerror', (error) => {
+    errors.push(safePaths(error.message))
+    // Where it was thrown: a frame at the page's own address is a script written into the page (React's stream scripts).
+    // The address keeps its route's words only: a token page's path is a bearer (safePaths)
+    if (HYDRATION.test(error.message)) errors.push(`[thrown at] ${(error.stack ?? '').split('\n').slice(1, 4).map((line) => safePaths(line.trim().replace(/https?:\/\/[^/\s)]+/g, ''))).join(' | ')}`)
+    evidence(error.message)
+  })
   return errors
 }
 
@@ -95,11 +164,17 @@ export const card = (page: Page, title: string) => page.locator('section', { has
 
 /**
  * Calls a server action the way the page's own code does (a POST to a page with the action's id in
- * `Next-Action`), as whoever the context's cookie names, and hands back the answer's text. The id is read from
- * the build the run is serving (scripts/e2e-server.ts builds into .next-e2e), by its file (as the manifest names it,
- * relative to src/) and its export name.
+ * `Next-Action`), as whoever the context's cookie names, and hands back the action's own answer and nothing
+ * else: `{"ok":…,"message":…,"fields":…}` as text, so `toContain('"ok":true')` and `toContain('That order is gone.')`
+ * read as they look. With `{ data: true }` the answer's `data` too: only where it holds nothing but the test's own
+ * values. The id is read from the build the run is serving (scripts/e2e-server.ts builds into .next-e2e), by its
+ * file (as the manifest names it, relative to src/) and its export name.
+ *
+ * Never the whole text the server sent: that carries the page the action was posted to, drawn again, with the
+ * tests' database's real rows, and a failed assertion prints what it was given (scripts/e2eAnswer.ts). A text
+ * that cannot be read as an answer comes back as `{"unread":true,"length":n}`.
  */
-export async function callAction(page: Page, baseURL: string | undefined, at: string, file: string, name: string, input: unknown): Promise<string> {
+export async function callAction(page: Page, baseURL: string | undefined, at: string, file: string, name: string, input: unknown, keep: { data?: boolean } = {}): Promise<string> {
   const manifest = JSON.parse(readFileSync('.next-e2e/server/server-reference-manifest.json', 'utf8')) as {
     node: Record<string, { filename?: string; exportedName?: string }>
   }
@@ -110,7 +185,7 @@ export async function callAction(page: Page, baseURL: string | undefined, at: st
     data: JSON.stringify([input]),
     maxRedirects: 0,
   })
-  return response.text()
+  return answerOf(await response.text(), keep)
 }
 
 /**

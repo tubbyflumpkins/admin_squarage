@@ -1,4 +1,5 @@
 import 'server-only'
+import { isProduction } from '@/lib/production'
 import type { SQL } from 'drizzle-orm'
 import { dayOfInstant, todayInStudio } from '@/kit/days'
 import { postgresCodeOf } from '@/lib/action'
@@ -6,11 +7,15 @@ import { revalidateOffice } from '@/lib/revalidate'
 import { dueDayFor } from '@/orders/rules'
 import { database, type Row } from '@/orders/write'
 import { getBuildOwnerId, getLeadTimeDays } from '@/settings/queries'
+import { checkoutIdOf } from '@/store/paidCheckout'
+import { fulfilCheckoutEvent, liveReadCheckout, type CheckoutReader, type CodeWebhook, type LinkWebhook } from '@/store/paidWebhook'
 import { effectOf, objectIdOf, type PaidSession } from './events'
-import { OUTCOMES, type Outcome } from './payment'
+import { OUTCOMES, apiVersionTitle, type Outcome } from './payment'
 import {
+  apiVersionTask,
   chargeOrderRead,
   disputeBatch,
+  disputeClosedBatch,
   expiredBatch,
   failedBatch,
   paidSessionBatch,
@@ -20,7 +25,7 @@ import {
   type EventBatch,
   type EventRow,
 } from './statements'
-import { BadSignature, type EventReader, type StripeEvent } from './stripe'
+import { BadSignature, STRIPE_API_VERSION, type EventReader, type StripeEvent } from './stripe'
 
 // Stripe's webhook (POST /api/stripe/webhook): the only thing that marks an order paid from Stripe. The
 // signature is checked over the raw body before anything is parsed or read; then the event's effect (events.ts)
@@ -45,11 +50,21 @@ export type WebhookDeps = {
   now: () => Date
   /** Whether an order holds this payment, and the number of the order `orderId` names while it holds no payment id (chargeOrderRead). */
   chargeOrder: (paymentIntentId: string, orderId: string | null) => Promise<ChargeOrder>
-  /** VERCEL_ENV is production: only live events act there, and only test events elsewhere. */
+  /** This is production (isProduction, src/lib/production.ts): only live events act there, and only test events elsewhere. */
   production: boolean
+  /** A website checkout's row, as the webhook reads it before a paid session is checked against it (liveReadCheckout when left out). */
+  readCheckout?: CheckoutReader
+  /** A link's world for a paid link checkout: the link as it is now, and its other sessions (liveLinkWebhook when left out). */
+  links?: LinkWebhook
+  /** The welcome codes for a paid cart: whether a promotion code is admin's own, and Stripe's switch (liveCodeWebhook when left out). */
+  codes?: CodeWebhook
+  /** The number of the order with this id, for a paid checkout event recorded already (liveOrderNumber when left out). */
+  orderNumber?: (orderId: string) => Promise<number | null>
+  /** Work to run after the answer (the route schedules it): handleWebhook sets it, collecting what a payment defers. */
+  defer?: (work: () => Promise<void>) => void
 }
 
-/** The webhook's dependencies on this server: the database, the settings, the clock, VERCEL_ENV. */
+/** The webhook's dependencies on this server: the database, the settings, the clock, whether this is production. */
 export function liveWebhookDeps(env: { [name: string]: string | undefined } = process.env): WebhookDeps {
   return {
     async send(statements) {
@@ -69,9 +84,16 @@ export function liveWebhookDeps(env: { [name: string]: string | undefined } = pr
     async chargeOrder(paymentIntentId, orderId) {
       const answer = (await database().execute(chargeOrderRead(paymentIntentId, orderId))) as { rows: Row[] }
       const [row] = answer.rows
-      return { held: row?.held === true, named: row?.named === null || row?.named === undefined ? null : Number(row.named), paying: row?.paying === true }
+      return {
+        held: row?.held === true,
+        named: row?.named === null || row?.named === undefined ? null : Number(row.named),
+        paying: row?.paying === true,
+        checkoutWaiting: row?.checkout_waiting === true,
+        checkoutPaying: row?.checkout_paying === true,
+      }
     },
-    production: env.VERCEL_ENV === 'production',
+    production: isProduction(env),
+    readCheckout: liveReadCheckout,
   }
 }
 
@@ -81,12 +103,22 @@ const named = (id: string) => `…${id.slice(-6)}`
  * What chargeOrderRead finds: an order holds the charge's payment; the number of the order the charge names,
  * while that order holds no payment id; whether any order is being paid (an open stored session, no payment id).
  */
-export type ChargeOrder = { held: boolean; named: number | null; paying: boolean }
+export type ChargeOrder = {
+  held: boolean
+  named: number | null
+  paying: boolean
+  /** The checkout the charge's order id names has no order yet: its payment's event has not been recorded (a website checkout). */
+  checkoutWaiting?: boolean
+  /** Some open checkout with a session has no order yet (the dispute's version of `paying`). */
+  checkoutPaying?: boolean
+}
 
 /**
  * How long a refund or dispute that finds no order holding its payment is sent back to Stripe to try again: an
  * hour from the event's `created`. Stripe retries a live endpoint at about 5 minutes, 30 minutes and 2 hours, so
- * after an hour the event is recorded `no_order`, as it always was.
+ * after an hour the event is recorded: a dispute `no_order` (with its task), a refund `refund_ahead` while what it
+ * names still waits for its payment (kept, with a task, and applied by the batch that records the payment:
+ * statements.ts, "A refund ahead of its order"), `no_order` otherwise.
  */
 export const EARLY_CHARGE_RETRY_SECONDS = 60 * 60
 
@@ -108,7 +140,8 @@ export function waitsForItsPayment(
   found: ChargeOrder,
 ): boolean {
   if (found.held || !isYoung(createdSeconds, now)) return false
-  return effect.kind === 'dispute' ? found.paying : effect.orderId !== null && found.named !== null
+  if (effect.kind === 'dispute') return found.paying || found.checkoutPaying === true
+  return effect.orderId !== null && (found.named !== null || found.checkoutWaiting === true)
 }
 
 const isYoung = (createdSeconds: number, now: Date) => now.getTime() / 1000 - createdSeconds < EARLY_CHARGE_RETRY_SECONDS
@@ -137,7 +170,9 @@ async function run(batch: EventBatch, deps: WebhookDeps): Promise<{ handled: Han
   const [row] = answers[batch.recordAt] ?? []
   const outcome = String(row?.outcome ?? '')
   if (!OUTCOME_SET.has(outcome)) throw new Error('The event was recorded with no outcome.')
-  return { handled: outcome as Outcome, number: row?.number === null || row?.number === undefined ? null : Number(row.number) }
+  // A paid checkout's order is made by its own batch, so its number is in a later statement's answer
+  const [numbered] = batch.numberAt === undefined ? [row] : (answers[batch.numberAt] ?? [])
+  return { handled: outcome as Outcome, number: numbered?.number === null || numbered?.number === undefined ? null : Number(numbered.number) }
 }
 
 /** The event as its row records it. */
@@ -191,6 +226,9 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
   if (event.livemode !== deps.production) {
     return run(recordOnly({ ...row, id: `${WRONG_MODE_PREFIX}${row.id}` }, event.livemode ? 'live_outside_production' : 'test_in_production'), deps)
   }
+  // A session naming a website checkout (metadata.checkout_id) is that checkout's event, whatever else it names
+  const checkoutId = checkoutIdOf(event)
+  if (checkoutId !== null) return fulfilCheckoutEvent(event, checkoutId, deps, (batch) => run(batch, deps), rowOf(event))
   const effect = effectOf(event)
   switch (effect.kind) {
     case 'pay':
@@ -202,9 +240,12 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
     case 'expired':
       return run(expiredBatch(row, effect, { ownerId: await deps.buildOwnerId() }), deps)
     case 'refund':
-      return chargeEvent(effect, event, deps, async () => refundBatch(row, effect))
+      return chargeEvent(effect, event, deps, async () => refundBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }))
     case 'dispute':
       return chargeEvent(effect, event, deps, async () => disputeBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }))
+    case 'dispute_closed':
+      // Never waits for its payment: a dispute closes days after the payment it is about
+      return run(disputeClosedBatch(row, effect, { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }), deps)
     case 'unmatched':
       return run(recordOnly(row, 'no_order'), deps)
     case 'ignore':
@@ -213,13 +254,48 @@ async function apply(event: StripeEvent, deps: WebhookDeps): Promise<{ handled: 
 }
 
 /**
+ * The API version an event was rendered at, when it is not the one the app is pinned to (STRIPE_API_VERSION): cut
+ * to what a version is written with, for a log line. Null when it is the pinned one, or the event names none.
+ */
+export function otherApiVersion(event: Pick<StripeEvent, 'apiVersion'>): string | null {
+  const got = event.apiVersion
+  if (got === null || got === undefined || got === STRIPE_API_VERSION) return null
+  return got.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40) || 'unknown'
+}
+
+/**
+ * An event at another API version than the pinned one: a snapshot event takes its endpoint's version, and the handler
+ * reads fields where the pinned version puts them (the shipping address above all), so a wrong endpoint would make
+ * orders with no address and nothing naming the cause. One log line (the type and the two versions, nothing else)
+ * and the owner's task, at most one a day (apiVersionTask). Never stops the event: it is handled all the same, and
+ * a task that cannot be written is one more line. Only for an event of this server's own mode (the other mode's
+ * events are recorded and change nothing).
+ */
+async function sayOtherVersion(event: StripeEvent, deps: WebhookDeps): Promise<void> {
+  const got = otherApiVersion(event)
+  if (got === null || event.livemode !== deps.production) return
+  console.error(`Stripe webhook: a ${event.type.slice(0, 60)} event came at API version ${got}; admin expects ${STRIPE_API_VERSION}.`)
+  try {
+    const at = { ownerId: await deps.buildOwnerId(), today: todayInStudio(deps.now()) }
+    await deps.send(apiVersionTask(apiVersionTitle(event.livemode, STRIPE_API_VERSION), at))
+  } catch (error) {
+    console.error(`Stripe webhook: the task about the API version could not be written: ${error instanceof Error ? error.name : 'unknown error'}`)
+  }
+}
+
+/**
  * Stripe's POST, from its raw body and Stripe-Signature header. No reader (no STRIPE_WEBHOOK_SECRET): 500 with
  * nothing read. A signature that does not verify (wrong, missing, changed body, older than the SDK's
  * tolerance): 400, nothing written. A verified event: 200, whatever it did (ignored, a duplicate, no order).
  * A write that failed: 500, so Stripe sends it again. A refund or dispute that came before its payment
- * (waitsForItsPayment): 503, nothing written, one fixed line, so Stripe sends it again.
+ * (waitsForItsPayment): 503, nothing written, one fixed line, so Stripe sends it again. `paidOrderNumber` is set
+ * when the event made an order, and when a website checkout's paid event was recorded already and its checkout has
+ * an order (the first delivery may never have reached its after-work): the route sends that order's confirmation
+ * after the answer, only if it is still waiting (src/mail/orderMail.ts).
+ * `later` is other work a payment hands over to run after the answer too (sessions expired, a code switched off), best effort.
+ * An event at another API version than the pinned one is handled as any other, with a log line and a task (sayOtherVersion).
  */
-export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 | 503 }> {
+export async function handleWebhook(rawBody: string, signature: string, reader: EventReader | null, deps?: WebhookDeps): Promise<{ status: 200 | 400 | 500 | 503; paidOrderNumber?: number; later?: (() => Promise<void>)[] }> {
   if (!reader) {
     console.error('Stripe webhook: STRIPE_WEBHOOK_SECRET is not set, so no event can be verified.')
     return { status: 500 }
@@ -237,15 +313,22 @@ export async function handleWebhook(rawBody: string, signature: string, reader: 
     return { status: 500 }
   }
   const what = `Stripe event ${named(event.id)} (${event.type.slice(0, 60)})`
+  const live = deps ?? liveWebhookDeps()
+  // Said first, and apart from the event's own batch: whatever becomes of the event, the owner is told
+  await sayOtherVersion(event, live)
   try {
-    const { handled, number } = await apply(event, deps ?? liveWebhookDeps())
+    const later: (() => Promise<void>)[] = []
+    const { handled, number } = await apply(event, { ...live, defer: (work) => void later.push(work) })
     if (handled === WAIT) {
       // A fixed line: the type and the order's number, nothing else (no event id: the retry would log it again)
       console.log(`Stripe webhook: a ${event.type} came before its payment was recorded${number === null ? '' : `, for order #${number}`}. Answered 503 so Stripe sends it again.`)
       return { status: 503 }
     }
     console.log(`${what}: ${handled}${number === null ? '' : `, order #${number}`}`)
-    return { status: 200 }
+    // A payment made an order: its confirmation email is waiting, and the route sends it once Stripe has its answer.
+    // The same for a checkout's paid event recorded already (only that path answers `duplicate` with a number)
+    const made = (handled === 'paid' || handled === 'paid_differs' || handled === 'duplicate') && number !== null ? { paidOrderNumber: number } : {}
+    return { status: 200, ...made, ...(later.length > 0 ? { later } : {}) }
   } catch (error) {
     if (error instanceof ChargeOrderReadFailed) {
       console.error(`${what}: the read of its order failed, so it is sent again: ${error.cause instanceof Error ? error.cause.name : 'unknown error'}`)

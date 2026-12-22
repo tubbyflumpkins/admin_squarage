@@ -1,4 +1,6 @@
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { MAX_ORDER_CENTS } from '@/orders/money'
+import { setPayToken } from './statements'
 import { LINK_MAX_CENTS, linkProblem, strayPayment, stripeDifference, stripeHolds, stripeKeepsOrder } from './rules'
 
 const open = {
@@ -132,4 +134,40 @@ test('stripeKeepsOrder: a bank payment clearing, a payment that has taken nothin
   expect(stripeKeepsOrder({ ...none, stripePaymentWaiting: true })).toBe(true)
   expect(stripeKeepsOrder({ ...none, stripePaidCents: 100 })).toBe(true)
   expect(stripeKeepsOrder({ ...none, stripePaidCents: 100, refundedCents: 100 })).toBe(false)
+})
+
+describe('a discounted order (a code on the website\'s checkout)', () => {
+  // Lines $500, 10% off, shipping $15, no tax: Stripe took $465
+  const discounted = { paidVia: 'stripe', cancelled: false, stripePaidCents: 46_500, items: [{ quantity: 2, unitCents: 25_000 }], shippingCents: 1_500, taxCents: 0, discountCents: 5_000 } as const
+
+  test('Stripe took the total after the discount: nothing to say, the order is not marked as differing', () => {
+    expect(stripeDifference(discounted)).toBeNull()
+  })
+
+  test('without the discount the same payment would differ: the discount is what makes them agree', () => {
+    expect(stripeDifference({ ...discounted, discountCents: 0 })).toEqual({ takenCents: 46_500, totalCents: 51_500 })
+    expect(stripeDifference({ ...discounted, stripePaidCents: 51_500 })).toEqual({ takenCents: 51_500, totalCents: 46_500 })
+  })
+
+  test('an order that holds a discount has no payment link: the pay page charges the lines, shipping and tax, so it would charge the full price', () => {
+    const SAYS = 'This order was paid with a discount code. A payment link would charge the full price.'
+    expect(linkProblem({ ...open, discountCents: 4_500 }, off)).toBe(SAYS)
+    expect(linkProblem({ ...open, discountCents: 1 }, { tax: true })).toBe(SAYS)
+    // Said before anything about the total: the total is not what is wrong
+    expect(linkProblem({ ...open, items: [{ quantity: 1, unitCents: 40 }], discountCents: 1 }, off)).toBe(SAYS)
+  })
+
+  test('no discount (0, or an order read without one) may have a link as before; a paid or cancelled order says that first', () => {
+    expect(linkProblem({ ...open, discountCents: 0 }, off)).toBeNull()
+    expect(linkProblem(open, off)).toBeNull()
+    expect(linkProblem({ ...open, discountCents: 4_500, paidDay: '2026-12-01' }, off)).toBe('This order is paid.')
+    expect(linkProblem({ ...open, discountCents: 4_500, cancelled: true }, off)).toBe('This order is cancelled.')
+  })
+
+  test('the link\'s write holds the same rule in its WHERE', () => {
+    for (const replace of [false, true]) {
+      const { sql } = new PgDialect().sqlToQuery(setPayToken('order-1', 'e2eInventedPayTokenAAA', { replace, tax: false }))
+      expect(sql.replace(/\s+/g, ' ')).toContain('and o.discount_cents = 0')
+    }
+  })
 })
