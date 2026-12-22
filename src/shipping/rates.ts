@@ -10,9 +10,11 @@ export type OfferKind = (typeof OFFER_KINDS)[number]
 /**
  * An offer before Stripe has given it an id: what it is, the words the customer reads, its price, and how long it takes
  * (business days). A carrier offer also names its carrier and service (`carrier`, `serviceToken`), for a later label
- * purchase: they are stored with the checkout and never leave the server (`publicOption`, src/store/checkout.ts).
+ * purchase, and says the handling the studio added to the carrier's price (`handlingCents`, in `amountCents`
+ * already; 0 is "none"), which decides the charge's tax code (`deliveryTaxCode`, src/payments/session.ts). All three
+ * are stored with the checkout and never leave the server (`publicOption`, src/store/checkout.ts).
  */
-export type OfferDraft = { kind: OfferKind; label: string; amountCents: number; minDays?: number; maxDays?: number; carrier?: string; serviceToken?: string }
+export type OfferDraft = { kind: OfferKind; label: string; amountCents: number; minDays?: number; maxDays?: number; carrier?: string; serviceToken?: string; handlingCents?: number }
 
 /** An offer as the checkout answers it: `id` is Stripe's shipping rate id from the update that set it, good until the next update. */
 export type Offer = OfferDraft & { id: string }
@@ -59,7 +61,7 @@ export function orderOffers(drafts: readonly OfferDraft[]): OfferDraft[] {
   return numbered.slice(0, MAX_OFFERS).map(({ draft }) => draft)
 }
 
-/** Whether a draft is one Stripe can take: a label, a whole amount of cents from 0, whole days when given. */
+/** Whether a draft is one Stripe can take: a label, a whole amount of cents from 0, whole days when given; its handling, when it says one, whole cents from 0. */
 export function validDraft(draft: OfferDraft): boolean {
   const days = (value: number | undefined) => value === undefined || (Number.isInteger(value) && value >= 1 && value <= 365)
   return (
@@ -71,6 +73,7 @@ export function validDraft(draft: OfferDraft): boolean {
     draft.amountCents <= 99_999_999 &&
     days(draft.minDays) &&
     days(draft.maxDays) &&
+    (draft.handlingCents === undefined || (Number.isInteger(draft.handlingCents) && draft.handlingCents >= 0)) &&
     (draft.minDays === undefined || draft.maxDays === undefined || draft.minDays <= draft.maxDays)
   )
 }

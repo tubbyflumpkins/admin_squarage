@@ -349,6 +349,18 @@ describe('the shipping settings', () => {
     expect(fake.calls).toEqual([])
   })
 
+  test('local delivery: a free-from amount is stored with the rest, left out when not given, and refused at 0 or in part cents', async () => {
+    expect(await saveLocalDelivery({ enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: 25_000 })).toEqual({ ok: true, data: undefined })
+    expect(JSON.parse(written().value as string)).toEqual({ enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: 25_000 })
+    fake.calls = []
+    expect(await saveLocalDelivery({ enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: undefined })).toEqual({ ok: true, data: undefined })
+    expect(JSON.parse(written().value as string)).toEqual({ enabled: true, radiusMiles: 10, feeCents: 2000 })
+    fake.calls = []
+    expect(await saveLocalDelivery({ enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: 0 })).toMatchObject({ ok: false, fields: { freeFromCents: 'Enter an amount above $0, or leave it empty.' } })
+    expect((await saveLocalDelivery({ enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: 10.5 })).ok).toBe(false)
+    expect(fake.calls).toEqual([])
+  })
+
   test('local delivery: the radius must be above 0, the fee whole cents from 0 (a free delivery is allowed)', async () => {
     expect(await saveLocalDelivery({ enabled: true, radiusMiles: 12.5, feeCents: 0 })).toEqual({ ok: true, data: undefined })
     expect(written()).toMatchObject({ key: 'local_delivery' })

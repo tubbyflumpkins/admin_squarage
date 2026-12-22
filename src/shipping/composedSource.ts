@@ -59,7 +59,9 @@ export function composedRateSource(deps: ComposedDeps): RateSource {
         deps.log?.(gapLine(gap, lines))
         return 'no_rates'
       }
-      return priceShipping({ lines: shipped, address, settings, quote: deps.quote, signal, budget, log: deps.log })
+      // The items' subtotal as the checkout froze it (a link's stand-in line carries the link's own): local delivery's free-from amount is compared with it
+      const subtotalCents = lines.reduce((sum, line) => sum + line.quantity * line.unitCents, 0)
+      return priceShipping({ lines: shipped, subtotalCents, address, settings, quote: deps.quote, signal, budget, log: deps.log })
     },
   }
 }

@@ -1,4 +1,4 @@
-import type { ShippingSettings } from '@/settings/shippingValues'
+import { localDeliveryFeeCents, type ShippingSettings } from '@/settings/shippingValues'
 import { boxesFor, type Box, type ShippedLine } from './productShipping'
 import { SECOND_TRY_NEEDS_MS, orderOffers, type OfferDraft, type Quote, type RateAddress, type RateBudget } from './rates'
 import { ShippoError, failureClass, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'
@@ -14,6 +14,13 @@ export type CarrierOfferDraft = OfferDraft & { carrier?: string; serviceToken?: 
 export const MAX_PARCELS = 20
 export const CARRIER_OFFERS = 3
 
+/**
+ * The carriers the website's checkout offers, as Shippo names them (the owner, 2026-12-21: UPS only). Another
+ * carrier is one more word here. A rate of any other carrier is never offered to a customer, whatever Shippo
+ * answers. The office's label prices do not read this: they list every carrier.
+ */
+export const CHECKOUT_CARRIERS: readonly string[] = ['UPS']
+
 export const LOCAL_DELIVERY_LABEL = 'Local delivery'
 export const FREIGHT_LABEL = 'Freight delivery'
 
@@ -22,6 +29,8 @@ const MAX_AMOUNT_CENTS = 99_999_999
 
 export type PriceInput = {
   lines: readonly ShippedLine[]
+  /** The items' subtotal, price times quantity over the lines, before any discount, tax or delivery: what local delivery's free-from amount is compared with. */
+  subtotalCents: number
   address: RateAddress
   settings: ShippingSettings
   quote: ShippoQuote
@@ -35,10 +44,21 @@ export type PriceInput = {
 /** A carrier's or service's name as the customer reads it: UPS writes `2nd Day Air®`; the mark is dropped. */
 const plain = (name: string) => name.replace(/[®™℠]/g, '').replace(/\s+/g, ' ').trim()
 
-/** The rates of an answer as offers: USD, whole positive cents, the cheapest of each carrier and service, handling added, the three cheapest. */
+/** A carrier's name with case, spaces and marks taken out: how two spellings of one carrier are told to be the same. */
+const carrierKey = (name: string) => plain(name).replace(/\s/g, '').toLowerCase()
+const OFFERED = new Set(CHECKOUT_CARRIERS.map(carrierKey))
+/** Whether the checkout offers this carrier: its whole name is one of CHECKOUT_CARRIERS (USPS is not UPS, nor is another carrier whose name starts with it). */
+const offered = (carrier: string) => OFFERED.has(carrierKey(carrier))
+
+/**
+ * The rates of an answer as offers: only the carriers the checkout offers (every other rate is dropped first), USD,
+ * whole positive cents, the cheapest of each carrier and service, handling added, the three cheapest. Each offer says
+ * the handling that is in its amount (`handlingCents`): with none, the charge is the carrier's own and is not taxed.
+ */
 export function carrierOffers(rates: readonly ShippoRate[], handlingCents: number): CarrierOfferDraft[] {
   const cheapest = new Map<string, ShippoRate>()
   for (const rate of rates) {
+    if (!offered(rate.carrier)) continue
     if (rate.currency !== 'USD' || !Number.isInteger(rate.amountCents) || rate.amountCents <= 0) continue
     const key = `${plain(rate.carrier)}\u0000${plain(rate.service)}`
     const held = cheapest.get(key)
@@ -50,7 +70,7 @@ export function carrierOffers(rates: readonly ShippoRate[], handlingCents: numbe
     const amountCents = rate.amountCents + handlingCents
     if (label.length > 100 || amountCents > MAX_AMOUNT_CENTS) continue
     const days = rate.estimatedDays !== null && Number.isInteger(rate.estimatedDays) && rate.estimatedDays >= 1 && rate.estimatedDays <= 365 ? rate.estimatedDays : null
-    offers.push({ kind: 'carrier', label, amountCents, ...(days === null ? {} : { minDays: days, maxDays: days }), carrier: rate.carrier, serviceToken: rate.serviceToken })
+    offers.push({ kind: 'carrier', label, amountCents, ...(days === null ? {} : { minDays: days, maxDays: days }), carrier: rate.carrier, serviceToken: rate.serviceToken, handlingCents })
     if (offers.length === CARRIER_OFFERS) break
   }
   return offers
@@ -88,8 +108,10 @@ export function nothingToOfferLine(parcels: number, tries: readonly Try[]): stri
  * that makes no offer, a network error, a 5xx) while at least SECOND_TRY_NEEDS_MS of the call's time are left and
  * the caller has not given up. Never a third time. Shippo's answer sometimes comes back without a carrier's rates
  * (seen on its test key, 2026-12-21: 4 of 12 quotes for two boxes had none, and the same cart priced a minute
- * before and after), and two boxes have no USPS rate, so one such answer left a customer with nothing to pay for.
- * The offers are those of the try that answered with them. With none, one line is logged.
+ * before and after), so one such answer left a customer with nothing to pay for. An answer that holds only rates
+ * the checkout does not offer (another carrier's) is such an answer too. The offers are those of the try that
+ * answered with them. With none, one line is logged: it counts every carrier's rates, offered or not, so the logs
+ * show what was dropped.
  */
 async function askCarrier(quote: ShippoQuote, shipment: Shipment, handlingCents: number, input: Pick<PriceInput, 'signal' | 'budget' | 'log'>): Promise<CarrierOfferDraft[]> {
   const tries: Try[] = []
@@ -115,16 +137,18 @@ async function askCarrier(quote: ShippoQuote, shipment: Shipment, handlingCents:
  * The offers for a cart sent to an address, in the order they are offered, or `no_rates`.
  *
  * - A line whose shipping is not set, or no ship-from: `no_rates`.
- * - Local delivery, when it is on, the address is in the ship-from's state, and both ZIPs are in the table and within the radius (at it counts): one offer at its fee.
+ * - Local delivery, when it is on, the address is in the ship-from's state, and both ZIPs are in the table and within the radius (at it counts): one offer at its fee,
+ *   or at $0 when the setting has a free-from amount and the items' subtotal is that amount or more (`localDeliveryFeeCents`).
  * - Any freight line: one freight offer, the sum of price times quantity over the freight lines (a sum no offer can hold: `no_rates`); parcel lines ride
  *   with it free; no carrier is asked.
- * - Otherwise one quote for every box of every line (at most 20); the three cheapest, handling added.
+ * - Otherwise one quote for every box of every line (at most 20); the three cheapest of the carriers the checkout
+ *   offers (CHECKOUT_CARRIERS), handling added. Only other carriers' rates is nothing to offer, as an empty answer is.
  * - A carrier that fails, is slow, or answers nothing usable is asked once more when the call's time allows
  *   (askCarrier), and then adds no offer, with one line logged (counts and classes only). Local delivery is still
  *   offered when it applies; with no offer at all the answer is `no_rates`.
  */
 export async function priceShipping(input: PriceInput): Promise<Quote> {
-  const { lines, address, settings, quote, signal, budget, log } = input
+  const { lines, subtotalCents, address, settings, quote, signal, budget, log } = input
   const { shipFrom, localDelivery, handling } = settings
   if (lines.length === 0 || shipFrom === null) return 'no_rates'
   const shipping = lines.map((line) => line.shipping)
@@ -136,7 +160,7 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
     const miles = zipDistanceMiles(shipFrom.zip, address.postal_code)
     // A ZIP typed with another state than the studio's is not local, whatever the table says of the ZIP
     const sameState = address.state.trim().toUpperCase() === shipFrom.state.trim().toUpperCase()
-    if (sameState && miles !== 'unknown' && miles <= localDelivery.radiusMiles) offers.push({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: localDelivery.feeCents })
+    if (sameState && miles !== 'unknown' && miles <= localDelivery.radiusMiles) offers.push({ kind: 'local_delivery', label: LOCAL_DELIVERY_LABEL, amountCents: localDeliveryFeeCents(localDelivery, subtotalCents) })
   }
 
   let freightCents = 0

@@ -31,6 +31,12 @@ test('at most five: the cheapest are kept, and local delivery is never the one c
   expect(orderOffers(withLocal).map((offer) => offer.label)).toEqual(['Local', 'a', 'b', 'c', 'd'])
 })
 
+test('a draft may say the handling in its amount: whole cents from 0, or nothing', () => {
+  expect(validDraft({ ...carrier('Ground', 100), handlingCents: 0 })).toBe(true)
+  expect(validDraft({ ...carrier('Ground', 825), handlingCents: 725 })).toBe(true)
+  for (const bad of [-1, 1.5, Number.NaN]) expect(validDraft({ ...carrier('Ground', 100), handlingCents: bad }), String(bad)).toBe(false)
+})
+
 test('a draft Stripe could not take is not valid', () => {
   expect(validDraft(carrier('Ground', 0))).toBe(true)
   expect(validDraft({ ...carrier('Ground', 100), minDays: 3, maxDays: 5 })).toBe(true)

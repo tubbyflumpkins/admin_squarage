@@ -75,7 +75,7 @@ describe('Local delivery', () => {
 
   test('says what it does, true to the rule, with the state by name and the distance as typed', async () => {
     wrap(<LocalDeliveryCard localDelivery={{ enabled: true, radiusMiles: 25, feeCents: 4500 }} shipFrom={known} />)
-    expect(screen.getByText('Offered to addresses in California within 25 miles of the ship-from ZIP, measured in a straight line.')).toBeInTheDocument()
+    expect(screen.getByText('$45 for every order. Offered to addresses in California within 25 miles of the ship-from ZIP, measured in a straight line.')).toBeInTheDocument()
     await userEvent.clear(screen.getByLabelText('Distance'))
     await userEvent.type(screen.getByLabelText('Distance'), '40')
     expect(screen.getByText(/within 40 miles of the ship-from ZIP/)).toBeInTheDocument()
@@ -109,6 +109,19 @@ describe('Local delivery', () => {
     unmount()
     wrap(<LocalDeliveryCard localDelivery={null} shipFrom={null} />)
     expect(screen.getByText('Set where it ships from first. Local delivery is measured from that ZIP.')).toBeInTheDocument()
+  })
+
+  test('free from an amount: the field, and the rule said plainly under it', async () => {
+    wrap(<LocalDeliveryCard localDelivery={{ enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: 25_000 }} shipFrom={known} />)
+    expect(screen.getByLabelText('Free from')).toHaveValue('$250')
+    expect(screen.getByText(/^Free for orders of \$250 or more\. \$20 below that\. Offered to addresses in California within 10 miles/)).toBeInTheDocument()
+    await userEvent.clear(screen.getByLabelText('Free from'))
+    expect(screen.getByText(/^\$20 for every order\. Offered to addresses/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(vi.mocked(saveLocalDelivery).mock.calls.at(-1)).toEqual([{ enabled: true, radiusMiles: 10, feeCents: 2000 }])
+    await userEvent.type(screen.getByLabelText('Free from'), '300')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(vi.mocked(saveLocalDelivery).mock.calls.at(-1)).toEqual([{ enabled: true, radiusMiles: 10, feeCents: 2000, freeFromCents: 30_000 }])
   })
 
   test('saving sends on or off, the miles and the fee in cents', async () => {

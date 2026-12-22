@@ -160,6 +160,16 @@ describe('planShippingCopy', () => {
     expect(plan.settings.find((s) => s.key === 'ship_from')).toMatchObject({ outcome: 'never', setOnTarget: false })
   })
 
+  test('local delivery with a free-from amount is copied whole, as stored; one whose amount is not valid is not copied', () => {
+    const s = source()
+    s.settings.local_delivery = '{"enabled":true,"radiusMiles":10,"feeCents":2000,"freeFromCents":25000}'
+    expect(planShippingCopy(s, target()).settingWrites).toContainEqual({ key: 'local_delivery', value: '{"enabled":true,"radiusMiles":10,"feeCents":2000,"freeFromCents":25000}' })
+    s.settings.local_delivery = '{"enabled":true,"radiusMiles":10,"feeCents":2000,"freeFromCents":0}'
+    const plan = planShippingCopy(s, target())
+    expect(plan.settingWrites.map((write) => write.key)).toEqual(['shipping_handling'])
+    expect(plan.settings.find((x) => x.key === 'local_delivery')).toMatchObject({ outcome: 'unreadable' })
+  })
+
   test('a setting the target holds is left alone; one the source cannot read is not copied', () => {
     const s = source()
     s.settings.shipping_handling = '{"cents":-1}'

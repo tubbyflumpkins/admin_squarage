@@ -6,7 +6,7 @@ import { z } from 'zod'
 
 /** Where parcels are sent from: the studio. Read by the rate source for Shippo, and for the ZIP that local delivery is measured from. */
 export const SHIP_FROM_KEY = 'ship_from'
-/** Local delivery near the studio: whether it is offered, how far, and its fee. */
+/** Local delivery near the studio: whether it is offered, how far, its fee, and the order amount from which it is free. */
 export const LOCAL_DELIVERY_KEY = 'local_delivery'
 /** An amount added to every carrier offer. */
 export const HANDLING_KEY = 'shipping_handling'
@@ -33,12 +33,35 @@ export type ShipFrom = z.infer<typeof shipFromSchema>
 
 export const MAX_RADIUS_MILES = 500
 export const MAX_FEE_CENTS = 1_000_000
+/** The largest amount an order can come to (an offer's own limit, rates.ts): no free-from amount is above it. */
+export const MAX_FREE_FROM_CENTS = 99_999_999
+const FREE_FROM_EMPTY = 'Enter an amount above $0, or leave it empty.'
 export const localDeliverySchema = z.strictObject({
   enabled: z.boolean({ error: 'Turn it on or off.' }),
   radiusMiles: z.number({ error: 'Enter the distance in miles.' }).gt(0, 'Enter a distance above 0.').max(MAX_RADIUS_MILES, `Keep the distance to ${MAX_RADIUS_MILES} miles or less.`),
   feeCents: z.number({ error: 'Enter the fee.' }).int('Enter the fee in whole cents.').min(0, 'The fee cannot be below 0.').max(MAX_FEE_CENTS, 'That fee is too high.'),
+  // Optional, added 2026-12-21: the items' subtotal from which local delivery is free. Left out (as in every row
+  // stored before it), the fee applies to every order.
+  freeFromCents: z.number({ error: FREE_FROM_EMPTY }).int('Enter the amount in whole cents.').min(1, FREE_FROM_EMPTY).max(MAX_FREE_FROM_CENTS, 'That amount is too high.').optional(),
 })
 export type LocalDelivery = z.infer<typeof localDeliverySchema>
+
+/**
+ * What local delivery costs an order: nothing when a free-from amount is set and the items' subtotal (before any
+ * discount, tax or delivery) is that amount or more; the fee otherwise. "$250 or more" is free, not only above it.
+ */
+export function localDeliveryFeeCents(setting: Pick<LocalDelivery, 'feeCents' | 'freeFromCents'>, subtotalCents: number): number {
+  return setting.freeFromCents !== undefined && subtotalCents >= setting.freeFromCents ? 0 : setting.feeCents
+}
+
+const dollarsOf = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: cents % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`
+
+/** The rule in a sentence, as the Settings card says it under the fields. */
+export function localDeliveryWords(setting: Pick<LocalDelivery, 'feeCents' | 'freeFromCents'>): string {
+  if (setting.feeCents === 0) return 'A fee of $0 shows as Free.'
+  if (setting.freeFromCents === undefined) return `${dollarsOf(setting.feeCents)} for every order.`
+  return `Free for orders of ${dollarsOf(setting.freeFromCents)} or more. ${dollarsOf(setting.feeCents)} below that.`
+}
 
 export const MAX_HANDLING_CENTS = 100_000
 export const handlingSchema = z.strictObject({

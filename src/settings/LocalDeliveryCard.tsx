@@ -12,7 +12,7 @@ import { useToast } from '@/kit/Toast'
 import { stateName } from '@/shipping/states'
 import { useAction } from '@/lib/useAction'
 import { saveLocalDelivery } from './actions'
-import { MAX_RADIUS_MILES, type LocalDelivery } from './shippingValues'
+import { MAX_RADIUS_MILES, localDeliveryWords, type LocalDelivery } from './shippingValues'
 
 /** What a first save starts from: off, near, free. */
 const START = { enabled: false, radiusMiles: 10, feeCents: 0 }
@@ -21,7 +21,8 @@ const START = { enabled: false, radiusMiles: 10, feeCents: 0 }
 export type ShipFromForDelivery = { state: string; zip: string; zipKnown: boolean } | null
 
 /**
- * Local delivery near the studio: on or off, how far in miles, and its fee (0 allowed, which is free). Said as
+ * Local delivery near the studio: on or off, how far in miles, its fee (0 allowed, which is free), and an optional
+ * order amount from which it is free (the items' subtotal, before any discount, tax or delivery). Said as
  * the rule works: an address in the ship-from's state, within the radius of the ship-from's ZIP, in a straight line.
  */
 export default function LocalDeliveryCard({ localDelivery, shipFrom }: { localDelivery: LocalDelivery | null; shipFrom: ShipFromForDelivery }) {
@@ -33,11 +34,13 @@ function LocalDeliveryForm({ localDelivery, shipFrom }: { localDelivery: LocalDe
   const [enabled, setEnabled] = useState((localDelivery ?? START).enabled)
   const [radius, setRadius] = useState<number | null>((localDelivery ?? START).radiusMiles)
   const [fee, setFee] = useState<number | null>((localDelivery ?? START).feeCents)
+  const [freeFrom, setFreeFrom] = useState<number | null>(localDelivery?.freeFromCents ?? null)
   const save = useAction(saveLocalDelivery, { onDone: () => toast.show('Local delivery saved.') })
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    void save.run({ enabled, radiusMiles: radius, feeCents: fee })
+    // An empty Free from is left out, so the stored row is what it was before the field existed
+    void save.run({ enabled, radiusMiles: radius, feeCents: fee, ...(freeFrom === null ? {} : { freeFromCents: freeFrom }) })
   }
 
   const where = shipFrom === null ? 'the ship-from state' : stateName(shipFrom.state)
@@ -51,10 +54,13 @@ function LocalDeliveryForm({ localDelivery, shipFrom }: { localDelivery: LocalDe
           <div className="w-36">
             <MoneyField label="Fee" name="feeCents" cents={fee} onChange={setFee} required error={save.fields.feeCents} />
           </div>
+          <div className="w-36">
+            <MoneyField label="Free from" name="freeFromCents" cents={freeFrom} onChange={setFreeFrom} error={save.fields.freeFromCents} />
+          </div>
         </div>
         <Text size="sm" tone="muted">
           {enabled
-            ? `${fee === 0 ? 'A fee of $0 shows as Free. ' : ''}Offered to addresses in ${where} within ${radius ?? '…'} miles of the ship-from ZIP, measured in a straight line.`
+            ? `${fee === null ? '' : `${localDeliveryWords({ feeCents: fee, ...(freeFrom === null ? {} : { freeFromCents: freeFrom }) })} `}Offered to addresses in ${where} within ${radius ?? '…'} miles of the ship-from ZIP, measured in a straight line.`
             : 'Off. No local delivery is offered.'}
         </Text>
         {shipFrom === null && <Notice tone="neutral">Set where it ships from first. Local delivery is measured from that ZIP.</Notice>}
