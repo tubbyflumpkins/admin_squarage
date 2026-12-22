@@ -1,10 +1,11 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { newStatusToken } from '@/store/checkout'
+import { orderNumber } from '@/orders/order'
 import { PAY_CHANGED } from '@/payments/payWords'
 import { E2E_NO_PUBLISHABLE_PORT, E2E_STORE_API_SECRET, E2E_STORE_SITE_URL } from '../../scripts/e2eEnv'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import { fakeStripe, formOf } from './fakeStripe'
-import { makeOrder } from './orders'
+import { card, makeOrder } from './orders'
 import { sessionCookie } from './session'
 import { deliver, eventBody, sessionObject, unique } from './stripeEvents'
 import { admin } from './users'
@@ -31,6 +32,8 @@ test.beforeEach(async () => {
   await fakeStripe.reset()
 })
 test.afterEach(async () => {
+  // (one test here has the fake send refund events: off again before any other spec runs)
+  await fakeStripe.reset()
   await deleteOrdersNamed(PREFIX)
   await database()`delete from stripe_events where left(id, length(${EVENT_PREFIX})) = ${EVENT_PREFIX}`
 })
@@ -212,6 +215,59 @@ test("a pickup with a typed amount: the session is handed out only when Stripe m
   const open = await openSessions()
   expect(open).toHaveLength(1)
   expect((await storedOf(pickup.id)).session).toBe(open[0])
+})
+
+// Where paying on the website meets Refund (the merge of the two): the payment made on the website's page is the
+// order's own stored payment, so the office refunds it from the order's page like any other payment of Stripe's
+test("an order paid on the website's page is refunded from the order's page: the same stored payment, the receipt says so, and no second confirmation", async ({ request, page, context, baseURL }) => {
+  const order = await officeOrder()
+  const sessionId = await (async () => {
+    expect((await start(request, order.token)).status).toBe(200)
+    expect((await address(request, order.token)).status).toBe(200)
+    return (await storedOf(order.id)).session!
+  })()
+  const pay = { orderId: order.id, session: sessionId, intent: `pi_e2ePaySite${unique()}`, amount: SUBTOTAL + TAX + SHIPPING }
+  await fakeStripe.session(sessionId, 'complete')
+  // The fake holds the payment the session made, as Stripe would, and holds its refund events until told
+  await fakeStripe.payment({ intent: pay.intent, amount: pay.amount, orderId: order.id })
+  await fakeStripe.sendsExpired(baseURL, 'held', EVENT_PREFIX)
+  const paid = event('checkout.session.completed', sessionObject(pay, 'paid', { email: PAYER, street: '12 Invented Street' }))
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await storedOf(order.id)).toMatchObject({ paid: true, via: 'stripe', took: pay.amount })
+  expect(await emailsOf(order.id)).toEqual([{ kind: 'confirmation', to: PAYER, status: 'queued' }])
+
+  // The office's page: paid by Stripe, and Refund is offered for all of it
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  await page.goto(`/orders/${order.id}`)
+  const receipt = card(page, 'Receipt')
+  const state = receipt.getByRole('group', { name: 'Payment', exact: true })
+  await expect(state).toHaveText('PaidPaid by Stripe today.')
+  await receipt.getByRole('button', { name: 'Refund', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: `Refund $1,475.00 on order ${orderNumber(order.number)}?` })
+  // (the field shows whole dollars without cents; the title and the button always show them)
+  await expect(dialog.getByLabel('Amount')).toHaveValue('$1,475')
+  await dialog.getByRole('button', { name: 'Refund $1,475.00' }).click()
+  await expect(receipt.getByText('Refund of $1,475.00 sent. It shows here once Stripe confirms it.')).toBeVisible()
+
+  // One refund at Stripe, of the payment the website's page made, for this order; admin wrote nothing itself
+  expect((await fakeStripe.refunds()).map((one) => ({ amount: one.amount, own: one.intent === pay.intent && one.orderId === order.id }))).toEqual([{ amount: pay.amount, own: true }])
+  const refundedOf = async () => Number((await database()`select coalesce(refunded_cents, 0) as n from orders where id = ${order.id}`)[0].n)
+  expect(await refundedOf()).toBe(0)
+  expect((await fakeStripe.deliverHeld()).map((sent) => sent.status)).toEqual([200])
+  expect(await refundedOf()).toBe(pay.amount)
+  await expect(state).toHaveText('RefundedPaid by Stripe today. Refunded $1,475.00 today.', { timeout: 15_000 })
+
+  // The order is still the paid order (a refund cancels nothing), and the customer's receipt on the website says refunded
+  expect(await storedOf(order.id)).toMatchObject({ paid: true, via: 'stripe', took: pay.amount })
+  expect((await statusOf(request, order.statusToken, '2')).body).toMatchObject({ state: 'refunded', number: order.number })
+  // The link stays closed: a refunded order is not paid again through it
+  expect(await start(request, order.token)).toMatchObject({ status: 409, body: { problem: 'closed', statusToken: order.statusToken } })
+  expect(await openSessions()).toEqual([])
+  // The refund's event queued no email and sent none: still the one confirmation, and the paid event again changes nothing
+  expect(await emailsOf(order.id)).toEqual([{ kind: 'confirmation', to: PAYER, status: 'queued' }])
+  expect(await deliver(request, paid.body)).toBe(200)
+  expect(await emailsOf(order.id)).toEqual([{ kind: 'confirmation', to: PAYER, status: 'queued' }])
+  expect(await refundedOf()).toBe(pay.amount)
 })
 
 test('the order changes: its old session is closed and the next start makes one for the order as it is; the shipping call never writes to a session of the order as it was', async ({ request }) => {

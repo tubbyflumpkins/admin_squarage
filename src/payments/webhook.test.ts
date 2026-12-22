@@ -177,6 +177,21 @@ describe("the payer's confirmation, for an order paid through a pay link", () =>
     }
   })
 
+  test("a refund's event, recorded or sent again, never asks for the confirmation to be sent: only a payment does", async () => {
+    const refund = ['charge.refunded', { id: 'ch_unitInvented', currency: 'usd', payment_intent: 'pi_unitInvented', amount_refunded: 100, metadata: { order_id: 'e2e-invented-order' } }] as const
+    // Recorded: the order's number is known to the batch, and still nothing is handed to the mail
+    const orderNumber = vi.fn(async () => 12)
+    const first = deps(answering({ outcome: 'refunded', number: 12 }), { orderNumber })
+    const payload = body(...refund)
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), first.stand)).toEqual({ status: 200 })
+    // Again (Stripe retries): a duplicate of a refund is not a duplicate of a payment, so the order's number is not even read
+    const again = deps(() => {
+      throw Object.assign(new Error('division by zero'), { code: '22012' })
+    }, { orderNumber })
+    expect(await handleWebhook(payload, testSignatureHeader(payload, SECRET), reader(), again.stand)).toEqual({ status: 200 })
+    expect(orderNumber).not.toHaveBeenCalled()
+  })
+
   test('a session with no email on it: the order\'s own typed email is the one mailed, and a row is queued only if there is one', async () => {
     const { stand, sent } = deps()
     const payload = body('checkout.session.completed', session({ customer_details: null }))
