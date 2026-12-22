@@ -88,8 +88,12 @@ export type Shipment = { from: QuoteFrom; to: QuoteTo; parcels: readonly Parcel[
 /** A rate, as the rule reads it: the carrier and service named, the service's token (what a later label purchase names), the price in whole cents, USD, and the days when Shippo gives them. */
 export type ShippoRate = { carrier: string; service: string; serviceToken: string; amountCents: number; currency: 'USD'; estimatedDays: number | null }
 
-/** What a quote answered: the rates that can be used, and how many messages Shippo sent with them (why a carrier gave none). The messages are counted, never kept: their text is Shippo's and may quote the address. */
-export type ShippoAnswer = { rates: ShippoRate[]; messages: number }
+/**
+ * What a quote answered: the rates that can be used, and how many messages Shippo sent with them (why a carrier gave
+ * none). The messages are counted, never kept: their text is Shippo's and may quote the shipment. `busy`: the
+ * carriers that said, in a message, that they could not answer now (busyCarriers), by name only. Left out or empty: none did.
+ */
+export type ShippoAnswer = { rates: ShippoRate[]; messages: number; busy?: readonly string[] }
 
 /** Asks for rates for a shipment. Throws ShippoError. The signal ends the wait. */
 export type ShippoQuote = (shipment: Shipment, signal?: AbortSignal) => Promise<ShippoAnswer>
@@ -106,6 +110,27 @@ export function parseCents(amount: unknown): number | null {
 }
 
 const text = (value: unknown, max = 100): string | null => (typeof value === 'string' && value.trim() !== '' && value.length <= max ? value.trim() : null)
+
+/**
+ * The carriers that said they could not answer now, each once, in the order met: a message whose code is UPS's 10429
+ * or whose words are "too many requests", or one that says the carrier timed out. Shippo relays these with status
+ * SUCCESS and no rate of that carrier (seen on its test key, 2026-12-22: UPS, twice in one answer). It is not "no
+ * rate for this shipment": the same shipment priced when asked again later. Only the carrier's name leaves, and only
+ * a plain short one; the words do not.
+ */
+export function busyCarriers(messages: unknown): string[] {
+  if (!Array.isArray(messages)) return []
+  const found: string[] = []
+  for (const item of messages) {
+    if (typeof item !== 'object' || item === null) continue
+    const { source, code, text: words } = item as { source?: unknown; code?: unknown; text?: unknown }
+    if (typeof source !== 'string' || !/^[A-Za-z][A-Za-z0-9 ]{0,19}$/.test(source)) continue
+    const said = typeof words === 'string' ? words : ''
+    if (String(code ?? '') !== '10429' && !/too many requests|timed out/i.test(said)) continue
+    if (!found.includes(source)) found.push(source)
+  }
+  return found
+}
 
 /** One rate of an answer, or null when it is not one we can use (no carrier or service, an amount that is not cents, not USD). */
 function rateOf(raw: unknown): ShippoRate | null {
@@ -179,7 +204,7 @@ export async function quoteShipment(shipment: Shipment, signal?: AbortSignal, op
   const rates = typeof answer === 'object' && answer !== null ? (answer as { rates?: unknown }).rates : undefined
   if (!Array.isArray(rates)) throw new ShippoError('malformed', status)
   const messages = (answer as { messages?: unknown }).messages
-  return { rates: rates.map(rateOf).filter((rate): rate is ShippoRate => rate !== null), messages: Array.isArray(messages) ? messages.length : 0 }
+  return { rates: rates.map(rateOf).filter((rate): rate is ShippoRate => rate !== null), messages: Array.isArray(messages) ? messages.length : 0, busy: busyCarriers(messages) }
 }
 
 // ---------------------------------------------------------------------------------------------------------

@@ -3,7 +3,7 @@ import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { startFakeShippo } from '../../scripts/fakeShippo'
 import { RATE_BUDGET_MS } from './rates'
-import { CUSTOMER_PLACEHOLDER_NAME, SHIPPO_TIMEOUT_MS, ShippoError, failureClass, guardedKey, parseCents, quoteShipment, type Shipment } from './shippo'
+import { CUSTOMER_PLACEHOLDER_NAME, SHIPPO_TIMEOUT_MS, ShippoError, busyCarriers, failureClass, guardedKey, parseCents, quoteShipment, type Shipment } from './shippo'
 
 const TEST = 'shippo_test_fakekey123'
 const LIVE = 'shippo_live_fakekey123'
@@ -74,6 +74,32 @@ describe('cents', () => {
   })
 })
 
+describe('the carriers that could not say', () => {
+  const said = (source: unknown, code: unknown, text: unknown) => ({ source, code, text })
+  test('UPS\'s 10429, by its code or by its words, and a time-out', () => {
+    expect(busyCarriers([said('UPS', '10429', 'Hard: Too Many Requests')])).toEqual(['UPS'])
+    expect(busyCarriers([said('UPS', 10429, '')])).toEqual(['UPS'])
+    expect(busyCarriers([said('UPS', '', 'too many requests')])).toEqual(['UPS'])
+    expect(busyCarriers([said('USPS', '', 'USPS: The request timed out.'), said('UPS', '10429', 'Hard: Too Many Requests'), said('UPS', '10429', 'Hard: Too Many Requests')])).toEqual(['USPS', 'UPS'])
+  })
+
+  test('a message that says why there is no rate names no one: an account that does not serve the shipment, a refused option, a notice', () => {
+    expect(busyCarriers([
+      said('Shippo', '', "Carrier account shippo_x_account doesn't support one or more shipment options"),
+      said('UPS', '', 'Shipment origin is out of service area for UPS Master account from CA'),
+      said('UPS', '111261', 'Hard: The requested option is unavailable with the selected service.'),
+      said('UPS', '119070', 'RatedShipmentAlert: A Large Package indicator has automatically been set on applicable package(s).'),
+      said('USPS', '', 'An error occurred while processing the request: Bad Request'),
+    ])).toEqual([])
+  })
+
+  test('what is not a list of messages, a message with no carrier, and a carrier whose name is not a plain short word, name no one', () => {
+    expect(busyCarriers(undefined)).toEqual([])
+    expect(busyCarriers('Too Many Requests')).toEqual([])
+    expect(busyCarriers([null, 'Too Many Requests', said(undefined, '10429', 'Too Many Requests'), said('1 Test St, Austin', '10429', 'Too Many Requests'), said('x'.repeat(40), '10429', '')])).toEqual([])
+  })
+})
+
 describe('a quote, against the fake Shippo', () => {
   let server: Server
   let env: { [name: string]: string }
@@ -120,12 +146,22 @@ describe('a quote, against the fake Shippo', () => {
 
   test('no rates is an empty list, not an error', async () => {
     await control('answer', { mode: 'norates' })
-    expect(await quoteShipment(shipment, undefined, { env })).toEqual({ rates: [], messages: 0 })
-    // Shippo's messages (why a carrier gave no rate) are counted, never read: their text is not kept
+    expect(await quoteShipment(shipment, undefined, { env })).toEqual({ rates: [], messages: 0, busy: [] })
+    // Shippo's messages (why a carrier gave no rate) are counted, never kept: their text is not in the answer.
+    // A carrier that timed out is named busy: it could not say, which is not "no rate for this address"
     await control('answer', { mode: 'noratesbusy' })
-    const busy = await quoteShipment(shipment, undefined, { env })
-    expect(busy.messages).toBe(1)
-    expect(JSON.stringify(busy)).not.toMatch(/timed|UPS/)
+    const slow = await quoteShipment(shipment, undefined, { env })
+    expect(slow).toEqual({ rates: [], messages: 1, busy: ['UPS'] })
+    expect(JSON.stringify(slow)).not.toMatch(/timed/)
+  })
+
+  // Seen on Shippo's test key, 2026-12-22: status SUCCESS, no rates, and among 14 messages two of UPS's with code
+  // 10429, "Hard: Too Many Requests". The next quote for the same boxes and address priced.
+  test('a carrier that answers "too many requests" in place of rates is named busy, once, and its words are not kept', async () => {
+    await control('answer', { mode: 'noratestoomany' })
+    const answer = await quoteShipment(shipment, undefined, { env })
+    expect(answer).toEqual({ rates: [], messages: 4, busy: ['UPS'] })
+    expect(JSON.stringify(answer)).not.toMatch(/Too Many|10429|out of service|support/)
   })
 
   test.each([
