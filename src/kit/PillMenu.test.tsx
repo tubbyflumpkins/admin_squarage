@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Dialog from './Dialog'
 import List from './List'
-import PillMenu, { type PillChoice } from './PillMenu'
+import PillMenu, { opensUp, type PillChoice } from './PillMenu'
 
 const steps = (current: string, onSelect: (key: string) => void = () => {}): PillChoice[] =>
   [['placed', 'Placed', 'neutral'], ['making', 'In production', 'blue'], ['built', 'Built', 'orange'], ['shipped', 'Shipped...', 'blue']].map(([key, label, tone]) => ({
@@ -186,4 +186,55 @@ test('its Escape is its own: a dialog around it stays open', async () => {
   await userEvent.keyboard('{Escape}')
   expect(screen.queryByRole('menu')).toBeNull()
   expect(onClose).not.toHaveBeenCalled()
+})
+
+test('the menu is not announced as a dialog: nothing around it has that role (the Popover keeps it for its other users)', async () => {
+  render(<PillMenu label="Status of order #0102" tone="blue" choices={steps('making')}>In production</PillMenu>)
+  await userEvent.click(pill())
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByRole('menu').closest('[role="dialog"]')).toBeNull()
+})
+
+describe('where the menu opens', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  test('above its pill only when it does not fit below it in the window and does fit above', () => {
+    // a window 800 tall, a menu 200 tall, 8px from its pill
+    expect(opensUp({ top: 300, bottom: 322 }, 200, 800)).toBe(false)
+    expect(opensUp({ top: 570, bottom: 592 }, 200, 800)).toBe(false) // 592 + 8 + 200 = 800: it just fits
+    expect(opensUp({ top: 571, bottom: 593 }, 200, 800)).toBe(true)
+    expect(opensUp({ top: 760, bottom: 782 }, 200, 800)).toBe(true)
+    // no room either way (a short window): it stays below, where the page can scroll to it
+    expect(opensUp({ top: 150, bottom: 172 }, 200, 300)).toBe(false)
+    expect(opensUp({ top: 208, bottom: 230 }, 200, 300)).toBe(true) // 208 - 8 - 200 = 0: it just fits above
+  })
+
+  /** Draws the pill as if it sat at `top` in a window 800 tall, with a menu 200 tall, and opens it. */
+  async function openAt(top: number) {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(200)
+    vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect').mockReturnValue({ top, bottom: top + 22, left: 0, right: 80, width: 80, height: 22, x: 0, y: top, toJSON: () => ({}) })
+    vi.stubGlobal('innerHeight', 800)
+    render(<PillMenu label="Status of order #0102" tone="blue" choices={steps('making')}>In production</PillMenu>)
+    await userEvent.click(pill())
+    return screen.getByRole('menu').parentElement?.parentElement as HTMLElement
+  }
+
+  test('with room below it opens below its pill', async () => {
+    const panel = await openAt(300)
+    expect(panel.className).toContain('top-full')
+    expect(panel.className).not.toContain('bottom-full')
+    vi.unstubAllGlobals()
+  })
+
+  test('on the last rows of a window it opens above its pill, and the keys work the same', async () => {
+    const panel = await openAt(760)
+    expect(panel.className).toContain('bottom-full')
+    expect(panel.className).not.toMatch(/(^| )top-full( |$)/)
+    expect(screen.getByRole('menuitemradio', { name: 'In production' })).toHaveFocus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(screen.getByRole('menuitemradio', { name: 'Built' })).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    expect(pill()).toHaveFocus()
+    vi.unstubAllGlobals()
+  })
 })

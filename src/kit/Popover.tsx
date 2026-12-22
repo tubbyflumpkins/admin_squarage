@@ -17,6 +17,8 @@ interface PopoverProps {
   sheet?: boolean;
   panelClassName?: string;
   className?: string;
+  /** The panel's role: a dialog, unless it only holds something that names itself (a menu), then null. */
+  panelRole?: 'dialog' | null;
   children: ReactNode;
 }
 
@@ -34,6 +36,7 @@ export default function Popover({
   sheet = true,
   panelClassName = '',
   className = '',
+  panelRole = 'dialog',
   children,
 }: PopoverProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -68,7 +71,7 @@ export default function Popover({
         <>
           {sheet && <div className="fixed inset-0 z-40 bg-squarage-black/20 lg:hidden" aria-hidden="true" onClick={onClose} />}
           <div
-            role="dialog"
+            role={panelRole ?? undefined}
             className={`${panel} flex flex-col overflow-hidden border border-gray-200 bg-white shadow-[0_20px_60px_rgba(51,51,51,0.18)] animate-popIn ${panelClassName}`}
           >
             {children}

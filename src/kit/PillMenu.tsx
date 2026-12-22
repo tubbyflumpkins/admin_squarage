@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import Pill, { pillShape, pillTones, type PillTone } from './Pill'
 import Popover from './Popover'
 import { focusRing } from './pillClasses'
@@ -29,6 +29,19 @@ const choiceClass =
 // The pill is 22px tall in a 44px row: its press area reaches 10px above and below it
 const reach = "relative before:absolute before:inset-x-0 before:-inset-y-2.5 before:content-['']"
 
+// The Popover's own gap between the pill and its panel (mt-2, mb-2)
+const GAP = 8
+
+/**
+ * Whether the menu opens above its pill: only when it does not fit below it in the window and does fit above
+ * (the last rows of a list). With room neither way it stays below, where the page can scroll to it.
+ */
+export function opensUp(pill: { top: number; bottom: number }, menuHeight: number, windowHeight: number): boolean {
+  const fitsBelow = pill.bottom + GAP + menuHeight <= windowHeight
+  const fitsAbove = pill.top - GAP - menuHeight >= 0
+  return !fitsBelow && fitsAbove
+}
+
 /**
  * A status tag that is pressed to change it: the kit's Pill in its tone with a small caret, opening a soft menu
  * of choices with the one it holds marked. For a row's status and its money on the Orders list, where a native
@@ -40,6 +53,9 @@ const reach = "relative before:absolute before:inset-x-0 before:-inset-y-2.5 bef
  * holds; arrows, Home and End move; Enter or Space picks; Escape closes it (and nothing around it) with focus
  * back on the pill; Tab or a press outside closes it. In a `List` row it goes in `trailing` or in a column marked
  * `control`, never in a plain column: there it would sit under the row's link.
+ *
+ * The menu opens below its pill, or above it when there is no room below in the window and there is above
+ * (opensUp), measured as it opens. Its panel has no role of its own: the menu names itself.
  */
 export default function PillMenu({
   label,
@@ -59,8 +75,18 @@ export default function PillMenu({
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const insideRef = useRef<HTMLDivElement>(null)
+  const [up, setUp] = useState(false)
   const noteId = useId()
   const close = useCallback(() => setOpen(false), [])
+
+  // Measured once it is drawn and before it is painted: the pill's place in the window and the menu's own height
+  // (its laid-out height, which the opening animation's scale does not change) say which way it opens
+  useLayoutEffect(() => {
+    const pill = buttonRef.current
+    const inside = insideRef.current
+    if (open && pill && inside) setUp(opensUp(pill.getBoundingClientRect(), inside.offsetHeight, window.innerHeight))
+  }, [open])
 
   // Opened, the choice it holds takes focus (the first, if it holds none of them), so the arrow keys work at once
   useEffect(() => {
@@ -108,7 +134,9 @@ export default function PillMenu({
       open={open}
       onClose={close}
       align={align}
+      side={up ? 'up' : 'down'}
       sheet={false}
+      panelRole={null}
       width="lg:w-max lg:min-w-[200px]"
       className="inline-flex"
       trigger={
@@ -130,28 +158,30 @@ export default function PillMenu({
         </button>
       }
     >
-      {choices.length > 0 && (
-        <div ref={listRef} role="menu" aria-label={label} aria-describedby={note ? noteId : undefined} className="flex flex-col p-1.5" onKeyDown={onMenuKey}>
-          {choices.map((choice) => (
-            <button key={choice.key} type="button" role="menuitemradio" aria-checked={choice.current === true} tabIndex={-1} onClick={() => choose(choice)} className={choiceClass}>
-              <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dotTones[choice.tone ?? 'neutral']}`} />
-              <span className="flex-1">{choice.label}</span>
-              {choice.current ? (
-                <svg data-pill-check="" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-squarage-black/50">
-                  <path d="M5 12.5l4.5 4.5L19 7.5" />
-                </svg>
-              ) : (
-                <span aria-hidden="true" className="size-4 shrink-0" />
-              )}
-            </button>
-          ))}
-        </div>
-      )}
-      {note && (
-        <p id={noteId} className={`max-w-[260px] px-4 py-2.5 text-[13px] text-squarage-black/60 ${choices.length > 0 ? 'border-t border-gray-100' : ''}`}>
-          {note}
-        </p>
-      )}
+      <div ref={insideRef}>
+        {choices.length > 0 && (
+          <div ref={listRef} role="menu" aria-label={label} aria-describedby={note ? noteId : undefined} className="flex flex-col p-1.5" onKeyDown={onMenuKey}>
+            {choices.map((choice) => (
+              <button key={choice.key} type="button" role="menuitemradio" aria-checked={choice.current === true} tabIndex={-1} onClick={() => choose(choice)} className={choiceClass}>
+                <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dotTones[choice.tone ?? 'neutral']}`} />
+                <span className="flex-1">{choice.label}</span>
+                {choice.current ? (
+                  <svg data-pill-check="" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-squarage-black/50">
+                    <path d="M5 12.5l4.5 4.5L19 7.5" />
+                  </svg>
+                ) : (
+                  <span aria-hidden="true" className="size-4 shrink-0" />
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+        {note && (
+          <p id={noteId} className={`max-w-[260px] px-4 py-2.5 text-[13px] text-squarage-black/60 ${choices.length > 0 ? 'border-t border-gray-100' : ''}`}>
+            {note}
+          </p>
+        )}
+      </div>
     </Popover>
   )
 }

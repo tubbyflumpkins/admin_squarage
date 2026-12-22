@@ -304,3 +304,45 @@ test('a file picker opens the browser picker, hands over the files, and takes th
   }
   await expect(demo.getByRole('button', { name: 'Add a drawing' })).toBeDisabled()
 })
+
+test('a pill menu opens below its pill, and above it when there is no room below in the window; it is a menu, not a dialog', async ({ page }) => {
+  await openKit(page)
+  const pill = page.getByRole('button', { name: /^Status of order #0102: / })
+  const menu = page.getByRole('menu', { name: 'Status of order #0102' })
+  const boxes = async () => {
+    const [button, list] = [await pill.boundingBox(), await menu.boundingBox()]
+    if (!button || !list) throw new Error('the pill or its menu is not drawn')
+    return { button, list, window: page.viewportSize()?.height ?? 0 }
+  }
+  /** Scrolls the page so the pill's top sits this far from the top of the window. */
+  const putAt = (top: number) => pill.evaluate((node, y) => window.scrollBy(0, node.getBoundingClientRect().top - y), top)
+
+  // With room below: under its pill, whole
+  await putAt(120)
+  await pill.click()
+  await expect(menu).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const below = await boxes()
+  expect(below.list.y).toBeGreaterThanOrEqual(below.button.y + below.button.height)
+  expect(below.list.y + below.list.height).toBeLessThanOrEqual(below.window)
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+
+  // On the last lines of the window: above its pill, whole, and the keys work the same
+  await putAt((page.viewportSize()?.height ?? 0) - 40)
+  await pill.click()
+  await expect(menu).toBeVisible()
+  const above = await boxes()
+  expect(above.button.y + above.button.height).toBeGreaterThan(above.window - 60)
+  expect(above.list.y + above.list.height).toBeLessThanOrEqual(above.button.y)
+  expect(above.list.y).toBeGreaterThanOrEqual(0)
+  await expect(page.getByRole('menuitemradio', { name: 'In production', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(pill).toBeFocused()
+
+  // Back where there is room, it opens below again
+  await putAt(120)
+  await pill.click()
+  const again = await boxes()
+  expect(again.list.y).toBeGreaterThanOrEqual(again.button.y + again.button.height)
+})
