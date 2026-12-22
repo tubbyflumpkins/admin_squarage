@@ -4,6 +4,7 @@ import { clientIp } from '@/email-capture/request'
 import { checkout, liveCheckoutDeps, type CheckoutAnswer } from '@/payments/checkout'
 import { payLimits } from '@/payments/limits'
 import { PROBLEM_WORDS } from '@/payments/payWords'
+import { arrivedThrough, payRedirect } from '@/payments/site'
 
 // The function limit, in seconds: up to four Stripe calls in turn (the open session read, an old one expired, a new one
 // made, one let go), each 10 s and one retry (src/payments/stripe.ts). A cut leaves at most a session Stripe expires
@@ -29,6 +30,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const now = Date.now()
   const busy = limits.checkout(clientIp(request.headers), now)
   if (busy) return json({ problem: busy.words }, 429, { 'Retry-After': String(busy.retryAfterSeconds) })
+  // Office orders are paid on the website once the pay link base is set (payRedirect): this page then only sends the
+  // customer there, so no session is made here. The words tell the page to reload, and the reload is the redirect.
+  if (payRedirect(token, arrivedThrough(request.headers)) !== null) return json({ problem: PROBLEM_WORDS.closed })
   let answer: CheckoutAnswer
   try {
     answer = await checkout(token, liveCheckoutDeps(() => limits.newSession(token, now)))

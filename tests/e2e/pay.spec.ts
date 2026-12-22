@@ -5,7 +5,7 @@ import { PAY_CHANGED, PAY_CLEARING, PAY_CLOSED, PAY_CONFIRMING, PAY_LOADING, PAY
 import { PAY_TOKEN, personTaskTitle } from '@/payments/payment'
 import { sessionGuard, sessionStill, storeSession } from '@/payments/statements'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
-import { E2E_NO_PUBLISHABLE_PORT, E2E_TAX_PICKUP_LOCATION } from '../../scripts/e2eEnv'
+import { E2E_NO_PUBLISHABLE_PORT, E2E_STORE_SITE_URL, E2E_TAX_PICKUP_LOCATION } from '../../scripts/e2eEnv'
 import { fakeStripe, formOf } from './fakeStripe'
 import { card, errorsOf, makeOrder, send } from './orders'
 import { sessionCookie } from './session'
@@ -668,12 +668,18 @@ test('the publishable key missing (the second server, the same build, the key bl
   const base = `http://127.0.0.1:${E2E_NO_PUBLISHABLE_PORT}`
   const token = tokenFor(23)
   const order = await linkedOrder(token)
-  const response = (await open(page, `${base}/pay/${token}`))!
+  // The second server's pay link base is the run's invented site, so its own pay page is a redirect there
+  // (pay-on-site.spec.ts). This page is asked for as a site that forwards /pay/* to it would ask: through the base's
+  // own host, which is served here as before.
+  const throughTheSite = { 'x-forwarded-host': new URL(E2E_STORE_SITE_URL).host }
+  await page.setExtraHTTPHeaders({ ...from(), ...throughTheSite })
+  const response = (await page.goto(`${base}/pay/${token}`))!
   expect(response.status()).toBe(404)
   await expect(page.getByText(PAY_CLOSED)).toBeVisible()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Payment link')
   await expect(standIn(page)).toHaveCount(0)
-  expect((await ask(request, token, base)).body).toEqual({ problem: PAY_CHANGED })
+  const asked = await request.post(`${base}/pay/${token}/checkout`, { headers: { ...from(), ...throughTheSite }, maxRedirects: 0 })
+  expect(await asked.json()).toEqual({ problem: PAY_CHANGED })
   expect(await fakeStripe.calls()).toEqual([])
   expect((await storedOf(order.id)).session).toBeNull()
   // The same order on the run's own server, with its key: open, with its form

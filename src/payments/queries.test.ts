@@ -1,7 +1,7 @@
 import { getTableName, type SQL, type Table } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { getStripeSettings } from '@/settings/queries'
-import { countUnmatchedPayments, getPayView, readPayOrder } from './queries'
+import { countUnmatchedPayments, getPayView, payLinkOf, readPayOrder } from './queries'
 import { payments, publishableKeyProblem } from './stripe'
 
 vi.mock('@/settings/queries', () => ({ getStripeSettings: vi.fn() }))
@@ -17,6 +17,8 @@ const read = vi.hoisted(() => ({
   executed: [] as unknown[],
   found: [] as Record<string, unknown>[],
   fails: null as Error | null,
+  /** What a select with a limit answers (payLinkOf's one row). */
+  limited: [] as Record<string, unknown>[],
 }))
 vi.mock('@/db', () => {
   const db = {
@@ -31,9 +33,9 @@ vi.mock('@/db', () => {
         from: (table: Table) => {
           read.from = getTableName(table)
           return {
-            where: async (condition: unknown) => {
+            where: (condition: unknown) => {
               read.where = condition
-              return read.rows
+              return Object.assign(Promise.resolve(read.rows), { limit: async () => read.limited })
             },
           }
         },
@@ -53,6 +55,7 @@ beforeEach(() => {
   read.executed = []
   read.found = []
   read.fails = null
+  read.limited = []
   vi.mocked(payments).mockReset().mockReturnValue({} as never)
   vi.mocked(publishableKeyProblem).mockReset().mockReturnValue(null)
   vi.mocked(getStripeSettings).mockReset().mockResolvedValue({ tax: false })
@@ -199,5 +202,35 @@ describe('getPayView', () => {
     expect(await getPayView('nope')).toEqual({ state: 'closed' })
     read.found = [{ ...row, cancelled: true }]
     expect(await getPayView(TOKEN)).toEqual({ state: 'closed' })
+  })
+})
+
+describe('payLinkOf: the address an admin copies', () => {
+  const LINK_TOKEN = 'e2eInventedPayTokenAAA'
+  afterEach(() => vi.unstubAllEnvs())
+
+  test("the pay link base unset: this site's own address, as it always was", async () => {
+    vi.stubEnv('NEXTAUTH_URL', 'https://admin.example.test')
+    vi.stubEnv('PAY_LINK_BASE', '')
+    read.limited = [{ token: LINK_TOKEN }]
+    expect(await payLinkOf('order-1')).toBe(`https://admin.example.test/pay/${LINK_TOKEN}`)
+    expect(read.from).toBe('orders')
+  })
+
+  test("the pay link base set: the website's address, with nothing of this site's in it", async () => {
+    vi.stubEnv('NEXTAUTH_URL', 'https://admin.example.test')
+    vi.stubEnv('PAY_LINK_BASE', 'https://www.example.test')
+    read.limited = [{ token: LINK_TOKEN }]
+    const address = await payLinkOf('order-1')
+    expect(address).toBe(`https://www.example.test/pay/${LINK_TOKEN}`)
+    expect(address).not.toContain('admin')
+  })
+
+  test('an order with no link has no address', async () => {
+    vi.stubEnv('NEXTAUTH_URL', 'https://admin.example.test')
+    read.limited = [{ token: null }]
+    expect(await payLinkOf('order-1')).toBeNull()
+    read.limited = []
+    expect(await payLinkOf('order-1')).toBeNull()
   })
 })

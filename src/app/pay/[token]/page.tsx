@@ -1,13 +1,16 @@
 // public: a customer's payment link; it finds the order by the token itself and shows no customer detail
 import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
+import { headers } from 'next/headers'
+import { notFound, redirect } from 'next/navigation'
 import { PAY_NOTES, payPath, type PayNote } from '@/payments/payment'
 import PayForm from '@/payments/PayForm'
 import PayPage from '@/payments/PayPage'
 import { getPayView } from '@/payments/queries'
+import { arrivedThrough, payRedirect } from '@/payments/site'
 import { embeddedStandIn, publishableKey } from '@/payments/stripe'
 
-// Outside the office: the root layout only, no bar, no session. A token that finds nothing (never existed,
+// Outside the office: the root layout only, no bar, no session. With the pay link base set this page is only a
+// redirect to the website's own page for the link (see below); what follows is the page while it is not set. A token that finds nothing (never existed,
 // replaced, malformed), a cancelled order, payments off and a publishable key missing or of the other mode all
 // answer 404 with the same calm words (the not-found beside this file), so a link checker learns nothing. An open
 // order shows Stripe's payment form under it (PayForm, which asks POST <this path>/checkout for its client
@@ -28,6 +31,11 @@ export const metadata: Metadata = {
 
 export default async function PayLinkPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<{ note?: string | string[] }> }) {
   const [{ token }, { note }] = await Promise.all([params, searchParams])
+  // Once the pay link base is set (PAY_LINK_BASE: the studio's website), a customer pays there and never on this
+  // server: any link opened here goes to the same token on the base (a 307; nothing is read first, so a known and an
+  // unknown token are sent alike). Unset, the page is exactly as it was (payRedirect, src/payments/site.ts).
+  const onTheSite = payRedirect(token, arrivedThrough(await headers()))
+  if (onTheSite !== null) redirect(onTheSite)
   const view = await getPayView(token)
   if (view.state === 'closed') notFound()
   const said = PAY_NOTES.find((one) => one === note) ?? null

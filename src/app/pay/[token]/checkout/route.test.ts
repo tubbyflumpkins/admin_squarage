@@ -10,8 +10,8 @@ const SECRET = 'cs_test_e2eInvented_secret_e2eInvented'
 let address = 0
 
 /** The page asking for its form, from its own address (each test a fresh one, as the limiter lives as long as the module). */
-function ask(token = TOKEN, from = `198.51.100.${++address}`) {
-  const request = new NextRequest(`http://127.0.0.1:3101/pay/${token}/checkout`, { method: 'POST', headers: { 'x-forwarded-for': from } })
+function ask(token = TOKEN, from = `198.51.100.${++address}`, more: Record<string, string> = {}) {
+  const request = new NextRequest(`http://127.0.0.1:3101/pay/${token}/checkout`, { method: 'POST', headers: { 'x-forwarded-for': from, host: '127.0.0.1:3101', ...more } })
   return POST(request, { params: Promise.resolve({ token }) })
 }
 
@@ -19,7 +19,10 @@ function ask(token = TOKEN, from = `198.51.100.${++address}`) {
 beforeEach(() => {
   vi.mocked(checkout).mockReset()
 })
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+})
 
 test('a session: 200 with its client secret as JSON, stored nowhere, no referrer', async () => {
   vi.mocked(checkout).mockResolvedValue({ clientSecret: SECRET, reused: false })
@@ -90,4 +93,32 @@ test('handing back the open session costs the link nothing: thirty reuses, then 
     return refused ? { refused } : { clientSecret: SECRET, reused: false }
   })
   expect((await ask(token)).status).toBe(200)
+})
+
+describe('the pay link base set (PAY_LINK_BASE): office orders are paid on the website', () => {
+  beforeEach(() => {
+    vi.stubEnv('NEXTAUTH_URL', 'http://127.0.0.1:3101')
+    vi.stubEnv('PAY_LINK_BASE', 'https://www.example.test')
+  })
+
+  test('no session is made here: the page is told to reload, which sends it to the site', async () => {
+    vi.mocked(checkout).mockResolvedValue({ clientSecret: SECRET, reused: false })
+    const response = await ask()
+    expect([response.status, await response.json()]).toEqual([200, { problem: 'This order changed. Reload the page.' }])
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(checkout).not.toHaveBeenCalled()
+  })
+
+  test("a request that arrived through the base's own host (a site that forwards /pay/* here) gets its session as before", async () => {
+    vi.mocked(checkout).mockResolvedValue({ clientSecret: SECRET, reused: false })
+    const response = await ask(TOKEN, undefined, { 'x-forwarded-host': 'www.example.test' })
+    expect(await response.json()).toEqual({ clientSecret: SECRET })
+    expect(checkout).toHaveBeenCalledTimes(1)
+  })
+
+  test('unset again: a session as before', async () => {
+    vi.stubEnv('PAY_LINK_BASE', '')
+    vi.mocked(checkout).mockResolvedValue({ clientSecret: SECRET, reused: false })
+    expect(await (await ask()).json()).toEqual({ clientSecret: SECRET })
+  })
 })
