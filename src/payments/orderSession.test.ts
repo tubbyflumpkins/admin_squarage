@@ -81,6 +81,37 @@ describe('orderSessionRequest', () => {
     expect(charged.shipping_options?.[0].shipping_rate_data.fixed_amount.amount).toBe(2_500)
   })
 
+  // Seen on real Stripe (the proof of 2026-12-22): as an option, a pickup's typed amount was taxed by the card's
+  // billing ZIP, not at the studio. A line can name the studio's tax location; an option cannot
+  it("a pickup's typed amount, with the tax switch on, is a last line named Pickup taxed at the studio, and there is no option", () => {
+    const typed = { ...order, delivery: 'pickup' as const, shippingCents: 2_500 }
+    const request = orderSessionRequest(typed, ON, AT)
+    expect(request.line_items).toHaveLength(3)
+    expect(request.line_items[2]).toEqual({
+      price_data: { currency: 'usd', unit_amount: 2_500, product_data: { name: 'Pickup', tax_details: { tax_code: TAXED_DELIVERY_TAX_CODE, performance_location: 'taxloc_unit' } }, tax_behavior: 'exclusive' },
+      quantity: 1,
+    })
+    // Every line of the session names the studio: nothing of a pickup is left to the card's address
+    for (const line of request.line_items) expect(line.price_data.product_data.tax_details?.performance_location).toBe('taxloc_unit')
+    // No option, no address, nothing only this server may set: a plain session whose lines are all of it
+    expect(request).not.toHaveProperty('shipping_options')
+    expect(request).not.toHaveProperty('shipping_address_collection')
+    expect(request).not.toHaveProperty('permissions')
+    // The typed amount is still named for the fingerprint, so a changed amount is a new session
+    expect(request.metadata.delivery_cents).toBe('2500')
+    // And it is the pay page's own lines, as every other order's are
+    expect(request.line_items).toEqual(sessionRequest(typed, ON, { baseUrl: 'https://admin.example.com', token: 'e2eInventedPayTokenAAA', now: NOW }).line_items)
+  })
+
+  it('with the tax switch off, or at no charge, a pickup is as it was: the amount is the option, and no line is added', () => {
+    const off = orderSessionRequest({ ...order, delivery: 'pickup', shippingCents: 2_500 }, OFF, AT)
+    expect(off.shipping_options?.[0].shipping_rate_data.fixed_amount.amount).toBe(2_500)
+    expect(off.line_items.map((line) => line.price_data.product_data.name)).toEqual(['Tiled side table', 'Custom shelf', 'Sales tax'])
+    const free = orderSessionRequest({ ...order, delivery: 'pickup', shippingCents: 0 }, ON, AT)
+    expect(free.line_items).toHaveLength(2)
+    expect(free.shipping_options?.[0].shipping_rate_data.fixed_amount.amount).toBe(0)
+  })
+
   it('a pickup with the tax switch on and no tax location is never built', () => {
     expect(() => orderSessionRequest({ ...order, delivery: 'pickup' }, { tax: true, pickupLocation: null }, AT)).toThrow('A pickup needs the tax location.')
   })

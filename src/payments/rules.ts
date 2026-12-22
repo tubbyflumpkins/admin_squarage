@@ -19,7 +19,7 @@ export const LINK_DISCOUNTED = 'This order was paid with a discount code. A paym
 export const LINK_MAX_CENTS = 99_999_999
 
 /** What linkProblem reads of an order. */
-export type LinkOrder = Pick<Order, 'paidDay' | 'cancelled' | 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents' | 'shippingCents' | 'taxCents' | 'discountCents'> & {
+export type LinkOrder = Pick<Order, 'paidDay' | 'cancelled' | 'paymentPendingAt' | 'stripePaidCents' | 'refundedCents' | 'delivery' | 'shippingCents' | 'taxCents' | 'discountCents'> & {
   items: readonly Pick<OrderItem, 'quantity' | 'unitCents'>[]
 }
 
@@ -30,7 +30,8 @@ export type LinkOrder = Pick<Order, 'paidDay' | 'cancelled' | 'paymentPendingAt'
  * code, so such an order was paid there, and the pay page charges the lines, shipping and tax in full; an order
  * read without a discount holds none), has at least one line, totals from MIN_CHARGE_CENTS to LINK_MAX_CENTS (past MAX_ORDER_CENTS
  * the orders' own words, though their writes refuse such a total, so a link never meets it), and makes no more Stripe lines than a
- * session takes (stripeLineCount, with the Stripe Tax switch `settings.tax`). The link's write
+ * session takes (stripeLineCount, with the Stripe Tax switch `settings.tax`: off, a typed tax is a line; on, a
+ * pickup's typed amount is). The link's write
  * (setPayToken, statements.ts) holds the same rule in its WHERE: change both together.
  */
 export function linkProblem(order: LinkOrder, settings: { tax: boolean }): string | null {

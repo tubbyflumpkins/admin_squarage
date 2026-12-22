@@ -200,7 +200,7 @@ test('the checkout route answers JSON: the client secret, the same one again whi
   expect((await storedOf(order.id)).session).not.toBe(kept.session)
 })
 
-test("with Stripe Tax on, a pickup's session names the studio's tax location on every product line; a shipped order's does not", async ({ request }) => {
+test("with Stripe Tax on, a pickup's session names the studio's tax location on every line, its typed amount among them; a shipped order's does not", async ({ request }) => {
   // The tax switch, on the tests' own copy only for this test, then put back as it was
   const [stored] = await database()`select value from settings where key = 'stripe_tax'`
   await database()`insert into settings (key, value, updated_at) values ('stripe_tax', 'true', now()) on conflict (key) do update set value = 'true'`
@@ -221,8 +221,19 @@ test("with Stripe Tax on, a pickup's session names the studio's tax location on 
     }
     expect(atStudio).toMatchObject({ 'automatic_tax[enabled]': 'true', ui_mode: 'embedded_page' })
     // The delivery charge is taxed: Shipping and Handling Combined Charge, not the exempt Shipping code
-    for (const sent of [atStudio, byAddress]) expect(sent).toMatchObject({ 'shipping_options[0][shipping_rate_data][tax_code]': 'txcd_92010000' })
-    expect(atStudio).not.toHaveProperty('shipping_address_collection[allowed_countries][0]')
+    expect(byAddress).toMatchObject({ 'shipping_options[0][shipping_rate_data][tax_code]': 'txcd_92010000', 'shipping_options[0][shipping_rate_data][fixed_amount][amount]': '12500' })
+    expect(byAddress).not.toHaveProperty('line_items[2][quantity]')
+    // A pickup's typed amount is a third line, on that same code, at the studio: a shipping option names no place,
+    // and Stripe taxed it by the card's billing ZIP (the sandbox proof, 2026-12-22). So the pickup has no option
+    expect(atStudio).toMatchObject({
+      'line_items[2][price_data][unit_amount]': '12500',
+      'line_items[2][quantity]': '1',
+      'line_items[2][price_data][tax_behavior]': 'exclusive',
+      'line_items[2][price_data][product_data][name]': 'Pickup',
+      'line_items[2][price_data][product_data][tax_details][tax_code]': 'txcd_92010000',
+      'line_items[2][price_data][product_data][tax_details][performance_location]': E2E_TAX_PICKUP_LOCATION,
+    })
+    expect(Object.keys(atStudio).filter((key) => key.startsWith('shipping_'))).toEqual([])
     expect(JSON.stringify(byAddress)).not.toContain(E2E_TAX_PICKUP_LOCATION)
   } finally {
     if (stored === undefined) await database()`delete from settings where key = 'stripe_tax'`

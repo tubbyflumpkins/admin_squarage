@@ -3,6 +3,7 @@ import type { TaxSettings } from '@/payments/elementsSession'
 import { fingerprinted } from '@/payments/fingerprint'
 import { orderSessionRequest } from '@/payments/orderSession'
 import { TAXED_DELIVERY_TAX_CODE } from '@/payments/session'
+import type { UpdatedSession } from '@/payments/stripe'
 import { createTurns, storeLimits } from './checkoutCore'
 import { CUSTOMER, SECRET, fakeDeps, type FakeDeps } from './checkoutFakes'
 import { createOrderShippingHandler } from './payOrder'
@@ -178,12 +179,52 @@ describe('the start call for an office order', () => {
       },
     )
 
-    test('with the tax switch on the same holds: an option left off the total is refused, whatever Stripe adds as tax', async () => {
+    // With the tax switch on a pickup's typed amount is a LINE of the session, at the studio's tax location: as an
+    // option Stripe taxed it by the card's billing ZIP (the sandbox proof, 2026-12-22). The answer says so (`asLine`),
+    // because Stripe's subtotal then holds the amount and its shipping is nothing
+    test("with the tax switch on the typed amount is a line taxed at the studio, there is no option, and the answer says the amount is a line", async () => {
       const { ask, stripe, orders } = setup({ order: TYPED }, ON)
-      stripe.madeWrong = 'unselected'
+      const answer = await ask()
+      expect(answer.status).toBe(200)
+      const [{ id, request }] = stripe.of('create')
+      expect(request.shipping_options).toBeUndefined()
+      expect(request.line_items).toHaveLength(3)
+      expect(request.line_items[2].price_data).toMatchObject({ unit_amount: 2_500, product_data: { name: 'Pickup', tax_details: { tax_code: 'txcd_92010000', performance_location: ON.pickupLocation } } })
+      expect(orders.held.sessionId).toBe(id)
+      // What the page is told is the order's own: the lines as the subtotal, the amount as the pickup's charge
+      expect(body(answer).subtotalCents).toBe(2 * 45_000 + 120_000)
+      expect(body(answer).shipping).toEqual({ mode: 'pickup', amountCents: 2_500, asLine: true })
+      // Everywhere else the key is not sent: the amount is the session's option, or there is none
+      for (const [order, settings] of [[TYPED, OFF], [{ delivery: 'pickup' as const, shippingCents: 0 }, ON], [{ delivery: 'pickup' as const, shippingCents: 0 }, OFF]] as const) {
+        expect(body(await setup({ order }, settings).ask()).shipping).toEqual({ mode: 'pickup', amountCents: order.shippingCents })
+      }
+      expect(body(await setup({ order: { delivery: 'local_delivery', shippingCents: 2_500 } }, ON).ask()).shipping).toEqual({ mode: 'fixed', amountCents: 2_500, label: 'Local delivery' })
+    })
+
+    test.each(['subtotal', 'discount', 'total', 'none'] as const)('with the tax switch on, a session that does not charge the lines and the amount (%s) is refused the same way', async (wrong) => {
+      const { ask, stripe, orders } = setup({ order: TYPED }, ON)
+      stripe.madeWrong = wrong
       expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
       expect(stripe.open()).toEqual([])
       expect(orders.held.sessionId).toBeNull()
+    })
+
+    test('with the tax switch on, a session that charges the amount as shipping as well, or without the amount among its lines, is refused', async () => {
+      for (const change of [
+        // The amount twice: a line and shipping
+        (made: UpdatedSession): UpdatedSession => ({ ...made, shippingCents: 2_500, totalCents: made.totalCents + 2_500 }),
+        // The old shape: the amount as shipping only, which Stripe taxes by the card's address
+        (made: UpdatedSession): UpdatedSession => ({ ...made, subtotalCents: made.subtotalCents - 2_500, shippingCents: 2_500 }),
+      ]) {
+        const { ask, stripe, orders } = setup({ order: TYPED }, ON)
+        stripe.payments.createSession = ((original) => async (request: Parameters<typeof original>[0]) => {
+          const made = await original(request)
+          return { ...made, amounts: made.amounts && change(made.amounts) }
+        })(stripe.payments.createSession)
+        expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+        expect(stripe.open()).toEqual([])
+        expect(orders.held.sessionId).toBeNull()
+      }
     })
 
     test('with the tax switch off Stripe may add no tax of its own: the typed tax is a line, and anything more is refused', async () => {

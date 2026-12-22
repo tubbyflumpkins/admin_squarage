@@ -9,6 +9,7 @@ import { PAY_TOKEN } from '@/payments/payment'
 import type { PayRead } from '@/payments/queries'
 import { refusesAddress } from '@/payments/refusal'
 import { linkProblem } from '@/payments/rules'
+import { pickupChargeIsLine } from '@/payments/session'
 import { sessionStill } from '@/payments/statements'
 import { SessionNotOpen, type OrderPayments, type StoredSession, type UpdatedSession } from '@/payments/stripe'
 import { bearerMatches } from './auth'
@@ -75,16 +76,21 @@ const linesCents = (read: PayRead) => read.order.items.reduce((sum, item) => sum
 
 /**
  * Whether a pickup's session, as Stripe made it, charges the order's amounts: its lines (with the typed tax as a
- * line while the tax switch is off), no discount, the typed pickup amount on the total (so its one option was
- * taken, whatever the amount), a total that is exactly those parts, and no tax of Stripe's own while the switch
- * is off. A delivery's session has no option until the shipping call, which proves its amounts itself.
+ * line while the tax switch is off), no discount, the typed pickup amount, a total that is exactly those parts,
+ * and no tax of Stripe's own while the switch is off. A delivery's session has no option until the shipping call,
+ * which proves its amounts itself.
+ *
+ * The typed amount is in one of two places (pickupChargeIsLine): with the tax switch on it is a line, taxed at the
+ * studio, so the subtotal holds it and the shipping is nothing; otherwise it is the session's one option, so the
+ * shipping is it (which proves the option was taken). Never both, never neither.
  */
-export function pickupAsTheOrder(made: UpdatedSession, read: PayRead, settings: Pick<TaxSettings, 'tax'>): boolean {
+export function pickupAsTheOrder(made: UpdatedSession, read: PayRead, settings: TaxSettings): boolean {
   const typedTaxCents = settings.tax ? 0 : read.order.taxCents
+  const asLine = pickupChargeIsLine(read.order, settings)
   return (
     made.discountCents === 0 &&
-    made.subtotalCents === linesCents(read) + typedTaxCents &&
-    made.shippingCents === read.order.shippingCents &&
+    made.subtotalCents === linesCents(read) + typedTaxCents + (asLine ? read.order.shippingCents : 0) &&
+    made.shippingCents === (asLine ? 0 : read.order.shippingCents) &&
     made.totalCents === made.subtotalCents + made.shippingCents + made.taxCents &&
     (settings.tax || made.taxCents === 0)
   )
@@ -190,7 +196,11 @@ export function createOrderStart(limits: ReturnType<typeof storeLimits>, inTurn:
           subtotalCents: linesCents(read),
           // Null: Stripe works the tax out (the switch is on) and the typed tax is not charged. A number: the typed tax, charged as a line of the session
           taxCents: settings.tax ? null : order.taxCents,
-          shipping: pickup ? { mode: 'pickup', amountCents: order.shippingCents } : { mode: 'fixed', amountCents: order.shippingCents, label: DELIVERY_LABELS[order.delivery] },
+          // `asLine` (only when true): the pickup's amount is a line of Stripe's session, taxed at the studio, so
+          // Stripe's subtotal is `subtotalCents` plus it and Stripe's shipping is nothing. The order's rows are as ever
+          shipping: pickup
+            ? { mode: 'pickup', amountCents: order.shippingCents, ...(pickupChargeIsLine(order, settings) ? { asLine: true } : {}) }
+            : { mode: 'fixed', amountCents: order.shippingCents, label: DELIVERY_LABELS[order.delivery] },
           // Never the order's name, email or address, and never what an earlier shipping call sent: a link can be forwarded
           changes: [],
           shipTo: null,

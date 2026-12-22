@@ -2,7 +2,7 @@ import { DELIVERY_LABELS } from '@/orders/order'
 import { STATUS_TOKEN, type ShipAddress } from '@/store/checkout'
 import { ELEMENTS_UI_MODE, LINK_DISPLAY, returnUrl, shippingOption, type ElementsShippingOption, type ShippingPart, type TaxSettings } from './elementsSession'
 import {
-  INTEGRATION_IDENTIFIER, NO_ADAPTIVE_PRICING, PRODUCT_TAX_CODE, SESSION_SECONDS, STRIPE_LINES_MAX, productName, stripeLineCount,
+  INTEGRATION_IDENTIFIER, NO_ADAPTIVE_PRICING, PRODUCT_TAX_CODE, SESSION_SECONDS, STRIPE_LINES_MAX, pickupChargeIsLine, pickupChargeLine, productName, stripeLineCount,
   type SessionLineItem, type SessionOrder,
 } from './session'
 
@@ -18,7 +18,9 @@ import {
 //   page's path). It lasts SESSION_SECONDS.
 // - Of the website checkout: Stripe's own-page mode; a delivery is made with NO shipping option and an address
 //   only this server can write, so it cannot be confirmed until the shipping call has sent both in one update; a
-//   pickup has its one option and no address; Link off; no email on it (the page asks, with Stripe.js).
+//   pickup has its one option and no address (its typed amount, with the tax switch on, is a line taxed at the
+//   studio and there is no option: pickupChargeIsLine, session.ts); Link off; no email on it (the page asks, with
+//   Stripe.js).
 //
 // Never `checkout_id` in its metadata: that key sends a session's events to the website checkout's path, which
 // makes a new order from a `checkouts` row. Never `allow_promotion_codes`: an office order takes no code.
@@ -38,7 +40,7 @@ export type OrderSessionRequest = {
   shipping_address_collection?: { allowed_countries: ['US'] }
   /** A delivery only: the browser cannot set the address or the option. */
   permissions?: { update_shipping_details: 'server_only' }
-  /** A pickup only: its one option. A delivery has none until the shipping call. */
+  /** A pickup only: its one option, unless its typed amount is a line (pickupChargeIsLine). A delivery has none until the shipping call. */
   shipping_options?: [ElementsShippingOption]
   wallet_options: { link: { display: typeof LINK_DISPLAY } }
   return_url: string
@@ -74,8 +76,8 @@ export function orderReturnUrl(siteUrl: string, statusToken: string): string {
 /**
  * The session's lines: one per order line, then the typed tax as "Sales tax" while the tax switch is off and there
  * is some. With the switch on every amount is before tax and every line carries PRODUCT_TAX_CODE (a pickup: in
- * tax_details, with the studio's tax location). The same lines sessionRequest makes; orderSession.test.ts holds
- * the two equal.
+ * tax_details, with the studio's tax location, and its typed amount as a last line named "Pickup" at that same
+ * location). The same lines sessionRequest makes; orderSession.test.ts holds the two equal.
  */
 function lineItems(order: SessionOrder, settings: TaxSettings): SessionLineItem[] {
   const before = settings.tax ? ({ tax_behavior: 'exclusive' } as const) : {}
@@ -90,6 +92,8 @@ function lineItems(order: SessionOrder, settings: TaxSettings): SessionLineItem[
   })
   const items = order.items.map((item) => line(item.title, item.unitCents, item.quantity))
   if (!settings.tax && order.taxCents > 0) items.push(line('Sales tax', order.taxCents, 1))
+  // A pickup's typed amount is taxed at the studio too: only a line can name the place (pickupChargeIsLine)
+  if (pickupChargeIsLine(order, settings)) items.push(pickupChargeLine(order, settings.pickupLocation!))
   return items
 }
 
@@ -122,9 +126,11 @@ export function orderSessionRequest(order: SessionOrder, settings: TaxSettings, 
     line_items: lineItems(order, settings),
     ...(settings.tax ? { automatic_tax: { enabled: true } } : {}),
     adaptive_pricing: NO_ADAPTIVE_PRICING,
-    ...(order.delivery === 'pickup'
-      ? { shipping_options: [orderOption(order, settings)] }
-      : { shipping_address_collection: { allowed_countries: ['US'] }, permissions: { update_shipping_details: 'server_only' } }),
+    ...(order.delivery !== 'pickup'
+      ? { shipping_address_collection: { allowed_countries: ['US'] }, permissions: { update_shipping_details: 'server_only' } }
+      : pickupChargeIsLine(order, settings)
+        ? {}
+        : { shipping_options: [orderOption(order, settings)] }),
     wallet_options: { link: { display: LINK_DISPLAY } },
     return_url: back,
     client_reference_id: order.id,

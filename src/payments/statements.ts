@@ -52,7 +52,7 @@ export function sessionGuard(orderId: string, closed: string | null): [SQL, SQL]
  * both together): not cancelled, not paid, no bank payment clearing, Stripe holding none of its money (all it
  * took refunded), no discount (the pay page would charge the full price), at least one line, a total from
  * MIN_CHARGE_CENTS to LINK_MAX_CENTS, and no more Stripe lines than a session takes (stripeLineCount, with the
- * Stripe Tax switch `tax`). `replace` false (Get payment link) takes only an order with no link, so two at once
+ * Stripe Tax switch `tax`: off, a typed tax is a line; on, a pickup's typed amount is). `replace` false (Get payment link) takes only an order with no link, so two at once
  * leave one token; true (New link) puts this one in place of any, and the old address finds nothing. Answers
  * `pay_token` when it took.
  */
@@ -67,7 +67,8 @@ export function setPayToken(orderId: string, token: string, opts: { replace: boo
       and exists (select 1 from order_items i where i.order_id = o.id)
       and o.shipping_cents::bigint + o.tax_cents + ${linesOf()} between ${MIN_CHARGE_CENTS} and ${LINK_MAX_CENTS}
       and (select count(*) from order_items i where i.order_id = o.id)
-        + case when not ${opts.tax}::boolean and o.tax_cents > 0 then 1 else 0 end <= ${STRIPE_LINES_MAX}
+        + case when not ${opts.tax}::boolean and o.tax_cents > 0 then 1 else 0 end
+        + case when ${opts.tax}::boolean and o.delivery = 'pickup' and o.shipping_cents > 0 then 1 else 0 end <= ${STRIPE_LINES_MAX}
     returning o.pay_token`
 }
 

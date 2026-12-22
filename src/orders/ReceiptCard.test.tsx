@@ -22,7 +22,7 @@ const item = (over: Partial<OrderItem> = {}): OrderItem => ({
 })
 // Two lines that come to $960.50, shipping $80: a total of $1,040.50
 const order = (over: Partial<Props['order']> = {}): Props['order'] => ({
-  id: 'o1', number: 102, items: [item(), item({ id: 'i2', title: 'Lamp', collection: '', quantity: 1, unitCents: 6_050, fromStock: true, productId: 'p9' })], shippingCents: 8_000, taxCents: 0,
+  id: 'o1', number: 102, items: [item(), item({ id: 'i2', title: 'Lamp', collection: '', quantity: 1, unitCents: 6_050, fromStock: true, productId: 'p9' })], delivery: 'shipping', shippingCents: 8_000, taxCents: 0,
   paidDay: null, paidVia: null, cancelled: false, paymentPendingAt: null, stripePaidCents: null, stripePaidAt: null, refundedCents: null, ...over,
 })
 const paid = (over: Partial<Props['order']> = {}) => order({ paidDay: '2026-12-05', paidVia: 'transfer', ...over })

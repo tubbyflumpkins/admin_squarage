@@ -167,7 +167,7 @@ test('a stored session not fit to hand back is closed and a new one made in its 
 
 test('a stored session is handed back only when it was built from the request the order makes now (its fingerprint)', async () => {
   const otherCode = requestNow()
-  otherCode.shipping_options[0].shipping_rate_data.tax_code = 'txcd_92010001'
+  otherCode.shipping_options![0].shipping_rate_data.tax_code = 'txcd_92010001'
   const unfit: [string, string | null][] = [
     ['made before fingerprints (none in its metadata)', null],
     ['made under another shipping tax code (a deploy changed sessionRequest)', requestFingerprint(otherCode, API_VERSION)],

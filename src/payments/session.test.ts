@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { totalsOf } from '@/orders/money'
-import { BRANDING, INTEGRATION_IDENTIFIER, CARRIER_SHIPPING_TAX_CODE, PRODUCT_NAME_MAX, STRIPE_LINES_MAX, TAXED_DELIVERY_TAX_CODE, UI_MODE, deliveryTaxCode, sessionRequest, stripeLineCount, type SessionOrder } from './session'
+import { BRANDING, INTEGRATION_IDENTIFIER, CARRIER_SHIPPING_TAX_CODE, PRODUCT_NAME_MAX, STRIPE_LINES_MAX, TAXED_DELIVERY_TAX_CODE, UI_MODE, deliveryTaxCode, pickupChargeIsLine, sessionRequest, stripeLineCount, type SessionOrder } from './session'
 
 const NOW = new Date('2026-12-14T18:00:00Z')
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUv'
@@ -26,7 +26,7 @@ const at = { baseUrl: BASE, token: TOKEN, now: NOW }
 /** What Stripe would charge for a request: every line times its quantity, and the one shipping rate. */
 function charged(request: ReturnType<typeof sessionRequest>): number {
   const lines = request.line_items.reduce((sum, line) => sum + line.price_data.unit_amount * line.quantity, 0)
-  return lines + request.shipping_options.reduce((sum, option) => sum + option.shipping_rate_data.fixed_amount.amount, 0)
+  return lines + (request.shipping_options ?? []).reduce((sum, option) => sum + option.shipping_rate_data.fixed_amount.amount, 0)
 }
 
 test('tax off: the lines, the shipping and a last Sales tax line add up to the order total', () => {
@@ -55,7 +55,7 @@ test('tax on: Stripe works it out, so no tax line, and the typed prices are befo
   expect(request.automatic_tax).toEqual({ enabled: true })
   expect(request.line_items.map((line) => line.price_data.product_data.name)).toEqual(['Tiled side table', 'Warped shelf'])
   for (const line of request.line_items) expect(line.price_data.tax_behavior).toBe('exclusive')
-  expect(request.shipping_options[0].shipping_rate_data).toMatchObject({ tax_behavior: 'exclusive', tax_code: 'txcd_92010000' })
+  expect(request.shipping_options![0].shipping_rate_data).toMatchObject({ tax_behavior: 'exclusive', tax_code: 'txcd_92010000' })
   expect(charged(request)).toBe(totalsOf({ ...order, taxCents: 0 }).totalCents)
 })
 
@@ -65,7 +65,7 @@ test('tax on: every product line carries Stripe\'s code for general tangible goo
     { name: 'Tiled side table', tax_code: 'txcd_99999999' },
     { name: 'Warped shelf', tax_code: 'txcd_99999999' },
   ])
-  expect(request.shipping_options[0].shipping_rate_data.tax_code).toBe(TAXED_DELIVERY_TAX_CODE)
+  expect(request.shipping_options![0].shipping_rate_data.tax_code).toBe(TAXED_DELIVERY_TAX_CODE)
 })
 
 describe('which tax code a delivery charge carries (ruled 2026-12-21 from CDTFA Publication 100)', () => {
@@ -102,9 +102,9 @@ describe('which tax code a delivery charge carries (ruled 2026-12-21 from CDTFA 
 
 test('an office order on the pay page: its shipping amount is typed by the office, never known to be a carrier\'s cost, so shipping and local delivery carry the taxed code; tax off, no code at all', () => {
   for (const delivery of ['shipping', 'local_delivery'] as const) {
-    const on = sessionRequest({ ...order, delivery }, { tax: true }, at).shipping_options[0].shipping_rate_data
+    const on = sessionRequest({ ...order, delivery }, { tax: true }, at).shipping_options![0].shipping_rate_data
     expect(on, delivery).toMatchObject({ tax_code: 'txcd_92010000', tax_behavior: 'exclusive', fixed_amount: { amount: 12_500, currency: 'usd' } })
-    const untaxed = sessionRequest({ ...order, delivery }, off, at).shipping_options[0].shipping_rate_data
+    const untaxed = sessionRequest({ ...order, delivery }, off, at).shipping_options![0].shipping_rate_data
     expect(untaxed, delivery).not.toHaveProperty('tax_code')
     expect(untaxed, delivery).not.toHaveProperty('tax_behavior')
   }
@@ -115,7 +115,8 @@ test('an office order on the pay page: its shipping amount is typed by the offic
 describe('a pickup is taxed at the studio, through its tax location', () => {
   // An invented id, built from its prefix
   const PLACE = 'taxloc_' + 'unitInventedStudio'
-  const pickup = { ...order, delivery: 'pickup' as const }
+  // At no charge, as nearly every pickup is: a typed amount has its own tests below
+  const pickup = { ...order, delivery: 'pickup' as const, shippingCents: 0 }
   const atStudio = { tax_details: { tax_code: 'txcd_99999999', performance_location: PLACE } }
 
   test('tax on, a pickup, the location set: every product line names the studio in place of the bare tax code', () => {
@@ -126,8 +127,56 @@ describe('a pickup is taxed at the studio, through its tax location', () => {
     ])
     for (const line of request.line_items) expect(line.price_data.product_data).not.toHaveProperty('tax_code')
     // The rate carries the same shipping code (on a $0 charge); no address is collected for a pickup
-    expect(request.shipping_options[0].shipping_rate_data.tax_code).toBe(TAXED_DELIVERY_TAX_CODE)
+    expect(request.shipping_options![0].shipping_rate_data.tax_code).toBe(TAXED_DELIVERY_TAX_CODE)
     expect(request).not.toHaveProperty('shipping_address_collection')
+  })
+
+  // Seen on real Stripe (the proof of 2026-12-22): a shipping option names no place, so on a pickup, which collects
+  // no address, Stripe taxed the typed amount by the card's billing ZIP while the goods were taxed at the studio.
+  // Only a LINE can name a tax location, so a pickup's typed amount is charged as one
+  test("tax on, a pickup with a typed amount, the location set: the amount is a last line named Pickup, taxed at the studio on the delivery's own code, and there is no option", () => {
+    const request = sessionRequest({ ...pickup, shippingCents: 2_500 }, { tax: true, pickupLocation: PLACE }, at)
+    expect(request.line_items).toHaveLength(3)
+    expect(request.line_items[2]).toEqual({
+      price_data: { currency: 'usd', unit_amount: 2_500, product_data: { name: 'Pickup', tax_details: { tax_code: TAXED_DELIVERY_TAX_CODE, performance_location: PLACE } }, tax_behavior: 'exclusive' },
+      quantity: 1,
+    })
+    // No option: nothing is left for one to charge, and never the amount a second time
+    expect(request).not.toHaveProperty('shipping_options')
+    expect(request).not.toHaveProperty('shipping_address_collection')
+    // What is charged before tax is what it was: the lines and the typed amount, once
+    expect(charged(request)).toBe(2 * 45_000 + 185_050 + 2_500)
+    expect(pickupChargeIsLine({ ...pickup, shippingCents: 2_500 }, { tax: true, pickupLocation: PLACE })).toBe(true)
+  })
+
+  test('everything else is as it was: a pickup at no charge, a pickup with the tax switch off, a pickup with no location, and every delivery', () => {
+    const typed = { ...pickup, shippingCents: 2_500 }
+    const cases: [SessionOrder, { tax: boolean; pickupLocation?: string | null }][] = [
+      [{ ...pickup, shippingCents: 0 }, { tax: true, pickupLocation: PLACE }],
+      [typed, { tax: false, pickupLocation: PLACE }],
+      [typed, { tax: true, pickupLocation: null }],
+      [typed, { tax: true }],
+      [{ ...order, delivery: 'shipping', shippingCents: 2_500 }, { tax: true, pickupLocation: PLACE }],
+      [{ ...order, delivery: 'local_delivery', shippingCents: 2_500 }, { tax: true, pickupLocation: PLACE }],
+    ]
+    for (const [one, settings] of cases) {
+      expect(pickupChargeIsLine(one, settings), `${one.delivery} ${JSON.stringify(settings)}`).toBe(false)
+      const request = sessionRequest(one, settings, at)
+      expect(request.line_items.map((line) => line.price_data.product_data.name)).not.toContain('Pickup')
+      expect(request.shipping_options![0].shipping_rate_data.fixed_amount.amount).toBe(one.shippingCents)
+    }
+  })
+
+  test('the line counts toward the 100 Stripe takes', () => {
+    const typed = { ...pickup, shippingCents: 2_500 }
+    expect(stripeLineCount(typed, { tax: true })).toBe(3)
+    expect(stripeLineCount({ ...typed, shippingCents: 0 }, { tax: true })).toBe(2)
+    expect(stripeLineCount({ ...typed, delivery: 'shipping' }, { tax: true })).toBe(2)
+    // tax off: the typed tax is the extra line, never both
+    expect(stripeLineCount(typed, { tax: false })).toBe(3)
+    const many = Array.from({ length: 100 }, (_, i) => ({ title: `Line ${i}`, quantity: 1, unitCents: 100 }))
+    expect(() => sessionRequest({ ...typed, items: many }, { tax: true, pickupLocation: PLACE }, at)).toThrow('Stripe takes at most 100 lines.')
+    expect(sessionRequest({ ...typed, items: many.slice(1) }, { tax: true, pickupLocation: PLACE }, at).line_items).toHaveLength(100)
   })
 
   test('tax on, a pickup, no location: the bare tax code, as before (taxed by the customer\'s address)', () => {
@@ -156,17 +205,17 @@ describe('a pickup is taxed at the studio, through its tax location', () => {
 test('tax off: no tax code on any line, the Sales tax line included, nor on the shipping rate', () => {
   const request = sessionRequest(order, off, at)
   for (const line of request.line_items) expect(line.price_data.product_data).not.toHaveProperty('tax_code')
-  expect(request.shipping_options[0].shipping_rate_data).not.toHaveProperty('tax_code')
+  expect(request.shipping_options![0].shipping_rate_data).not.toHaveProperty('tax_code')
 })
 
 test('shipping and local delivery collect a US address; pickup collects none', () => {
   expect(sessionRequest(order, off, at).shipping_address_collection).toEqual({ allowed_countries: ['US'] })
   const local = sessionRequest({ ...order, delivery: 'local_delivery' }, off, at)
   expect(local.shipping_address_collection).toEqual({ allowed_countries: ['US'] })
-  expect(local.shipping_options[0].shipping_rate_data.display_name).toBe('Local delivery')
+  expect(local.shipping_options![0].shipping_rate_data.display_name).toBe('Local delivery')
   const pickup = sessionRequest({ ...order, delivery: 'pickup', shippingCents: 0 }, off, at)
   expect(pickup.shipping_address_collection).toBeUndefined()
-  expect(pickup.shipping_options[0].shipping_rate_data.display_name).toBe('Pickup')
+  expect(pickup.shipping_options![0].shipping_rate_data.display_name).toBe('Pickup')
 })
 
 test('an order with $0 shipping still has its one rate, at 0', () => {
