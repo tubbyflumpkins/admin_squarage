@@ -109,6 +109,7 @@ POST /api/store/checkout
     source: { kind: 'cart', lines: Array<{ variantId: string, quantity: number,
                                            unitCents?: number }> }   // a hint only, see below
           | { kind: 'link', token: string, option: number },         // option: the option's NUMBER in labs
+          | { kind: 'order', token: string },                        // an office order's pay token: its own section, "Paying an office order on the site"
     delivery: 'ship' | 'pickup',
     contact?: { name?: string, email?: string, phone?: string } }
   → 200 { checkoutId, statusToken, clientSecret,
@@ -233,6 +234,351 @@ A receipt therefore has: the number and `placedDay`; the lines with their pictur
 The office can email this page's link to the customer (the receipt email, and the emails about a step), so the page may be opened long after the order was placed, by an order that never went through the website's checkout. The receipt email can be sent again; the office's Emails tab shows the last time a receipt was sent, not each send.
 
 **Ship gate (decided 2026-12-17).** Admin's orders redesign goes to production only together with the website's page that sends the header: until the website asks with `X-Store-Order-Version: 2`, the link the office gives for an unpaid order opens the website's not-found page.
+
+### Paying an office order on the site (ruled 2026-12-21)
+
+Dylan: "payments should all be made on squarage.com. i dont want anyone to even see admin.squarage.com even exsits". A payment link for an order typed in the office reads `https://www.squarage.com/pay/<token>` and is paid on the website's own page, with Stripe's card fields, as a custom link is. This section is the contract between the site's server and admin. **Status: the contract. It is marked "as built" when the code is in.**
+
+**What it is, in one paragraph.** The order already exists in admin, with its lines, its typed delivery amount and its one pay token. Nothing is frozen into a `checkouts` row and no second order is ever made: the site asks admin for the order's **one Stripe session**, in the website's shape (`ui_mode: 'elements'`), which admin keeps on the order exactly as `/pay` keeps its own. The payment is recorded by the `/pay` path of the webhook, on the order's own id. So every money rule of `/pay` holds unchanged: the amount is the order's, one order has one session, a second payment is `paid_twice` with its refund task, and anything the office changes on the order closes the session first.
+
+**The site's page.** `/pay/<token>`: noindex, a token page (the token is a bearer: never logged, never in an address an analytics tool reads, never in `localStorage`). The token is 32 url-safe characters (`^[A-Za-z0-9_-]{32}# Storefront: the website and labs' links on Stripe, with admin as the backend
+
+Design, 2026-12-16. Brought up to the code on 2026-12-21, after the whole-branch review (the contracts review's M9): where this document and the code differed, the code was right and the document changed. Status: built, reviewed and joined on one `storefront` branch in each of three repos, and run on one Mac. **Nothing here is live.** Going live is the owner's, step by step, by `docs/go-live-checklist.md`. Shopify stays on until then, and each switch, left unset, is the rollback.
+
+## Intent
+
+The website (`squarage.com`) takes every product, photo, cart and checkout from Shopify, and labs makes a Shopify draft order for every custom link. The owner is leaving Shopify for Stripe. This project makes admin the backend for both: a product feed the website reads, one checkout at `squarage.com/checkout` that carts and custom links both pay through, shipping priced by carrier, orders in admin with tracking, and customer emails.
+
+**Goals.** A full test version on one Mac: products and photos from admin; a cart; a checkout page in the site's own design; live shipping prices; tax; a paid order in admin; a confirmation email; an order page for the customer; a custom link paid the same way; a label bought in admin and a shipped email.
+
+**Not goals (first test version).** Going live. The express wallet button. Bank debit on website carts. Text notifications. Moving admin's own payment links off `/pay`. (Discount codes stood in this list as "required before go-live". They are built: "Discount codes" below.)
+
+**It would be a failure if** a customer could pay without a shipping charge, a price could come from the browser, an order could exist that was never paid, a secret or a client secret reached a log, or the site with its switch off behaved any differently from today.
+
+## Decided by the owner
+
+- Checkout is `/checkout` on squarage.com, in the site's design; only the payment fields are Stripe's.
+- Shipping prices from Shippo, from a box size and weight per product; a product can be freight with one flat price.
+- Labels are bought in admin; tracking fills in; the shipped email goes out.
+- Customers only ever see squarage.com. A custom link's Pay Now uses the same checkout.
+- Admin gets an Emails tab showing the templates, headed by the Squarage wordmark with "Studio".
+- Purchase tracking for Meta and Google: wanted if it can be built. (Built: "Purchase events" below.)
+
+## Approaches considered
+
+1. **Stripe's hosted or embedded Checkout for the website too** (what admin's `/pay` uses). Least code, but the page is Stripe's, the address step is Stripe's, and carrier rates would need Stripe's own shipping hooks. Rejected: the owner wants the site's own page.
+2. **Payment Intents with our own tax and totals.** Full control, but we would own tax calculation, totals and every payment state. Rejected: more to get wrong on a money path.
+3. **Checkout Sessions in `ui_mode: 'elements'` with server-only shipping (chosen).** Stripe keeps the session, the totals and the tax; our page draws everything; only our server can set the address and the offers. The spike proved it on the sandbox.
+
+## The shape
+
+```
+browser ─> squarage.com                       admin                                   outside
+           product pages  ── site server ──>  GET  /api/store/catalog
+           cart (in the browser)
+           /checkout      ── site server ──>  POST /api/store/checkout                 ─> Stripe (session)
+             address      ── site server ──>  POST /api/store/checkout/<id>/shipping   ─> Shippo, Stripe (update)
+             pay (Stripe's fields) ──────────────────────────────────────────────────> Stripe
+           /checkout/done, /order/<token> ──> GET  /api/store/order/<statusToken>
+                                              POST /api/stripe/webhook  <──────────── Stripe
+                                                makes the order, queues the email    ─> Resend
+labs: makes a link with no Shopify; reads `orders` to see which option was paid
+```
+
+The browser never talks to admin. The site's server does, with `Authorization: Bearer <secret>` (admin: `STORE_API_SECRET`; the site: `ADMIN_STORE_URL`, `ADMIN_STORE_SECRET`, server only) and the customer's address in `X-Store-Client-IP`, which admin trusts only with the right secret and uses only for rate limits. Admin also needs `STORE_SITE_URL` (the site's origin, for `return_url` and for links in emails).
+
+## Part 1. The product feed
+
+`GET /api/store/catalog`. 200 with the JSON below; 401 without the right secret; 503 `{ "problem": "retry" }`. One call returns everything. Admin may cache 60 seconds. Only products with "On the website" on; a variant not for sale is present with `availableForSale: false`.
+
+```ts
+type Feed = {
+  version: 1
+  generatedAt: string
+  collections: Array<{ handle: string; title: string; productHandles: string[] }>   // display order
+  products: FeedProduct[]
+}
+type FeedProduct = {
+  id: string; handle: string; title: string; description: string; productType: string; tags: string[]
+  createdAt: string; updatedAt: string
+  availableForSale: boolean                       // true when any variant is
+  collections: Array<{ handle: string; title: string }>
+  sizeText: string
+  options: Array<{ id: string; name: string; values: string[] }>   // 0 to 2
+  variants: Array<{
+    id: string; title: string                     // values joined ' / '; 'Default Title' with no options
+    availableForSale: boolean; priceCents: number
+    selectedOptions: Array<{ name: string; value: string }>
+    imageId: string | null
+  }>
+  images: Array<{
+    id: string; src: string                       // absolute, loads with no sign-in, stable per photo
+    alt: string; width: number; height: number
+    role: 'photo' | 'dimensions'
+    variantId: string | null
+    optionValues: string[]                        // option values this photo shows
+  }>
+}
+```
+
+Rules (from the first build and its review):
+
+1. A product with no options: `options: []`, one variant titled `Default Title` with `selectedOptions: []`.
+2. `src` paths are opaque: built from the photo's id, never from a file name.
+3. Saving a photo whose Alt names an option value not among its `optionValues` shows a warning.
+4. Within one product, no option value may be contained in another; admin refuses it on save.
+5. The site reads the photo host at build time (`ADMIN_PHOTO_ORIGIN`, else `ADMIN_STORE_URL`).
+6. The site's adapter writes the legacy `altText` as the word `dimensions` (when `role` is `dimensions`), each of `optionValues`, then `alt`, each trimmed, joined by single spaces.
+7. One switch on the site: `NEXT_PUBLIC_CATALOG_SOURCE`, `shopify` (default) or `admin`.
+8. When admin cannot answer, the site serves the last good feed, caches the failure 30 seconds, and never lets an empty or malformed feed replace a good one. Prices are read again by admin at checkout, so a stale shop is safe to browse.
+
+While the photo store is suspended, `src` is admin's own copy of the photo (the repo backup), served without sign-in for this purpose only.
+
+## Part 2. Checkout
+
+### Principles
+
+- **A cart is a `checkouts` row, not an order.** It mints the order's id up front. The order is inserted by the webhook, from the row's frozen lines, when Stripe says paid.
+- **Prices never come from the browser.** The site sends variant ids and quantities. Admin prices them and freezes the lines.
+- **Money shown on the page comes from Stripe's session** (`session.total`), never from our own sums. Tax is never computed or assumed by us.
+- **The address and the offers always go to Stripe in one update.** Never an address alone: the spike paid a session that had an address and no shipping option, with no shipping charged.
+- **The client secret is a bearer.** It goes only to the cart's own browser through the site's server, never into a log, an address or an error.
+
+### The calls
+
+```
+POST /api/store/checkout
+  { checkoutId?: string,
+    source: { kind: 'cart', lines: Array<{ variantId: string, quantity: number,
+                                           unitCents?: number }> }   // a hint only, see below
+          | { kind: 'link', token: string, option: number },         // option: the option's NUMBER in labs
+    delivery: 'ship' | 'pickup',
+    contact?: { name?: string, email?: string, phone?: string } }
+  → 200 { checkoutId, statusToken, clientSecret,
+          publishableKey,                 // admin's, so the site's key can never disagree with admin's mode
+          expiresAt, delivery,
+          lines: Array<{ variantId|null, title, variantTitle, quantity, unitCents, lineCents, imageSrc|null }>,
+          subtotalCents,
+          changes: Array<{ variantId: string | null, reason: 'gone' | 'price' | 'quantity' }>,
+          shipping: { mode: 'calculated' | 'fixed' | 'free' | 'pickup', amountCents?: number },
+          shipTo: ShipTo | null,          // what was stored earlier, so a reload can show it
+          contact: { name: string | null, phone: string | null },   // the row's own; never the email
+          options: Offer[], selectedId: string | null }
+  → 401 { problem: 'unauthorized' }            // the bearer secret
+  → 404 { problem: 'not_found' }               // a link only: see below
+  → 409 { problem: 'closed', statusToken? }    // already paid: show the order
+  → 422 { problem: 'empty' | 'invalid' }       // nothing left to buy, or a bad body
+  → 429 | 503 { problem: 'retry' }
+```
+
+- **`unitCents` in the request is a hint, never a price.** It is the price the site showed. Admin prices every line from the catalog and uses the hint only to say "the price changed" (`changes[].reason: 'price'`). A request without it is priced the same.
+- **A link that cannot be paid is 404 `not_found`,** one body for all of: an unknown token, a revoked link or option, an option that does not exist, a currency other than USD, a price that cannot be read. It also ends that link's open checkouts.
+- **`changes[].variantId` is `null` for a link:** a link has no variant. A link's only change is `{ variantId: null, reason: 'price' }`, when its price moved since the checkout was made.
+- **`contact` is the name and phone the checkout's row holds** once this call's write is in, on every 200, for a cart and a link. A reloaded page fills an empty Full name and phone from it: a delivery's name also comes back in `shipTo`, a pickup has no `shipTo`. A new link checkout's name is the link's customer unless the request typed one. It never carries the email.
+- **`closed`'s `statusToken`** is sent only to a request whose `checkoutId` is the checkout that was paid. A caller holding only a link's token gets `closed` with none. A link whose order was cancelled stays `closed`: it cannot be paid again, and a new link is made.
+- **No code and no discount amount in any call.** A cart's session is made with `allow_promotion_codes`, a link's never; the customer's code goes from the page to Stripe.js alone ("Discount codes" below).
+
+- No `checkoutId`, or one that is unknown or expired: a new checkout and a new Stripe session.
+- An open `checkoutId`: the same checkout. Changed lines update the session's `line_items` (and, when an address is stored, the offers again, in the same Stripe update). A changed `delivery` expires the session and makes a new one of the other shape (a pickup-shaped session cannot become a delivery), so `clientSecret` may differ from the last answer. `contact` is stored on the row.
+- `lines` in the answer are what admin froze: a variant that is gone or not for sale is dropped and named in `changes`; a price that differs from what the site showed is named too (the site shows "the price changed").
+- A checkout lives 4 hours (`expires_at` on the session and the row). The cart outlives it in the browser.
+
+```
+POST /api/store/checkout/<checkoutId>/shipping
+  { name: string, phone?: string,
+    address: { line1, line2?, city, state, postal_code, country: 'US' } }
+  → 200 { options: Offer[], selectedId,
+          totals: { subtotalCents, discountCents, shippingCents, taxCents, totalCents } }
+          // discountCents is Stripe's own figure (0 with no code); subtotalCents is before it, totalCents after it
+  → 200 { options: [], problem: 'no_rates', clientSecret? }
+  → 422 { problem: 'address', fields: string[] }
+  → 409 { problem: 'expired' | 'closed' | 'pickup' }
+  → 429 | 503 { problem: 'retry' }
+
+type Offer = { id: string,                       // Stripe's shipping rate id for THIS answer
+               kind: 'local_delivery' | 'carrier' | 'freight' | 'fixed' | 'free',
+               label: string, amountCents: number, minDays?: number, maxDays?: number }
+```
+
+- One Stripe update carries the address and up to five offers. The first offer is the one Stripe selects, so the order is: local delivery when the address qualifies, then the others by price. Every update makes new rate ids and re-selects the first; ids from an earlier answer are refused by Stripe.
+- Admin stores the address, the offers with their Stripe ids, and what that update answered (`amount_total`, tax, shipping) in `checkouts.offers`.
+- **No rates** (Shippo cannot price it, or it failed): no payment may be possible. If the session never had an address it is left alone (it cannot be confirmed). If it had one, admin expires that session and makes a new one, and the answer carries the new `clientSecret`. The page says: "We couldn't price shipping to this address. Contact us."
+- Rate limit per checkout and per address: every call is a Shippo call too ("Rate limits" below).
+
+```
+GET /api/store/order/<statusToken>
+  request header, optional:  X-Store-Order-Version: 2     // the receipt page sends it; only then can an order be 'unpaid'
+  → { state: 'open' }                             // not paid; back to checkout
+  → { state: 'confirming' }                       // Stripe says paid, the order is not made yet
+  → { state: 'expired' }
+  → { state: 'paid' | 'shipped' | 'delivered' | 'refunded' | 'cancelled' | 'unpaid', number,
+      placedDay, payment, steps,                  // the receipt and the tracker: the section below
+      lines, subtotalCents, discountCents, shippingCents, taxCents, totalCents,
+      delivery: 'shipping' | 'local_delivery' | 'pickup', shipTo: { city, state } | null,
+      shipments: Array<{ carrier, trackingNumber, trackingUrl, status }> }
+  → 404 { problem: 'not_found' }
+```
+
+`state: 'unpaid'` is answered only with the header exactly `2`; without it such an order is the 404. `discountCents` is what a code took off (0 with none), and `totalCents` is after it. The page is the receipt for every order, an office order (cash, a transfer, a payment link) too. All of it is in the section below.
+
+The return address says nothing: a paid and an unpaid return from Klarna arrive identically. The done page asks this call. While the row is open and unpaid in the database, admin asks Stripe for the session's status (cached a few seconds per checkout) to tell `open` from `confirming`. Only the webhook makes the order.
+
+#### The order answer since the orders redesign (2026-12-17): the receipt and the tracker
+
+The website's `/order/<token>` page is the customer's receipt, for every order: a website order, and one made in the office (cash, a bank transfer, a payment link). Every order now has a `statusToken`. The call, its bearer secret, its rate limits, `X-Store-Client-IP`, the JSON 404 and the three checkout states (`open`, `confirming`, `expired`) are unchanged. The order answer changes in three ways. All of it is additive: a caller that reads only the old keys keeps working.
+
+**1. Three new keys on every order answer** (sent to every caller, whatever header it sends):
+
+```ts
+placedDay: string                    // 'YYYY-MM-DD', the day the order was placed, in the studio's time
+payment: {
+  status: 'paid' | 'unpaid' | 'refunded',   // 'refunded' only when everything Stripe took was given back
+  day: string | null,                // 'YYYY-MM-DD' it was paid, in the studio's time; null when not paid
+  how: 'cash' | 'transfer' | 'online' | null,   // 'online' is a card or a wallet through the website or a payment link;
+                                     // null when not paid, or when an old order does not say
+  refundedCents: number              // 0 when nothing was refunded; a part refund leaves status 'paid'
+}
+steps: Array<{
+  key: 'placed' | 'in_production' | 'built' | 'shipped' | 'ready_for_pickup' | 'delivered' | 'picked_up',
+  label: string,                     // ready to show: 'Order placed', 'In production', 'Built', 'Shipped',
+                                     // 'Ready for pickup', 'Delivered', 'Picked up'
+  reached: boolean,
+  day: string | null                 // 'YYYY-MM-DD' the step was reached; null when not reached, or reached on a day that was not recorded
+}>
+```
+
+- `steps` is the whole row to draw, in order, for this order's `delivery`: `shipping` has placed, in_production, built, shipped, delivered; `pickup` has placed, in_production, built, ready_for_pickup, picked_up; `local_delivery` has four: placed, in_production, built, delivered. Every step up to the one the order is at has `reached: true`; the current step is the last one reached. Draw the labels as sent; do not derive the row from `delivery`.
+- `steps` is `[]` for an order that is cancelled or refunded in full: draw no tracker, the `state` says why.
+- `payment.how` never names a company. Suggested words: "Paid Dec 5, 2026 in cash", "by bank transfer", "online"; with `how: null`, "Paid Dec 5, 2026". A part refund: "Refunded $X" under it.
+- A step never promises a date. There is no estimated day in the answer.
+
+**2. `state` is read from the order's step**, not from its shipments, and stays one of the same words: `refunded` (first, as before), `cancelled`, `delivered` (the step is delivered or picked_up), `shipped` (the step is shipped), else `paid`. A pickup that is ready for pickup is `paid`: nothing has shipped, and `steps` says the rest. `shipments` is unchanged (live shipments only) and still carries the tracking.
+
+- A label bought, tracking added, or a delivery marked done moves the step in the same write, so `state` and `shipments` still change together. The office can also set a step by hand: an order may be `shipped` or `delivered` with `shipments: []`, and the page must draw that without tracking.
+- An order whose step was never stored (one from before the redesign that the one-time backfill has not reached) is answered by the old rule, from its shipments. The website cannot tell and need not.
+- A Stripe payment on an order that was paid another way (cash, a transfer) is not the order's: it is never `totalCents`, never `payment.refundedCents`, and its refund never makes the order `refunded`. For every order Stripe was paid for, nothing changes.
+
+**3. An order that is not paid is answered only to a caller that asks for it.** The request header is:
+
+```
+X-Store-Order-Version: 2
+```
+
+- With the header exactly `2`: an order that is not paid (and not cancelled) is answered like any other, with `state: 'unpaid'`, `payment.status: 'unpaid'`, `payment.day: null`, `payment.how: null`, and `totalCents` the total due (lines + shipping + tax - discount). `'unpaid'` is the sixth word of `state` and only such an order has it. Its `steps` are sent like any order's (the office may move an order before it is paid).
+- Without the header, or with any other value: such an order is the JSON 404 `not_found`, as today, so a page built before this never shows an unpaid order as paid.
+- A cancelled order that was never paid is answered to every caller, as before, with `state: 'cancelled'` and `payment.status: 'unpaid'`.
+- Everything else is the same with or without the header.
+
+The rest of the answer is as it was: `number` (a plain number; the website writes it as it likes, admin and the emails write `#0102`, at least four digits), `lines` (each `{ title, variantTitle, quantity, unitCents, lineCents, imageSrc }`; an order made in the office has lines with `variantTitle: ''` (an empty string, never null) and `imageSrc: null`), `subtotalCents`, `discountCents`, `shippingCents`, `taxCents`, `totalCents` (what Stripe took when Stripe paid it, else lines + shipping + tax - discount), `delivery`, `shipTo: { city, state } | null`, `shipments`. **Never** the name, the email, the phone, the street, the ZIP, a payment id or any id but the order's number.
+
+A receipt therefore has: the number and `placedDay`; the lines with their pictures; the four amounts and the total; `payment` (whether, when and how); where it goes (`delivery`, `shipTo`); the tracker (`steps`) and the tracking (`shipments`).
+
+The office can email this page's link to the customer (the receipt email, and the emails about a step), so the page may be opened long after the order was placed, by an order that never went through the website's checkout. The receipt email can be sent again; the office's Emails tab shows the last time a receipt was sent, not each send.
+
+**Ship gate (decided 2026-12-17).** Admin's orders redesign goes to production only together with the website's page that sends the header: until the website asks with `X-Store-Order-Version: 2`, the link the office gives for an unpaid order opens the website's not-found page.
+
+). No cart, no Deliver / Pick up choice, no discount box, no option.
+
+#### The three calls
+
+All three carry the store's bearer secret and `X-Store-Client-IP`, as today.
+
+```
+POST /api/store/checkout
+  { source: { kind: 'order', token: string } }       // nothing else is read: no checkoutId, delivery or contact
+  → 200 { statusToken,                 // the ORDER's own: the done page and /order/<statusToken> use this one token
+          clientSecret, publishableKey,
+          expiresAt,                   // ISO time; the session lasts 23 hours, and a start within its last 30 minutes makes a new one
+          number,                      // the order's number, a plain number (the site writes #0102)
+          delivery: 'ship' | 'pickup', // the order's own: 'ship' for Shipping and Local delivery
+          lines: Array<{ variantId: null, title, variantTitle: '', quantity, unitCents, lineCents, imageSrc: null }>,
+          subtotalCents,               // the lines only
+          taxCents: number | null,     // see "Tax" below
+          shipping: { mode: 'fixed', amountCents, label: 'Shipping' | 'Local delivery' }   // amountCents may be 0
+                  | { mode: 'pickup' },
+          changes: [], shipTo: null, contact: { name: null, phone: null }, options: [], selectedId: null }
+  → 401 { problem: 'unauthorized' }
+  → 404 { problem: 'not_found' }                     // this link pays nothing: see below
+  → 409 { problem: 'closed', statusToken }           // paid (or paid and refunded): send the customer to /order/<statusToken>
+  → 409 { problem: 'confirming', statusToken }       // a payment is being confirmed: send the customer to the done page
+  → 422 { problem: 'invalid' }                       // the body
+  → 429 | 503 { problem: 'retry' }
+```
+
+- **There is no `checkoutId`.** The token is the only key. A reload calls start again and gets the same session's `clientSecret` while that session is open, was made for the order as it is now, and has more than 30 minutes left. Two tabs hold the same session.
+- **`shipTo`, `contact`, `options` and `selectedId` are always empty in this answer,** also after an address was sent. Admin reads no name and no address of an order for this page, and gives none back: a link can be forwarded. After a reload the customer types the address again and the same session is updated.
+- **404 `not_found`, one body,** for: a token of the wrong shape, an unknown token, a link the office turned off or replaced (New link), a cancelled order, and an order no link can pay (no line, a total under 50 cents or too large, more than 100 lines, an order that holds a discount, an order Stripe holds a stray payment for). The page says the link cannot be paid and nothing else.
+- **409 `closed`** always carries the order's `statusToken` (unlike a link's `closed`): the order is paid. A refunded order is `closed` too; the receipt says which.
+- **409 `confirming`**: Stripe says the order's session is complete and the event has not landed, or a bank payment is clearing (days). The status call answers `confirming` for that token until it is paid.
+- **503 `retry`** also when payments are off in admin (no Stripe key, or the publishable key missing or of the other mode), when `STORE_SITE_URL` is not set, when the order has no status token, and for a pickup with the tax switch on while admin has no pickup tax location. 429 `retry` for the limits (below).
+- **An expired link:** a pay link has no end date of its own. The office ends it by turning it off or making a new one (404). Only the session expires, and start makes the next one.
+
+```
+POST /api/store/checkout/order/shipping
+  { token: string, name: string, phone?: string,
+    address: { line1, line2?, city, state, postal_code, country: 'US' } }
+  → 200 { options: [ { id, kind: 'fixed' | 'local_delivery', label: 'Shipping' | 'Local delivery', amountCents } ],
+          selectedId,                  // that one option's id
+          totals: { subtotalCents, discountCents: 0, shippingCents, taxCents, totalCents } }
+  → 401 { problem: 'unauthorized' }
+  → 404 { problem: 'not_found' }                     // as start
+  → 409 { problem: 'expired' }                       // no open session for the order as it is now: call start again
+  → 409 { problem: 'closed' | 'confirming', statusToken }   // as start
+  → 409 { problem: 'pickup' }                        // the order is a pickup: it takes no address
+  → 422 { problem: 'address', fields: string[] }     // the same checks and field names as a checkout's shipping call
+  → 422 { problem: 'invalid' }
+  → 429 | 503 { problem: 'retry' }
+```
+
+- **An order that is delivered always needs this call before it can be paid**, with the tax switch on or off: the session is made with no address and no delivery option, and only this server can set them (`permissions.update_shipping_details: 'server_only'`), so the card fields cannot confirm until it has answered 200. It is what Stripe's own form on `/pay` asks for today, and with the tax switch on it is the address Stripe Tax taxes by. `shipping.mode` in the start answer says which shape the page is: `fixed` asks for the name and address, `pickup` asks for nothing and never calls this.
+- **Exactly one option, never `no_rates`.** The amount is the order's typed delivery amount (it may be 0), never priced by a carrier. `kind` is `local_delivery` for a local delivery and `fixed` for a shipment. One Stripe update carries the address and the option together; `id` is Stripe's rate id for this answer and changes with each call.
+- `phone` is accepted and not kept. The name and address go to the Stripe session and nowhere else before payment. When the payment lands, the address fills the order's own only where the office typed none (as `/pay`).
+- `totals` are Stripe's own numbers for the session, with the typed tax moved to its own figure (see "Tax").
+
+```
+GET /api/store/order/<statusToken>        // unchanged, with one addition for a caller that does not send version 2
+```
+
+- **Addition:** an order that is not paid and not cancelled was the 404 for such a caller. It still is, unless the order holds a Stripe session or a clearing bank payment. Then: `{ state: 'confirming' }` while Stripe says the session is complete or a bank payment is clearing; `{ state: 'open' }` while the session is open. So the done page reads an office order's payment exactly as it reads a checkout's: `open`, `confirming`, then the order (`paid`).
+- A caller that sends `X-Store-Order-Version: 2` is answered as before: `unpaid` until the payment is recorded (the receipt page shows "Not paid yet." for a clearing bank payment too).
+
+#### What the session is
+
+- **The return address** is `<STORE_SITE_URL>/checkout/done?t=<statusToken>&kind=order`. `kind=order` is a plain word so the done page can tell an office order's return without keeping a mark: it never empties a cart for it. `t` is the order's status token, the same one `/order/<token>` takes. No address of admin is in it.
+- **The lines** are the order's lines as typed (title, quantity, price each). The delivery charge is the order's typed amount. A pickup is one $0 "Pickup" option and no address, taxed at the studio's tax location.
+- **Tax.** `taxCents: null` means the Stripe Tax switch is on: Stripe works the tax out from the address (or the studio's location for a pickup), the page reads it from Stripe as a link's page does, and the order's typed tax is not charged. A number means the switch is off: that typed amount is charged as a line of the session named "Sales tax" (only when above 0), so **Stripe's own subtotal is `subtotalCents + taxCents`**. Show it as the Tax row. The rule the page pays by is then: the card form's total = `subtotalCents + taxCents` + the delivery option drawn. `totals.taxCents` in the shipping answer is that same typed amount, and `totals.subtotalCents` the lines only, so both answers agree.
+- **The delivery charge's tax code** is the taxed one (`txcd_92010000`): the office typed the amount, so it is never known to be a carrier's cost (`deliveryTaxCode`).
+- **No discount code:** the session is made without `allow_promotion_codes`. An order that holds a discount has no pay link at all.
+- **Bank debit is offered when the Stripe account offers it**, as on `/pay` today: `/pay` sends no list of payment methods and excludes none, so the account's settings decide (cards, wallets, Link, and US bank account when it is switched on there). The website's cart and link sessions exclude `us_bank_account`; this one does not. A bank payment completes as not yet paid: the done page reads `confirming`, the order says "Payment clearing" in the office, and it is paid (or fails, with a task) days later. **Not proven in the site's card form.** If the site should not offer it, it is one constant in admin.
+- **Metadata:** `order_id` only (and the request's fingerprint). Never `checkout_id`: that key is what sends a session's events down the website checkout's path, and this one must take `/pay`'s.
+- **Purchase.** The site's server-side Purchase route asks the status call and will read this order as `paid` once it is. Whether a typed order paid by link is a Purchase for Meta and GA is the site's call; admin sends no event.
+
+#### What differs from a link's checkout
+
+| | A custom link (`kind: 'link'`) | An office order (`kind: 'order'`) |
+|---|---|---|
+| Key | `checkoutId` after the first start | the pay token, every call |
+| Kept in admin | a `checkouts` row, frozen lines, the address and offers | nothing new: the session id on the order, as `/pay` |
+| The order | made by the webhook when paid | exists already; the same id is paid |
+| Shipping call | `/api/store/checkout/<checkoutId>/shipping` | `/api/store/checkout/order/shipping`, token in the body |
+| Options | priced, fixed or free; up to five | one, the typed amount; or a pickup |
+| Reload | `shipTo` and `options` come back | always empty; the address is typed again |
+| `closed` | `statusToken` only to the paying checkout | always with `statusToken` |
+| New refusal | | 409 `confirming` |
+| Status token | minted for the checkout | the order's own, also its receipt's |
+| Bank debit | never | when the account offers it |
+| Tax field | none (Stripe's totals) | `taxCents` |
+| Session life | 4 hours | 23 hours |
+
+#### Admin's own `/pay/<token>`
+
+- `PAY_LINK_BASE` unset: everything is as it was. The link is admin's `/pay/<token>`, the page shows Stripe's embedded form, the return address is admin's.
+- `PAY_LINK_BASE` set to an origin (the site's): "Copy payment link" gives `<PAY_LINK_BASE>/pay/<token>` (it already did), and admin's own `/pay/<token>` answers with a redirect (307) to that address, for every token, known or not, with nothing of the query kept. Its form route makes no session. One exception, so a site that still forwards `/pay/*` to admin cannot loop: a request that arrived through the base's own host is served as before.
+- **Set `PAY_LINK_BASE` only once the site's `/pay/<token>` page is live.** A session of the old shape still open at that moment is closed and replaced by the first start call (its fingerprint is not the new shape's), so an order never has two.
+
+#### Rate limits
+
+Start: 30 a minute per customer address and 20 a minute per token (the link's limits), and 20 new sessions an hour per token (`/pay`'s own; handing the open session back again does not count). Shipping: 12 a minute per token and 30 per customer address. Wrong secrets: 30 a minute per caller. All in memory, per server instance, as the others.
 
 ### Purchase events (as built)
 
