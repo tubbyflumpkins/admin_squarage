@@ -10,6 +10,11 @@ export interface ListColumn<Row> {
   align?: 'left' | 'right'
   /** The cell wraps (a long unbroken word breaks where it must) instead of being cut with an ellipsis: for a tracking number that must be read whole. Not for the first column, which is the row's link. */
   wrap?: boolean
+  /**
+   * The cell holds a control (a `PillMenu`): it is raised above the row's link like `leading` and `trailing`, and
+   * never clipped, so its menu can open over the rows below. Not for the first column, which is the row's link.
+   */
+  control?: boolean
   render: (row: Row) => ReactNode
 }
 
@@ -49,7 +54,7 @@ export type ListProps<Row> = ListBaseProps<Row> &
     | {
         /**
          * The row opens this page. The first column is wrapped in the row's link, so keep it plain content.
-         * Controls go in `leading` or `trailing`, never in a column.
+         * Controls go in `leading` or `trailing`, or in a column marked `control`, never in a plain column.
          */
         rowHref?: (row: Row) => string
         onRowSelect?: never
@@ -95,13 +100,15 @@ const spanAll = 'col-span-full grid'
 // to a subgrid the two cancel, so no track loses width, while the row's hover and hairline span the whole list.
 const lineClass = `${spanAll} items-center -mx-2 px-2`
 // A link in a later column of a linked row sits above the row link's stretched hit area. Controls do not:
-// they belong in `leading` or `trailing`, which are raised whole.
+// they belong in `leading`, `trailing` or a column marked `control`, which are raised whole.
 const raised = '[&_a]:relative [&_a]:z-10'
 // The first cell's link or button stretches over the whole row (after:absolute inset-0), with the focus ring on that stretch
 const stretched = `block w-full truncate outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-offset-[-2px] focus-visible:after:outline-squarage-green`
-// The trailing slot, above the row link. While its menu is open it rises over the later rows' slots too,
+// A cell that holds a control, above the row link. While its menu is open it rises over the later rows' cells too,
 // so the menu's panel is never painted under them.
-const trailingClass = 'relative z-10 flex items-center justify-end has-[[aria-expanded=true]]:z-20'
+const controlClass = 'relative z-10 flex items-center has-[[aria-expanded=true]]:z-20'
+// The trailing slot is one, at the row's end
+const trailingClass = `${controlClass} justify-end`
 
 /**
  * Rows of anything: to-dos, orders, the schedule. A table to assistive tech (role="table", rows, cells).
@@ -168,6 +175,13 @@ export default function List<Row>({
                 <button type="button" data-list-select="" onClick={() => onRowSelect(row)} className={`${stretched} cursor-pointer ${align || 'text-left'}`}>
                   {column.render(row)}
                 </button>
+              </div>
+            )
+          }
+          if (column.control) {
+            return (
+              <div key={column.key} role="cell" data-list-cell={column.key} className={`${controlClass} ${column.align === 'right' ? 'justify-end' : ''}`}>
+                {column.render(row)}
               </div>
             )
           }
