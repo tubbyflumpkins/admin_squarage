@@ -2,6 +2,7 @@ import 'server-only'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { orderItems, orders, shipments, tasks } from '@/db/schema'
+import { stripeHolds } from '@/payments/rules'
 import { parseShipTo } from '@/shipping/labels'
 import { storeOrigin } from '@/store/origin'
 import type { Day } from '@/kit/days'
@@ -11,7 +12,7 @@ import { countedLines, type CountedOrder, type PaidLine } from './numbers'
 import { itemsLine, type ItemState, type Order, type OrderItem, type OrderSummary } from './order'
 import { moneyMarkOf } from './list'
 import { receiptLinkFrom, type ReceiptLink } from './receiptLink'
-import { refundedInFull } from './rules'
+import { payIsFinal, refundedInFull } from './rules'
 import { stripePaymentWaiting } from './statements'
 import { stepDaysOf, stepOf } from './steps'
 
@@ -92,9 +93,38 @@ async function readOrders(orderId?: string): Promise<Order[]> {
   }))
 }
 
+/**
+ * The orders not paid whose payment by hand could not be taken back (payIsFinal, rules.ts), by id. Two more
+ * things are read for it, of the orders not paid only: which of their lines have a finished build task, and
+ * which of them have a shipment row (orderHasShipment's rule). No order not paid, no read.
+ */
+async function finalPayments(all: readonly Order[]): Promise<Set<string>> {
+  const owing = all.filter((order) => order.paidDay === null && !order.cancelled)
+  if (owing.length === 0) return new Set()
+  const ids = owing.map((order) => order.id)
+  const store = database()
+  const [finished, shipped] = await Promise.all([
+    store.select({ id: orderItems.id }).from(orderItems).innerJoin(tasks, eq(tasks.id, orderItems.taskId)).where(and(inArray(orderItems.orderId, ids), isNotNull(tasks.completedAt))),
+    store.selectDistinct({ orderId: shipments.orderId }).from(shipments).where(inArray(shipments.orderId, ids)),
+  ])
+  const done = new Set(finished.map((row) => row.id))
+  const withShipment = new Set(shipped.map((row) => row.orderId))
+  const final = owing.filter((order) =>
+    payIsFinal({
+      step: order.step,
+      stripeHolds: stripeHolds(order),
+      hasShipment: withShipment.has(order.id),
+      items: order.items.map((item) => ({ fromStock: item.fromStock, state: item.state, taskOpen: item.taskId === null ? null : !done.has(item.id) })),
+    }),
+  )
+  return new Set(final.map((order) => order.id))
+}
+
 /** Every order as the list shows it, in no order: the list picks a tab's and groups and sorts them (groupsFor, list.ts). */
 export async function listOrders(): Promise<OrderSummary[]> {
-  return (await readOrders()).map((order) => ({
+  const all = await readOrders()
+  const final = await finalPayments(all)
+  return all.map((order) => ({
     id: order.id,
     number: order.number,
     customerName: order.customerName,
@@ -109,6 +139,8 @@ export async function listOrders(): Promise<OrderSummary[]> {
     placedDay: order.placedDay,
     paidDay: order.paidDay,
     dueDay: order.dueDay,
+    stripeHolds: stripeHolds(order),
+    payIsFinal: final.has(order.id),
   }))
 }
 

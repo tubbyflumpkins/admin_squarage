@@ -7,9 +7,9 @@ import { deleteOrderRows, lockOrder, orderDigitsOf, orderWrite, projectNameOf, p
 import { SHIPMENT_STATUSES } from '@/shipping/labels'
 import { refundedInFull as shippingRefunded, undoDelivered } from '@/shipping/shipStatements'
 import { refundedAll } from '@/orders/customer'
-import { STEPS_FOR, lineStateFor, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
+import { STEPS_FOR, lineStateFor, lineStateWhenPaid, stepAfterLines, stepDaysAfter, stepOf } from '@/orders/steps'
 import { e2eDatabase as database } from './database'
-import { PREFIX, addTwoLines, callAction, card, errorsOf, linesOf, makeOrder, ownRows, send, storedOrder } from './orders'
+import { PREFIX, addTwoLines, callAction, card, errorsOf, linesOf, makeOrder, ownRows, paidOf, paymentPill, pickFrom, send, statusPill, storedOrder } from './orders'
 import { sessionCookie } from './session'
 import { admin } from './users'
 
@@ -176,11 +176,21 @@ test('an order moved while not paid has its lines catch up when it is paid: each
       expect([what, answers[1]]).toEqual([what, [{ paid: 1 }]])
       const at = stepOf(delivery, step)
       const stored = await storedOrder(order.id)
-      expect([what, stored.items.map((item) => item.state)]).toEqual([what, lines.map((line) => lineStateFor(at, line.fromStock))])
+      expect([what, stored.items.map((item) => item.state)]).toEqual([what, lines.map((line) => lineStateWhenPaid(at, line))])
+      if (at !== 'placed') expect([what, stored.items.map((item) => item.state)]).toEqual([what, lines.map((line) => lineStateFor(at, line.fromStock))])
       expect([what, stored.items.map((item) => item.taskId !== null)]).toEqual([what, lines.map((line) => !line.fromStock && (at === 'placed' || at === 'in_production'))])
       expect([what, stepOf(delivery, (await stepOfOrder(order.id)).step)]).toEqual([what, at])
     }
   }
+  // Still at placed, only a line from stock that was waiting changes; every other line keeps what it holds
+  // (lineStateWhenPaid, which the Orders list reads to know whether a payment could be taken back)
+  const held: Line[] = [{ fromStock: false, state: 'building', task: null }, { fromStock: true, state: 'building', task: null }, { fromStock: false, state: 'ready', task: null }, { fromStock: true, state: 'delivered', task: null }, { fromStock: false, state: 'to_build', task: null }]
+  const order = await orderAt('Step paid at placed', { delivery: 'shipping', paid: false, step: null }, held)
+  const today = todayInStudio()
+  const answers = await send(orderWrite(order.id, payOrder({ id: order.id, paidDay: today, paidVia: 'cash', dueDay: addDays(today, 30) }), null))
+  expect(answers[1]).toEqual([{ paid: 1 }])
+  expect((await storedOrder(order.id)).items.map((item) => item.state)).toEqual(held.map((line) => lineStateWhenPaid('placed', line)))
+  expect(held.map((line) => lineStateWhenPaid('placed', line))).toEqual(['building', 'ready', 'ready', 'delivered', 'to_build'])
 })
 
 test('a shipment moves the step forward only: made it is shipped, arrived it is delivered and the lines with it; the last one voided it is built again', async () => {
@@ -350,7 +360,7 @@ test('an order with a shipment row, whatever its status, is never marked not pai
 
 // The list (/orders)
 
-test('the list: its tabs are in the address; a status picked in a row saves and the row moves to its group; Shipped... asks for the tracking first, and No tracking sets the step alone', async ({ page, context, baseURL }) => {
+test('the list: its tabs are in the address; a status picked from a row\'s pill saves and the row moves to its group; Shipped... asks for the tracking first, and No tracking sets the step alone; an order not paid stays in Open and is paid from its own pill, asked once first when the payment could not be taken back', async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
   const sql = database()
@@ -372,33 +382,46 @@ test('the list: its tabs are in the address; a status picked in a row saves and 
   const tabs = page.getByRole('navigation', { name: 'Which orders' })
   const group = (label: string) => page.getByRole('rowgroup').filter({ has: page.getByRole('heading', { level: 4, name: label, exact: true }) })
   const rowIn = (label: string, order: { number: number }) => group(label).getByRole('row').filter({ has: page.getByRole('link', { name: `Order ${orderNumber(order.number)}`, exact: true }) })
-  const status = (order: { number: number }) => page.getByLabel(`Status of order ${orderNumber(order.number)}`, { exact: true })
+  const status = (order: { number: number }) => statusPill(page, order.number)
+  const holds = (order: { number: number }, words: string) => expect(status(order)).toHaveAccessibleName(`Status of order ${orderNumber(order.number)}: ${words}`)
 
   // Open: grouped by step, the unpaid order among the paid ones with its mark; the cancelled one is not here
   await page.goto('/orders')
   await expect(tabs.getByRole('link', { name: /^Open \d+$/ })).toHaveAttribute('aria-current', 'page')
   await expect(rowIn('Placed', tracked)).toContainText('Build by')
-  await expect(rowIn('Placed', unpaid).getByText('Unpaid', { exact: true })).toBeVisible()
+  await expect(paymentPill(rowIn('Placed', unpaid), unpaid.number)).toHaveAccessibleName(`Payment of order ${orderNumber(unpaid.number)}: Unpaid`)
   await expect(page.getByRole('link', { name: `Order ${orderNumber(cancelled.number)}`, exact: true })).toHaveCount(0)
-  expect(await status(tracked).locator('option').allTextContents()).toEqual(['Placed', 'In production', 'Built', 'Shipped...', 'Delivered'])
+  // The status is a pill that opens a menu, not a select: its choices, the one it holds marked. Pressing it never opens the order
+  await expect(page.getByRole('combobox')).toHaveCount(0)
+  await holds(tracked, 'Placed')
+  await status(tracked).click()
+  await expect(page.getByRole('menu', { name: `Status of order ${orderNumber(tracked.number)}` }).getByRole('menuitemradio')).toHaveText(['Placed', 'In production', 'Built', 'Shipped...', 'Delivered'])
+  // It is a menu and says so: nothing around it is announced as a dialog
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('menuitemradio', { name: 'Placed', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByRole('menuitemradio', { name: 'Placed', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(status(tracked)).toBeFocused()
+  await expect(page).toHaveURL(/\/orders$/)
 
   // One pick saves: the lines are being built, and the row is under In production
-  await status(tracked).selectOption('in_production')
+  await pickFrom(page, status(tracked), 'In production')
   await expect(rowIn('In production', tracked)).toHaveCount(1)
   expect((await stepOfOrder(tracked.id)).step).toBe('in_production')
   expect((await linesOf(tracked.id)).map((line) => line.state)).toEqual(['building', 'building'])
 
   // Shipped...: nothing is saved until the dialog is answered; Cancel leaves it where it was
-  await status(tracked).selectOption('shipped')
+  await pickFrom(page, status(tracked), 'Shipped...')
   const dialog = page.getByRole('dialog', { name: `Order ${orderNumber(tracked.number)} shipped` })
   await expect(dialog).toBeVisible()
   expect((await stepOfOrder(tracked.id)).step).toBe('in_production')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
-  await expect(status(tracked)).toHaveValue('in_production')
+  await holds(tracked, 'In production')
 
   // With the tracking: one shipment, the step Shipped, both lines ready and their build tasks ticked. The order has no email address, so no email
-  await status(tracked).selectOption('shipped')
+  await pickFrom(page, status(tracked), 'Shipped...')
   await dialog.getByLabel('Carrier').fill('UPS')
   await dialog.getByLabel('Tracking number').fill(`E2E-${crypto.randomUUID().slice(0, 8)}`)
   await expect(dialog.getByRole('switch', { name: 'Email the customer the tracking' })).toBeDisabled()
@@ -411,7 +434,7 @@ test('the list: its tabs are in the address; a status picked in a row saves and 
   expect(await sql`select 1 from order_emails where order_id = ${tracked.id}`).toEqual([])
 
   // No tracking: the step alone, no shipment
-  await status(untracked).selectOption('shipped')
+  await pickFrom(page, status(untracked), 'Shipped...')
   const second = page.getByRole('dialog', { name: `Order ${orderNumber(untracked.number)} shipped` })
   await second.getByRole('button', { name: 'No tracking' }).click()
   await expect(second).toBeHidden()
@@ -428,23 +451,106 @@ test('the list: its tabs are in the address; a status picked in a row saves and 
   await board.close()
 
   // Delivered leaves Open for Done; set back from there, it returns
-  await status(untracked).selectOption('delivered')
+  await pickFrom(page, status(untracked), 'Delivered')
   await expect(page.getByRole('link', { name: `Order ${orderNumber(untracked.number)}`, exact: true })).toHaveCount(0)
   await tabs.getByRole('link', { name: 'Done', exact: true }).click()
   await expect(page).toHaveURL(/\/orders\?tab=done$/)
   await expect(rowIn('Done', untracked)).toHaveCount(1)
-  await status(untracked).selectOption('built')
+  await pickFrom(page, status(untracked), 'Built')
   await expect(page.getByRole('link', { name: `Order ${orderNumber(untracked.number)}`, exact: true })).toHaveCount(0)
   expect((await stepOfOrder(untracked.id)).step).toBe('built')
 
-  // Unpaid: the unpaid order, whatever its step. Cancelled: its own tab, with no status to set
-  await tabs.getByRole('link', { name: /^Unpaid \d+$/ }).click()
-  await expect(page).toHaveURL(/\/orders\?tab=unpaid$/)
+  // There is no Unpaid tab: its old address is Open, where an order not paid simply is
+  await page.goto('/orders?tab=unpaid')
+  await expect(tabs.getByRole('link')).toHaveCount(3)
+  await expect(tabs.getByRole('link', { name: /Unpaid/ })).toHaveCount(0)
+  await expect(tabs.getByRole('link', { name: /^Open \d+$/ })).toHaveAttribute('aria-current', 'page')
   await expect(rowIn('Placed', unpaid)).toHaveCount(1)
-  await expect(page.getByRole('link', { name: `Order ${orderNumber(tracked.number)}`, exact: true })).toHaveCount(0)
+  await expect(rowIn('Shipped', tracked)).toHaveCount(1)
+
+  // An order that owes money stays in Open whatever its step: delivered by hand and not paid, it is under Delivered
+  await pickFrom(page, status(unpaid), 'Delivered')
+  await expect(rowIn('Delivered', unpaid)).toHaveCount(1)
+  expect((await stepOfOrder(unpaid.id)).step).toBe('delivered')
+  expect((await paidOf(unpaid.id)).paid).toBeNull()
+
+  // Its money is the same kind of pill. Its menu is the ways an order is paid by hand; nothing is saved by opening it.
+  // Delivered, its payment could not be taken back (its lines are delivered with it, and Not paid after all is
+  // then refused), so each way says it asks first
+  const money = paymentPill(page, unpaid.number)
+  await expect(money).toHaveAccessibleName(`Payment of order ${orderNumber(unpaid.number)}: Unpaid`)
+  await money.click()
+  await expect(page.getByRole('menu', { name: `Payment of order ${orderNumber(unpaid.number)}` }).getByRole('menuitemradio')).toHaveText(['Unpaid', 'Paid by Shopify...', 'Paid by cash...', 'Paid by transfer...', 'Paid another way...'])
+  await expect(page.getByRole('menuitemradio', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-checked', 'true')
+  // From the keyboard: Escape gives the pill its focus back, Enter opens it again, two arrows down and Enter pick cash.
+  // That lands on one small confirm, not on a write, with focus on Cancel: a second Enter pays nothing
+  await page.keyboard.press('Escape')
+  await expect(money).toBeFocused()
+  expect((await paidOf(unpaid.id)).paid).toBeNull()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menuitemradio', { name: 'Unpaid', exact: true })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('menuitemradio', { name: 'Paid by cash...', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  const sure = page.getByRole('dialog', { name: `Mark order ${orderNumber(unpaid.number)} paid?` })
+  await expect(sure).toBeVisible()
+  await expect(sure.getByText(/^\$[\d,.]+ by cash\. This cannot be undone here\.$/)).toBeVisible()
+  await expect(sure.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  expect((await paidOf(unpaid.id)).paid).toBeNull()
+  await page.keyboard.press('Enter')
+  await expect(sure).toBeHidden()
+  expect((await paidOf(unpaid.id)).paid).toBeNull()
+  await expect(money).toHaveAccessibleName(`Payment of order ${orderNumber(unpaid.number)}: Unpaid`)
+  // Asked again and answered Mark paid, it is paid once
+  await pickFrom(page, money, 'Paid by cash...')
+  await sure.getByRole('button', { name: 'Mark paid', exact: true }).click()
+  await expect(sure).toBeHidden()
+  // Paid in full today, by the order page's own action: its lines take what its step means, and no build task is made for work done
+  await expect.poll(async () => (await paidOf(unpaid.id)).paid).toBe(today)
+  expect(await paidOf(unpaid.id)).toMatchObject({ paid: today, via: 'cash' })
+  expect((await linesOf(unpaid.id)).map((line) => [line.state, line.task])).toEqual([['delivered', null], ['delivered', null]])
+  // No press on either pill opened the order
+  await expect(page).toHaveURL(/\/orders\?tab=unpaid$/)
+  // Delivered and paid, it leaves Open for Done, where its money still reads as a pill
+  await expect(page.getByRole('link', { name: `Order ${orderNumber(unpaid.number)}`, exact: true })).toHaveCount(0)
+  await tabs.getByRole('link', { name: 'Done', exact: true }).click()
+  await expect(rowIn('Done', unpaid)).toHaveCount(1)
+  await expect(paymentPill(rowIn('Done', unpaid), unpaid.number)).toHaveAccessibleName(`Payment of order ${orderNumber(unpaid.number)}: Paid`)
+
+  // Not paid after all, from the list: the order page's own confirm, two presses; then it owes again and is back in Open
+  await pickFrom(page, paymentPill(rowIn('Done', unpaid), unpaid.number), 'Not paid after all...')
+  const undo = page.getByRole('dialog', { name: `Mark order ${orderNumber(unpaid.number)} not paid?` })
+  await undo.getByRole('button', { name: 'Not paid after all', exact: true }).click()
+  await undo.getByRole('button', { name: 'Mark not paid?', exact: true }).click()
+  // Its lines were delivered with the payment, so work has started: the page's own refusal, in its dialog
+  await expect(undo.getByText('Work has started. Cancel the order instead.')).toBeVisible()
+  await undo.getByRole('button', { name: 'Keep as paid', exact: true }).click()
+  await expect(undo).toBeHidden()
+  expect((await paidOf(unpaid.id)).paid).toBe(today)
+  // One nothing has started on can be undone: paid and still placed, it goes back to Unpaid where it is
+  await tabs.getByRole('link', { name: /^Open \d+$/ }).click()
+  await pickFrom(page, paymentPill(page, placed.number), 'Not paid after all...')
+  const undone = page.getByRole('dialog', { name: `Mark order ${orderNumber(placed.number)} not paid?` })
+  await undone.getByRole('button', { name: 'Not paid after all', exact: true }).click()
+  await undone.getByRole('button', { name: 'Mark not paid?', exact: true }).click()
+  await expect(undone).toBeHidden()
+  await expect(paymentPill(rowIn('Placed', placed), placed.number)).toHaveAccessibleName(`Payment of order ${orderNumber(placed.number)}: Unpaid`)
+  expect((await paidOf(placed.id)).paid).toBeNull()
+  // Still at Placed with nothing started, its payment can be taken back (it just was): one press pays it, with no question
+  await paymentPill(page, placed.number).click()
+  await expect(page.getByRole('menu', { name: `Payment of order ${orderNumber(placed.number)}` }).getByRole('menuitemradio')).toHaveText(['Unpaid', 'Paid by Shopify', 'Paid by cash', 'Paid by transfer', 'Paid another way'])
+  await page.getByRole('menuitemradio', { name: 'Paid by transfer', exact: true }).click()
+  await expect.poll(async () => (await paidOf(placed.id)).paid).toBe(today)
+  expect(await paidOf(placed.id)).toMatchObject({ paid: today, via: 'transfer' })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(paymentPill(rowIn('Placed', placed), placed.number)).toHaveAccessibleName(`Payment of order ${orderNumber(placed.number)}: Paid`)
+
+  // Cancelled: its own tab, with no status to set and no money to mark
   await tabs.getByRole('link', { name: 'Cancelled', exact: true }).click()
   await expect(rowIn('Cancelled', cancelled)).toHaveCount(1)
-  await expect(rowIn('Cancelled', cancelled).getByRole('combobox')).toHaveCount(0)
+  await expect(rowIn('Cancelled', cancelled).getByRole('button')).toHaveCount(0)
+  await expect(rowIn('Cancelled', cancelled).getByText('Unpaid', { exact: true })).toBeVisible()
 
   // A tab that is not one is Open
   await page.goto('/orders?tab=everything')

@@ -83,6 +83,17 @@ export function lineStateFor(step: OrderStep, fromStock: boolean): ItemState {
 }
 
 /**
+ * The state a line takes when its order is marked PAID (payOrder's `stocked`, in SQL: change both together; the
+ * browser spec holds them equal). An order moved past placed while it was not paid: every line takes what its
+ * step means (lineStateFor), so no build task is made for work already done. Still at placed: only a line from
+ * stock that was to build or being built changes, to ready; every other line keeps what it holds.
+ */
+export function lineStateWhenPaid(step: OrderStep, line: { fromStock: boolean; state: ItemState }): ItemState {
+  const waiting = line.fromStock && (line.state === 'to_build' || line.state === 'building')
+  return STEP_RANK[step] > 0 || waiting ? lineStateFor(step, line.fromStock) : line.state
+}
+
+/**
  * What the lines say of the first three steps: placed while no line to make is started, built once every one is
  * ready (or delivered), in production between. Lines from stock say nothing (there is nothing to make), and an
  * order with no line to make says nothing at all: null.

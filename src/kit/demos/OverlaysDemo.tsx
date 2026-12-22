@@ -10,6 +10,7 @@ import Dialog, { DialogActions, DialogBody } from '../Dialog'
 import Menu from '../Menu'
 import MoneyField from '../MoneyField'
 import PersonChip from '../PersonChip'
+import PillMenu from '../PillMenu'
 import SectionLabel from '../SectionLabel'
 import Tabs from '../Tabs'
 import Text from '../Text'
@@ -27,6 +28,46 @@ function Part({ name, children }: { name: string; children: ReactNode }) {
 
 function Row({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap items-center gap-3">{children}</div>
+}
+
+const DEMO_STEPS = [
+  { key: 'placed', label: 'Placed', tone: 'neutral' },
+  { key: 'making', label: 'In production', tone: 'blue' },
+  { key: 'built', label: 'Built', tone: 'orange' },
+  { key: 'shipped', label: 'Shipped', tone: 'blue' },
+  { key: 'delivered', label: 'Delivered', tone: 'green' },
+] as const
+
+/** A status that is pressed to change it, its money beside it, and the plain Pill it becomes with nothing to choose. */
+function PillMenuExample() {
+  const [step, setStep] = useState<(typeof DEMO_STEPS)[number]['key']>('making')
+  const [paid, setPaid] = useState(false)
+  const held = DEMO_STEPS.find((one) => one.key === step) ?? DEMO_STEPS[0]
+  return (
+    <Row>
+      <PillMenu
+        label="Payment of order #0102"
+        tone={paid ? 'green' : 'orange'}
+        align="left"
+        choices={
+          paid
+            ? [{ key: 'paid', label: 'Paid', tone: 'green', current: true }, { key: 'unpaid', label: 'Not paid after all...', tone: 'orange', onSelect: () => setPaid(false) }]
+            : [{ key: 'unpaid', label: 'Unpaid', tone: 'orange', current: true }, { key: 'cash', label: 'Paid by cash', tone: 'green', onSelect: () => setPaid(true) }, { key: 'transfer', label: 'Paid by transfer', tone: 'green', onSelect: () => setPaid(true) }]
+        }
+      >
+        {paid ? 'Paid' : 'Unpaid'}
+      </PillMenu>
+      <PillMenu label="Status of order #0102" tone={held.tone} align="left" choices={DEMO_STEPS.map((one) => ({ ...one, current: one.key === step, onSelect: () => setStep(one.key) }))}>
+        {held.label}
+      </PillMenu>
+      <PillMenu label="Payment of order #0103" tone="orange" align="left" choices={[{ key: 'unpaid', label: 'Unpaid', tone: 'orange', current: true }]} note="Add an item first.">
+        Unpaid
+      </PillMenu>
+      <PillMenu label="Payment of order #0104" tone="green" choices={[]}>
+        Paid
+      </PillMenu>
+    </Row>
+  )
 }
 
 function DialogExample() {
@@ -182,6 +223,12 @@ export default function OverlaysDemo() {
               ]}
             />
           </div>
+        </Card>
+      </Part>
+
+      <Part name="Pill menu">
+        <Card>
+          <PillMenuExample />
         </Card>
       </Part>
 

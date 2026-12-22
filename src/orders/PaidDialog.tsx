@@ -11,6 +11,7 @@ import Text from '@/kit/Text'
 import { useAction } from '@/lib/useAction'
 import { useCloseGuard, useGuardedClose, type CloseGuard } from '@/lib/useCloseGuard'
 import { markOrderPaid } from './actions'
+import { orderNumber } from './order'
 import { HAND_PAID_VIAS, PAID_VIA_LABELS } from './rules'
 
 type HandPaidVia = (typeof HAND_PAID_VIAS)[number]
@@ -88,12 +89,13 @@ function PaidSteps({ orderId, today, clearing, onClose, guard }: { orderId: stri
 
 /**
  * Marks an order paid by hand: the day and how. Open while `open`. With a bank payment `clearing` it asks first
- * (CLEARING_ASK), and only then shows the form.
+ * (CLEARING_ASK), and only then shows the form. With `number` its title names the order (the list, where it is
+ * one of many).
  */
-export default function PaidDialog({ orderId, today, clearing = false, open, onClose }: { orderId: string; today: Day; clearing?: boolean; open: boolean; onClose: () => void }) {
+export default function PaidDialog({ orderId, number, today, clearing = false, open, onClose }: { orderId: string; number?: number; today: Day; clearing?: boolean; open: boolean; onClose: () => void }) {
   const { guard, requestClose } = useGuardedClose(onClose)
   return (
-    <Dialog open={open} onClose={requestClose} title="Mark paid">
+    <Dialog open={open} onClose={requestClose} title={number === undefined ? 'Mark paid' : `Mark order ${orderNumber(number)} paid`}>
       {open && <PaidSteps orderId={orderId} today={today} clearing={clearing} onClose={onClose} guard={guard} />}
     </Dialog>
   )

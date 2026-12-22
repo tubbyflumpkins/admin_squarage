@@ -105,3 +105,21 @@ test('markedKey tints that one row and marks it; no key marks none', () => {
 })
 test('ListDemo shows a row just added', () => { render(<ListDemo />); expect(screen.getByRole('heading', { level: 2, name: 'List, a row just added' })).toBeInTheDocument() })
 test('ListDemo shows a cell that wraps', () => { render(<ListDemo />); expect(screen.getByRole('heading', { level: 2, name: 'List, a cell that wraps' })).toBeInTheDocument(); expect(screen.getByText('9400111899223197428490123456').closest('[role=cell]')!.className).toContain('[overflow-wrap:anywhere]') })
+test('a column marked control is raised above the row link and not clipped, like the trailing slot; a plain column is neither', () => {
+  const controlCols: ListColumn<R>[] = [{ key: 'title', render: (r) => r.title }, { key: 'state', control: true, render: () => <button>state</button> }, { key: 'due', align: 'right', control: true, render: (r) => <button>{r.due}</button> }, { key: 'plain', render: (r) => r.due }]
+  const { container } = render(<List columns={controlCols} rows={[a]} rowKey={(r) => r.id} rowHref={(r) => `/tasks/${r.id}`} empty={{ title: 'x' }} />)
+  const cell = (key: string) => container.querySelector(`[data-list-cell="${key}"]`) as HTMLElement
+  for (const key of ['state', 'due']) {
+    expect(cell(key).className).toMatch(/\bz-10\b/)
+    expect(cell(key).className).toContain('has-[[aria-expanded=true]]:z-20')
+    expect(cell(key).className).not.toContain('truncate')
+    expect(cell(key).closest('a')).toBeNull()
+  }
+  expect(cell('due').className).toContain('justify-end')
+  expect(cell('state').className).not.toContain('justify-end')
+  expect(cell('plain').className).toContain('truncate')
+  expect(cell('plain').className).not.toMatch(/(^| )z-10\b/)
+  // it is still a cell of the table, on its own track
+  expect(cell('state')).toHaveAttribute('role', 'cell')
+  expect(screen.getByRole('table').style.gridTemplateColumns).toBe('minmax(0,1fr) max-content max-content max-content')
+})

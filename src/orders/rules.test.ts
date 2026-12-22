@@ -1,7 +1,8 @@
 import type { OrderItem } from './order'
+import { lineStateWhenPaid } from './steps'
 import {
   HAND_PAID_VIAS, PAID_VIA_LABELS, STATE_LABELS, STATUS_LABELS, STATUS_TONES, buildTaskProblem, dueDayFor, dueDayProblem, isOverdue, orderStatus,
-  paidLine, refundedInFull, scheduleChoices, stateAfterStock, stateAfterTask, stateLabel, stateProblem, statesFor, taskAfterState, unpayProblem,
+  paidLine, payIsFinal, refundedInFull, scheduleChoices, stateAfterStock, stateAfterTask, stateLabel, stateProblem, statesFor, taskAfterState, unpayProblem,
 } from './rules'
 
 function item(state: OrderItem['state']): OrderItem {
@@ -231,4 +232,46 @@ test('a line is overdue when its due day is past and it is still to build or bei
   expect(isOverdue({ state: 'to_build', dueDay: '2026-12-11' }, today)).toBe(false)
   expect(isOverdue({ state: 'ready', dueDay: '2026-12-01' }, today)).toBe(false)
   expect(isOverdue({ state: 'delivered', dueDay: '2026-12-01' }, today)).toBe(false)
+})
+
+describe('whether a payment marked by hand could be taken back afterwards (Not paid after all, by its own rule)', () => {
+  const toMake = { fromStock: false, state: 'to_build', taskOpen: null } as const
+  const fromStock = { fromStock: true, state: 'to_build', taskOpen: null } as const
+  const order = (over: Partial<Parameters<typeof payIsFinal>[0]> = {}) => ({ step: 'placed', stripeHolds: false, hasShipment: false, items: [toMake, fromStock], ...over }) as Parameters<typeof payIsFinal>[0]
+
+  test('an order still at Placed with nothing started can be undone: paying it is not final', () => {
+    expect(payIsFinal(order())).toBe(false)
+    expect(payIsFinal(order({ items: [] }))).toBe(false)
+    // a line from stock becomes ready with the payment, which Not paid after all allows
+    expect(payIsFinal(order({ items: [{ fromStock: true, state: 'building', taskOpen: null }] }))).toBe(false)
+  })
+
+  test('moved past Placed while not paid, its lines take the step\'s state with the payment, so work has started: final', () => {
+    for (const step of ['in_production', 'built', 'shipped', 'ready_for_pickup', 'delivered', 'picked_up'] as const) expect([step, payIsFinal(order({ step }))]).toEqual([step, true])
+    // but an order of stock items only, in production: its lines are ready, as Not paid after all allows
+    expect(payIsFinal(order({ step: 'in_production', items: [fromStock] }))).toBe(false)
+    expect(payIsFinal(order({ step: 'built', items: [fromStock] }))).toBe(false)
+    expect(payIsFinal(order({ step: 'delivered', items: [fromStock] }))).toBe(true)
+  })
+
+  test('at Placed with a line already started, or a finished build task: final', () => {
+    expect(payIsFinal(order({ items: [toMake, { fromStock: false, state: 'building', taskOpen: null }] }))).toBe(true)
+    expect(payIsFinal(order({ items: [{ fromStock: false, state: 'ready', taskOpen: null }] }))).toBe(true)
+    expect(payIsFinal(order({ items: [{ fromStock: false, state: 'to_build', taskOpen: false }] }))).toBe(true)
+    expect(payIsFinal(order({ items: [{ fromStock: false, state: 'to_build', taskOpen: true }] }))).toBe(false)
+  })
+
+  test('Stripe holding money of it, or a shipment row: final, whatever its lines', () => {
+    expect(payIsFinal(order({ stripeHolds: true }))).toBe(true)
+    expect(payIsFinal(order({ hasShipment: true }))).toBe(true)
+  })
+
+  test('it is the unpay rule itself, asked of the lines as the payment leaves them', () => {
+    for (const step of ['placed', 'in_production', 'delivered'] as const) {
+      for (const line of [toMake, fromStock, { fromStock: false, state: 'building', taskOpen: null }, { fromStock: true, state: 'ready', taskOpen: false }] as const) {
+        const after = [{ ...line, state: lineStateWhenPaid(step, line) }]
+        expect([step, line, payIsFinal(order({ step, items: [line] }))]).toEqual([step, line, unpayProblem(after) !== null])
+      }
+    }
+  })
 })

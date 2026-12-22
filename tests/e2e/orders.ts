@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { Client } from '@neondatabase/serverless'
-import { expect, test, type Page, type Response } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Response } from '@playwright/test'
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { shortMonth, todayInStudio, type Day } from '@/kit/days'
 import { parseMoney } from '@/kit/money'
 import { buildTaskTitle, planBuildTasks, type BuildItem } from '@/orders/buildTasks'
-import { ITEM_STATES, orderLabel } from '@/orders/order'
+import { ITEM_STATES, orderLabel, orderNumber } from '@/orders/order'
 import { answerOf } from '../../scripts/e2eAnswer'
 import { safePaths, tagsOnly } from '../../scripts/e2eTags'
 import { deleteEventsTitled, deleteOrdersNamed, deleteTasksTitled, e2eDatabase as database, e2eDatabaseAddress } from './database'
@@ -160,6 +160,18 @@ export async function readNumbers(page: Page) {
 }
 
 /** The card on the page with this title. */
+/**
+ * A row's two tags on the Orders list, each a pill that opens a menu (the kit's PillMenu): the order's status and
+ * its money. Named for what it is of, then what it holds: "Status of order #0102: Built".
+ */
+export const statusPill = (scope: Page | Locator, number: number) => scope.getByRole('button', { name: new RegExp(`^Status of order ${orderNumber(number)}: `) })
+export const paymentPill = (scope: Page | Locator, number: number) => scope.getByRole('button', { name: new RegExp(`^Payment of order ${orderNumber(number)}: `) })
+/** Opens a pill's menu and picks the choice with exactly this label ("Shipped..." where it asks first). */
+export async function pickFrom(page: Page, pill: Locator, label: string) {
+  await pill.click()
+  await page.getByRole('menuitemradio', { name: label, exact: true }).click()
+}
+
 export const card = (page: Page, title: string) => page.locator('section', { has: page.getByRole('heading', { level: 3, name: title, exact: true }) })
 
 /**

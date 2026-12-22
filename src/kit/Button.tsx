@@ -31,6 +31,7 @@ export default function Button({
   external = false,
   disabled,
   busy = false,
+  autoFocus = false,
   onClick,
   children,
 }: {
@@ -44,6 +45,8 @@ export default function Button({
   external?: boolean
   disabled?: boolean
   busy?: boolean
+  /** Takes focus when it is drawn: the safe answer of a dialog that asks (Cancel), so Enter does not confirm by itself. A button only, not a link. */
+  autoFocus?: boolean
   onClick?: () => void
   children: ReactNode
 }) {
@@ -81,7 +84,7 @@ export default function Button({
     )
   }
   return (
-    <button type={type} disabled={disabled || busy} aria-busy={busy || undefined} onClick={onClick} className={className}>
+    <button type={type} disabled={disabled || busy} aria-busy={busy || undefined} autoFocus={autoFocus || undefined} onClick={onClick} className={className}>
       {busy ? (
         <>
           <span className="opacity-0">{children}</span>

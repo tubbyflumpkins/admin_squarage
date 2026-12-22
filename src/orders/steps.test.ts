@@ -1,6 +1,6 @@
 import { DELIVERIES, ORDER_STEPS, orderNumber, type ItemState } from './order'
 import {
-  CUSTOMER_STEP_LABELS, STEPS_FOR, STEP_LABELS, STEP_RANK, isDone, lineStateFor, nextStep, stepAfterLines, stepDaysAfter, stepDaysOf, stepFromLines, stepOf,
+  CUSTOMER_STEP_LABELS, STEPS_FOR, STEP_LABELS, STEP_RANK, isDone, lineStateFor, lineStateWhenPaid, nextStep, stepAfterLines, stepDaysAfter, stepDaysOf, stepFromLines, stepOf,
   stepProblem, trackerOf, asksFirst, stepEmailOf, STEP_EMAILS, stepOfLines, lastStepOf } from './steps'
 
 const made = (state: ItemState) => ({ fromStock: false, state })
@@ -193,4 +193,15 @@ test('stepAfterLines: every line delivered moves an order at Built or below to i
     expect(stepAfterLines({ delivery: 'shipping', step, paid: true, cancelled: true }, all)).toBe(step)
   }
   expect(stepAfterLines({ delivery: 'shipping', step: 'shipped', paid: true, cancelled: false }, all)).toBe('shipped')
+})
+
+test('a line when its order is marked paid: at placed only a line from stock still to build becomes ready; past placed every line takes what the step means', () => {
+  const states = ['to_build', 'building', 'ready', 'delivered'] as const
+  // placed: a line to make keeps whatever it holds; one from stock that was to build or being built is ready
+  expect(states.map((state) => lineStateWhenPaid('placed', { fromStock: false, state }))).toEqual(['to_build', 'building', 'ready', 'delivered'])
+  expect(states.map((state) => lineStateWhenPaid('placed', { fromStock: true, state }))).toEqual(['ready', 'ready', 'ready', 'delivered'])
+  // moved past placed while not paid: the step decides, whatever the line held
+  for (const step of ORDER_STEPS.filter((one) => one !== 'placed')) {
+    for (const fromStock of [false, true]) for (const state of states) expect([step, fromStock, state, lineStateWhenPaid(step, { fromStock, state })]).toEqual([step, fromStock, state, lineStateFor(step, fromStock)])
+  }
 })

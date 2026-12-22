@@ -1,6 +1,7 @@
 import { addDays, compareDays, formatDay, type Day } from '@/kit/days'
 import type { BuildItem } from './buildTasks'
-import { ITEM_STATES, type ItemState, type Order, type OrderItem, type OrderStatus, type PaidVia } from './order'
+import { ITEM_STATES, type ItemState, type Order, type OrderItem, type OrderStatus, type OrderStep, type PaidVia } from './order'
+import { lineStateWhenPaid } from './steps'
 
 export type { OrderStatus } from './order'
 
@@ -56,6 +57,9 @@ export function dueDayProblem(paidDay: Day, dueDay: Day): string | null {
   return compareDays(dueDay, paidDay) < 0 ? DUE_BEFORE_PAID : null
 }
 
+/** What marking an order paid answers when it has no line: the action's refusal, and the list's money menu. */
+export const NO_ITEMS = 'Add an item first.'
+
 /** The ways an order is marked paid by hand (Stripe marks its own, in stage 5). */
 export const HAND_PAID_VIAS = ['shopify', 'cash', 'transfer', 'other'] as const satisfies readonly PaidVia[]
 export const PAID_VIA_LABELS: Record<(typeof HAND_PAID_VIAS)[number], string> = { shopify: 'Shopify', cash: 'Cash', transfer: 'Transfer', other: 'Other' }
@@ -76,6 +80,24 @@ export const WORK_STARTED = 'Work has started. Cancel the order instead.'
 export function unpayProblem(items: readonly Pick<BuildItem, 'fromStock' | 'state' | 'taskOpen'>[]): string | null {
   const untouched = items.every((item) => (item.state === 'to_build' || (item.fromStock && item.state === 'ready')) && item.taskOpen !== false)
   return untouched ? null : WORK_STARTED
+}
+
+/**
+ * Whether marking this order paid by hand could NOT be taken back: whether Not paid after all would be refused
+ * straight after the payment. It is that action's own rule, asked of the order as the payment leaves it: Stripe
+ * holding money of it (a stray payment) or a shipment row refuses, and so does unpayProblem of its lines once
+ * each has the state the payment gives it (lineStateWhenPaid). So an order still at Placed with nothing started
+ * can be undone, and one moved past Placed while not paid cannot. The Orders list asks before such a payment
+ * (moneyMenu, list.ts); it never decides what is written.
+ */
+export function payIsFinal(order: {
+  step: OrderStep
+  stripeHolds: boolean
+  hasShipment: boolean
+  items: readonly Pick<BuildItem, 'fromStock' | 'state' | 'taskOpen'>[]
+}): boolean {
+  if (order.stripeHolds || order.hasShipment) return true
+  return unpayProblem(order.items.map((item) => ({ ...item, state: lineStateWhenPaid(order.step, item) }))) !== null
 }
 
 /**

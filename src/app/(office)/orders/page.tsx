@@ -12,8 +12,8 @@ import { labsOrdersAddress } from '@/payments/links'
 
 // The function limit, in seconds, for this page and its server actions (Next takes an action's limit from the page
 // segment it is called from): the step dialogs add tracking and send the shipped or pickup email (Shippo reads 15 s,
-// Resend 10 s), the customer links card closes a Stripe session (10 s and one retry). 60 is the most a Vercel project
-// not on Fluid compute may set.
+// Resend 10 s), the customer links card and a row's Mark paid close a Stripe session (10 s and one retry). 60 is the
+// most a Vercel project not on Fluid compute may set.
 export const maxDuration = 60
 
 export const metadata: Metadata = { title: 'Orders · Squarage Admin' }
@@ -38,8 +38,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           label="Which orders"
           compact
           current={tabHref(tab)}
-          // The two tabs of work still to do say how many they hold
-          tabs={LIST_TABS.map((one) => ({ label: TAB_LABELS[one], href: tabHref(one), ...(one === 'open' || one === 'unpaid' ? { count: counts[one] } : {}) }))}
+          // The tab of work still to do says how many it holds
+          tabs={LIST_TABS.map((one) => ({ label: TAB_LABELS[one], href: tabHref(one), ...(one === 'open' ? { count: counts[one] } : {}) }))}
         />
       </div>
       <OrderList rows={rows} tab={tab} today={today} />
