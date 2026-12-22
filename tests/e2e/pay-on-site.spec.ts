@@ -71,6 +71,9 @@ const storedOf = async (orderId: string) =>
 const writes = async () => (await fakeStripe.calls()).filter((call) => call.method === 'POST').map((call) => [call.path === '/v1/checkout/sessions' ? 'create' : call.path.endsWith('/expire') ? 'expire' : 'update', formOf(call)] as const)
 const openSessions = async () => (await fakeStripe.sessions()).filter((one) => one.status === 'open').map((one) => one.id)
 const event = (type: string, object: Record<string, unknown>) => eventBody(type, object, { id: `${EVENT_PREFIX}${unique()}` })
+/** The order's email rows: kind, address and state. The run has no mail key, so a queued row stays queued. */
+const emailsOf = async (orderId: string) => (await database()`select kind, to_email as to, status from order_emails where order_id = ${orderId} order by created_at`) as { kind: string; to: string; status: string }[]
+const PAYER = 'invented.paysite.payer@example.com'
 const outcomeOf = async (eventId: string) => (await database()`select outcome from stripe_events where id = ${eventId}`)[0]?.outcome as string | undefined
 
 test("an office order is paid on the site: its own session, the address and its one option, then the payment lands on that same order", async ({ request }) => {
@@ -143,11 +146,13 @@ test("an office order is paid on the site: its own session, the address and its 
   // The event lands by the pay page's path (no checkout_id): the order's own id is paid, and the email and the
   // address fill the order's only where the office typed none
   const pay = { orderId: order.id, session: sessionId, intent: `pi_e2ePaySite${unique()}`, amount: SUBTOTAL + TAX + SHIPPING }
-  const paid = event('checkout.session.completed', sessionObject(pay, 'paid', { email: 'invented.paysite.payer@example.com', street: '12 Invented Street' }))
+  const paid = event('checkout.session.completed', sessionObject(pay, 'paid', { email: PAYER, street: '12 Invented Street' }))
   expect(await deliver(request, paid.body)).toBe(200)
   expect(await outcomeOf(paid.id)).toBe('paid')
   expect(await storedOf(order.id)).toMatchObject({ paid: true, via: 'stripe', took: pay.amount, email: TYPED_EMAIL })
   expect((await storedOf(order.id)).address).toContain('12 Invented Street')
+  // The payer's confirmation is queued, once, to the email typed on the page: not to the one the office typed, which stays the order's
+  expect(await emailsOf(order.id)).toEqual([{ kind: 'confirmation', to: PAYER, status: 'queued' }])
   expect((await database()`select count(*)::int as n from orders where customer_name = ${NAME}`)[0].n).toBe(1)
 
   // The done page and the receipt read the same order by the same token
@@ -157,10 +162,12 @@ test("an office order is paid on the site: its own session, the address and its 
 
   // The webhook twice: the same event again changes nothing; a second payment for the order is recorded as one too many
   expect(await deliver(request, paid.body)).toBe(200)
-  const second = event('checkout.session.completed', sessionObject({ ...pay, session: `cs_test_e2ePaySite${unique()}`, intent: `pi_e2ePaySite${unique()}` }, 'paid', { email: 'invented.paysite.payer@example.com', street: '12 Invented Street' }))
+  const second = event('checkout.session.completed', sessionObject({ ...pay, session: `cs_test_e2ePaySite${unique()}`, intent: `pi_e2ePaySite${unique()}` }, 'paid', { email: PAYER, street: '12 Invented Street' }))
   expect(await deliver(request, second.body)).toBe(200)
   expect(await outcomeOf(second.id)).toBe('paid_twice')
   expect(await storedOf(order.id)).toMatchObject({ paid: true, took: pay.amount })
+  // The webhook twice, and a second payment: still the one confirmation
+  expect(await emailsOf(order.id)).toEqual([{ kind: 'confirmation', to: PAYER, status: 'queued' }])
   expect((await writes()).filter(([what]) => what === 'create')).toHaveLength(1)
 })
 
@@ -246,10 +253,12 @@ test('a bank payment clearing: confirming on the start call and the status call,
   await address(request, order.token)
   const sessionId = (await storedOf(order.id)).session!
   const pay = { orderId: order.id, session: sessionId, intent: `pi_e2ePaySite${unique()}`, amount: SUBTOTAL + TAX + SHIPPING }
-  const who = { email: 'invented.paysite.payer@example.com', street: '12 Invented Street' }
+  const who = { email: PAYER, street: '12 Invented Street' }
   const completed = event('checkout.session.completed', sessionObject(pay, 'unpaid', who))
   expect(await deliver(request, completed.body)).toBe(200)
   expect(await storedOf(order.id)).toMatchObject({ paid: false, clearing: true })
+  // Nothing is mailed while the bank payment clears
+  expect(await emailsOf(order.id)).toEqual([])
   expect(await statusOf(request, order.statusToken)).toEqual({ status: 200, body: { state: 'confirming' } })
   // The receipt page's read: not paid yet, and waiting for the bank
   expect((await statusOf(request, order.statusToken, '2')).body).toMatchObject({ state: 'unpaid', clearing: true })
@@ -257,9 +266,52 @@ test('a bank payment clearing: confirming on the start call and the status call,
   const succeeded = event('checkout.session.async_payment_succeeded', sessionObject(pay, 'paid', who))
   expect(await deliver(request, succeeded.body)).toBe(200)
   expect(await storedOf(order.id)).toMatchObject({ paid: true, via: 'stripe', took: pay.amount })
+  // Cleared: now the confirmation is queued, and the success delivered again queues no second
+  expect(await emailsOf(order.id)).toEqual([{ kind: 'confirmation', to: PAYER, status: 'queued' }])
+  expect(await deliver(request, succeeded.body)).toBe(200)
+  expect(await emailsOf(order.id)).toEqual([{ kind: 'confirmation', to: PAYER, status: 'queued' }])
   const cleared = (await statusOf(request, order.statusToken, '2')).body
   expect(cleared).toMatchObject({ state: 'paid' })
   expect('clearing' in cleared).toBe(false)
+})
+
+test("the payer's confirmation: none for a payment that did not pay the order, none for Mark paid by hand, and the order's own email when Stripe has none", async ({ request }) => {
+  const who = { email: PAYER, street: '12 Invented Street' }
+  // An order paid by hand, then a payment through its link all the same: a stray, a refund task, no confirmation
+  const cash = await officeOrder()
+  await database()`update orders set paid_day = placed_day, due_day = placed_day, paid_via = 'cash' where id = ${cash.id}`
+  expect(await emailsOf(cash.id)).toEqual([])
+  const stray = event('checkout.session.completed', sessionObject({ orderId: cash.id, session: `cs_test_e2ePaySite${unique()}`, intent: `pi_e2ePaySite${unique()}`, amount: SUBTOTAL + TAX + SHIPPING }, 'paid', who))
+  expect(await deliver(request, stray.body)).toBe(200)
+  expect(await outcomeOf(stray.id)).toBe('paid_by_hand')
+  expect(await emailsOf(cash.id)).toEqual([])
+
+  // A cancelled order paid all the same: none
+  const gone = await officeOrder()
+  await database()`update orders set cancelled_at = now() where id = ${gone.id}`
+  const late = event('checkout.session.completed', sessionObject({ orderId: gone.id, session: `cs_test_e2ePaySite${unique()}`, intent: `pi_e2ePaySite${unique()}`, amount: SUBTOTAL + TAX + SHIPPING }, 'paid', who))
+  expect(await deliver(request, late.body)).toBe(200)
+  expect(await outcomeOf(late.id)).toBe('cancelled')
+  expect(await emailsOf(gone.id)).toEqual([])
+
+  // Stripe holds no email for the session: the order's own typed one is mailed; an order with none is mailed nothing
+  for (const typed of [TYPED_EMAIL, '']) {
+    const order = await officeOrder()
+    await database()`update orders set customer_email = ${typed} where id = ${order.id}`
+    const object = { ...sessionObject({ orderId: order.id, session: `cs_test_e2ePaySite${unique()}`, intent: `pi_e2ePaySite${unique()}`, amount: SUBTOTAL + TAX + SHIPPING }, 'paid', who), customer_details: null }
+    const paid = event('checkout.session.completed', object)
+    expect(await deliver(request, paid.body)).toBe(200)
+    expect(await outcomeOf(paid.id)).toBe('paid')
+    expect(await emailsOf(order.id)).toEqual(typed === '' ? [] : [{ kind: 'confirmation', to: TYPED_EMAIL, status: 'queued' }])
+  }
+
+  // An order that already holds a confirmation (a website order paid again after "Not paid after all") keeps that one
+  const again = await officeOrder()
+  await database()`insert into order_emails (id, order_id, kind, to_email, status, sent_at) values (${crypto.randomUUID()}, ${again.id}, 'confirmation', ${TYPED_EMAIL}, 'sent', now())`
+  const repaid = event('checkout.session.completed', sessionObject({ orderId: again.id, session: `cs_test_e2ePaySite${unique()}`, intent: `pi_e2ePaySite${unique()}`, amount: SUBTOTAL + TAX + SHIPPING }, 'paid', who))
+  expect(await deliver(request, repaid.body)).toBe(200)
+  expect(await outcomeOf(repaid.id)).toBe('paid')
+  expect(await emailsOf(again.id)).toEqual([{ kind: 'confirmation', to: TYPED_EMAIL, status: 'sent' }])
 })
 
 test.describe('the pay link base', () => {

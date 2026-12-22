@@ -75,6 +75,19 @@ test('sent: the template from the order, the row id as the idempotency key, and 
   expect(state?.recorded).toEqual([{ status: 'sent', resendId: 'resend-1', at: new Date('2026-12-16T12:00:00Z') }])
 })
 
+test("an order paid through a pay link (lines typed in the office, nothing frozen): the confirmation goes to the row's address, the payer's, with the receipt link; the order's own email is not read at all", async () => {
+  const payer = { ...ROW, toEmail: 'payer@squarage.test' }
+  const office: OrderFacts = { ...FACTS, frozen: null, paidDay: '2026-12-16', paidVia: 'stripe', lines: [{ title: 'Chuck, typed in the office', quantity: 2, unitCents: 25_000 }] }
+  const { store } = fakeStore(office, payer)
+  const { made, sent } = deps({ store })
+  expect(await sendOrderEmail('row1', made)).toEqual({ kind: 'sent' })
+  expect(sent.map((message) => message.to)).toEqual(['payer@squarage.test'])
+  expect(sent[0].html).toContain('https://www.squarage.test/order/TOKENTOKEN')
+  expect(sent[0].html).toContain('Chuck, typed in the office')
+  // What the send is built from holds no email of the order's
+  expect(Object.keys(office).some((key) => /email/i.test(key))).toBe(false)
+})
+
 test('two senders at once: one send', async () => {
   const { made, sent } = deps()
   const outcomes = await Promise.all([sendOrderEmail('row1', made), sendOrderEmail('row1', made)])
