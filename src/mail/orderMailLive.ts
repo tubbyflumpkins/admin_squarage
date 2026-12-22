@@ -6,6 +6,7 @@ import { storeOrigin } from '@/store/origin'
 import { textNumberOf } from '@/orders/customer'
 import { emailKindOf, sendOrderEmail, type EmailRow, type MailDeps, type MailStore, type OrderFacts, type SendOutcome, type WaitingReader } from './orderMail'
 import { claimStatement, recordStatement } from './orderMailStatements'
+import { photoOriginOf } from './pictures'
 import { sendMail } from './send'
 
 // The sender as this server runs it: the real database, the guarded sender, the environment read at each call.
@@ -81,6 +82,7 @@ export function liveMailDeps(): MailDeps {
     now: () => new Date(),
     // The studio's number for texts is a setting of the server, never written in the code
     textNumber: textNumberOf(process.env.STUDIO_TEXT_NUMBER),
+    photoOrigin: photoOriginOf(),
   }
 }
 

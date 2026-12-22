@@ -108,6 +108,38 @@ test("every order email that is sent loads its wordmark from the website, never 
   }
 })
 
+test("a line's photo on this app's photo route is shown from the website's own path in every email with lines; unset, as before", async () => {
+  const SITE = 'https://www.squarage.test'
+  const OURS = 'https://office.squarage.test'
+  const ID = '0b8f6a1e-3c2d-4e5f-8a9b-1c2d3e4f5a6b'
+  // (the frozen line is the order's own line still: its title, and no variant to add to it)
+  const line = { title: 'Shelf', variantTitle: 'Default Title', imageSrc: `${OURS}/api/store/photo/${ID}` }
+  const facts: OrderFacts = { ...FACTS, frozen: JSON.stringify([line]) }
+  const shipment = { carrier: 'UPS', trackingNumber: '1Z999', trackingUrl: 'https://track.invalid/1Z999', status: 'label_made' }
+  for (const [kind, with_] of [['confirmation', facts], ['receipt', facts], ['shipped', { ...facts, shipment }]] as [EmailRow['kind'], OrderFacts][]) {
+    const built = buildOrderEmail(kind, with_, SITE, null, OURS)
+    if (!('email' in built)) throw new Error(`${String(kind)}: ${built.problem}`)
+    expect(built.email.html, String(kind)).toContain(`src="${SITE}/media/${ID}"`)
+    expect(built.email.html, String(kind)).not.toContain('office.squarage.test')
+    expect(built.email.text, String(kind)).not.toContain('office.squarage.test')
+  }
+  // No photo origin handed in (as every older caller): the address is the frozen one
+  const before = buildOrderEmail('confirmation', facts, SITE)
+  if (!('email' in before)) throw new Error(before.problem)
+  expect(before.email.html).toContain(`src="${OURS}/api/store/photo/${ID}"`)
+  // A photo on the photo store's own origin is left where it is
+  const stored = buildOrderEmail('confirmation', { ...FACTS, frozen: JSON.stringify([{ ...line, imageSrc: 'https://photos.store.test/catalog/a/b.jpg' }]) }, SITE, null, OURS)
+  if (!('email' in stored)) throw new Error(stored.problem)
+  expect(stored.email.html).toContain('src="https://photos.store.test/catalog/a/b.jpg"')
+
+  // And the sender hands its own photo origin in
+  const { store } = fakeStore(facts)
+  const { made, sent } = deps({ store, photoOrigin: OURS })
+  expect(await sendOrderEmail('row1', made)).toEqual({ kind: 'sent' })
+  expect(sent[0].html).toContain(`src="${SITE}/media/${ID}"`)
+  expect(sent[0].html).not.toContain('office.squarage.test')
+})
+
 test('two senders at once: one send', async () => {
   const { made, sent } = deps()
   const outcomes = await Promise.all([sendOrderEmail('row1', made), sendOrderEmail('row1', made)])

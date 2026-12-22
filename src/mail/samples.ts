@@ -1,6 +1,7 @@
 import { welcomeEmailHtml, WELCOME_SUBJECT, type WelcomeLink } from '@/email-capture/welcomeEmail'
 import { photoAddress, type FeedSettings } from '@/store/feed'
 import { builtEmail, confirmationEmail, inProductionEmail, readyForPickupEmail, receiptEmail, shippedEmail, type EmailLine, type RenderedEmail } from './orderEmails.email'
+import { emailPhoto } from './pictures'
 
 // The invented order the Emails tab shows and "Send me a test" sends. Pure: nothing here is a customer's.
 
@@ -14,6 +15,9 @@ export const TEMPLATE_NAMES: Record<TemplateName, string> = {
  * Up to two addresses for the sample's pictures, from catalog photos, each made as a real order's line makes its own (`photoAddress`). Photos the backup holds
  * come first (they load wherever admin is reachable); the rest keep their stored address. Only absolute http(s) addresses are used.
  */
+/** The sample's photos as a sent email holds them: one on this app's photo route is shown from the website (emailPhoto), as a real order's line is. */
+export const samplePhotosAsSent = (photos: readonly string[], siteUrl: string | null, photoOrigin: string | null): string[] => photos.map((photo) => emailPhoto(photo, siteUrl, photoOrigin) ?? photo)
+
 export function samplePhotoAddresses(
   rows: readonly { id: string; url: string; pathname: string; width: number; height: number }[],
   settings: Pick<FeedSettings, 'origin' | 'backup' | 'manifest'>,
