@@ -1,16 +1,18 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import type { PickableProduct } from '@/catalog/catalog'
 import { ToastProvider } from '@/kit/Toast'
-import { createPayLink, stopWaitingForPayment } from '@/payments/actions'
+import { createPayLink, refundOrder, stopWaitingForPayment } from '@/payments/actions'
 import { markOrderPaid, saveOrderReceipt } from './actions'
 import type { OrderItem } from './order'
 import ReceiptCard from './ReceiptCard'
 import { hydrationProblems } from '@/lib/hydrates'
 
 vi.mock('./actions', () => ({ saveOrderReceipt: vi.fn(), markOrderPaid: vi.fn() }))
-vi.mock('@/payments/actions', () => ({ stopWaitingForPayment: vi.fn(), createPayLink: vi.fn(), replacePayLink: vi.fn(), removePayLink: vi.fn() }))
+vi.mock('@/payments/actions', () => ({ stopWaitingForPayment: vi.fn(), createPayLink: vi.fn(), replacePayLink: vi.fn(), removePayLink: vi.fn(), refundOrder: vi.fn() }))
+const router = vi.hoisted(() => ({ refresh: vi.fn() }))
+vi.mock('next/navigation', () => ({ useRouter: () => router }))
 afterEach(() => vi.clearAllMocks())
 
 const TODAY = '2026-12-10'
@@ -20,7 +22,7 @@ const item = (over: Partial<OrderItem> = {}): OrderItem => ({
 })
 // Two lines that come to $960.50, shipping $80: a total of $1,040.50
 const order = (over: Partial<Props['order']> = {}): Props['order'] => ({
-  id: 'o1', items: [item(), item({ id: 'i2', title: 'Lamp', collection: '', quantity: 1, unitCents: 6_050, fromStock: true, productId: 'p9' })], shippingCents: 8_000, taxCents: 0,
+  id: 'o1', number: 102, items: [item(), item({ id: 'i2', title: 'Lamp', collection: '', quantity: 1, unitCents: 6_050, fromStock: true, productId: 'p9' })], shippingCents: 8_000, taxCents: 0,
   paidDay: null, paidVia: null, cancelled: false, paymentPendingAt: null, stripePaidCents: null, stripePaidAt: null, refundedCents: null, ...over,
 })
 const paid = (over: Partial<Props['order']> = {}) => order({ paidDay: '2026-12-05', paidVia: 'transfer', ...over })
@@ -102,6 +104,106 @@ test('an order Stripe paid says so; what it refunded says Refunded and the amoun
   // a refund of a stray payment on an order paid another way is the stray line's, not this
   rerender(card({ order: paid({ ...took, paidVia: 'transfer', refundedCents: 4_050 }) }))
   expect(screen.queryByText(/^Refunded/)).toBeNull()
+})
+
+describe('Refund, on an order Stripe paid', () => {
+  // Stripe took the order's whole $1,040.50
+  const took = { paidVia: 'stripe' as const, stripePaidCents: 104_050, stripePaidAt: new Date('2026-12-05T18:00:00Z') }
+  const refund = () => screen.queryByRole('button', { name: 'Refund' })
+  const SENT = 'Refund of $1,040.50 sent. It shows here once Stripe confirms it.'
+  beforeEach(() => {
+    // (braces: a hook that hands back a function has it called as its cleanup)
+    vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050 } })
+  })
+
+  test('Refund sits with the Paid line and asks first, with all that is left filled in', async () => {
+    render(card({ order: paid(took) }))
+    await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+    const dialog = screen.getByRole('dialog', { name: 'Refund $1,040.50 on order #0102?' })
+    expect(within(dialog).getByLabelText('Amount')).toHaveValue('$1,040.50')
+    expect(refundOrder).not.toHaveBeenCalled()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(refundOrder).not.toHaveBeenCalled()
+  })
+
+  test('sent, the card says so and offers no second refund until the order shows it; then it says Refunded', async () => {
+    const { rerender } = render(card({ order: paid(took) }))
+    await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
+    expect(refundOrder).toHaveBeenCalledExactlyOnceWith({ id: 'o1', amountCents: 104_050 })
+    expect(await screen.findByText(SENT)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(refund()).toBeNull()
+    expect(screen.queryByText(/^Refunded/)).toBeNull()
+    // the webhook recorded it, and the page's data came back
+    rerender(card({ order: paid({ ...took, refundedCents: 104_050 }) }))
+    expect(screen.queryByText(SENT)).toBeNull()
+    expect(screen.getByText('Refunded $1,040.50')).toBeInTheDocument()
+    expect(refund()).toBeNull()
+  })
+
+  test('after a part refund what is left can still be refunded, and that is what the dialog is filled with', async () => {
+    render(card({ order: paid({ ...took, refundedCents: 4_050 }) }))
+    expect(screen.getByText('Refunded $40.50')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+    expect(within(screen.getByRole('dialog', { name: 'Refund $1,000.00 on order #0102?' })).getByLabelText('Amount')).toHaveValue('$1,000')
+  })
+
+  test('no Refund on an order paid by hand (even one Stripe also took money for), not paid, clearing, refunded in full, or with payments not connected', () => {
+    const none = [
+      paid(), paid({ stripePaidCents: 104_050, stripePaidAt: took.stripePaidAt }), order(), order({ paymentPendingAt: new Date('2026-12-09T18:00:00Z') }),
+      paid({ ...took, refundedCents: 104_050 }), order({ cancelled: true, stripePaidCents: 104_050 }),
+    ]
+    const { rerender } = render(card({ order: none[0] }))
+    for (const one of none) {
+      rerender(card({ order: one }))
+      expect(refund()).toBeNull()
+    }
+    rerender(card({ order: paid(took), payLink: { ...LINK, connected: false } }))
+    expect(refund()).toBeNull()
+  })
+
+  test('a cancelled order Stripe paid: its money is said in red as still to refund, and Refund is there (cancelling refunds nothing)', () => {
+    render(card({ order: paid({ ...took, cancelled: true }) }))
+    expect(screen.getByText('Stripe took $1,040.50 on Dec 5. It is still to refund.')).toHaveClass('text-squarage-red')
+    expect(refund()).not.toBeNull()
+  })
+
+  describe('the page reads itself again while a sent refund is not shown yet', () => {
+    beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
+    afterEach(() => vi.useRealTimers())
+
+    test('every three seconds, until the order shows the refund; never before one is sent', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      const { rerender } = render(card({ order: paid(took) }))
+      await act(() => vi.advanceTimersByTime(10_000))
+      expect(router.refresh).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('button', { name: 'Refund' }))
+      await user.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
+      await waitFor(() => expect(screen.getByText(SENT)).toBeInTheDocument())
+      router.refresh.mockClear()
+      await act(() => vi.advanceTimersByTime(9_500))
+      expect(router.refresh).toHaveBeenCalledTimes(3)
+      rerender(card({ order: paid({ ...took, refundedCents: 104_050 }) }))
+      router.refresh.mockClear()
+      await act(() => vi.advanceTimersByTime(10_000))
+      expect(router.refresh).not.toHaveBeenCalled()
+    })
+
+    test('for a minute at most: after that the words stay and the page is left alone', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      render(card({ order: paid(took) }))
+      await user.click(screen.getByRole('button', { name: 'Refund' }))
+      await user.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
+      await waitFor(() => expect(screen.getByText(SENT)).toBeInTheDocument())
+      await act(() => vi.advanceTimersByTime(61_000))
+      router.refresh.mockClear()
+      await act(() => vi.advanceTimersByTime(30_000))
+      expect(router.refresh).not.toHaveBeenCalled()
+      expect(screen.getByText(SENT)).toBeInTheDocument()
+    })
+  })
 })
 
 test('a cancelled order that was never paid says Not paid and offers nothing', () => {
