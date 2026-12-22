@@ -32,17 +32,17 @@ test('it is for whoever can see orders, and shows the orders and labs\' links', 
   expect(propsOf(tree, CustomLinksCard)?.links).toEqual([])
 })
 
-test('the tab is read from the address: one of the four, and anything else is Open; the two tabs of work to do say how many they hold', async () => {
+test('the tab is read from the address: one of the three, and anything else is Open (the old Unpaid tab too); Open says how many it holds', async () => {
   const row = (over: object) => ({ cancelled: false, step: 'placed', money: 'paid', ...over })
-  vi.mocked(listOrders).mockResolvedValue([row({}), row({ money: 'unpaid' }), row({ step: 'delivered' }), row({ cancelled: true })] as never)
-  for (const [asked, tab] of [[undefined, 'open'], ['unpaid', 'unpaid'], ['done', 'done'], ['cancelled', 'cancelled'], ['paid', 'open'], [['done', 'unpaid'], 'open'], ['<b>', 'open']] as const) {
+  // open: one placed, one not paid, one delivered and not paid. Done: one delivered and paid
+  vi.mocked(listOrders).mockResolvedValue([row({}), row({ money: 'unpaid' }), row({ step: 'delivered' }), row({ step: 'delivered', money: 'unpaid' }), row({ cancelled: true })] as never)
+  for (const [asked, tab] of [[undefined, 'open'], ['unpaid', 'open'], ['done', 'done'], ['cancelled', 'cancelled'], ['paid', 'open'], [['done', 'cancelled'], 'open'], ['<b>', 'open']] as const) {
     const tree = await page(asked as string | string[] | undefined)
     expect([asked, propsOf(tree, OrderList)?.tab]).toEqual([asked, tab])
     const tabs = propsOf(tree, Tabs)
     expect(tabs?.current).toBe(tab === 'open' ? '/orders' : `/orders?tab=${tab}`)
     expect(tabs?.tabs).toEqual([
-      { label: 'Open', href: '/orders', count: 2 },
-      { label: 'Unpaid', href: '/orders?tab=unpaid', count: 1 },
+      { label: 'Open', href: '/orders', count: 3 },
       { label: 'Done', href: '/orders?tab=done' },
       { label: 'Cancelled', href: '/orders?tab=cancelled' },
     ])

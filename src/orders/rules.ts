@@ -56,6 +56,9 @@ export function dueDayProblem(paidDay: Day, dueDay: Day): string | null {
   return compareDays(dueDay, paidDay) < 0 ? DUE_BEFORE_PAID : null
 }
 
+/** What marking an order paid answers when it has no line: the action's refusal, and the list's money menu. */
+export const NO_ITEMS = 'Add an item first.'
+
 /** The ways an order is marked paid by hand (Stripe marks its own, in stage 5). */
 export const HAND_PAID_VIAS = ['shopify', 'cash', 'transfer', 'other'] as const satisfies readonly PaidVia[]
 export const PAID_VIA_LABELS: Record<(typeof HAND_PAID_VIAS)[number], string> = { shopify: 'Shopify', cash: 'Cash', transfer: 'Transfer', other: 'Other' }

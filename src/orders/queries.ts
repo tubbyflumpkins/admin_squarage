@@ -2,6 +2,7 @@ import 'server-only'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { orderItems, orders, shipments, tasks } from '@/db/schema'
+import { stripeHolds } from '@/payments/rules'
 import { parseShipTo } from '@/shipping/labels'
 import { storeOrigin } from '@/store/origin'
 import type { Day } from '@/kit/days'
@@ -109,6 +110,7 @@ export async function listOrders(): Promise<OrderSummary[]> {
     placedDay: order.placedDay,
     paidDay: order.paidDay,
     dueDay: order.dueDay,
+    stripeHolds: stripeHolds(order),
   }))
 }
 

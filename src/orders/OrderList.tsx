@@ -4,48 +4,37 @@ import { useState } from 'react'
 import type { Day } from '@/kit/days'
 import List from '@/kit/List'
 import { formatMoney } from '@/kit/money'
-import Pill from '@/kit/Pill'
-import Select from '@/kit/Select'
+import PillMenu from '@/kit/PillMenu'
 import Text from '@/kit/Text'
 import { useToast } from '@/kit/Toast'
 import { callAction } from '@/lib/useAction'
-import { setOrderStep } from './actions'
-import { MONEY_LABELS, MONEY_TONES, groupsFor, rowNote, stepChoices, type ListTab } from './list'
+import { markOrderPaid, setOrderStep } from './actions'
+import { MONEY_LABELS, MONEY_TONES, STEP_TONES, groupsFor, moneyMenu, rowNote, stepChoices, type ListTab, type MoneyAct, type MoneyMark } from './list'
 import { orderNumber, type OrderStep, type OrderSummary } from './order'
+import PaidDialog from './PaidDialog'
 import StepDialogs, { type StepAsk } from './StepDialogs'
-import { asksFirst } from './steps'
+import { STEP_LABELS, asksFirst } from './steps'
+import UnpayDialog from './UnpayDialog'
 
-/** A step picked in a row: shown while its save runs, and after it until the page's rows come back. */
-type Picked = { step: OrderStep; busy: boolean; rows: readonly OrderSummary[] }
-
-const EMPTY: Record<ListTab, { title: string; hint?: string }> = {
-  open: { title: 'No open orders.', hint: 'Type one in with New order.' },
-  unpaid: { title: 'No unpaid orders.' },
-  done: { title: 'No orders done yet.' },
-  cancelled: { title: 'No cancelled orders.' },
-}
-
+/** Something picked in a row: shown while its save runs, and after it until the page's rows come back. */
+type Held<Value> = { value: Value; busy: boolean; rows: readonly OrderSummary[] }
+type Result = { ok: true } | { ok: false; message: string }
 
 /**
- * One tab of the Orders list. Open and Unpaid are grouped by step, Done and Cancelled are one group each (an
- * empty group is not drawn). A row says the order's number, the customer, its lines in a few words, the total,
- * its money (a pill when it is not simply paid) and the day that matters next, and it opens the order. At its
- * end is the order's step, a select that saves as it is picked; "Shipped..." asks for the tracking first. A
- * cancelled order has no step to set.
+ * The picks of one tag down the list, by order id. A pick shows at once; when its save fails it goes back to
+ * what is stored and the reason is a toast; saved, it shows until fresh rows arrive, and then what is stored
+ * shows. A row picked again while its first save runs belongs to the later pick.
  */
-export default function OrderList({ rows, tab, today }: { rows: readonly OrderSummary[]; tab: ListTab; today: Day }) {
+function usePicks<Value>(rows: readonly OrderSummary[]) {
   const toast = useToast()
-  const [picks, setPicks] = useState<ReadonlyMap<string, Picked>>(new Map())
-  const [asking, setAsking] = useState<StepAsk | null>(null)
-
-  /** What the row shows: the pick while it saves and until fresh rows arrive, then whatever is stored. */
-  function stepOf(row: OrderSummary): OrderStep {
-    const pick = picks.get(row.id)
-    return pick && (pick.busy || pick.rows === rows) ? pick.step : row.step
+  const [picks, setPicks] = useState<ReadonlyMap<string, Held<Value>>>(new Map())
+  const live = (id: string) => {
+    const pick = picks.get(id)
+    return pick && (pick.busy || pick.rows === rows) ? pick : null
   }
 
-  /** Puts `to` where the row's pick is (or takes it away, for null), but only while the row still holds `from`: a row picked again belongs to the later pick. */
-  function setPick(id: string, from: Picked | null, to: Picked | null) {
+  /** Puts `to` where the row's pick is (or takes it away, for null), but only while the row still holds `from`. */
+  function put(id: string, from: Held<Value> | null, to: Held<Value> | null) {
     setPicks((now) => {
       if (from && now.get(id) !== from) return now
       const next = new Map(now)
@@ -55,15 +44,96 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
     })
   }
 
-  async function choose(row: OrderSummary, step: OrderStep) {
+  return {
+    /** What the row shows: the pick while it saves and until fresh rows arrive, then whatever is stored. */
+    shown: (id: string, stored: Value): Value => live(id)?.value ?? stored,
+    saving: (id: string): boolean => live(id)?.busy === true,
+    async save(id: string, value: Value, run: () => Promise<Result>) {
+      const held: Held<Value> = { value, busy: true, rows }
+      put(id, null, held)
+      const result = await run()
+      put(id, held, result.ok ? { ...held, busy: false } : null)
+      if (!result.ok) toast.show(result.message, 'danger')
+    },
+  }
+}
+
+const EMPTY: Record<ListTab, { title: string; hint?: string }> = {
+  open: { title: 'No open orders.', hint: 'Type one in with New order.' },
+  done: { title: 'No orders done yet.' },
+  cancelled: { title: 'No cancelled orders.' },
+}
+
+/**
+ * One tab of the Orders list. Open is grouped by step, Done and Cancelled are one group each (an empty group is
+ * not drawn). A row says the order's number, the customer, its lines in a few words, the total, its money and
+ * the day that matters next, and it opens the order.
+ *
+ * Its two tags are the same control, a pill that opens a menu (the kit's PillMenu), so an order is moved on
+ * without opening it. The step, at the row's end, saves as it is picked; "Shipped..." asks for the tracking
+ * first. The money, in its column, does what the order's own page does and nothing it refuses (moneyMenu,
+ * list.ts): a way it was paid marks it paid in full today, with the page's own action; "Mark paid..." (a bank
+ * payment clearing) and "Not paid after all..." open the page's own dialogs. Where there is nothing to pick the
+ * tag is plain. A cancelled order has no step to set and no money to mark.
+ */
+export default function OrderList({ rows, tab, today }: { rows: readonly OrderSummary[]; tab: ListTab; today: Day }) {
+  const steps = usePicks<OrderStep>(rows)
+  const moneys = usePicks<MoneyMark>(rows)
+  const [asking, setAsking] = useState<StepAsk | null>(null)
+  const [money, setMoney] = useState<{ kind: 'pay' | 'unpay'; row: OrderSummary } | null>(null)
+
+  const stepOf = (row: OrderSummary) => steps.shown(row.id, row.step)
+  const moneyOf = (row: OrderSummary) => moneys.shown(row.id, row.money)
+
+  function choose(row: OrderSummary, step: OrderStep) {
     if (step === stepOf(row)) return
-    if ((step === 'shipped' || step === 'ready_for_pickup') && asksFirst(stepOf(row), step, row.hasEmail)) return setAsking({ step, order: { id: row.id, number: row.number, hasEmail: row.hasEmail, tracks: row.paidDay !== null } })
-    const picked: Picked = { step, busy: true, rows }
-    setPick(row.id, null, picked)
+    if ((step === 'shipped' || step === 'ready_for_pickup') && asksFirst(stepOf(row), step, row.hasEmail)) {
+      return setAsking({ step, order: { id: row.id, number: row.number, hasEmail: row.hasEmail, tracks: row.paidDay !== null } })
+    }
     // callAction, not useAction: two rows can be set in quick succession
-    const result = await callAction(setOrderStep, { id: row.id, step })
-    setPick(row.id, picked, result.ok ? { ...picked, busy: false } : null)
-    if (!result.ok) toast.show(result.message, 'danger')
+    void steps.save(row.id, step, () => callAction(setOrderStep, { id: row.id, step }))
+  }
+
+  function act(row: OrderSummary, what: MoneyAct) {
+    if (what.kind === 'ask_pay') return setMoney({ kind: 'pay', row })
+    if (what.kind === 'ask_unpay') return setMoney({ kind: 'unpay', row })
+    // What the order page's Mark paid sends with nothing changed in it: the whole order, today
+    void moneys.save(row.id, 'paid', () => callAction(markOrderPaid, { id: row.id, paidDay: today, paidVia: what.via }))
+  }
+
+  function moneyTag(row: OrderSummary) {
+    const mark = moneyOf(row)
+    // While its payment saves the tag offers nothing: a second pick must not race the first
+    const menu = moneys.saving(row.id) ? { choices: [], note: null } : moneyMenu({ ...row, money: mark })
+    return (
+      <PillMenu
+        label={`Payment of order ${orderNumber(row.number)}`}
+        tone={MONEY_TONES[mark]}
+        note={menu.note}
+        choices={menu.choices.map((choice) => ({ key: choice.key, label: choice.label, tone: choice.tone, current: choice.current, onSelect: () => choice.act && act(row, choice.act) }))}
+      >
+        {MONEY_LABELS[mark]}
+      </PillMenu>
+    )
+  }
+
+  function stepTag(row: OrderSummary) {
+    const step = stepOf(row)
+    return (
+      <PillMenu
+        label={`Status of order ${orderNumber(row.number)}`}
+        tone={STEP_TONES[step]}
+        choices={stepChoices(row.delivery, (to) => asksFirst(step, to, row.hasEmail)).map((choice) => ({
+          key: choice.value,
+          label: choice.label,
+          tone: STEP_TONES[choice.value],
+          current: choice.value === step,
+          onSelect: () => choose(row, choice.value),
+        }))}
+      >
+        {STEP_LABELS[step]}
+      </PillMenu>
+    )
   }
 
   return (
@@ -86,11 +156,7 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
             render: (row) => <Text as="span" size="sm" tone="muted">{row.itemsLine || 'No items yet'}</Text>,
           },
           { key: 'total', align: 'right', render: (row) => <Text as="span" numeric>{formatMoney(row.totalCents, { cents: 'auto' })}</Text> },
-          {
-            key: 'money',
-            // Simply paid is said quietly: the pills are for the orders whose money needs a look
-            render: (row) => (row.money === 'paid' ? <Text as="span" size="sm" tone="muted">Paid</Text> : <Pill tone={MONEY_TONES[row.money]}>{MONEY_LABELS[row.money]}</Pill>),
-          },
+          { key: 'money', control: true, render: moneyTag },
           {
             key: 'note',
             align: 'right',
@@ -103,24 +169,14 @@ export default function OrderList({ rows, tab, today }: { rows: readonly OrderSu
         groups={groupsFor(tab, rows)}
         rowKey={(row) => row.id}
         rowHref={(row) => `/orders/${row.id}`}
-        trailing={(row) =>
-          row.cancelled ? null : (
-            <div className="w-44">
-              <Select
-                label={`Status of order ${orderNumber(row.number)}`}
-                hideLabel
-                hideEmpty
-                compact
-                value={stepOf(row)}
-                options={stepChoices(row.delivery, (step) => asksFirst(stepOf(row), step, row.hasEmail))}
-                onChange={(step) => step && void choose(row, step)}
-              />
-            </div>
-          )
-        }
+        // The status tags line up down the list: each starts at the left of the last track
+        trailing={(row) => (row.cancelled ? null : <div className="flex w-full justify-start">{stepTag(row)}</div>)}
         empty={EMPTY[tab]}
       />
       <StepDialogs asking={asking} onClose={() => setAsking(null)} />
+      {/* The order page's own dialogs, naming the order: one is open at a time */}
+      {money && <PaidDialog orderId={money.row.id} number={money.row.number} today={today} clearing={money.row.money === 'clearing'} open={money.kind === 'pay'} onClose={() => setMoney(null)} />}
+      {money && <UnpayDialog orderId={money.row.id} number={money.row.number} stripeHolds={money.row.stripeHolds} open={money.kind === 'unpay'} onClose={() => setMoney(null)} />}
     </>
   )
 }

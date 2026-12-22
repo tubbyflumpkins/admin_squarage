@@ -1,9 +1,10 @@
-import { LIST_TABS, MONEY_LABELS, MONEY_TONES, TAB_LABELS, groupsFor, inTab, moneyMarkOf, pickTab, rowNote, stepChoices, tabCounts } from './list'
+import { LIST_TABS, MONEY_LABELS, MONEY_TONES, STEP_TONES, TAB_LABELS, groupsFor, inTab, moneyMarkOf, moneyMenu, owesMoney, pickTab, rowNote, stepChoices, tabCounts } from './list'
+import { ORDER_STEPS } from './order'
 import type { OrderSummary } from './order'
 
 const row = (number: number, over: Partial<OrderSummary> = {}): OrderSummary => ({
   id: `o${number}`, number, customerName: 'Sarah K.', delivery: 'shipping', step: 'placed', stepDays: {}, money: 'paid', cancelled: false, hasEmail: true,
-  itemsLine: '', totalCents: 0, placedDay: '2026-12-01', paidDay: '2026-12-01', dueDay: '2026-12-31', ...over,
+  itemsLine: '', totalCents: 0, placedDay: '2026-12-01', paidDay: '2026-12-01', dueDay: '2026-12-31', stripeHolds: false, ...over,
 })
 const unpaid = { money: 'unpaid', paidDay: null, dueDay: null } as const
 
@@ -28,32 +29,46 @@ describe('an order\'s money, beside its step', () => {
 })
 
 describe('the tabs', () => {
-  test('the tab asked for is one of the four, and anything else is Open', () => {
+  test('the tab asked for is one of the three, and anything else is Open: the old Unpaid tab too', () => {
+    expect(LIST_TABS).toEqual(['open', 'done', 'cancelled'])
     for (const tab of LIST_TABS) expect(pickTab(tab)).toBe(tab)
-    for (const other of [undefined, null, '', 'paid', 'Open', ['done'], 3]) expect(pickTab(other)).toBe('open')
-    expect(TAB_LABELS).toEqual({ open: 'Open', unpaid: 'Unpaid', done: 'Done', cancelled: 'Cancelled' })
+    for (const other of [undefined, null, '', 'unpaid', 'paid', 'Open', ['done'], 3]) expect(pickTab(other)).toBe('open')
+    expect(TAB_LABELS).toEqual({ open: 'Open', done: 'Done', cancelled: 'Cancelled' })
   })
 
-  test('Open is every order not handed over and not cancelled; Done the ones handed over; Cancelled its own', () => {
+  test('an order owes money while it is not paid, a bank payment on its way included; paid or refunded, it owes none', () => {
+    expect((['unpaid', 'clearing', 'paid', 'refunded'] as const).map((money) => owesMoney({ money }))).toEqual([true, true, false, false])
+  })
+
+  test('a paid order is in Open until it is handed over, then in Done; Cancelled is its own', () => {
     for (const step of ['placed', 'in_production', 'built', 'shipped', 'ready_for_pickup'] as const) {
       expect([step, inTab(row(1, { step }), 'open'), inTab(row(1, { step }), 'done')]).toEqual([step, true, false])
     }
     for (const step of ['delivered', 'picked_up'] as const) expect([step, inTab(row(1, { step }), 'open'), inTab(row(1, { step }), 'done')]).toEqual([step, false, true])
+    // refunded in full owes nothing: it is done once it is handed over
+    expect(LIST_TABS.filter((tab) => inTab(row(1, { step: 'delivered', money: 'refunded' }), tab))).toEqual(['done'])
     const cancelled = row(1, { cancelled: true, step: 'delivered', ...unpaid })
     expect(LIST_TABS.filter((tab) => inTab(cancelled, tab))).toEqual(['cancelled'])
   })
 
-  test('Unpaid cuts across: every order not paid, clearing too, whatever its step', () => {
-    expect(LIST_TABS.filter((tab) => inTab(row(1, unpaid), tab))).toEqual(['open', 'unpaid'])
-    expect(LIST_TABS.filter((tab) => inTab(row(1, { ...unpaid, money: 'clearing' }), tab))).toEqual(['open', 'unpaid'])
-    expect(LIST_TABS.filter((tab) => inTab(row(1, { ...unpaid, step: 'picked_up' }), tab))).toEqual(['unpaid', 'done'])
-    expect(inTab(row(1, { money: 'refunded' }), 'unpaid')).toBe(false)
-    expect(inTab(row(1), 'unpaid')).toBe(false)
+  test('an order that owes money is open whatever its step: delivered or picked up and not paid, it stays in Open until it is paid', () => {
+    for (const step of ORDER_STEPS) {
+      for (const money of ['unpaid', 'clearing'] as const) expect([step, money, LIST_TABS.filter((tab) => inTab(row(1, { ...unpaid, money, step }), tab))]).toEqual([step, money, ['open']])
+    }
+    // paid, the same order at its last step is done
+    expect(LIST_TABS.filter((tab) => inTab(row(1, { step: 'picked_up' }), tab))).toEqual(['done'])
+  })
+
+  test('every order is on exactly one tab', () => {
+    for (const step of ORDER_STEPS) for (const money of ['paid', 'unpaid', 'clearing', 'refunded'] as const) for (const cancelled of [false, true]) {
+      expect(LIST_TABS.filter((tab) => inTab(row(1, { step, money, cancelled }), tab))).toHaveLength(1)
+    }
   })
 
   test('the counts', () => {
-    expect(tabCounts([row(1), row(2, unpaid), row(3, { step: 'delivered' }), row(4, { cancelled: true }), row(5, { step: 'built' })])).toEqual({ open: 3, unpaid: 1, done: 1, cancelled: 1 })
-    expect(tabCounts([])).toEqual({ open: 0, unpaid: 0, done: 0, cancelled: 0 })
+    const rows = [row(1), row(2, unpaid), row(3, { step: 'delivered' }), row(4, { cancelled: true }), row(5, { step: 'built' }), row(6, { ...unpaid, step: 'delivered' }), row(7, { ...unpaid, money: 'clearing', step: 'picked_up' })]
+    expect(tabCounts(rows)).toEqual({ open: 5, done: 1, cancelled: 1 })
+    expect(tabCounts([])).toEqual({ open: 0, done: 0, cancelled: 0 })
   })
 })
 
@@ -78,9 +93,11 @@ describe('the groups of a tab', () => {
     expect(groups.map((group) => group.key)).toEqual(['placed', 'in_production', 'built', 'shipped', 'ready_for_pickup', 'delivered', 'picked_up'])
   })
 
-  test('Unpaid is grouped the same way, and holds an unpaid order that was handed over', () => {
-    const groups = groupsFor('unpaid', [row(1), row(2, { ...unpaid, placedDay: '2026-12-09' }), row(3, { ...unpaid, placedDay: '2026-12-03' }), row(4, { ...unpaid, step: 'picked_up', delivery: 'pickup' })])
-    expect(numbers(groups)).toEqual([['Placed', [3, 2]], ['Picked up', [4]]])
+  test('an order handed over and not paid has its own group in Open, after the others: Delivered, Picked up', () => {
+    const groups = groupsFor('open', [row(1), row(2, { ...unpaid, placedDay: '2026-12-09' }), row(3, { ...unpaid, placedDay: '2026-12-03' }), row(4, { ...unpaid, step: 'picked_up', delivery: 'pickup' }), row(5, { ...unpaid, money: 'clearing', step: 'delivered' }), row(6, { step: 'delivered' })])
+    expect(numbers(groups)).toEqual([['Placed', [3, 2, 1]], ['Delivered', [5]], ['Picked up', [4]]])
+    // and Done does not hold them
+    expect(numbers(groupsFor('done', [row(4, { ...unpaid, step: 'picked_up', delivery: 'pickup' }), row(6, { step: 'delivered' })]))).toEqual([['Done', [6]]])
   })
 
   test('Done is one group, newest first by the day it was handed over, as far as that is known', () => {
@@ -131,4 +148,59 @@ test('a row\'s menu offers its delivery\'s own steps; one that asks something fi
   ])
   expect(stepChoices('pickup', asks).map((choice) => choice.label)).toEqual(['Placed', 'In production', 'Built', 'Ready for pickup', 'Picked up'])
   expect(stepChoices('local_delivery', asks).map((choice) => choice.value)).toEqual(['placed', 'in_production', 'built', 'delivered'])
+})
+
+test('every step has a tone, quiet at the start: nothing started is gray, the customer has it is green', () => {
+  expect(Object.keys(STEP_TONES).sort()).toEqual([...ORDER_STEPS].sort())
+  expect(STEP_TONES).toEqual({ placed: 'neutral', in_production: 'blue', built: 'orange', shipped: 'blue', ready_for_pickup: 'blue', delivered: 'green', picked_up: 'green' })
+})
+
+describe('what a row\'s money menu offers', () => {
+  const of = (over: Partial<OrderSummary> = {}) => moneyMenu(row(1, { itemsLine: 'Chuck', ...over }))
+  const labels = (menu: ReturnType<typeof moneyMenu>) => menu.choices.map((choice) => (choice.current ? `[${choice.label}]` : choice.label))
+
+  test('not paid: the ways it was paid by hand, the order page\'s own, each saved at the pick', () => {
+    const menu = of(unpaid)
+    expect(labels(menu)).toEqual(['[Unpaid]', 'Paid by Shopify', 'Paid by cash', 'Paid by transfer', 'Paid another way'])
+    expect(menu.choices.map((choice) => choice.act)).toEqual([null, { kind: 'pay', via: 'shopify' }, { kind: 'pay', via: 'cash' }, { kind: 'pay', via: 'transfer' }, { kind: 'pay', via: 'other' }])
+    expect(menu.choices.map((choice) => choice.tone)).toEqual(['orange', 'green', 'green', 'green', 'green'])
+    expect(menu.note).toBeNull()
+  })
+
+  test('not paid and no items: nothing to pick, and the one line says why, as the order page words it', () => {
+    for (const money of ['unpaid', 'clearing'] as const) {
+      const menu = of({ ...unpaid, money, itemsLine: '' })
+      expect(menu.choices.map((choice) => choice.act)).toEqual([null])
+      expect(menu.note).toBe('Add an item first.')
+    }
+  })
+
+  test('a bank payment clearing: Mark paid asks first, as the order page does', () => {
+    const menu = of({ ...unpaid, money: 'clearing' })
+    expect(labels(menu)).toEqual(['[Payment clearing]', 'Mark paid...'])
+    expect(menu.choices[1].act).toEqual({ kind: 'ask_pay' })
+    expect(menu.note).toBeNull()
+  })
+
+  test('paid, or refunded in full: Not paid after all, asked first; never while Stripe holds its money, which has no way back', () => {
+    for (const [money, label] of [['paid', 'Paid'], ['refunded', 'Refunded']] as const) {
+      const menu = of({ money })
+      expect(labels(menu)).toEqual([`[${label}]`, 'Not paid after all...'])
+      expect(menu.choices[1].act).toEqual({ kind: 'ask_unpay' })
+      expect(menu.note).toBeNull()
+    }
+    expect(of({ stripeHolds: true })).toEqual({ choices: [], note: null })
+  })
+
+  test('a cancelled order has no menu, whatever its money', () => {
+    for (const money of ['paid', 'unpaid', 'clearing', 'refunded'] as const) expect(of({ cancelled: true, money })).toEqual({ choices: [], note: null })
+  })
+
+  test('the choice marked is the one the pill says, in the pill\'s own tone', () => {
+    for (const money of ['paid', 'unpaid', 'clearing', 'refunded'] as const) {
+      const [first, ...rest] = of({ money }).choices
+      expect([first.label, first.tone, first.current]).toEqual([MONEY_LABELS[money], MONEY_TONES[money], true])
+      expect(rest.some((choice) => choice.current)).toBe(false)
+    }
+  })
 })
