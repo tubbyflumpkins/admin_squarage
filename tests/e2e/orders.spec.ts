@@ -936,7 +936,7 @@ test('a Receipt form saved over an order that changed while it was open is refus
   expect(errors).toEqual([])
 })
 
-test("Stripe's states, from rows written straight in: a clearing order in Open with its tag, asking before Mark paid on the list and on its page; one Stripe paid offers Refund and no way back by hand, one paid by hand that Stripe also took money for has no money menu; one refunded in full in To make, on the Schedule and its own page with Refunded", async ({ page, context, baseURL }) => {
+test("Stripe's states, from rows written straight in: a clearing order in Open with its tag, asking before Mark paid on the list and on its page; one Stripe paid offers Refund and no way back by hand, one paid by hand that Stripe also took money for offers to refund Stripe's payment; one refunded in full in To make, on the Schedule and its own page with Refunded", async ({ page, context, baseURL }) => {
   await context.addCookies([await sessionCookie(admin, baseURL)])
   const errors = errorsOf(page)
   const today = todayInStudio()
@@ -973,10 +973,11 @@ test("Stripe's states, from rows written straight in: a clearing order in Open w
   await paymentPill(listRow('Placed', held.number), held.number).click()
   await expect(page.getByRole('menuitemradio')).toHaveText(['Paid', 'Refund...'])
   await page.keyboard.press('Escape')
-  // Money Stripe took on an order paid by hand is refunded in Stripe: its tag is plain, with no menu
-  await expect(listRow('Placed', stray.number).getByText('Paid', { exact: true })).toBeVisible()
-  await expect(paymentPill(listRow('Placed', stray.number), stray.number)).toHaveCount(0)
-  await expect(listRow('Placed', stray.number).getByRole('button')).toHaveAccessibleName(`Status of order ${orderNumber(stray.number)}: Placed`)
+  // Money Stripe took on an order paid by hand (that customer paid twice) can be given back too, and the choice
+  // names Stripe's payment, so it never reads as refunding the cash
+  await paymentPill(listRow('Placed', stray.number), stray.number).click()
+  await expect(page.getByRole('menuitemradio')).toHaveText(['Paid', 'Refund Stripe payment...'])
+  await page.keyboard.press('Escape')
   // The clearing order's tag offers Mark paid..., which asks the page's own question first; Keep waiting leaves it as it was
   await paymentPill(page, clearing.number).click()
   await expect(page.getByRole('menuitemradio')).toHaveText(['Payment clearing', 'Mark paid...'])
