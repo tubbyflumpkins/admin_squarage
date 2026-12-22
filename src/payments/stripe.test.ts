@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { sessionRequest } from './session'
 import { refusalOf } from './refusal'
 import { elementsSessionRequest, linesPart, shippingPart, type ElementsUpdate } from './elementsSession'
-import { BadSignature, LinesHashNotKept, PROMOTION_RETRIES, PROMOTION_TIMEOUT_MS, SessionNotOpen, checkoutPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, promotionCodes, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation, welcomeCoupon } from './stripe'
+import { BadSignature, LinesHashNotKept, PROMOTION_RETRIES, PROMOTION_TIMEOUT_MS, SessionNotOpen, checkoutPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, promotionCodes, publishableKey, publishableKeyProblem, refunds, taxReadiness, testSignatureHeader, taxPickupLocation, welcomeCoupon } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -13,21 +13,21 @@ import { BadSignature, LinesHashNotKept, PROMOTION_RETRIES, PROMOTION_TIMEOUT_MS
 const TEST_KEY = 'sk_test_unit'
 /** Every client's limits: 10 seconds a request, one more try. */
 const LIMITS = { timeout: 10_000, maxNetworkRetries: 1 }
-type Seen = { method: string; path: string; version: string | undefined; body: string }
+type Seen = { method: string; path: string; version: string | undefined; body: string; idempotencyKey?: string }
 let server: Server
 let base: string
 let seen: Seen[] = []
-let answer: (request: Seen) => { status: number; body: unknown }
+let answer: (request: Seen) => { status: number; body: unknown; headers?: Record<string, string> }
 
 beforeAll(async () => {
   server = createServer((request: IncomingMessage, response) => {
     let body = ''
     request.on('data', (chunk) => (body += chunk))
     request.on('end', () => {
-      const one = { method: request.method ?? '', path: request.url ?? '', version: request.headers['stripe-version'] as string | undefined, body }
+      const one = { method: request.method ?? '', path: request.url ?? '', version: request.headers['stripe-version'] as string | undefined, body, idempotencyKey: request.headers['idempotency-key'] as string | undefined }
       seen.push(one)
-      const { status, body: reply } = answer(one)
-      response.writeHead(status, { 'content-type': 'application/json', 'request-id': 'req_unit' })
+      const { status, body: reply, headers } = answer(one)
+      response.writeHead(status, { 'content-type': 'application/json', 'request-id': 'req_unit', ...headers })
       response.end(JSON.stringify(reply))
     })
   })
@@ -845,5 +845,75 @@ describe('an update\'s answer with a discount on the session', () => {
     // An answer with no total_details, or a discount that is not a whole number of cents: none
     answer = () => ({ status: 200, body: { ...body, total_details: null } })
     expect((await checkoutPayments(env())!.updateSession('cs_test_abc123', shippingPart(to, [{ kind: 'carrier', label: 'Ground', amountCents: 4_500 }], { tax: true }))).discountCents).toBe(0)
+  })
+})
+
+describe('refunds (asked for from an order)', () => {
+  const ask = { paymentIntentId: 'pi_test_unit123', amountCents: 110, orderId: 'order-1', idempotencyKey: 'admin-refund:pi_test_unit123:0:110:0' }
+  const refund = (over: Record<string, unknown> = {}) => ({ id: 're_test_unit', object: 'refund', amount: 110, currency: 'usd', payment_intent: 'pi_test_unit123', charge: 'ch_test_unit', status: 'succeeded', metadata: { order_id: 'order-1' }, ...over })
+  const refused = (status: number, error: Record<string, unknown>, headers?: Record<string, string>) => ({ status, body: { error: { message: 'Words that may quote what was sent.', ...error } }, headers })
+
+  test('no key: there is no client', () => {
+    expect(refunds({})).toBeNull()
+    expect(refunds({ STRIPE_SECRET_KEY: 'pk_test_x' })).toBeNull()
+  })
+
+  test('one POST to /v1/refunds: the payment, the amount in cents, the order in its metadata, and the key as the Idempotency-Key header', async () => {
+    answer = () => ({ status: 200, body: refund() })
+    expect(await refunds(env())!.refund(ask)).toEqual({ kind: 'sent', status: 'succeeded', replayed: false })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ method: 'POST', path: '/v1/refunds', version: STRIPE_API_VERSION, idempotencyKey: ask.idempotencyKey })
+    expect(Object.fromEntries(new URLSearchParams(seen[0].body))).toEqual({ payment_intent: 'pi_test_unit123', amount: '110', 'metadata[order_id]': 'order-1' })
+  })
+
+  test('a refund still on its way (a bank payment\'s) is sent too; an answer Stripe replays says so', async () => {
+    answer = () => ({ status: 200, body: refund({ status: 'pending' }), headers: { 'idempotent-replayed': 'true' } })
+    expect(await refunds(env())!.refund(ask)).toEqual({ kind: 'sent', status: 'pending', replayed: true })
+  })
+
+  test.each(['failed', 'canceled', 'requires_action', null])('a refund Stripe made with status %s did not go through', async (status) => {
+    answer = () => ({ status: 200, body: refund({ status }) })
+    expect(await refunds(env())!.refund(ask)).toEqual({ kind: 'not_through', replayed: false })
+  })
+
+  test('a refusal is answered, never thrown: which it was, its kind for a log line (never the message), and whether Stripe only repeated it', async () => {
+    answer = () => refused(400, { type: 'invalid_request_error', code: 'charge_already_refunded' })
+    expect(await refunds(env())!.refund(ask)).toEqual({ kind: 'refused', refusal: 'already_refunded', why: 'StripeInvalidRequestError (type invalid_request_error, code charge_already_refunded, HTTP 400)', replayed: false })
+    answer = () => refused(400, { type: 'invalid_request_error', code: 'charge_disputed' }, { 'idempotent-replayed': 'true' })
+    expect(await refunds(env())!.refund(ask)).toMatchObject({ kind: 'refused', refusal: 'disputed', replayed: true })
+    answer = () => refused(403, { type: 'invalid_request_error' })
+    expect(await refunds(env())!.refund(ask)).toMatchObject({ kind: 'refused', refusal: 'permission', replayed: false })
+    answer = () => refused(400, { type: 'invalid_request_error', param: 'amount' })
+    const answered = await refunds(env())!.refund(ask)
+    expect(answered).toMatchObject({ kind: 'refused', refusal: 'too_much' })
+    expect(JSON.stringify(answered)).not.toContain('Words that may quote')
+  })
+
+  test('a failure of Stripe is not a refusal: nobody knows, and it says whether Stripe only repeated an old answer', async () => {
+    answer = () => refused(500, { type: 'api_error' }, { 'stripe-should-retry': 'false' })
+    expect(await refunds(env())!.refund(ask)).toMatchObject({ kind: 'unknown', replayed: false })
+    answer = () => refused(500, { type: 'api_error' }, { 'stripe-should-retry': 'false', 'idempotent-replayed': 'true' })
+    expect(await refunds(env())!.refund(ask)).toMatchObject({ kind: 'unknown', replayed: true })
+  })
+
+  test('a try made again by the SDK carries the same key', async () => {
+    let calls = 0
+    answer = () => (++calls === 1 ? refused(500, { type: 'api_error' }, { 'stripe-should-retry': 'true' }) : { status: 200, body: refund() })
+    expect(await refunds(env())!.refund(ask)).toMatchObject({ kind: 'sent' })
+    expect(seen.map((one) => one.idempotencyKey)).toEqual([ask.idempotencyKey, ask.idempotencyKey])
+  })
+
+  test('what is not a refund request is never sent', async () => {
+    const bad = [
+      { ...ask, paymentIntentId: 'cs_test_abc' }, { ...ask, paymentIntentId: '' }, { ...ask, amountCents: 0 }, { ...ask, amountCents: -5 }, { ...ask, amountCents: 1.5 },
+      { ...ask, amountCents: 100_000_000 }, { ...ask, orderId: '' }, { ...ask, idempotencyKey: '' }, { ...ask, idempotencyKey: 'k'.repeat(256) },
+    ]
+    for (const one of bad) await expect(refunds(env())!.refund(one)).rejects.toThrow('Not a refund request.')
+    expect(seen).toEqual([])
+  })
+
+  test('outside production a live key throws before any call', async () => {
+    await expect(refunds({ STRIPE_SECRET_KEY: 'sk_live_unit', STRIPE_API_BASE: base })!.refund(ask)).rejects.toThrow('Only a Stripe test key is used outside production.')
+    expect(seen).toEqual([])
   })
 })
