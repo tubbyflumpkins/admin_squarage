@@ -121,8 +121,7 @@ export const refundTitle = (number: number, amountCents: number | null): string 
 /** The dialog's button: "Refund $1.10". */
 export const refundButton = (amountCents: number | null): string => (amountCents === null ? 'Refund' : `Refund ${money(amountCents)}`)
 export const REFUND_UNDONE = 'It goes back to the way the customer paid. This cannot be undone.'
-/** Under the amount: what Stripe took and what of it can still be refunded. */
-export const refundLeftLine = (takenCents: number, refundedCents: number): string =>
-  refundedCents > 0 ? `Stripe took ${money(takenCents)}. ${money(refundedCents)} is refunded, ${money(takenCents - refundedCents)} is left.` : `Stripe took ${money(takenCents)}. All of it can be refunded.`
+/** Under the amount: the most that may be typed. */
+export const refundUpTo = (leftCents: number): string => `Up to ${money(leftCents)} can be refunded.`
 /** Said once Stripe took the refund, until the webhook has recorded it. */
 export const refundSentLine = (amountCents: number): string => `Refund of ${money(amountCents)} sent. It shows here once Stripe confirms it.`

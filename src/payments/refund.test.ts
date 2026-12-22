@@ -1,6 +1,6 @@
 import {
   REFUND_ALL_DONE, REFUND_KEYS, REFUND_NO_AMOUNT, REFUND_NOT_STRIPE, REFUND_REFUSED, REFUND_UNDONE, refundAmountProblem, refundButton, refundKey, refundLeft,
-  refundLeftLine, refundProblem, refundRefusalOf, refundSentLine, refundTitle, type RefundOrder,
+  refundProblem, refundRefusalOf, refundSentLine, refundTitle, refundUpTo, type RefundOrder,
 } from './refund'
 import { LINK_CLEARING } from './rules'
 
@@ -138,7 +138,6 @@ test('the dialog\'s words: the amount in the title and on the button, with cents
   expect(refundButton(110)).toBe('Refund $1.10')
   expect(refundButton(null)).toBe('Refund')
   expect(REFUND_UNDONE).toBe('It goes back to the way the customer paid. This cannot be undone.')
-  expect(refundLeftLine(5000, 0)).toBe('Stripe took $50.00. All of it can be refunded.')
-  expect(refundLeftLine(5000, 1250)).toBe('Stripe took $50.00. $12.50 is refunded, $37.50 is left.')
+  expect(refundUpTo(3750)).toBe('Up to $37.50 can be refunded.')
   expect(refundSentLine(110)).toBe('Refund of $1.10 sent. It shows here once Stripe confirms it.')
 })
