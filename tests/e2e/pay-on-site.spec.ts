@@ -189,6 +189,31 @@ test('a pickup has no address step; a local delivery is named so; a $0 delivery 
   expect(shipped.body.totals).toMatchObject({ shippingCents: 0, totalCents: SUBTOTAL + TAX })
 })
 
+test("a pickup with a typed amount: the session is handed out only when Stripe made it with that amount on its total", async ({ request }) => {
+  const pickup = await officeOrder({ delivery: 'pickup', shippingCents: 2_500, taxCents: 0 })
+
+  // A Stripe that makes the session with the option off its total: no client secret, nothing kept, nothing left open
+  await fakeStripe.answer({ create: 'unselected' })
+  const refused = await start(request, pickup.token)
+  expect(refused.status).toBe(503)
+  expect(refused.body).toEqual({ problem: 'retry' })
+  expect(await openSessions()).toEqual([])
+  expect((await storedOf(pickup.id)).session).toBeNull()
+  expect((await writes()).map(([kind]) => kind)).toEqual(['create', 'expire'])
+
+  // The option on the total, as Stripe is counted on to make it: the session is the order's, at the typed amount
+  await fakeStripe.answer({ create: 'ok' })
+  const started = await start(request, pickup.token)
+  expect(started.status).toBe(200)
+  expect(started.body).toMatchObject({ delivery: 'pickup', shipping: { mode: 'pickup', amountCents: 2_500 }, subtotalCents: SUBTOTAL })
+  const made = (await writes()).filter(([kind]) => kind === 'create')
+  expect(made).toHaveLength(2)
+  expect(made[1][1]).toMatchObject({ 'shipping_options[0][shipping_rate_data][fixed_amount][amount]': '2500' })
+  const open = await openSessions()
+  expect(open).toHaveLength(1)
+  expect((await storedOf(pickup.id)).session).toBe(open[0])
+})
+
 test('the order changes: its old session is closed and the next start makes one for the order as it is; the shipping call never writes to a session of the order as it was', async ({ request }) => {
   const order = await officeOrder()
   const first = await start(request, order.token)

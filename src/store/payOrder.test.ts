@@ -139,6 +139,86 @@ describe('the start call for an office order', () => {
     expect(pickup.stripe.of('create')[0].request.shipping_address_collection).toBeUndefined()
   })
 
+  // The money review's M1. A delivery's amounts are proved after the shipping call's update. A pickup has no such
+  // call: its one option goes in when the session is made, so what Stripe made is read then, before anyone holds it
+  describe("a pickup's session is proved when it is made", () => {
+    const TYPED = { delivery: 'pickup' as const, shippingCents: 2_500 }
+
+    test('a typed amount Stripe charges: 200, and the session is kept', async () => {
+      const { ask, stripe, orders } = setup({ order: TYPED })
+      const answer = await ask()
+      expect(answer.status).toBe(200)
+      expect(body(answer).shipping).toEqual({ mode: 'pickup', amountCents: 2_500 })
+      expect(stripe.of('create')[0].request.shipping_options![0].shipping_rate_data.fixed_amount.amount).toBe(2_500)
+      expect(orders.held.sessionId).toBe(stripe.of('create')[0].id)
+      // And the usual pickup at no charge, with the tax switch on (Stripe's tax is on top, and is Stripe's)
+      for (const settings of [OFF, ON]) {
+        const free = setup({ order: { delivery: 'pickup', shippingCents: 0 } }, settings)
+        expect((await free.ask()).status).toBe(200)
+        const paid = setup({ order: TYPED }, settings)
+        expect((await paid.ask()).status).toBe(200)
+      }
+    })
+
+    test.each(['unselected', 'amount', 'subtotal', 'discount', 'total', 'none'] as const)(
+      "a session that does not charge the order's amounts (%s): 503 retry, no client secret, the session closed and never kept",
+      async (wrong) => {
+        const { ask, stripe, orders, deps } = setup({ order: TYPED })
+        stripe.madeWrong = wrong
+        const answer = await ask()
+        expect(answer).toEqual({ status: 503, body: { problem: 'retry' } })
+        expect(JSON.stringify(answer)).not.toContain('_secret_')
+        const [{ id }] = stripe.of('create')
+        expect(stripe.of('expire').map((call) => call.id)).toEqual([id])
+        expect(stripe.open()).toEqual([])
+        expect(orders.held.sessionId).toBeNull()
+        expect(orders.statements).toEqual([])
+        expect(spied.some((line) => /order #102/.test(line) && /not the order's amounts/.test(line))).toBe(true)
+        expectClean(deps, stripe, spied)
+      },
+    )
+
+    test('with the tax switch on the same holds: an option left off the total is refused, whatever Stripe adds as tax', async () => {
+      const { ask, stripe, orders } = setup({ order: TYPED }, ON)
+      stripe.madeWrong = 'unselected'
+      expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+      expect(stripe.open()).toEqual([])
+      expect(orders.held.sessionId).toBeNull()
+    })
+
+    test('with the tax switch off Stripe may add no tax of its own: the typed tax is a line, and anything more is refused', async () => {
+      const { ask, stripe } = setup({ order: TYPED })
+      stripe.payments.createSession = ((original) => async (request: Parameters<typeof original>[0]) => {
+        const made = await original(request)
+        return { ...made, amounts: made.amounts && { ...made.amounts, taxCents: 300, totalCents: made.amounts.totalCents + 300 } }
+      })(stripe.payments.createSession)
+      expect(await ask()).toEqual({ status: 503, body: { problem: 'retry' } })
+      expect(stripe.open()).toEqual([])
+    })
+
+    test("the next try makes a new session, and a right one is handed out; each try counts against the link's hourly limit", async () => {
+      const { ask, stripe, orders } = setup({ order: TYPED })
+      stripe.madeWrong = 'unselected'
+      expect((await ask()).status).toBe(503)
+      stripe.madeWrong = null
+      const answer = await ask()
+      expect(answer.status).toBe(200)
+      expect(stripe.of('create')).toHaveLength(2)
+      expect(orders.held.sessionId).toBe(stripe.of('create')[1].id)
+      expect(stripe.open()).toEqual([stripe.of('create')[1].id])
+    })
+
+    test("a delivery's session is not judged when it is made (it has no option yet): its amounts are proved by the shipping call", async () => {
+      const { ask, stripe } = setup()
+      stripe.madeWrong = 'unselected'
+      expect((await ask()).status).toBe(200)
+      stripe.madeWrong = 'none'
+      const other = setup({ order: { delivery: 'local_delivery', shippingCents: 2_000 } })
+      other.stripe.madeWrong = 'none'
+      expect((await other.ask()).status).toBe(200)
+    })
+  })
+
   test('a reload, and a second tab, get the same session: one is made, and nothing is written again', async () => {
     const { ask, stripe, orders } = setup()
     const first = body(await ask())

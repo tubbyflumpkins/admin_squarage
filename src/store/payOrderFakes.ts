@@ -63,6 +63,12 @@ export function fakeOrderStripe() {
     addToShipping: 0,
     /** Tax as a share of goods and delivery, on a session Stripe works the tax out for. */
     taxRate: 0.1,
+    /**
+     * A Stripe that makes a session that is not what was asked: `unselected` leaves the one option off the total,
+     * `amount` charges the option 100 too little, `subtotal` charges the lines 100 too much, `discount` takes 100
+     * off, `total` answers a total that is not its parts, `none` answers with no totals at all.
+     */
+    madeWrong: null as 'unselected' | 'amount' | 'subtotal' | 'discount' | 'total' | 'none' | null,
     open: () => [...sessions].filter(([, session]) => session.status === 'open').map(([id]) => id),
     of: <Op extends OrderStripeCall['op']>(op: Op) => calls.filter((call): call is Extract<OrderStripeCall, { op: Op }> => call.op === op),
     /** A session the pay page made for the order: embedded, so this page can never mount it. */
@@ -85,7 +91,16 @@ export function fakeOrderStripe() {
         status: 'open', uiMode: 'elements', clientSecret: `${id}_secret_order${made}`, request, expiresAt: request.expires_at, address: null,
         rates: first ? [{ id: `shr_order${++rates}`, amountCents: first.shipping_rate_data.fixed_amount.amount }] : [],
       })
-      return { id, clientSecret: `${id}_secret_order${made}` }
+      // What the session charges as made: the lines, and the one option sent with it (a pickup's), selected
+      const held = sessions.get(id)!
+      const wrong = state.madeWrong
+      const subtotalCents = request.line_items.reduce((sum, line) => sum + line.price_data.unit_amount * line.quantity, 0) + (wrong === 'subtotal' ? 100 : 0)
+      const shippingCents = wrong === 'unselected' ? 0 : (held.rates[0]?.amountCents ?? 0) - (wrong === 'amount' ? 100 : 0)
+      const discountCents = wrong === 'discount' ? 100 : 0
+      const taxCents = request.automatic_tax ? Math.round((subtotalCents + shippingCents) * state.taxRate) : 0
+      const totalCents = subtotalCents - discountCents + shippingCents + taxCents + (wrong === 'total' ? -shippingCents - 1 : 0)
+      const amounts: UpdatedSession | null = wrong === 'none' ? null : { subtotalCents, discountCents, shippingCents, taxCents, totalCents, rates: held.rates, selectedRateId: wrong === 'unselected' ? null : (held.rates[0]?.id ?? null) }
+      return { id, clientSecret: `${id}_secret_order${made}`, amounts }
     },
     async readSession(id): Promise<StoredSession> {
       calls.push({ op: 'read', id })

@@ -46,8 +46,8 @@
  *   made earlier, whose id a spec stored beside a subscriber)
  * - GET /__fake/promotions: every promotion code held, `{ id, code, coupon, expiresAt, maxRedemptions, active, metadata }`
  * - POST /__fake/answer `{ promotion?: 'ok' | 'error' }` too: `error` makes the next promotion code calls answer 500
- * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret', expire?: 'ok' | 'error', update?: 'ok' | 'error' | 'after', address?: 'ok' | 'refuse',
- *   tax?: 'active' | 'pending' | 'error', registration?: boolean }`: what comes next, until reset (`nosecret`: a session with no client secret;
+ * - POST /__fake/answer `{ create?: 'ok' | 'error' | 'nosecret' | 'unselected', expire?: 'ok' | 'error', update?: 'ok' | 'error' | 'after', address?: 'ok' | 'refuse',
+ *   tax?: 'active' | 'pending' | 'error', registration?: boolean }`: what comes next, until reset (`nosecret`: a session with no client secret; `unselected`: a session whose shipping option, sent with it, is not selected, so it is not on the total (a Stripe that does not do what the app counts on);
  *   `error`: a 500 Stripe says not to retry; `tax`: the tax settings' status, or both tax reads failing;
  *   `registration` false: no active tax registration; `read` `error`: a session GET answers 500; `update` `after`: Stripe applies the update and then answers 500, as a lost answer;
  *   `address` `refuse`: an update that sets an address is refused as an address Stripe cannot tax)
@@ -124,7 +124,7 @@ type State = {
   sent: FakeEvent[]
   /** The delivery under way, if any: deliveries go one after another, so a session made `at_create` is made after all of them. */
   delivering: Promise<unknown>
-  create: 'ok' | 'error' | 'nosecret'
+  create: 'ok' | 'error' | 'nosecret' | 'unselected'
   expire: 'ok' | 'error'
   /** `error`: refuse before applying; `after`: apply, then answer 500 (Stripe took it, the answer is lost). */
   update: 'ok' | 'error' | 'after'
@@ -463,7 +463,7 @@ async function control(state: State, request: IncomingMessage, path: string, bod
     reply(response, 200, { sent: await deliverWaiting(state) })
     return true
   } else if (path === '/__fake/answer') {
-    if (asked.create === 'ok' || asked.create === 'error' || asked.create === 'nosecret') state.create = asked.create
+    if (asked.create === 'ok' || asked.create === 'error' || asked.create === 'nosecret' || asked.create === 'unselected') state.create = asked.create
     if (asked.expire === 'ok' || asked.expire === 'error') state.expire = asked.expire
     if (asked.update === 'ok' || asked.update === 'error' || asked.update === 'after') state.update = asked.update
     if (asked.address === 'ok' || asked.address === 'refuse') state.address = asked.address
@@ -564,6 +564,8 @@ async function stripe(state: State, request: IncomingMessage, path: string, quer
       shipTo: null,
       allowsCodes: form.get('allow_promotion_codes') === 'true',
       discount: null,
+      // Left out, the first option is the one selected (sessionOf); `unselected` makes a session with none on its total
+      ...(state.create === 'unselected' ? { selectedId: null } : {}),
     }
     state.sessions.set(id, held)
     return reply(response, 200, sessionOf(id, held))

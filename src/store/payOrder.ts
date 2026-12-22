@@ -73,6 +73,23 @@ function refusalOf(read: PayRead, settings: { tax: boolean }): Answer | null {
 
 const linesCents = (read: PayRead) => read.order.items.reduce((sum, item) => sum + item.quantity * item.unitCents, 0)
 
+/**
+ * Whether a pickup's session, as Stripe made it, charges the order's amounts: its lines (with the typed tax as a
+ * line while the tax switch is off), no discount, the typed pickup amount on the total (so its one option was
+ * taken, whatever the amount), a total that is exactly those parts, and no tax of Stripe's own while the switch
+ * is off. A delivery's session has no option until the shipping call, which proves its amounts itself.
+ */
+export function pickupAsTheOrder(made: UpdatedSession, read: PayRead, settings: Pick<TaxSettings, 'tax'>): boolean {
+  const typedTaxCents = settings.tax ? 0 : read.order.taxCents
+  return (
+    made.discountCents === 0 &&
+    made.subtotalCents === linesCents(read) + typedTaxCents &&
+    made.shippingCents === read.order.shippingCents &&
+    made.totalCents === made.subtotalCents + made.shippingCents + made.taxCents &&
+    (settings.tax || made.taxCents === 0)
+  )
+}
+
 /** One turn per order in this server instance: its start calls and its shipping calls wait for each other. */
 const turnOf = (token: string) => `order:${token}`
 
@@ -150,6 +167,8 @@ export function createOrderStart(limits: ReturnType<typeof storeLimits>, inTurn:
           mayMakeSession: () => limits.orderSession(token, now.getTime()),
           now,
           build: (found, tax) => orderSessionRequest(found.order, tax, { siteUrl, statusToken, now }),
+          // A pickup's one option goes in with the session: what Stripe made is judged now, before anyone holds it
+          keep: (made, found, tax) => found.order.delivery !== 'pickup' || (made.amounts !== null && pickupAsTheOrder(made.amounts, found, tax)),
         })
       } catch (error) {
         deps.log(`Store checkout: order #${order.number}: its session could not be worked out: ${why(error)}`)

@@ -2,9 +2,10 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fingerprinted } from '@/payments/fingerprint'
+import { orderSessionRequest } from '@/payments/orderSession'
 import { sessionRequest } from '@/payments/session'
 import { elementsSessionRequest, linesPart, shippingPart, type ElementsUpdate } from '@/payments/elementsSession'
-import { checkoutPayments, eventReader, payments, promotionCodes, SessionNotOpen, STRIPE_API_VERSION, taxReadiness, type CheckoutPayments, type Payments, type PromotionCodeRequest, type StripeEvent } from '@/payments/stripe'
+import { checkoutPayments, eventReader, orderPayments, payments, promotionCodes, SessionNotOpen, STRIPE_API_VERSION, taxReadiness, type CheckoutPayments, type Payments, type PromotionCodeRequest, type StripeEvent } from '@/payments/stripe'
 import { linesHash } from '@/store/linesHash'
 import { E2E_STRIPE_KEY, E2E_WEBHOOK_SECRET } from './e2eEnv'
 import { FAKE_COUPON, startFakeStripe, type FakeCall, type FakeEvent, type FakePromotion } from './fakeStripe'
@@ -71,6 +72,18 @@ test('told to fail, it fails at once (no retry), and told nosecret it makes a se
   expect(((await control('requests')) as FakeCall[]).length).toBe(2)
   await control('answer', { create: 'nosecret', expire: 'ok' })
   await expect(stripe.createSession(request)).rejects.toThrow('no client secret')
+})
+
+test("a session made with a shipping option has it on its total, the first selected; told unselected, the option is there and the total is without it", async () => {
+  const env = { STRIPE_SECRET_KEY: E2E_STRIPE_KEY, STRIPE_API_BASE: base }
+  const pickup = orderSessionRequest({ id: 'order-e2e-fake', customerEmail: '', delivery: 'pickup', shippingCents: 2_500, taxCents: 0, items: [{ title: 'Stool', quantity: 1, unitCents: 9_000 }] }, { tax: false, pickupLocation: null }, { siteUrl: 'https://site.e2e.invalid', statusToken: 'S'.repeat(32), now: new Date() })
+  const made = await orderPayments(env)!.createSession(pickup)
+  expect(made.amounts).toMatchObject({ subtotalCents: 9_000, shippingCents: 2_500, totalCents: 11_500, discountCents: 0, taxCents: 0 })
+  expect(made.amounts!.rates).toEqual([{ id: made.amounts!.selectedRateId, amountCents: 2_500 }])
+  await control('answer', { create: 'unselected' })
+  const wrong = await orderPayments(env)!.createSession(pickup)
+  expect(wrong.amounts).toMatchObject({ subtotalCents: 9_000, shippingCents: 0, totalCents: 9_000, selectedRateId: null })
+  expect(wrong.amounts!.rates).toHaveLength(1)
 })
 
 test("Stripe Tax's two reads: ready by default; told pending, not set up; told no registration, none; told to fail, unknown", async () => {

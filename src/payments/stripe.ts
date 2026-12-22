@@ -247,8 +247,8 @@ export function payments(env: Env = process.env): Payments | null {
   }
 }
 
-/** Makes a session for an order, on either page: its id and the client secret the page mounts it with. */
-async function createOrderSession(env: Env, params: Stripe.Checkout.SessionCreateParams): Promise<{ id: string; clientSecret: string }> {
+/** Makes a session for an order, on either page: Stripe's answer, which holds a client secret (one without is let go and thrown). */
+async function makeOrderSession(env: Env, params: Stripe.Checkout.SessionCreateParams): Promise<Stripe.Checkout.Session & { client_secret: string }> {
   const stripe = client(env)
   const session = await stripe.checkout.sessions.create(params)
   if (!session.client_secret) {
@@ -256,6 +256,12 @@ async function createOrderSession(env: Env, params: Stripe.Checkout.SessionCreat
     await stripe.checkout.sessions.expire(session.id).catch(() => {})
     throw new Error('Stripe made a session with no client secret.')
   }
+  return session as Stripe.Checkout.Session & { client_secret: string }
+}
+
+/** Makes a session for an order, on either page: its id and the client secret the page mounts it with. */
+async function createOrderSession(env: Env, params: Stripe.Checkout.SessionCreateParams): Promise<{ id: string; clientSecret: string }> {
+  const session = await makeOrderSession(env, params)
   return { id: session.id, clientSecret: session.client_secret }
 }
 
@@ -389,11 +395,28 @@ export function checkoutPayments(env: Env = process.env): CheckoutPayments | nul
  * the order's one option are written by updateSession, both in one call.
  */
 export interface OrderPayments {
-  createSession(request: OrderSessionRequest): Promise<{ id: string; clientSecret: string }>
+  /**
+   * `amounts`: what Stripe says the session it just made charges (as an update's answer is read), or null when its
+   * answer holds no totals to trust. A pickup's one option goes in with the session, so this is the only place its
+   * charge can be proved before a customer holds the session (payOrder.ts).
+   */
+  createSession(request: OrderSessionRequest): Promise<MadeSession>
   readSession(id: string): Promise<StoredSession>
   /** As CheckoutPayments.updateSession: throws SessionNotOpen when the session is paid, expired or gone. */
   updateSession(id: string, update: ShippingPart): Promise<UpdatedSession>
   expireSession(id: string): Promise<'expired' | 'complete' | 'gone'>
+}
+
+/** A session just made, with what Stripe says it charges (null: nothing in its answer to trust). */
+export type MadeSession = { id: string; clientSecret: string; amounts: UpdatedSession | null }
+
+/** What a create's answer says the session charges, or null: an answer with no totals, or an option with no id, is never guessed at. */
+function madeAmounts(session: Stripe.Checkout.Session): UpdatedSession | null {
+  try {
+    return updatedOf(session)
+  } catch {
+    return null
+  }
 }
 
 /** An office order's Stripe for the website's page, or null while payments are off (as payments()). */
@@ -401,7 +424,10 @@ export function orderPayments(env: Env = process.env): OrderPayments | null {
   const site = checkoutPayments(env)
   if (!site) return null
   return {
-    createSession: (request) => createOrderSession(env, request),
+    createSession: async (request) => {
+      const session = await makeOrderSession(env, request)
+      return { id: session.id, clientSecret: session.client_secret, amounts: madeAmounts(session) }
+    },
     readSession: (id) => readOrderSession(env, id, 'elements'),
     updateSession: (id, update) => site.updateSession(id, update),
     expireSession: (id) => site.expireSession(id),

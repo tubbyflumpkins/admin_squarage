@@ -2,10 +2,11 @@
 import { createHmac } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { orderSessionRequest } from './orderSession'
 import { sessionRequest } from './session'
 import { refusalOf } from './refusal'
 import { elementsSessionRequest, linesPart, shippingPart, type ElementsUpdate } from './elementsSession'
-import { BadSignature, LinesHashNotKept, PROMOTION_RETRIES, PROMOTION_TIMEOUT_MS, SessionNotOpen, checkoutPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, promotionCodes, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation, welcomeCoupon } from './stripe'
+import { BadSignature, LinesHashNotKept, PROMOTION_RETRIES, PROMOTION_TIMEOUT_MS, SessionNotOpen, checkoutPayments, orderPayments, STRIPE_API_VERSION, STRIPE_RETRIES, STRIPE_TIMEOUT_MS, TAX_READ_RETRIES, TAX_READ_TIMEOUT_MS, clientOptions, embeddedStandIn, eventReader, payments, paymentsMode, promotionCodes, publishableKey, publishableKeyProblem, taxReadiness, testSignatureHeader, taxPickupLocation, welcomeCoupon } from './stripe'
 
 // Nothing here reaches Stripe: the SDK is pointed at a server on 127.0.0.1 this file starts (the STRIPE_API_BASE
 // hook), which records each request and answers as the create and expire pages document.
@@ -197,6 +198,45 @@ describe('createSession', () => {
     await expect(payments(env())!.createSession(sessionRequest(order, settings, at))).rejects.toThrow('no client secret')
     // Let go at once, not left open for 23 hours
     expect(seen.map((r) => [r.method, r.path])).toEqual([['POST', '/v1/checkout/sessions'], ['POST', '/v1/checkout/sessions/cs_test_abc123/expire']])
+  })
+})
+
+describe("an office order's session on the website's page: what Stripe made is handed back with it", () => {
+  const made = (over: Record<string, unknown> = {}) =>
+    session('open', {
+      ui_mode: 'elements', amount_subtotal: 9_000, amount_total: 11_500, total_details: { amount_discount: 0, amount_shipping: 2_500, amount_tax: 0 },
+      shipping_options: [{ shipping_amount: 2_500, shipping_rate: 'shr_unit1' }], shipping_cost: { amount_subtotal: 2_500, amount_tax: 0, amount_total: 2_500, shipping_rate: 'shr_unit1' }, ...over,
+    })
+  const request = () => orderSessionRequest({ ...order, delivery: 'pickup', shippingCents: 2_500, taxCents: 0 }, { tax: false, pickupLocation: null }, { siteUrl: 'https://www.squarage.test', statusToken: 'S'.repeat(32), now: at.now })
+
+  test("the amounts of the create answer: the subtotal, the delivery charge, the total, the option and the one selected", async () => {
+    answer = () => ({ status: 200, body: made() })
+    expect(await orderPayments(env())!.createSession(request())).toEqual({
+      id: 'cs_test_abc123',
+      clientSecret: SECRET_OF,
+      amounts: { subtotalCents: 9_000, discountCents: 0, shippingCents: 2_500, taxCents: 0, totalCents: 11_500, rates: [{ id: 'shr_unit1', amountCents: 2_500 }], selectedRateId: 'shr_unit1' },
+    })
+    const form = new URLSearchParams(seen[0].body)
+    expect(form.get('ui_mode')).toBe('elements')
+    expect(form.get('shipping_options[0][shipping_rate_data][fixed_amount][amount]')).toBe('2500')
+  })
+
+  test('an option Stripe did not put on the total is told as it is: no charge, none selected', async () => {
+    answer = () => ({ status: 200, body: made({ amount_total: 9_000, total_details: { amount_discount: 0, amount_shipping: 0, amount_tax: 0 }, shipping_cost: null }) })
+    const { amounts } = await orderPayments(env())!.createSession(request())
+    expect(amounts).toMatchObject({ shippingCents: 0, totalCents: 9_000, selectedRateId: null })
+  })
+
+  test('an answer with no totals, or an option with no id, has no amounts to trust: null, never a guess', async () => {
+    for (const over of [{ amount_total: null }, { amount_subtotal: undefined }, { shipping_options: [{ shipping_amount: 2_500, shipping_rate: null }] }]) {
+      answer = () => ({ status: 200, body: made(over) })
+      expect((await orderPayments(env())!.createSession(request())).amounts).toBeNull()
+    }
+  })
+
+  test("the pay page's own session is handed back as before: its id and client secret, nothing more", async () => {
+    answer = () => ({ status: 200, body: made({ ui_mode: 'embedded_page' }) })
+    expect(await payments(env())!.createSession(sessionRequest(order, settings, at))).toEqual({ id: 'cs_test_abc123', clientSecret: SECRET_OF })
   })
 })
 
