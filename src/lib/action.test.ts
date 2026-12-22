@@ -171,3 +171,12 @@ test('postgresCodeOf: the first Postgres code on the error or what it wraps, or 
   expect(postgresCodeOf(new Error('lost'))).toBeNull()
   expect(postgresCodeOf(undefined)).toBeNull()
 })
+
+test('anything else is told in the action\'s own words when it gives some (an action that saves nothing)', () => {
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+  expect(failureOf(new Error('boom'), 'The refund could not be sent. Try again.')).toEqual({ ok: false, message: 'The refund could not be sent. Try again.' })
+  expect(failureOf(new Error('boom'))).toEqual({ ok: false, message: 'That did not save. Try again.' })
+  // a refusal and a zod error keep their own words
+  expect(failureOf(new AccessError(403), 'Other words.')).toEqual({ ok: false, message: 'You cannot do that.' })
+  logged.mockRestore()
+})
