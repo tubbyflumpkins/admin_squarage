@@ -1,6 +1,6 @@
 import type { ShippingSettings } from '@/settings/shippingValues'
-import { BUSY_WAIT_MS, CARRIER_OFFERS, CHECKOUT_CARRIERS, FREIGHT_LABEL, LOCAL_DELIVERY_LABEL, MAX_PARCELS, carrierOffers, priceShipping, type PriceInput } from './priceShipping'
-import { RatesUnknown, SECOND_TRY_NEEDS_MS } from './rates'
+import { CARRIER_OFFERS, CHECKOUT_CARRIERS, FREIGHT_LABEL, LOCAL_DELIVERY_LABEL, MAX_PARCELS, carrierOffers, priceShipping, type PriceInput } from './priceShipping'
+import { BUSY_WAIT_MS, RatesUnknown, SECOND_TRY_NEEDS_MS } from './rates'
 import type { ShippedLine } from './productShipping'
 import type { RateAddress } from './rates'
 import { ShippoError, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'

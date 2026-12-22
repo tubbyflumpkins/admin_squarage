@@ -1,6 +1,6 @@
 import { localDeliveryFeeCents, type ShippingSettings } from '@/settings/shippingValues'
 import { boxesFor, type Box, type ShippedLine } from './productShipping'
-import { RatesUnknown, SECOND_TRY_NEEDS_MS, orderOffers, type OfferDraft, type Quote, type RateAddress, type RateBudget } from './rates'
+import { BUSY_WAIT_MS, RatesUnknown, SECOND_TRY_NEEDS_MS, orderOffers, type OfferDraft, type Quote, type RateAddress, type RateBudget } from './rates'
 import { ShippoError, failureClass, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'
 import { zipDistanceMiles } from './zipDistance'
 
@@ -42,13 +42,6 @@ export type PriceInput = {
   /** The pause before a busy carrier is asked again (a timer that the signal ends early, when left out). A test names its own. */
   wait?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
-
-/**
- * How long a carrier that said it is busy is left alone before the second try. Asked again at once it says the
- * same (seen 2026-12-22, every time). Short enough to fit: a first answer of two seconds, this, and the four
- * seconds a second try needs are inside the call's eight.
- */
-export const BUSY_WAIT_MS = 1_500
 
 /** A timer the signal ends early. */
 const pause = (ms: number, signal?: AbortSignal) =>

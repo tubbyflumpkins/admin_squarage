@@ -1,7 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { E2E_NO_PUBLISHABLE_PORT, E2E_STORE_API_SECRET, E2E_TEST_FLAT_RATE_CENTS } from '../../scripts/e2eEnv'
-import { BUSY_WAIT_MS } from '../../src/shipping/priceShipping'
-import { RATE_BUDGET_MS } from '../../src/shipping/rates'
+import { BUSY_WAIT_MS, RATE_BUDGET_MS } from '../../src/shipping/rates'
 import { deleteOrdersNamed, deleteProductsNamed, e2eDatabase as database } from './database'
 import { fakeShippo } from './fakeShippo'
 import { fakeStripe, formOf } from './fakeStripe'

@@ -3,8 +3,8 @@ import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { startFakeShippo } from '../../scripts/fakeShippo'
 import type { ShippingSettings } from '@/settings/shippingValues'
-import { BUSY_WAIT_MS, priceShipping } from './priceShipping'
-import { RatesUnknown, type RateAddress } from './rates'
+import { priceShipping } from './priceShipping'
+import { BUSY_WAIT_MS, RatesUnknown, type RateAddress } from './rates'
 import { quoteShipment, type ShippoQuote } from './shippo'
 
 // The rule with the real quoteShipment, against the fake Shippo
