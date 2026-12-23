@@ -19,7 +19,7 @@ No secrets, connection strings, database ids, hosts or email addresses go in thi
 - [ ] **The Shopify import**, once the photo store is back (its section below). Production's locale check for it already passed.
 - [ ] **Remove `PHOTO_BACKUP`** from Production and the `rebuild` Preview once the store is back, then the two live checks: one small photo uploads and shows, and the Products grid's images load from `/_next/image`.
 - [ ] **`NEXTAUTH_URL` on Production** before payments go on: it is on Preview and Development only. Nothing but the payment links reads it.
-- [ ] **The folders.** `~/code/admin_squarage` still holds the old code (its local `main` is the old commit) and its `.env.local` names production. Run nothing there and do not `git pull` there: with the new code checked out, a plain `npm run migrate` or a carry-over would read production while its first line says "the copy". Which folder becomes the working copy of `main` is Dylan's call.
+- [x] **The folders (done 2026-12-23).** The old code is `~/code/admin_deprecated`, on the branch `deprecated`, and its `.env.local` names production: run nothing there and do not `git pull` there. The new code is `~/code/admin_squarage`, a clone of its own on `staging`, and its `.env.local` names the development copy.
 - [ ] **The firewall rate limits** (Dylan's, in the Vercel dashboard): the subscribe endpoint and sign-in now, `/pay/*` with payments.
 - [ ] **Everything Stripe** (the unticked Stripe lines below, and the payments skill's "Going live"): keys, the webhook endpoint, payment methods, Stripe Tax, the wallets' domains. A separate decision, on Dylan's word.
 - [ ] **`rebuild` is ahead of `main` again** with payment fixes made after the swap (2026-12-15). They change nothing Production runs today, since payments are off there, and they reach `main` only by a merge on Dylan's word.
@@ -68,11 +68,11 @@ Steps 2 to 4 here are the nine numbered steps of the carry-over skill (`.claude/
 1. Tag `main` (the tag `admin-v1` already marks the old admin; add a dated tag if `main` has moved since). **Done:** the tag `admin-v1-2026-12-15` and the branch `deprecated`, both at the old `main`, pushed before any database write.
 2. The three labels and the Neon snapshot of production (a branch with no compute, named for the date): **the skill's steps 1 and 2**. **Done:** two snapshots, one in the afternoon and one just before the writes.
 3. `migrate` against production, a dry run, its list read to Dylan, then the apply on his go: **the skill's step 3**. **Done:** the four files applied, the schema check passed, and a dry run afterwards found none pending.
-   - **From here on, never run `npm run db:push` in `~/code/admin_squarage`, also after a rollback. It would offer to drop the new tables and everything in them.**
+   - **From here on, never run `npm run db:push` in `~/code/admin_deprecated`, also after a rollback. It would offer to drop the new tables and everything in them.**
 4. The three carry-overs against production (to-dos, events, then sales with `scripts/carry-over-sales.ts`), the dry runs, the labels compared, the totals read to Dylan, the applies on his go, then the checks: **the skill's steps 4 to 9**. The sales go in before any order is made by hand, so the old sales take the first order numbers. **Done:** 68 to-dos, 9 events and 20 orders added, the rehearsal's totals exactly.
 5. Merge `rebuild` into `main` and push. Vercel deploys production. **Done:** the merge commit `f6aceed`, its first parent the old `main`, made in a throwaway worktree and pushed from it. Production was ready about two minutes later, first try.
    - **Make it a real merge commit whose first parent is the old `main`** (`--no-ff`), so the undo is one `git revert -m 1`. A fast-forward leaves nothing to revert.
-   - **Do not merge inside `~/code/admin_squarage`.** Its `.env.local` names production, so the new scripts run there (`migrate`, the carry-overs) would read production while saying "the copy". Merge in a throwaway worktree of `origin/main` made from this folder, push from it, and remove it. The old folder stays on the old code.
+   - **Do not merge inside `~/code/admin_deprecated`.** Its `.env.local` names production, so the new scripts run there (`migrate`, the carry-overs) would read production while saying "the copy". Merge in a throwaway worktree of `origin/main` made from this folder, push from it, and remove it. The old folder stays on the old code.
 6. **Owed.** Check, signed in as Dylan on `admin.squarage.com`: Home shows his to-dos, the calendar shows his events, Orders shows the carried sales, Expenses shows the books, the Schedule shows the two open items, their build tasks are on the builder's to-do, and Settings shows who build tasks go to. Then the website's welcome popup: one real sign-up from `www.squarage.com` returns a code.
 7. **Owed.** Tell Thomas and Mateo it is live. Their passwords are unchanged. The freeze ends here.
 
@@ -90,7 +90,7 @@ Steps 2 to 4 here are the nine numbered steps of the carry-over skill (`.claude/
 - **The carried rows:** the statements under "Undoing a carry-over" in the carry-over skill. They delete only rows that carry a legacy id.
 - **The imported products:** the statements under "Undo" in the products skill's "The Shopify import". They delete rows only; the photos stay in the store.
 - **The new tables:** left in place. They are empty of anything the old admin reads. Dropping them, like dropping the old tables later, happens only on Dylan's explicit word.
-- **From here on, never run `npm run db:push` in `~/code/admin_squarage`, also after a rollback. It would offer to drop the new tables and everything in them.**
+- **From here on, never run `npm run db:push` in `~/code/admin_deprecated`, also after a rollback. It would offer to drop the new tables and everything in them.**
 
 ## After
 
