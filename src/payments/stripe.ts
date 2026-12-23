@@ -452,7 +452,9 @@ export type RefundRequest = { paymentIntentId: string; amountCents: number; orde
  * What Stripe answered a refund. `sent`: the refund exists (`succeeded`, or `pending`: on its way, as a bank
  * payment's is). `not_through`: Stripe made it with any other status (failed, cancelled, waiting on the customer).
  * `refused`: a 4xx, so no refund was made, with which refusal it was (refundRefusalOf) and its kind for a log line
- * (refusalOf: never Stripe's message). `unknown`: no answer, a 5xx or too many requests, so nobody knows whether
+ * (refusalOf: never Stripe's message). `held`: Stripe took the ask and keeps it for a reviewer (an approval rule on
+ * "Refund is created", its default for an agent-tagged key): no refund exists, and one is made by Stripe itself
+ * if the request is approved, so it is never a refusal to get past. `unknown`: no answer, a 5xx or too many requests, so nobody knows whether
  * it was made. `replayed`: Stripe did not act on this call, it repeated the answer it first gave this
  * idempotency key (the `Idempotent-Replayed` header, docs.stripe.com/error-low-level; it keeps one for a day).
  */
@@ -460,6 +462,7 @@ export type RefundAnswer =
   | { kind: 'sent'; status: 'succeeded' | 'pending'; replayed: boolean }
   | { kind: 'not_through'; replayed: boolean }
   | { kind: 'refused'; refusal: RefundRefusal; why: string; replayed: boolean }
+  | { kind: 'held'; replayed: boolean }
   | { kind: 'unknown'; why: string; replayed: boolean }
 
 export interface Refunds {
@@ -496,6 +499,7 @@ export function refunds(env: Env = process.env): Refunds | null {
         if (!isStripeError(error)) throw error
         const replayed = replayedOf(error.headers)
         const refusal = refundRefusalOf(error)
+        if (refusal === 'approval') return { kind: 'held', replayed }
         return refusal ? { kind: 'refused', refusal, why: refusalOf(error), replayed } : { kind: 'unknown', why: refusalOf(error), replayed }
       }
       const replayed = replayedOf(made.lastResponse?.headers)

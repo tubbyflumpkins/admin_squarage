@@ -80,7 +80,15 @@ export function refundKey(of: { paymentIntentId: string; refundedCents: number; 
 }
 
 /** A refusal of Stripe's: the refund was not made, and asking again the same way would not make it. */
-export type RefundRefusal = 'already_refunded' | 'disputed' | 'balance' | 'too_much' | 'not_refundable' | 'permission' | 'key' | 'no_payment' | 'busy' | 'other'
+export type RefundRefusal = 'already_refunded' | 'disputed' | 'balance' | 'too_much' | 'not_refundable' | 'approval' | 'permission' | 'key' | 'no_payment' | 'busy' | 'other'
+
+/**
+ * Stripe took the ask and holds it for a reviewer: an approval rule covers "Refund is created" (Stripe's default
+ * for an agent-tagged API key; docs.stripe.com/account/approvals). No refund exists yet. Approved in Stripe's
+ * Dashboard, "the action completes automatically": the refund is made and `charge.refunded` records it as any
+ * other. Denied, or not reviewed in 14 days, nothing happens. Not an error of anybody's, so it is said calmly.
+ */
+export const REFUND_HELD = 'Stripe is holding this refund for approval. Approve it in Stripe, under Settings, Approvals. It shows here once Stripe confirms it.'
 
 /** Each refusal as a person is told it. */
 export const REFUND_REFUSED: Record<RefundRefusal, string> = {
@@ -89,6 +97,7 @@ export const REFUND_REFUSED: Record<RefundRefusal, string> = {
   balance: 'The Stripe balance is too low for this refund. Add funds in Stripe, then try again.',
   too_much: 'Stripe says that is more than is left to refund.',
   not_refundable: 'Stripe cannot refund this payment.',
+  approval: REFUND_HELD,
   permission: 'The Stripe key is not allowed to refund. It needs the Refunds: Write permission.',
   key: 'Stripe did not accept the key. Nothing was refunded.',
   no_payment: 'Stripe has no such payment. Nothing was refunded.',
@@ -131,16 +140,31 @@ const CODES: Record<string, RefundRefusal> = {
   resource_missing: 'no_payment',
 }
 
+const APPROVAL = 'approval_required'
+/**
+ * What Stripe answers a second identical ask while an approval request waits (seen on the live account,
+ * 2026-12-22): HTTP 400, `invalid_request_error`, NO code, and these words. With no code there is nothing else to
+ * know it by, so this one refusal is matched by its message, narrowly: the status, no code, and this phrase. If
+ * Stripe rewords it the answer falls to `other` ("Stripe refused this refund. Look at the payment in Stripe."),
+ * which sends the person to the right place all the same.
+ */
+const APPROVAL_WAITING = /already an approval request waiting/i
+
 /**
  * Which refusal a failed refund call was, or null when it was none: Stripe did not answer, failed (5xx), asked
  * to slow down, or the error is not Stripe's, so nobody knows what became of the refund. Read from the fields the
- * SDK's error carries, by their names (as refusal.ts: nothing here imports `stripe`), never its message. A 4xx
- * is a refusal: 409 or an idempotency error is the same refund already on its way, 401 the key, 403 its
- * permission, then Stripe's code (docs.stripe.com/error-codes), an `amount` it would not take, and anything else.
+ * SDK's error carries, by their names (as refusal.ts: nothing here imports `stripe`), never its message (but for
+ * APPROVAL_WAITING). First of all Stripe's `approval_required`, wherever the SDK carries it (its code, its raw
+ * code, its raw type) and whatever the status: the refund is held for a reviewer, and the status it came with on
+ * the live key reads as a missing permission. Then a 4xx is a refusal: 409 or an idempotency error is the same
+ * refund already on its way, 401 the key, 403 its permission, then Stripe's code (docs.stripe.com/error-codes),
+ * an `amount` it would not take, and anything else.
  */
 export function refundRefusalOf(error: unknown): RefundRefusal | null {
   if (!(error instanceof Error)) return null
-  const fields = error as Error & { type?: unknown; rawType?: unknown; code?: unknown; param?: unknown; statusCode?: unknown }
+  const fields = error as Error & { type?: unknown; rawType?: unknown; code?: unknown; param?: unknown; statusCode?: unknown; raw?: unknown }
+  const raw = (typeof fields.raw === 'object' && fields.raw !== null ? fields.raw : {}) as { code?: unknown; type?: unknown }
+  if ([fields.code, fields.rawType, raw.code, raw.type].includes(APPROVAL)) return 'approval'
   const status = typeof fields.statusCode === 'number' ? fields.statusCode : null
   if (status === 409 || fields.type === 'StripeIdempotencyError' || fields.rawType === 'idempotency_error') return 'busy'
   if (status === 401 || fields.type === 'StripeAuthenticationError') return 'key'
@@ -148,6 +172,7 @@ export function refundRefusalOf(error: unknown): RefundRefusal | null {
   if (status === null || status < 400 || status > 404) return null
   const known = typeof fields.code === 'string' ? CODES[fields.code] : undefined
   if (known) return known
+  if (status === 400 && typeof fields.code !== 'string' && APPROVAL_WAITING.test(error.message)) return 'approval'
   if (status === 404) return 'no_payment'
   return fields.param === 'amount' ? 'too_much' : 'other'
 }
@@ -171,9 +196,17 @@ export const REFUND_CHOICE = 'Refund...'
 export const REFUND_STRAY_CHOICE = 'Refund Stripe payment...'
 /** Under the amount: the most that may be typed. */
 export const refundUpTo = (leftCents: number): string => `Up to ${money(leftCents)} can be refunded.`
+/** How a refund's ask ended when it was not refused: sent now, one Stripe already had (its replay), or held for approval. */
+export type RefundHow = 'sent' | 'already' | 'held'
+
 /**
  * Said once Stripe took the refund, until the webhook has recorded it. `already`: Stripe only repeated its
- * answer to this very refund (asked before, and not yet recorded here), so no second one was made.
+ * answer to this very refund (asked before, and not yet recorded here), so no second one was made. `held`:
+ * Stripe keeps it for a reviewer (REFUND_HELD), and makes it once it is approved there.
  */
-export const refundSentLine = (amountCents: number, already = false): string =>
-  already ? `Stripe already has this refund of ${money(amountCents)}. It shows here once Stripe confirms it.` : `Refund of ${money(amountCents)} sent. It shows here once Stripe confirms it.`
+export const refundSentLine = (amountCents: number, how: RefundHow = 'sent'): string =>
+  how === 'held'
+    ? REFUND_HELD
+    : how === 'already'
+      ? `Stripe already has this refund of ${money(amountCents)}. It shows here once Stripe confirms it.`
+      : `Refund of ${money(amountCents)} sent. It shows here once Stripe confirms it.`

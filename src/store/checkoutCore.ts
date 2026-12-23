@@ -4,7 +4,7 @@ import { elementsSessionRequest, type ElementsSessionRequest, type TaxSettings }
 import type { Refusal } from '@/payments/limits'
 import { typeAndCodeOf } from '@/payments/refusal'
 import type { CheckoutPayments, UpdatedSession } from '@/payments/stripe'
-import { RATE_BUDGET_MS, orderOffers, validDraft, type OfferDraft, type RateLine, type RateSource } from '@/shipping/rates'
+import { RATE_BUDGET_MS, RatesUnknown, orderOffers, validDraft, type OfferDraft, type RateLine, type RateSource } from '@/shipping/rates'
 import { customerAddress } from './clientAddress'
 import { CHECKOUT_SECONDS, type Delivery, type ShipAddress, type StoredOffers } from './checkout'
 import type { OpenCheckout } from './checkoutRowParse'
@@ -45,7 +45,7 @@ export type CheckoutDeps = {
   /** An office order paid on the website's page: its Stripe, the order by its pay token, its statements (payOrder.ts). */
   orders: PayOrderStore
   rates: RateSource
-  /** How long a rate source may take before it counts as `no_rates` (RATE_BUDGET_MS when left out). */
+  /** How long a rate source may take before it is given up on, its rates not known (RATE_BUDGET_MS when left out). */
   rateBudgetMs?: number
   /** A new checkout's ids and its status token, minted now: no order or project row is made. */
   mint: () => { checkoutId: string; orderId: string; projectId: string; statusToken: string }
@@ -152,12 +152,18 @@ export const expiryFrom = (now: Date) => new Date(now.getTime() + CHECKOUT_SECON
  * The offers for a checkout's lines to an address: what the source answers, ordered (local delivery first, then
  * by price) and at most five. `no_rates` when the source has none, fails (a carrier's failure is never the
  * customer's address at fault), or answers something Stripe could not take.
+ *
+ * `unknown` when the source could not find out: it says so itself (RatesUnknown: its carrier was busy, slow or not
+ * reached) or the call's time is spent. Nothing is known of the address, so it is never `no_rates`: the shipping
+ * call answers "try again" and ends no session (the page asks again by itself, with a pause).
  */
-export async function quoteOffers(source: RateSource, lines: readonly RateLine[], address: ShipAddress, failed: (error: unknown) => void, budgetMs: number = RATE_BUDGET_MS): Promise<OfferDraft[] | 'no_rates'> {
+export type Quoted = OfferDraft[] | 'no_rates' | 'unknown'
+
+export async function quoteOffers(source: RateSource, lines: readonly RateLine[], address: ShipAddress, failed: (error: unknown) => void, budgetMs: number = RATE_BUDGET_MS): Promise<Quoted> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    // A source that is too slow is given up on (and told to stop): `no_rates`, never the customer's address at fault
+    // A source that is too slow is given up on (and told to stop): not known, never the customer's address at fault
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort()
@@ -174,7 +180,7 @@ export async function quoteOffers(source: RateSource, lines: readonly RateLine[]
     return orderOffers(quote)
   } catch (error) {
     failed(error)
-    return 'no_rates'
+    return error instanceof RatesUnknown || error instanceof RateSourceTimeout ? 'unknown' : 'no_rates'
   } finally {
     clearTimeout(timer)
   }
@@ -333,7 +339,7 @@ export const FREE_LABEL = 'Free shipping'
 /** The offers for `lines` to an address under `rule` (a cart: null). Same answer shape as quoteOffers. */
 export async function quoteFor(
   source: RateSource, rule: ShipRule | null, lines: readonly RateLine[], address: ShipAddress, failed: (error: unknown) => void, budgetMs: number = RATE_BUDGET_MS,
-): Promise<OfferDraft[] | 'no_rates'> {
+): Promise<Quoted> {
   if (rule?.mode === 'fixed') return [{ kind: 'fixed', label: FIXED_LABEL, amountCents: rule.amountCents }]
   if (rule?.mode === 'free') return [{ kind: 'free', label: FREE_LABEL, amountCents: 0 }]
   return quoteOffers(source, rule?.lines ?? lines, address, failed, budgetMs)

@@ -59,9 +59,18 @@
  *   `error`: a 500 Stripe says not to retry; `tax`: the tax settings' status, or both tax reads failing;
  *   `registration` false: no active tax registration; `read` `error`: a session GET answers 500; `update` `after`: Stripe applies the update and then answers 500, as a lost answer;
  *   `address` `refuse`: an update that sets an address is refused as an address Stripe cannot tax)
- * - POST /__fake/answer `{ refund?: 'ok' | 'disputed' | 'balance' | 'permission' | 'error' | 'pending' }` too: what a refund call
+ * - POST /__fake/answer `{ refund?: 'ok' | 'disputed' | 'balance' | 'permission' | 'approval' | 'error' | 'pending' }` too: what a refund call
  *   answers next: 400 `charge_disputed`, 400 `balance_insufficient`, 403 (a key without the permission: refused before
- *   anything runs, so not kept for the key), a 500 (kept for the key), or a refund made `pending`
+ *   anything runs, so not kept for the key), a 500 (kept for the key), or a refund made `pending`. `approval`: the key
+ *   is agent-tagged and Stripe's rule for "Refund is created" is on (docs.stripe.com/account/approvals): the ask is
+ *   answered 403 `approval_required` and waits as an approval request, no refund made; the same ask again (the same
+ *   payment and amount, whatever the key) while it waits is answered 400 with no code and Stripe's words, "There is
+ *   already an approval request waiting to be reviewed by an administrator for this action." (as seen on the live
+ *   account). Neither is kept for the key: whether Stripe keeps them is not known, and the app reads both alike. The
+ *   403 is a guess from how the live answer was read (as a missing permission)
+ * - GET /__fake/approvals: the requests waiting, `{ intent, amount }`. POST /__fake/approve `{ deny? }`: a reviewer
+ *   approves them all, and each action completes by itself (the refund is made, with its `charge.refunded`), or with
+ *   `deny` true they are dropped with nothing made
  * - POST /__fake/payment `{ intent, amount, refunded?, orderId?, method? }` (`method`: `card` with none, `link` or `us_bank_account`:
  *   a refund of a card's or of Link's is answered `succeeded`, a bank debit's `pending`; each sends its `charge.refunded` all the same,
  *   which for a bank debit is an assumption, not seen from Stripe): a payment that exists already at Stripe (an order a spec
@@ -172,7 +181,9 @@ type State = {
   /** The first answer given each idempotency key of a refund call, with the form it came with. */
   kept: Map<string, { form: string; status: number; body: unknown }>
   /** What a refund call answers next. */
-  refund: 'ok' | 'disputed' | 'balance' | 'permission' | 'error' | 'pending'
+  refund: 'ok' | 'disputed' | 'balance' | 'permission' | 'approval' | 'error' | 'pending'
+  /** The refunds asked for that wait for a reviewer (`refund: 'approval'`), oldest first: each as its call sent it. */
+  approvals: { intent: string; amount: number; key: string | null; orderId: string | null }[]
 }
 
 const STATUSES: readonly Status[] = ['open', 'complete', 'expired']
@@ -181,7 +192,7 @@ const SESSION_PATH = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire)?$/
 const LOCAL_ENDPOINT = /^http:\/\/127\.0\.0\.1:\d{1,5}\//
 
 function fresh(): State {
-  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', update: 'ok', address: 'ok', tax: 'active', registration: true, made: 0, rates: 0, version: null, read: 'ok', promotions: [], promotion: 'ok', payments: new Map(), refunds: [], kept: new Map(), refund: 'ok' }
+  return { calls: [], sessions: new Map(), sending: null, waiting: [], sent: [], delivering: Promise.resolve(), create: 'ok', expire: 'ok', update: 'ok', address: 'ok', tax: 'active', registration: true, made: 0, rates: 0, version: null, read: 'ok', promotions: [], promotion: 'ok', payments: new Map(), refunds: [], approvals: [], kept: new Map(), refund: 'ok' }
 }
 
 function reply(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -441,7 +452,7 @@ function readBody(request: IncomingMessage): Promise<string> {
 
 async function control(state: State, request: IncomingMessage, path: string, body: string, response: ServerResponse): Promise<boolean> {
   if (request.method === 'GET') {
-    const read = path === '/__fake/requests' ? state.calls : path === '/__fake/events' ? state.sent : path === '/__fake/promotions' ? state.promotions : path === '/__fake/refunds' ? state.refunds : path === '/__fake/sessions' ? [...state.sessions].map(([id, held]) => ({ id, status: held.status })) : null
+    const read = path === '/__fake/requests' ? state.calls : path === '/__fake/events' ? state.sent : path === '/__fake/promotions' ? state.promotions : path === '/__fake/refunds' ? state.refunds : path === '/__fake/approvals' ? state.approvals.map(({ intent, amount }) => ({ intent, amount })) : path === '/__fake/sessions' ? [...state.sessions].map(([id, held]) => ({ id, status: held.status })) : null
     if (read) reply(response, 200, read)
     return read !== null
   }
@@ -523,7 +534,7 @@ async function control(state: State, request: IncomingMessage, path: string, bod
     if (asked.address === 'ok' || asked.address === 'refuse') state.address = asked.address
     if (asked.read === 'ok' || asked.read === 'error') state.read = asked.read
     if (asked.promotion === 'ok' || asked.promotion === 'error') state.promotion = asked.promotion
-    if (asked.refund === 'ok' || asked.refund === 'disputed' || asked.refund === 'balance' || asked.refund === 'permission' || asked.refund === 'error' || asked.refund === 'pending') state.refund = asked.refund
+    if (asked.refund === 'ok' || asked.refund === 'disputed' || asked.refund === 'balance' || asked.refund === 'permission' || asked.refund === 'approval' || asked.refund === 'error' || asked.refund === 'pending') state.refund = asked.refund
     if (asked.tax === 'active' || asked.tax === 'pending' || asked.tax === 'error') state.tax = asked.tax
     if (typeof asked.registration === 'boolean') state.registration = asked.registration
   } else if (path === '/__fake/sessions') {
@@ -534,6 +545,17 @@ async function control(state: State, request: IncomingMessage, path: string, bod
     const held = state.sessions.get(asked.id)
     const status = asked.status as Status
     state.sessions.set(asked.id, held ? { ...held, status } : { status, clientSecret: `${asked.id}_secret_fakeInvented`, returnUrl: null, automaticTax: false, expiresAt: inADay(), metadata: {}, reference: null, uiMode: 'embedded_page', serverOnly: false, lines: [], options: [], shipTo: null })
+  } else if (path === '/__fake/approve') {
+    // A reviewer answers every request waiting. Approved, "the action completes automatically": the refund is made
+    // as its call asked for it (one that no longer fits what is left is dropped, as a refund that fails)
+    const waiting = state.approvals
+    state.approvals = []
+    if (asked.deny !== true) {
+      for (const one of waiting) {
+        const payment = state.payments.get(one.intent)
+        if (payment && one.amount <= payment.amount - payment.refunded) makeRefund(state, one.intent, payment, one.amount, one.key, one.orderId)
+      }
+    }
   } else {
     return false
   }
@@ -587,6 +609,20 @@ function promotions(state: State, request: IncomingMessage, path: string, query:
   return reply(response, 200, promotionOf(made))
 }
 
+/** Makes a refund of a payment the fake holds, and queues its `charge.refunded` as Stripe sends one for every refund of a charge: the charge with its total refunded so far. */
+function makeRefund(state: State, intent: string, payment: { amount: number; refunded: number; orderId: string | null }, amount: number, key: string | null, orderId: string | null): FakeRefund {
+  payment.refunded += amount
+  const made: FakeRefund = { id: `re_fake${state.refunds.length + 1}_${Math.random().toString(36).slice(2, 10)}`, intent, amount, key, orderId }
+  state.refunds.push(made)
+  if (state.sending) {
+    queueEvent(state, state.sending, 'charge.refunded', intent, {
+      id: `ch_fake${intent.slice(-8)}`, object: 'charge', currency: 'usd', amount: payment.amount, amount_refunded: payment.refunded, refunded: payment.refunded >= payment.amount, payment_intent: intent,
+      metadata: payment.orderId === null ? {} : { order_id: payment.orderId },
+    }, state.version)
+  }
+  return made
+}
+
 /** Answers one Stripe call. */
 /**
  * POST /v1/refunds, as docs.stripe.com/api/refunds/create and /api/idempotent_requests document it: the first answer
@@ -619,18 +655,16 @@ function refund(state: State, request: IncomingMessage, body: string, response: 
   if (left <= 0) return answer(400, { error: { type: 'invalid_request_error', code: 'charge_already_refunded', message: 'The fake Stripe: the charge has already been refunded.' } })
   const amount = form.has('amount') ? Number(form.get('amount')) : left
   if (!Number.isInteger(amount) || amount <= 0 || amount > left) return answer(400, { error: { type: 'invalid_request_error', param: 'amount', message: 'The fake Stripe: more than is left on the charge.' } })
-  payment.refunded += amount
-  const tail = Math.random().toString(36).slice(2, 10)
   const orderId = form.get('metadata[order_id]')
-  const made: FakeRefund = { id: `re_fake${state.refunds.length + 1}_${tail}`, intent, amount, key, orderId }
-  state.refunds.push(made)
-  // As Stripe sends one for every refund of a charge: the charge with its total refunded so far
-  if (state.sending) {
-    queueEvent(state, state.sending, 'charge.refunded', intent, {
-      id: `ch_fake${intent.slice(-8)}`, object: 'charge', currency: 'usd', amount: payment.amount, amount_refunded: payment.refunded, refunded: payment.refunded >= payment.amount, payment_intent: intent,
-      metadata: payment.orderId === null ? {} : { order_id: payment.orderId },
-    }, state.version)
+  if (state.refund === 'approval') {
+    // An agent-tagged key under Stripe's approval rule: nothing is made, the ask waits for a reviewer. Not kept for the key
+    if (state.approvals.some((one) => one.intent === intent && one.amount === amount)) {
+      return reply(response, 400, { error: { type: 'invalid_request_error', message: 'There is already an approval request waiting to be reviewed by an administrator for this action.' } }, noRetry)
+    }
+    state.approvals.push({ intent, amount, key, orderId })
+    return reply(response, 403, { error: { type: 'invalid_request_error', code: 'approval_required', message: 'The fake Stripe: this action requires approval.' } }, noRetry)
   }
+  const made = makeRefund(state, intent, payment, amount, key, orderId)
   // A card's refund, and Link's, is answered `succeeded`; a bank debit's is on its way (`pending`) for days
   return answer(200, {
     id: made.id, object: 'refund', amount, currency: 'usd', payment_intent: intent, charge: `ch_fake${intent.slice(-8)}`,

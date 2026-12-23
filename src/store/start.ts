@@ -350,9 +350,11 @@ export function createStartHandler(limits: ReturnType<typeof storeLimits>, inTur
         return RETRY
       }
       const quote = await quoteFor(deps.rates, rule, frozen.lines, row.shipTo.address, (error) => deps.log(`Store checkout ${named(id)}: the rates could not be read: ${why(error)}`), deps.rateBudgetMs)
-      if (quote === 'no_rates') {
+      if (quote === 'no_rates' || quote === 'unknown') {
         // The new cart cannot be priced to the stored address: no payment may be possible on a session holding
-        // it, so that session goes and the address with it
+        // it, so that session goes and the address with it. The same when the carrier could not say (`unknown`):
+        // "try again" here would have the page put the customer's edit back, so the new lines go on a new session
+        // and the page posts the address again through the shipping call, which answers "try again" for a busy carrier
         const replaced = await replaceSession(open, { lines: frozen.lines, subtotalCents: frozen.subtotalCents, delivery: start.delivery, contact }, settings, deps, now)
         if (!replaced.ok) return replaced.answer
         return started({ ...view, clientSecret: replaced.clientSecret, expiresAt: replaced.expiresAt, shipTo: null, offers: null, selectedId: null })

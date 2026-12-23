@@ -333,7 +333,7 @@ export default function ReceiptCard({
                 {refundButton}
               </div>
             )}
-            {sent !== null && <Text tone="muted">{refundSentLine(sent.cents, sent.already)}</Text>}
+            {sent !== null && <Text tone="muted">{refundSentLine(sent.cents, sent.how)}</Text>}
             {refused !== null && (
               <div role="alert">
                 <Text tone="danger">{refused}</Text>
@@ -355,7 +355,7 @@ export default function ReceiptCard({
       <RefundDialog
         asking={refunding && offer !== null ? { id: order.id, number: order.number, ...offer } : null}
         onClose={() => setRefunding(false)}
-        onSent={(cents, already) => refunds.noteSent(order.id, cents, already)}
+        onSent={(cents, how) => refunds.noteSent(order.id, cents, how)}
         onStale={setRefused}
       />
     </Card>

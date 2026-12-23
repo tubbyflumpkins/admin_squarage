@@ -9,7 +9,7 @@ import Text from '@/kit/Text'
 import type { ActionResult } from '@/lib/result'
 import { useAction } from '@/lib/useAction'
 import { refundOrder } from './actions'
-import { REFUND_UNREACHED, REFUND_UNREADABLE, refundAmountProblem, refundButton, refundStale, refundTitle, refundUndone, refundUpTo } from './refund'
+import { REFUND_UNREACHED, REFUND_UNREADABLE, refundAmountProblem, refundButton, refundStale, refundTitle, refundUndone, refundUpTo, type RefundHow } from './refund'
 
 /**
  * A refund being asked about: the order, its number, what is left to refund of its Stripe payment, and whether
@@ -17,8 +17,8 @@ import { REFUND_UNREACHED, REFUND_UNREADABLE, refundAmountProblem, refundButton,
  */
 export type RefundAsk = { id: string; number: number; leftCents: number; stray: boolean }
 
-type Sent = { sentCents: number; already: boolean }
-type Props = { onClose: () => void; onSent: (cents: number, already: boolean) => void; onStale: (message: string) => void }
+type Sent = { sentCents: number; how: RefundHow }
+type Props = { onClose: () => void; onSent: (cents: number, how: RefundHow) => void; onStale: (message: string) => void }
 
 function Asked({ asking, onClose, onSent, onStale }: { asking: RefundAsk } & Props) {
   // What this dialog showed as left when it opened. It is what the button's amount was typed against, so it is
@@ -45,7 +45,7 @@ function Asked({ asking, onClose, onSent, onStale }: { asking: RefundAsk } & Pro
   }, [])
   const refund = useAction(send, {
     onDone: (data) => {
-      onSent(data.sentCents, data.already)
+      onSent(data.sentCents, data.how)
       onClose()
     },
   })
@@ -103,7 +103,8 @@ function Asked({ asking, onClose, onSent, onStale }: { asking: RefundAsk } & Pro
  * behind. A refusal of Stripe's is said here and the dialog stays. One that means the order is not what was
  * shown (refundStale: it changed, is gone, is refunded in full) closes the dialog and goes to the page
  * (`onStale`), which says it: the next refund then starts from what the order holds now. Sent, it tells the page
- * how much, and whether Stripe only repeated a refund it already had (`onSent`), and closes; the page says so
+ * how much and how it ended (`onSent`: sent, one Stripe already had, or held by Stripe for approval, which is
+ * nobody's error and is said as calmly as a refund sent), and closes; the page says so
  * until the order shows it. Each time it is asked it starts afresh.
  */
 export default function RefundDialog({ asking, ...page }: { asking: RefundAsk | null } & Props) {

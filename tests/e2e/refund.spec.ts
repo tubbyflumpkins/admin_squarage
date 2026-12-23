@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { todayInStudio } from '@/kit/days'
 import { orderNumber } from '@/orders/order'
-import { REFUND_CHANGED, REFUND_REFUSED, refundKey, refundUndone } from '@/payments/refund'
+import { REFUND_CHANGED, REFUND_HELD, REFUND_REFUSED, refundKey, refundUndone } from '@/payments/refund'
 import { deleteOrdersNamed, e2eDatabase as database } from './database'
 import type { PaidWith } from '../../scripts/fakeStripe'
 import { fakeStripe } from './fakeStripe'
@@ -210,8 +210,8 @@ test('a refusal of Stripe\'s is said in plain words with nothing changed; a repe
   // and the repeat is told Stripe already has it
   const once = await ask(page, baseURL, at, order.id, 40, TOOK)
   expect(once).toContain('"ok":true')
-  expect(once).toContain('"already":false')
-  expect(await ask(page, baseURL, at, order.id, 40, TOOK)).toContain('"already":true')
+  expect(once).toContain('"how":"sent"')
+  expect(await ask(page, baseURL, at, order.id, 40, TOOK)).toContain('"how":"already"')
   expect((await made(order)).map(({ amount: cents, own }) => ({ cents, own }))).toEqual([{ cents: 40, own: true }])
   expect(await stored(order.id)).toEqual(before)
   expect((await fakeStripe.deliverHeld()).map((event) => event.status)).toEqual([200])
@@ -235,7 +235,7 @@ test('a refusal of Stripe\'s is said in plain words with nothing changed; a repe
   const again = page.getByRole('dialog', { name: title(order.number, '$0.70') })
   await expect(again.getByLabel('Amount')).toHaveValue('$0.70')
   await again.getByRole('button', { name: 'Cancel' }).click()
-  expect(await ask(page, baseURL, at, order.id, 40, 70)).toContain('"already":false')
+  expect(await ask(page, baseURL, at, order.id, 40, 70)).toContain('"how":"sent"')
   expect((await made(order)).map(({ amount: cents }) => cents)).toEqual([40, 40])
   // and more than is now left is refused
   expect(await ask(page, baseURL, at, order.id, 71, 70)).toContain('Only $0.70 is left to refund.')
@@ -279,6 +279,50 @@ test('a stray payment (the order was paid in cash and Stripe took money too): Re
   await expect(line).toHaveCount(0, { timeout: 15_000 })
   await expect(receipt(page).getByText(/^Refund of /)).toHaveCount(0)
   await expect(state).toHaveText('PaidPaid in cash today.')
+  expect(await stored(order.id)).toEqual({ ...before, refunded: TOOK })
+  expect(errors).toEqual([])
+})
+
+test('Stripe holds the refund for approval (an agent-tagged key): the card says so calmly and where to approve it; pressed again, still one request; approved in Stripe, the order reads Refunded', async ({ page, context, baseURL }) => {
+  await context.addCookies([await sessionCookie(admin, baseURL)])
+  const errors = errorsOf(page)
+  const order = await paidByStripe(baseURL)
+  const before = await stored(order.id)
+  await fakeStripe.answer({ refund: 'approval' })
+  await page.goto(`/orders/${order.id}`)
+  const state = receipt(page).getByRole('group', { name: 'Payment', exact: true })
+
+  await receipt(page).getByRole('button', { name: 'Refund', exact: true }).click()
+  await page.getByRole('dialog', { name: title(order.number, '$1.10') }).getByRole('button', { name: 'Refund $1.10' }).click()
+  // not an error: the dialog closes, and the card says it in its quiet words, never the missing-permission ones
+  await expect(receipt(page).getByText(REFUND_HELD)).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(receipt(page).getByRole('alert')).toHaveCount(0)
+  await expect(page.getByText(REFUND_REFUSED.permission)).toHaveCount(0)
+  await expect(receipt(page).getByRole('button', { name: 'Refund', exact: true })).toHaveCount(0)
+  // no refund yet: one request waits at Stripe, and the order is as it was
+  expect(await made(order)).toEqual([])
+  expect((await fakeStripe.approvals()).map(({ amount: cents, intent }) => ({ cents, own: intent === order.intent }))).toEqual([{ cents: TOOK, own: true }])
+  expect(await stored(order.id)).toEqual(before)
+  await expect(state).toHaveText('PaidPaid by Stripe today.')
+
+  // nothing is stored for it: after a reload Refund is offered again, and pressing it says the same and files nothing new
+  await page.reload()
+  await expect(receipt(page).getByText(REFUND_HELD)).toHaveCount(0)
+  await receipt(page).getByRole('button', { name: 'Refund', exact: true }).click()
+  await page.getByRole('dialog', { name: title(order.number, '$1.10') }).getByRole('button', { name: 'Refund $1.10' }).click()
+  await expect(receipt(page).getByText(REFUND_HELD)).toBeVisible()
+  expect((await fakeStripe.approvals()).length).toBe(1)
+  expect(await made(order)).toEqual([])
+
+  // a reviewer approves it in Stripe: Stripe makes the refund first asked for, and its event records it
+  await fakeStripe.approve()
+  const refunded = await made(order)
+  expect(refunded.map(({ amount: cents, own }) => ({ cents, own }))).toEqual([{ cents: TOOK, own: true }])
+  expect(refunded[0].key === refundKey({ paymentIntentId: order.intent, refundedCents: 0, amountCents: TOOK })).toBe(true)
+  expect((await fakeStripe.deliverHeld()).map((event) => event.status)).toEqual([200])
+  await expect(state).toHaveText('RefundedPaid by Stripe today. Refunded $1.10 today.', { timeout: 15_000 })
+  await expect(receipt(page).getByText(REFUND_HELD)).toHaveCount(0)
   expect(await stored(order.id)).toEqual({ ...before, refunded: TOOK })
   expect(errors).toEqual([])
 })

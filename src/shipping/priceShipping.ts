@@ -1,6 +1,6 @@
 import { localDeliveryFeeCents, type ShippingSettings } from '@/settings/shippingValues'
 import { boxesFor, type Box, type ShippedLine } from './productShipping'
-import { SECOND_TRY_NEEDS_MS, orderOffers, type OfferDraft, type Quote, type RateAddress, type RateBudget } from './rates'
+import { BUSY_WAIT_MS, RatesUnknown, SECOND_TRY_NEEDS_MS, orderOffers, type OfferDraft, type Quote, type RateAddress, type RateBudget } from './rates'
 import { ShippoError, failureClass, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'
 import { zipDistanceMiles } from './zipDistance'
 
@@ -39,7 +39,22 @@ export type PriceInput = {
   budget?: RateBudget
   /** One line per quote the carrier had nothing to offer for: counts and failure classes only. */
   log?: (line: string) => void
+  /** The pause before a busy carrier is asked again (a timer that the signal ends early, when left out). A test names its own. */
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
+
+/** A timer the signal ends early. */
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve()
+    const timer = setTimeout(done, ms)
+    function done() {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    signal?.addEventListener('abort', done, { once: true })
+  })
 
 /** A carrier's or service's name as the customer reads it: UPS writes `2nd Day Air®`; the mark is dropped. */
 const plain = (name: string) => name.replace(/[®™℠]/g, '').replace(/\s+/g, ' ').trim()
@@ -50,10 +65,34 @@ const OFFERED = new Set(CHECKOUT_CARRIERS.map(carrierKey))
 /** Whether the checkout offers this carrier: its whole name is one of CHECKOUT_CARRIERS (USPS is not UPS, nor is another carrier whose name starts with it). */
 const offered = (carrier: string) => OFFERED.has(carrierKey(carrier))
 
+/** The days of a rate when they can be told to a customer: whole days from 1 to 365. Otherwise not known. */
+const daysOf = (rate: ShippoRate) => (rate.estimatedDays !== null && Number.isInteger(rate.estimatedDays) && rate.estimatedDays >= 1 && rate.estimatedDays <= 365 ? rate.estimatedDays : null)
+
+/**
+ * The rates no other rate of the list beats, in the list's order. One beats another when it costs the same or less
+ * AND takes the same days or fewer: no one would choose the other (seen on the live site 2026-12-22: UPS Ground
+ * Saver at $43.36 in 2 days beside UPS Ground at $24.68 in 1 day). Of two with the same price and days the first
+ * stands. A rate whose days are not known is kept and beats no one.
+ */
+function unbeaten(rates: readonly ShippoRate[]): ShippoRate[] {
+  return rates.filter((one, at) => {
+    const days = daysOf(one)
+    if (days === null) return true
+    return !rates.some((other, where) => {
+      const otherDays = daysOf(other)
+      if (where === at || otherDays === null || other.amountCents > one.amountCents || otherDays > days) return false
+      // the same in both: the earlier one stands
+      return other.amountCents < one.amountCents || otherDays < days || where < at
+    })
+  })
+}
+
 /**
  * The rates of an answer as offers: only the carriers the checkout offers (every other rate is dropped first), USD,
- * whole positive cents, the cheapest of each carrier and service, handling added, the three cheapest. Each offer says
- * the handling that is in its amount (`handlingCents`): with none, the charge is the carrier's own and is not taxed.
+ * whole positive cents, the cheapest of each carrier and service, then without any that another beats on price and
+ * days (unbeaten), handling added, the three cheapest. Each offer says the handling that is in its amount
+ * (`handlingCents`): with none, the charge is the carrier's own and is not taxed. This is the customer's list only:
+ * the label screen asks for its own prices and shows every service.
  */
 export function carrierOffers(rates: readonly ShippoRate[], handlingCents: number): CarrierOfferDraft[] {
   const cheapest = new Map<string, ShippoRate>()
@@ -64,34 +103,37 @@ export function carrierOffers(rates: readonly ShippoRate[], handlingCents: numbe
     const held = cheapest.get(key)
     if (held === undefined || rate.amountCents < held.amountCents) cheapest.set(key, rate)
   }
-  const offers: CarrierOfferDraft[] = []
-  for (const rate of [...cheapest.values()].sort((a, b) => a.amountCents - b.amountCents)) {
-    const label = `${plain(rate.carrier)} ${plain(rate.service)}`
-    const amountCents = rate.amountCents + handlingCents
-    if (label.length > 100 || amountCents > MAX_AMOUNT_CENTS) continue
-    const days = rate.estimatedDays !== null && Number.isInteger(rate.estimatedDays) && rate.estimatedDays >= 1 && rate.estimatedDays <= 365 ? rate.estimatedDays : null
-    offers.push({ kind: 'carrier', label, amountCents, ...(days === null ? {} : { minDays: days, maxDays: days }), carrier: rate.carrier, serviceToken: rate.serviceToken, handlingCents })
-    if (offers.length === CARRIER_OFFERS) break
-  }
-  return offers
+  const labelOf = (rate: ShippoRate) => `${plain(rate.carrier)} ${plain(rate.service)}`
+  // Only a rate that can itself be offered stands against the others: one that cannot (a label or an amount no offer can hold) beats no one
+  const fit = [...cheapest.values()].filter((rate) => labelOf(rate).length <= 100 && rate.amountCents + handlingCents <= MAX_AMOUNT_CENTS).sort((a, b) => a.amountCents - b.amountCents)
+  return unbeaten(fit).slice(0, CARRIER_OFFERS).map((rate) => {
+    const days = daysOf(rate)
+    return { kind: 'carrier', label: labelOf(rate), amountCents: rate.amountCents + handlingCents, ...(days === null ? {} : { minDays: days, maxDays: days }), carrier: rate.carrier, serviceToken: rate.serviceToken, handlingCents }
+  })
 }
 
-/** One try of the carrier: what it answered, or what was thrown. */
-type Try = { rates: readonly ShippoRate[]; messages: number } | { error: unknown }
+/** One try of the carrier: what it answered (and whether a carrier the checkout offers said it was busy), or what was thrown. */
+type Try = { rates: readonly ShippoRate[]; messages: number; busy: boolean } | { error: unknown }
 
 /** A failure worth one more try: no answer at all, or the carrier's own fault (5xx). Never a 4xx (a refused shipment, a bad key, 429), a timeout, or the caller giving up. */
 const passing = (error: unknown) => error instanceof ShippoError && (error.kind === 'network' || error.kind === 'server')
 
+/** The failures that say nothing of the shipment: the carrier was not reached, was slow, is asked too often, or the caller stopped waiting. */
+const UNSAID: readonly string[] = ['network', 'server', 'timeout', 'rate_limited', 'aborted']
+
+/** Whether a try left the rates not known (asking again may answer), as against known to be none. */
+const notKnown = (one: Try) => ('error' in one ? one.error instanceof ShippoError && UNSAID.includes(one.error.kind) : one.busy)
+
 /** A carrier's name as a log line may hold it: a plain short word of Shippo's (UPS, USPS, FedEx), else "other". Never free text. */
 const carrierName = (name: string) => (/^[A-Za-z][A-Za-z0-9 ]{0,19}$/.test(plain(name)) ? plain(name) : 'other')
 
-/** What one try is said to have answered: how many rates per carrier name (or none) and how many messages, or the failure's class. Counts only. */
+/** What one try is said to have answered: how many rates per carrier name (or none), how many messages and whether the carrier was busy, or the failure's class. Counts only. */
 function saidOf(one: Try): string {
   if ('error' in one) return `the carrier could not be asked: ${failureClass(one.error)}`
   const counts = new Map<string, number>()
   for (const rate of one.rates) counts.set(carrierName(rate.carrier), (counts.get(carrierName(rate.carrier)) ?? 0) + 1)
   const rates = counts.size === 0 ? 'none' : [...counts].map(([name, count]) => `${name} ${count}`).join(', ')
-  return `rates ${rates}, messages ${one.messages}`
+  return `rates ${rates}, messages ${one.messages}${one.busy ? ', the carrier was busy' : ''}`
 }
 
 /**
@@ -112,25 +154,39 @@ export function nothingToOfferLine(parcels: number, tries: readonly Try[]): stri
  * the checkout does not offer (another carrier's) is such an answer too. The offers are those of the try that
  * answered with them. With none, one line is logged: it counts every carrier's rates, offered or not, so the logs
  * show what was dropped.
+ *
+ * A carrier the checkout offers that says it is busy (ShippoAnswer.busy: UPS's "Too Many Requests", the reason
+ * behind those empty answers, read 2026-12-22) is left alone for BUSY_WAIT_MS before the second try, and only when
+ * the wait fits before the four seconds: asked again at once it says the same.
+ *
+ * `unknown`, in place of no offers, when the last try says nothing of the shipment (notKnown): the carrier was busy,
+ * slow or not reached. Asking again later may answer, so it is never told as "no rates for this address".
  */
-async function askCarrier(quote: ShippoQuote, shipment: Shipment, handlingCents: number, input: Pick<PriceInput, 'signal' | 'budget' | 'log'>): Promise<CarrierOfferDraft[]> {
+async function askCarrier(quote: ShippoQuote, shipment: Shipment, handlingCents: number, input: Pick<PriceInput, 'signal' | 'budget' | 'log' | 'wait'>): Promise<CarrierOfferDraft[] | 'unknown'> {
   const tries: Try[] = []
   for (;;) {
     let again: boolean
+    let waitMs = 0
     try {
       const answer = await quote(shipment, input.signal)
       const offers = carrierOffers(answer.rates, handlingCents)
       if (offers.length > 0) return offers
-      tries.push({ rates: answer.rates, messages: answer.messages })
+      const busy = (answer.busy ?? []).some(offered)
+      tries.push({ rates: answer.rates, messages: answer.messages, busy })
       again = true
+      if (busy) waitMs = BUSY_WAIT_MS
     } catch (error) {
       tries.push({ error })
       again = passing(error)
     }
-    if (!again || tries.length >= 2 || input.signal?.aborted || input.budget === undefined || input.budget.leftMs() < SECOND_TRY_NEEDS_MS) break
+    if (!again || tries.length >= 2 || input.signal?.aborted || input.budget === undefined || input.budget.leftMs() < SECOND_TRY_NEEDS_MS + waitMs) break
+    if (waitMs > 0) {
+      await (input.wait ?? pause)(waitMs, input.signal)
+      if (input.signal?.aborted) break
+    }
   }
   input.log?.(nothingToOfferLine(shipment.parcels.length, tries))
-  return []
+  return notKnown(tries[tries.length - 1]) ? 'unknown' : []
 }
 
 /**
@@ -146,6 +202,8 @@ async function askCarrier(quote: ShippoQuote, shipment: Shipment, handlingCents:
  * - A carrier that fails, is slow, or answers nothing usable is asked once more when the call's time allows
  *   (askCarrier), and then adds no offer, with one line logged (counts and classes only). Local delivery is still
  *   offered when it applies; with no offer at all the answer is `no_rates`.
+ * - But when the carrier could not say (it was busy, slow or not reached) and there is no other offer, this throws
+ *   RatesUnknown: nothing is known of the address, so it is never `no_rates`.
  */
 export async function priceShipping(input: PriceInput): Promise<Quote> {
   const { lines, subtotalCents, address, settings, quote, signal, budget, log } = input
@@ -185,7 +243,9 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
       to: { street1: address.line1, ...(address.line2 ? { street2: address.line2 } : {}), city: address.city, state: address.state, zip: address.postal_code },
       parcels: boxes,
     }
-    offers.push(...(await askCarrier(quote, shipment, handling.cents, { signal, budget, log })))
+    const carrier = await askCarrier(quote, shipment, handling.cents, { signal, budget, log, wait: input.wait })
+    if (carrier !== 'unknown') offers.push(...carrier)
+    else if (offers.length === 0) throw new RatesUnknown()
   }
 
   return offers.length === 0 ? 'no_rates' : orderOffers(offers)

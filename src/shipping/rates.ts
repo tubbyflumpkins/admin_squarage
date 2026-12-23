@@ -32,7 +32,20 @@ export type Quote = OfferDraft[] | 'no_rates'
 export type RateBudget = { leftMs(): number }
 
 /**
- * Prices a checkout's lines to an address. May throw: the caller takes a throw as `no_rates`. `signal` aborts when
+ * Thrown by a source that could not find out: its carrier was not reached, was slow, or said it is asked too often.
+ * Nothing is known of the address, and asking again may answer. The caller answers "try again" (never `no_rates`,
+ * which says this address cannot be priced and ends the session that held the last one).
+ */
+export class RatesUnknown extends Error {
+  constructor() {
+    super('The carrier could not say.')
+    this.name = 'RatesUnknown'
+  }
+}
+
+/**
+ * Prices a checkout's lines to an address. May throw: the caller takes a throw as `no_rates`, but RatesUnknown as
+ * "not known, ask again". `signal` aborts when
  * the call's time budget (RATE_BUDGET_MS) is spent: a source should stop then; one that does not is given up on anyway.
  * `budget` says how much of that time is left, for a source that may ask its carrier a second time.
  */
@@ -45,6 +58,13 @@ export const RATE_BUDGET_MS = 8_000
 
 /** A carrier is asked a second time only while at least this much of the budget is left (ruled 2026-12-21). */
 export const SECOND_TRY_NEEDS_MS = 4_000
+
+/**
+ * How long a carrier that said it is busy is left alone before the second try (priceShipping's askCarrier). Asked
+ * again at once it says the same (seen 2026-12-22, every time). Short enough to fit: a first answer of two seconds,
+ * this, and the four seconds a second try needs are inside the call's eight.
+ */
+export const BUSY_WAIT_MS = 1_500
 
 /** Stripe takes at most five shipping options on a session. */
 export const MAX_OFFERS = 5

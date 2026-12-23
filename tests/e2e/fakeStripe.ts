@@ -17,7 +17,7 @@ export const fakeStripe = {
   /** Every Stripe call since the last reset. */
   calls: async () => (await control('requests')) as FakeCall[],
   /** What the next calls answer, until reset. */
-  answer: (next: { create?: 'ok' | 'error' | 'nosecret' | 'unselected'; expire?: 'ok' | 'error'; update?: 'ok' | 'error' | 'after'; address?: 'ok' | 'refuse'; read?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean; promotion?: 'ok' | 'error'; refund?: 'ok' | 'disputed' | 'balance' | 'permission' | 'error' | 'pending' }) => control('answer', next),
+  answer: (next: { create?: 'ok' | 'error' | 'nosecret' | 'unselected'; expire?: 'ok' | 'error'; update?: 'ok' | 'error' | 'after'; address?: 'ok' | 'refuse'; read?: 'ok' | 'error'; tax?: 'active' | 'pending' | 'error'; registration?: boolean; promotion?: 'ok' | 'error'; refund?: 'ok' | 'disputed' | 'balance' | 'permission' | 'approval' | 'error' | 'pending' }) => control('answer', next),
   /** A session the fake holds, made by it or invented. */
   session: (id: string, status: 'open' | 'complete' | 'expired') => control('sessions', { id, status }),
   /**
@@ -66,6 +66,10 @@ export const fakeStripe = {
   payment: async (over: { intent: string; amount: number; refunded?: number; orderId?: string; method?: PaidWith }) => void (await control('payment', over)),
   /** Every refund the app has made at the fake since the last reset: the payment, the cents, the idempotency key and the order named. */
   refunds: async () => (await control('refunds')) as FakeRefund[],
+  /** The refunds asked for that wait for a reviewer at the fake (`answer({ refund: 'approval' })`): the payment and the cents of each. */
+  approvals: async () => (await control('approvals')) as { intent: string; amount: number }[],
+  /** A reviewer answers every request waiting: approved, each refund is made by the fake itself, with its `charge.refunded`; denied, nothing is. */
+  approve: async (how: { deny?: boolean } = {}) => void (await control('approve', how)),
   /** A session's client secret as the fake holds it (read straight from it, as Stripe's GET answers; recorded as a call). */
   clientSecretOf: async (id: string): Promise<string | null> => {
     const response = await fetch(`${E2E_FAKE_STRIPE}/v1/checkout/sessions/${id}`)

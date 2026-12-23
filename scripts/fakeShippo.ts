@@ -30,7 +30,7 @@
  * - GET /__fake/requests: every shipment asked for so far, `{ auth, body }` (the JSON as sent)
  * - POST /__fake/reset: no requests, every answer back to normal
  * - POST /__fake/answer `{ mode, delayMs? }`: what comes next, until reset. `mode`: `ok`; `error` (500); `ratelimit` (429);
- *   `unauthorized` (401); `rejected` (400); `norates` (SUCCESS with an empty list); `noratesbusy` (the same, with a carrier's message that it timed out); `otheronly` (rates, none of them UPS's: USPS and FedEx); `nonusd` (the first rate in CAD);
+ *   `unauthorized` (401); `rejected` (400); `norates` (SUCCESS with an empty list); `noratesbusy` (the same, with a carrier's message that it timed out); `noratestoomany` (the same, with what UPS answers when it is asked too often: two messages of code 10429 among others); `otheronly` (rates, none of them UPS's: USPS and FedEx); `nonusd` (the first rate in CAD);
  *   `mixed` (the three good rates, a non-USD one, one with an amount that is not cents, one with no service level);
  *   `malformed` (an answer with no `rates` list); `notjson` (200 and not JSON); `slow` (the ok answer after `delayMs`, default 30000).
  *   `delayMs` delays any mode.
@@ -38,7 +38,15 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 export type FakeShippoRequest = { auth: string | null; body: unknown }
-export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'noratesbusy' | 'otheronly' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
+/** What Shippo's test key answered when UPS was asked too often (2026-12-22): no rates, status SUCCESS, and these among its messages. */
+const TOO_MANY = [
+  { source: 'UPS', code: '10429', text: 'Hard: Too Many Requests' },
+  { source: 'Shippo', code: '', text: "Carrier account shippo_fake_account doesn't support one or more shipment options" },
+  { source: 'UPS', code: '', text: 'Shipment origin is out of service area for UPS Master account from CA' },
+  { source: 'UPS', code: '10429', text: 'Hard: Too Many Requests' },
+]
+
+export type FakeShippoMode = 'ok' | 'error' | 'ratelimit' | 'unauthorized' | 'rejected' | 'norates' | 'noratesbusy' | 'noratestoomany' | 'otheronly' | 'nonusd' | 'mixed' | 'malformed' | 'notjson' | 'slow'
 
 export type FakePurchaseMode = 'ok' | 'declined' | 'rejected' | 'error' | 'lostafter' | 'lostbefore' | 'slowafter' | 'notjson' | 'queued' | 'results' | 'late' | 'slowsecond' | 'failsecond'
 export type FakeListMode = 'ok' | 'error' | 'short' | 'siblingserror' | 'nofilter' | 'smallpages' | 'pagesof5'
@@ -330,7 +338,7 @@ export function startFakeShippo(port: number): Promise<Server> {
         if (state.mode === 'malformed') return reply(response, 200, { status: 'SUCCESS', messages: [] })
         const parcels = body.parcels.length
         let rates: unknown[] = goodRates(parcels)
-        if (state.mode === 'norates' || state.mode === 'noratesbusy') rates = []
+        if (state.mode === 'norates' || state.mode === 'noratesbusy' || state.mode === 'noratestoomany') rates = []
         if (state.mode === 'otheronly') rates = [goodRates(parcels)[2], rate('FedEx', 'Ground', 'fedex_ground', '19.90', 4)]
         if (state.mode === 'nonusd') rates = [rate('UPS', 'Ground', 'ups_ground', '9.00', 5, 'CAD'), ...goodRates(parcels).slice(1)]
         if (state.mode === 'mixed') {
@@ -351,7 +359,8 @@ export function startFakeShippo(port: number): Promise<Server> {
           if (given.currency === 'USD' && given.servicelevel?.token) state.rates.set(id, { id, amount: given.amount, provider: given.provider, name: given.servicelevel.name ?? '', token: given.servicelevel.token, parcels, shipment: shipmentId })
           return { ...given, object_id: id, shipment: shipmentId }
         })
-        return reply(response, 200, { object_id: shipmentId, status: 'SUCCESS', rates: numbered, messages: state.mode === 'noratesbusy' ? [{ source: 'UPS', code: '', text: 'UPS: The request timed out.' }] : [], test: true })
+        const messages = state.mode === 'noratesbusy' ? [{ source: 'UPS', code: '', text: 'UPS: The request timed out.' }] : state.mode === 'noratestoomany' ? TOO_MANY : []
+        return reply(response, 200, { object_id: shipmentId, status: 'SUCCESS', rates: numbered, messages, test: true })
       }
       return await labelCalls(state, request, response, path)
     } catch {

@@ -24,7 +24,7 @@ async function pasteOver(text: string) {
   await userEvent.keyboard('{Control>}a{/Control}')
   await userEvent.paste(text)
 }
-const sent = (sentCents: number, already = false) => ({ ok: true as const, data: { sentCents, already } })
+const sent = (sentCents: number, how: 'sent' | 'already' | 'held' = 'sent') => ({ ok: true as const, data: { sentCents, how } })
 
 beforeEach(() => {
   vi.mocked(refundOrder).mockReset().mockResolvedValue(sent(110))
@@ -52,7 +52,7 @@ test('Refund sends the amount once, with what this dialog showed as left, tells 
   show()
   await userEvent.click(screen.getByRole('button', { name: 'Refund $1.10' }))
   expect(refundOrder).toHaveBeenCalledExactlyOnceWith({ id: 'o1', amountCents: 110, leftCents: 110 })
-  await waitFor(() => expect(onSent).toHaveBeenCalledExactlyOnceWith(110, false))
+  await waitFor(() => expect(onSent).toHaveBeenCalledExactlyOnceWith(110, 'sent'))
   expect(onClose).toHaveBeenCalledTimes(1)
   expect(onStale).not.toHaveBeenCalled()
 })
@@ -64,14 +64,24 @@ test('a smaller amount is a part refund: the title and the button follow what is
   expect(dialog('Refund $0.60 on order #0021?')).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Refund $0.60' }))
   expect(refundOrder).toHaveBeenCalledExactlyOnceWith({ id: 'o1', amountCents: 60, leftCents: 110 })
-  await waitFor(() => expect(onSent).toHaveBeenCalledExactlyOnceWith(60, false))
+  await waitFor(() => expect(onSent).toHaveBeenCalledExactlyOnceWith(60, 'sent'))
 })
 
 test('a refund Stripe only repeated (it had it already) is told to the page as that', async () => {
-  vi.mocked(refundOrder).mockResolvedValue(sent(110, true))
+  vi.mocked(refundOrder).mockResolvedValue(sent(110, 'already'))
   show()
   await userEvent.click(screen.getByRole('button', { name: 'Refund $1.10' }))
-  await waitFor(() => expect(onSent).toHaveBeenCalledExactlyOnceWith(110, true))
+  await waitFor(() => expect(onSent).toHaveBeenCalledExactlyOnceWith(110, 'already'))
+})
+
+test('a refund Stripe holds for approval is nobody\'s error: the dialog closes with no red words, and the page is told it is held', async () => {
+  vi.mocked(refundOrder).mockResolvedValue(sent(110, 'held'))
+  show()
+  await userEvent.click(screen.getByRole('button', { name: 'Refund $1.10' }))
+  await waitFor(() => expect(onSent).toHaveBeenCalledExactlyOnceWith(110, 'held'))
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(onStale).not.toHaveBeenCalled()
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 test('more than is left is refused in the field, and the button cannot be pressed', async () => {

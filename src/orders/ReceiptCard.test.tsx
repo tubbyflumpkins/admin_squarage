@@ -143,7 +143,7 @@ describe('Refund, on an order Stripe paid', () => {
   const SENT = 'Refund of $1,040.50 sent. It shows here once Stripe confirms it.'
   beforeEach(() => {
     // (braces: a hook that hands back a function has it called as its cleanup)
-    vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, already: false } })
+    vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, how: 'sent' } })
   })
 
   test('Refund sits under the receipt\'s sums, in the same card, and asks first, with all that is left filled in', async () => {
@@ -197,13 +197,32 @@ describe('Refund, on an order Stripe paid', () => {
   })
 
   test('a refund Stripe only repeated is said as one it already has, not as sent again', async () => {
-    vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, already: true } })
+    vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, how: 'already' } })
     render(card({ order: paid(took) }))
     await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
     await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
     expect(await screen.findByText('Stripe already has this refund of $1,040.50. It shows here once Stripe confirms it.')).toBeInTheDocument()
     expect(screen.queryByText(SENT)).toBeNull()
     expect(refund()).toBeNull()
+  })
+
+  test('a refund Stripe holds for approval: the card says so in quiet words, with where to approve it, and offers no second one; approved, the order shows the refund', async () => {
+    vi.mocked(refundOrder).mockResolvedValue({ ok: true, data: { sentCents: 104_050, how: 'held' } })
+    const { rerender } = render(card({ order: paid(took) }))
+    await userEvent.click(screen.getByRole('button', { name: 'Refund' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Refund $1,040.50' }))
+    const held = await screen.findByText('Stripe is holding this refund for approval. Approve it in Stripe, under Settings, Approvals. It shows here once Stripe confirms it.')
+    expect(held).toHaveClass('text-squarage-black/60')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByText(SENT)).toBeNull()
+    expect(refund()).toBeNull()
+    // nothing is refunded yet: the order still reads paid
+    expect(state()).toEqual(['Paid', 'Paid by Stripe on Dec 5.'])
+    // a reviewer approved it in Stripe, Stripe made the refund, and the webhook recorded it
+    rerender(card({ order: paid({ ...took, refundedCents: 104_050 }), refundedDay: TODAY }))
+    expect(screen.queryByText(/holding this refund/)).toBeNull()
+    expect(state()).toEqual(['Refunded', 'Paid by Stripe on Dec 5. Refunded $1,040.50 today.'])
   })
 
   test('the order is not what the card showed (a refund was recorded since): the dialog closes and the card says so under the sums, until Refund is asked again', async () => {

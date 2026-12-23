@@ -647,6 +647,54 @@ describe('refunds', () => {
     expect(await refunder().refund(ask(500, 'key-f'))).toEqual({ kind: 'sent', status: 'succeeded', replayed: false })
   })
 
+  test('told that refunds need approval (an agent-tagged key): the first ask is answered approval_required and waits; the same ask again is told one waits; approved, the refund is made with its charge.refunded; denied, nothing', async () => {
+    const sent: string[] = []
+    const hook = createServer((request, response) => {
+      let body = ''
+      request.on('data', (chunk) => (body += chunk))
+      request.on('end', () => {
+        const event = JSON.parse(body) as { type: string; data: { object: { amount_refunded: number } } }
+        sent.push(`${event.type} ${event.data.object.amount_refunded}`)
+        response.end('{}')
+      })
+    })
+    await new Promise<void>((resolve) => hook.listen(0, '127.0.0.1', resolve))
+    try {
+      await hold()
+      await control('events', { to: `http://127.0.0.1:${(hook.address() as AddressInfo).port}/`, secret: E2E_WEBHOOK_SECRET, prefix: 'evt_unitApproval', when: 'held' })
+      await control('answer', { refund: 'approval' })
+      // the first ask: no refund, a request waiting
+      expect(await refunder().refund(ask(500, 'key-a1'))).toEqual({ kind: 'held', replayed: false })
+      expect(await made()).toEqual([])
+      expect(await control('approvals')).toEqual([{ intent: INTENT, amount: 500 }])
+      // the same ask again, under the same key or another: Stripe files no second request
+      expect(await refunder().refund(ask(500, 'key-a1'))).toEqual({ kind: 'held', replayed: false })
+      expect(await refunder().refund(ask(500, 'key-a2'))).toEqual({ kind: 'held', replayed: false })
+      expect(await control('approvals')).toEqual([{ intent: INTENT, amount: 500 }])
+      // another amount is another action
+      expect(await refunder().refund(ask(200, 'key-a3'))).toEqual({ kind: 'held', replayed: false })
+      expect(await control('approvals')).toEqual([{ intent: INTENT, amount: 500 }, { intent: INTENT, amount: 200 }])
+      // denied: nothing is made, nothing waits
+      await control('approve', { deny: true })
+      expect(await control('approvals')).toEqual([])
+      expect(await made()).toEqual([])
+      expect(sent).toEqual([])
+      // asked again and approved: the action completes by itself, as the first ask sent it
+      expect(await refunder().refund(ask(500, 'key-a4'))).toEqual({ kind: 'held', replayed: false })
+      await control('approve', {})
+      expect(await made()).toEqual([{ id: expect.stringMatching(/^re_fake/), intent: INTENT, amount: 500, key: 'key-a4', orderId: 'order-1' }])
+      expect(await control('approvals')).toEqual([])
+      await control('deliver', {})
+      expect(sent).toEqual(['charge.refunded 500'])
+      // a reset forgets the mode and what waited
+      expect(await refunder().refund(ask(100, 'key-a5'))).toEqual({ kind: 'held', replayed: false })
+      await control('reset', {})
+      expect(await control('approvals')).toEqual([])
+    } finally {
+      await new Promise((resolve) => hook.close(resolve))
+    }
+  })
+
   test('told to, it refuses as a disputed payment, a low balance or a key without the permission, fails, or answers a refund on its way', async () => {
     await hold()
     await control('answer', { refund: 'disputed' })
