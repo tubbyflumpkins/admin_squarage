@@ -18,7 +18,7 @@ import { clearOverrides, writeSetup } from './setupStatements'
 
 const id = z.string().min(1).max(255)
 const measure = z.number().finite().nullable()
-const boxSchema = z.strictObject({ lengthIn: measure, widthIn: measure, heightIn: measure, weightLb: measure })
+const boxSchema = z.strictObject({ lengthIn: measure, widthIn: measure, heightIn: measure, weightLb: measure, buyUrl: z.string().max(2000).optional() })
 const setupSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     id,

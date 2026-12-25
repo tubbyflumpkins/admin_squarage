@@ -241,3 +241,29 @@ test('a refusal stays when the page refreshes under the card and the form opens 
   await userEvent.type(field(boxNumber(1), 'Weight'), '1')
   expect(screen.queryByText('The options have changed. Close this and look again.')).toBeNull()
 })
+
+describe('where a box is bought', () => {
+  const url = 'https://www.uline.com/Product/Detail/S-19096/Corrugated-Boxes-200-Test/48-x-12-x-6-Long-Corrugated-Boxes'
+
+  test('a box with a link shows it by name, opening in a new tab, and a save keeps it', async () => {
+    draw(chair({ shipping: { kind: 'parcel', boxes: [{ ...box(48, 12, 6, 30), buyUrl: url }] } }))
+    const link = screen.getByRole('link', { name: /Uline S-19096, 48 x 12 x 6 Long Corrugated Boxes/ })
+    expect(link).toHaveAttribute('href', url)
+    expect(link).toHaveAttribute('target', '_blank')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(vi.mocked(saveProductShipping).mock.calls).toEqual([[{ id: 'p1', kind: 'parcel', differBy: null, groups: [{ value: null, boxes: [{ ...box(48, 12, 6, 30), buyUrl: url }] }] }]])
+  })
+
+  test('one is added by pasting it; a bad one is said on save and nothing is sent', async () => {
+    draw(chair({ shipping: parcel(box(48, 12, 6, 30)) }))
+    expect(screen.queryByRole('link')).toBeNull()
+    const typed = screen.getByLabelText('Link to buy this box (optional)')
+    await userEvent.type(typed, 'uline.com')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.getByText('The link must start with https://.')).toBeInTheDocument()
+    expect(saveProductShipping).not.toHaveBeenCalled()
+    await userEvent.clear(typed)
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(vi.mocked(saveProductShipping).mock.calls).toEqual([[{ id: 'p1', kind: 'parcel', differBy: null, groups: [{ value: null, boxes: [box(48, 12, 6, 30)] }] }]])
+  })
+})

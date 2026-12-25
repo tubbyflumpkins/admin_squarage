@@ -39,7 +39,7 @@ import { BLANK_BOX, BOX_FIELDS, boxInputOf, boxProblems, boxesInWords, type BoxF
 import type { OrderShippingView, ShipmentView } from './shipView'
 
 const FIELD_LABEL: Record<BoxField, string> = { lengthIn: 'Length', widthIn: 'Width', heightIn: 'Height', weightLb: 'Weight' }
-const FIELD_TEXT: Record<BoxField, keyof BoxText> = { lengthIn: 'length', widthIn: 'width', heightIn: 'height', weightLb: 'weight' }
+const FIELD_TEXT: Record<BoxField, Exclude<keyof BoxText, 'buyUrl'>> = { lengthIn: 'length', widthIn: 'width', heightIn: 'height', weightLb: 'weight' }
 const FIELD_UNIT: Record<BoxField, string> = { lengthIn: 'in', widthIn: 'in', heightIn: 'in', weightLb: 'lb' }
 const FIELD_UNIT_NAME: Record<BoxField, string> = { lengthIn: 'inches', widthIn: 'inches', heightIn: 'inches', weightLb: 'pounds' }
 

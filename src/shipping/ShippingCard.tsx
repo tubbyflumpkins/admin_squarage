@@ -12,13 +12,15 @@ import Pill from '@/kit/Pill'
 import Segmented from '@/kit/Segmented'
 import Select from '@/kit/Select'
 import Text from '@/kit/Text'
+import TextField from '@/kit/TextField'
+import TextLink from '@/kit/TextLink'
 import { useAction } from '@/lib/useAction'
 import { initialDraft, listsOf, pickDifferBy, suggestionFilled, toSetupInput, withList, type CardProduct, type Draft } from './shippingDraft'
-import { BLANK_BOX, BOX_FIELDS, boxInputOf, boxKey, boxProblems, checkSetup, groupKey, meaningLine, optionValuesOf, PRICE_KEY, storedModeOf, type BoxField, type BoxText } from './shippingSetup'
+import { BLANK_BOX, BOX_FIELDS, boxInputOf, boxKey, boxProblems, buyLabel, checkSetup, groupKey, meaningLine, optionValuesOf, PRICE_KEY, storedModeOf, type BoxField, type BoxText } from './shippingSetup'
 import { clearVariantShipping, saveProductShipping } from './setupActions'
 
 const FIELD_LABEL: Record<BoxField, string> = { lengthIn: 'Length', widthIn: 'Width', heightIn: 'Height', weightLb: 'Weight' }
-const FIELD_TEXT: Record<BoxField, keyof BoxText> = { lengthIn: 'length', widthIn: 'width', heightIn: 'height', weightLb: 'weight' }
+const FIELD_TEXT: Record<BoxField, Exclude<keyof BoxText, 'buyUrl'>> = { lengthIn: 'length', widthIn: 'width', heightIn: 'height', weightLb: 'weight' }
 const FIELD_UNIT: Record<BoxField, string> = { lengthIn: 'in', widthIn: 'in', heightIn: 'in', weightLb: 'lb' }
 const FIELD_UNIT_NAME: Record<BoxField, string> = { lengthIn: 'inches', widthIn: 'inches', heightIn: 'inches', weightLb: 'pounds' }
 const SHOPIFY_BANNER = 'From Shopify: the weight, and the size of the piece plus 2 in a side. Shopify never had box sizes. Check before you save.'
@@ -212,7 +214,7 @@ function BoxList({
   groupProblem: string | undefined
   onChange: (boxes: BoxText[]) => void
 }) {
-  const edit = (at: number, field: BoxField, value: string) => onChange(boxes.map((box, i) => (i === at ? { ...box, [FIELD_TEXT[field]]: value } : box)))
+  const change = (at: number, key: keyof BoxText, value: string) => onChange(boxes.map((box, i) => (i === at ? { ...box, [key]: value } : box)))
   return (
     <div className="flex flex-col gap-3" role="group" aria-label={heading ?? 'Boxes'}>
       {heading !== null && (
@@ -236,6 +238,8 @@ function BoxList({
           if (problems.box) messages.push(problems.box)
         }
         const why = `${boxKey(place, at)}-why`
+        const link = box.buyUrl?.trim() ?? ''
+        const linkName = link === '' ? null : buyLabel(link)
         return (
           <div key={at} className="flex flex-col gap-2">
             <div className="flex min-h-8 items-center justify-between gap-3">
@@ -257,7 +261,7 @@ function BoxList({
                   unit={FIELD_UNIT[field]}
                   unitName={FIELD_UNIT_NAME[field]}
                   value={box[FIELD_TEXT[field]]}
-                  onChange={(value) => edit(at, field, value)}
+                  onChange={(value) => change(at, FIELD_TEXT[field], value)}
                   invalid={marked.has(field)}
                   describedBy={why}
                 />
@@ -270,6 +274,22 @@ function BoxList({
                 </Text>
               ))}
             </div>
+            {linkName !== null && (
+              <Text size="sm" tone="muted">
+                Buy this box:{' '}
+                <TextLink href={link} external tone="default">
+                  {linkName}
+                </TextLink>
+              </Text>
+            )}
+            <TextField
+              label="Link to buy this box (optional)"
+              type="url"
+              placeholder="https://www.uline.com/"
+              value={box.buyUrl ?? ''}
+              onChange={(value) => change(at, 'buyUrl', value)}
+              error={attempted ? problems?.fields.buyUrl : undefined}
+            />
           </div>
         )
       })}

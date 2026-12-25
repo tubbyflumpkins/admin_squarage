@@ -1,5 +1,5 @@
 import { localDeliveryFeeCents, type ShippingSettings } from '@/settings/shippingValues'
-import { boxesFor, type Box, type ShippedLine } from './productShipping'
+import { boxesFor, type ParcelBox, type ShippedLine } from './productShipping'
 import { BUSY_WAIT_MS, RatesUnknown, SECOND_TRY_NEEDS_MS, orderOffers, type OfferDraft, type Quote, type RateAddress, type RateBudget } from './rates'
 import { ShippoError, failureClass, type Shipment, type ShippoQuote, type ShippoRate } from './shippo'
 import { zipDistanceMiles } from './zipDistance'
@@ -223,7 +223,7 @@ export async function priceShipping(input: PriceInput): Promise<Quote> {
 
   let freightCents = 0
   let freight = false
-  const boxes: Box[] = []
+  const boxes: ParcelBox[] = []
   for (const line of lines) {
     if (line.shipping?.kind === 'freight') {
       freight = true

@@ -19,11 +19,32 @@ const measure = (max: number, what: string) =>
     .max(max, `${what} must be at most ${max}.`)
     .refine((value) => Math.abs(value * 10 - Math.round(value * 10)) < 1e-9, `${what} may have one decimal place.`)
 
+/** The longest address of a page to buy a box on. */
+export const MAX_BUY_URL = 500
+
+/** The page a box is bought on, or nothing: https only, so a stored address is always one a link may open. */
+export function buyUrlProblem(text: string): string | null {
+  if (text.length > MAX_BUY_URL) return `Keep the link under ${MAX_BUY_URL} characters.`
+  try {
+    return new URL(text).protocol === 'https:' ? null : 'The link must start with https://.'
+  } catch {
+    return 'The link must start with https://.'
+  }
+}
+
 const boxSchema = z.strictObject({
   lengthIn: measure(MAX_SIDE_IN, 'Length'),
   widthIn: measure(MAX_SIDE_IN, 'Width'),
   heightIn: measure(MAX_SIDE_IN, 'Height'),
   weightLb: measure(MAX_WEIGHT_LB, 'Weight'),
+  /** Where the studio buys this box. For the office only: it never reaches a carrier, a checkout or the website. */
+  buyUrl: z
+    .string()
+    .superRefine((text, ctx) => {
+      const problem = buyUrlProblem(text)
+      if (problem !== null) ctx.addIssue({ code: 'custom', message: problem })
+    })
+    .optional(),
 })
 
 export const productShippingSchema = z.discriminatedUnion('kind', [
@@ -35,6 +56,8 @@ export const productShippingSchema = z.discriminatedUnion('kind', [
 ])
 
 export type Box = z.infer<typeof boxSchema>
+/** A box as a carrier is told of it: its measures alone. */
+export type ParcelBox = Omit<Box, 'buyUrl'>
 export type ProductShipping = z.infer<typeof productShippingSchema>
 
 /** What a stored value means: the shipping it holds, or null (not set) for null, undefined or anything the schema refuses. */
@@ -69,7 +92,8 @@ export function shippedLines(lines: readonly { variantId: string | null; product
   }))
 }
 
-/** The boxes of `quantity` units of a parcel product: its boxes, n times over. */
-export function boxesFor(shipping: Extract<ProductShipping, { kind: 'parcel' }>, quantity: number): Box[] {
-  return Array.from({ length: quantity }, () => shipping.boxes).flat()
+/** The boxes of `quantity` units of a parcel product: its boxes, n times over, measures only (where a box is bought stays on the product). */
+export function boxesFor(shipping: Extract<ProductShipping, { kind: 'parcel' }>, quantity: number): ParcelBox[] {
+  const parcels = shipping.boxes.map(({ lengthIn, widthIn, heightIn, weightLb }) => ({ lengthIn, widthIn, heightIn, weightLb }))
+  return Array.from({ length: quantity }, () => parcels).flat()
 }

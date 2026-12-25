@@ -101,3 +101,22 @@ describe('the resolver', () => {
     expect(boxesFor(two, 1)).toEqual(two.boxes)
   })
 })
+
+describe('where a box is bought', () => {
+  const box = { lengthIn: 48, widthIn: 12, heightIn: 6, weightLb: 30 }
+  const parcel = (buyUrl: unknown) => ({ kind: 'parcel', boxes: [{ ...box, buyUrl }] })
+  const url = 'https://www.uline.com/Product/Detail/S-19096'
+
+  test('a box may hold the https page it is bought on, and needs none', () => {
+    expect(parseProductShipping(parcel(url))).toEqual(parcel(url))
+    expect(parseProductShipping({ kind: 'parcel', boxes: [box] })).toEqual({ kind: 'parcel', boxes: [box] })
+  })
+
+  test('an address a link may not open is refused', () => {
+    for (const bad of ['', 'http://www.uline.com/', 'javascript:alert(1)', 'uline.com', `https://a.com/${'x'.repeat(500)}`, 7]) expect(parseProductShipping(parcel(bad))).toBeNull()
+  })
+
+  test('the boxes a carrier is asked about never carry it', () => {
+    expect(boxesFor({ kind: 'parcel', boxes: [{ ...box, buyUrl: url }] }, 2)).toEqual([box, box])
+  })
+})

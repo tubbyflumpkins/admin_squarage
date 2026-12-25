@@ -1,5 +1,5 @@
 import { variantTitle } from '@/catalog/rules'
-import { MAX_BOXES, MAX_FREIGHT_CENTS, MAX_SIDE_IN, MAX_WEIGHT_LB, parseProductShipping, productShippingSchema, resolveShipping, type Box, type ProductShipping } from './productShipping'
+import { buyUrlProblem, MAX_BOXES, MAX_FREIGHT_CENTS, MAX_SIDE_IN, MAX_WEIGHT_LB, parseProductShipping, productShippingSchema, resolveShipping, type Box, type ParcelBox, type ProductShipping } from './productShipping'
 
 // The shipping set-up screens' rules, pure (no database, no React): the carriers' limits on a box, the size
 // text of a product read as sides, the suggestion made from what Shopify had, what a product's stored shipping
@@ -32,8 +32,8 @@ export function parcelLimitProblem(box: BoxSize): string | null {
 // ---------------------------------------------------------------------------------------------------------
 // A box as it is typed, and what is wrong with it
 
-/** A box as typed: text, so a half-typed number is never lost. */
-export type BoxText = { length: string; width: string; height: string; weight: string }
+/** A box as typed: text, so a half-typed number is never lost. `buyUrl` is the page the box is bought on, left out when there is none. */
+export type BoxText = { length: string; width: string; height: string; weight: string; buyUrl?: string }
 export const BLANK_BOX: BoxText = { length: '', width: '', height: '', weight: '' }
 
 const boxWords = (box: BoxText) => `${box.length} × ${box.width} × ${box.height} in, ${box.weight} lb`
@@ -68,19 +68,43 @@ export function parseMeasure(text: string): number | null {
 /** A number as it is typed back: no trailing zeros. */
 const textOf = (value: number): string => String(value)
 
-export const boxTextOf = (box: Box): BoxText => ({ length: textOf(box.lengthIn), width: textOf(box.widthIn), height: textOf(box.heightIn), weight: textOf(box.weightLb) })
+export const boxTextOf = (box: Box | ParcelBox): BoxText => ({
+  length: textOf(box.lengthIn),
+  width: textOf(box.widthIn),
+  height: textOf(box.heightIn),
+  weight: textOf(box.weightLb),
+  ...('buyUrl' in box && box.buyUrl ? { buyUrl: box.buyUrl } : {}),
+})
 
-/** A box with each measure read from the text, null where it is blank or not a number. */
-export type BoxInput = { lengthIn: number | null; widthIn: number | null; heightIn: number | null; weightLb: number | null }
+/** A box with each measure read from the text, null where it is blank or not a number. A blank link is no link. */
+export type BoxInput = { lengthIn: number | null; widthIn: number | null; heightIn: number | null; weightLb: number | null; buyUrl?: string }
 export const boxInputOf = (box: BoxText): BoxInput => ({
   lengthIn: parseMeasure(box.length),
   widthIn: parseMeasure(box.width),
   heightIn: parseMeasure(box.height),
   weightLb: parseMeasure(box.weight),
+  ...(box.buyUrl?.trim() ? { buyUrl: box.buyUrl.trim() } : {}),
 })
 
-/** What is wrong with one box: a message for each measure, and one for the box as a whole (the carriers' limit). */
-export type BoxProblems = { fields: Partial<Record<BoxField, string>>; box?: string }
+/**
+ * What a box's link is called: "Uline S-19096, 48 x 12 x 6 Long Corrugated Boxes" from a Uline product page (the
+ * words are in its address), the site's name for any other, null when it is not an address a link may open.
+ */
+export function buyLabel(url: string): string | null {
+  if (buyUrlProblem(url) !== null) return null
+  const { hostname, pathname } = new URL(url)
+  const site = hostname.replace(/^www\./, '')
+  if (site !== 'uline.com') return site
+  const parts = pathname.split('/').filter(Boolean)
+  const model = parts.find((part) => /^[SH]-\d+[A-Z]*$/i.test(part))
+  if (model === undefined) return 'Uline'
+  const last = parts[parts.length - 1]
+  const words = /^\d+-/.test(last) ? `, ${last.replace(/-/g, ' ')}` : ''
+  return `Uline ${model.toUpperCase()}${words}`
+}
+
+/** What is wrong with one box: a message for each measure and for its link, and one for the box as a whole (the carriers' limit). */
+export type BoxProblems = { fields: Partial<Record<BoxField | 'buyUrl', string>>; box?: string }
 
 /** The first schema message for one measure of a box that is a number but out of bounds, or undefined. */
 function boundProblem(field: BoxField, value: number): string | undefined {
@@ -92,6 +116,8 @@ function boundProblem(field: BoxField, value: number): string | undefined {
 /** What is wrong with a box, or null when it is fine. The limit of the carriers is said first, for a measure past it. */
 export function boxProblems(box: BoxInput): BoxProblems | null {
   const fields: BoxProblems['fields'] = {}
+  const link = box.buyUrl === undefined ? null : buyUrlProblem(box.buyUrl)
+  if (link !== null) fields.buyUrl = link
   for (const field of BOX_FIELDS) if (box[field] === null) fields[field] = `Enter the ${FIELD_WORD[field]}.`
   if (Object.keys(fields).length > 0) return { fields }
   const size = box as BoxSize
@@ -127,7 +153,7 @@ export type SetupCheck = { ok: true; plan: SetupPlan } | { ok: false; fields: Re
 
 /** The key of a box's, or a group's, problem in the answer: `groups.0.boxes.1.lengthIn`, `groups.0.boxes.1` (the whole box), `groups.0` (the list). */
 export const groupKey = (group: number) => `groups.${group}`
-export const boxKey = (group: number, box: number, field?: BoxField) => `groups.${group}.boxes.${box}${field ? `.${field}` : ''}`
+export const boxKey = (group: number, box: number, field?: BoxField | 'buyUrl') => `groups.${group}.boxes.${box}${field ? `.${field}` : ''}`
 export const PRICE_KEY = 'priceCents'
 
 const PRICE_PROBLEM = 'Enter the price in dollars and cents.'
@@ -163,7 +189,7 @@ export function checkSetup(input: SetupInput): SetupCheck {
       const problems = boxProblems(box)
       if (problems === null) return
       clean = false
-      for (const [field, message] of Object.entries(problems.fields)) fields[boxKey(g, b, field as BoxField)] = message
+      for (const [field, message] of Object.entries(problems.fields)) fields[boxKey(g, b, field as BoxField | 'buyUrl')] = message
       if (problems.box) fields[boxKey(g, b)] = problems.box
     })
     if (!clean || group.boxes.length === 0 || group.boxes.length > MAX_BOXES) return

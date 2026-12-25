@@ -1,4 +1,4 @@
-import { boxInputOf, boxProblems, boxesInWords, checkSetup, meaningLine, parcelLimitProblem, parseMeasure, parseSizeText, shippingStateOf, storedModeOf, suggestionFor, summaryOf, TOO_BIG, unsetNote, type BoxText, type SetupInput } from './shippingSetup'
+import { boxInputOf, boxProblems, boxTextOf, boxesInWords, buyLabel, checkSetup, meaningLine, parcelLimitProblem, parseMeasure, parseSizeText, shippingStateOf, storedModeOf, suggestionFor, summaryOf, TOO_BIG, unsetNote, type BoxText, type SetupInput } from './shippingSetup'
 
 const box = (lengthIn: number, widthIn: number, heightIn: number, weightLb: number) => ({ lengthIn, widthIn, heightIn, weightLb })
 const parcel = (...boxes: ReturnType<typeof box>[]) => ({ kind: 'parcel' as const, boxes })
@@ -283,5 +283,35 @@ describe('boxesInWords: the boxes the products give, as the order page says them
   test('more than one line gave them: from the products', () => {
     expect(boxesInWords([box], 2)[0]).toBe('1 box, 40 × 20 × 8 in, 35 lb, from the products')
     expect(boxesInWords([box, box], 2)[0]).toBe('2 boxes, each 40 × 20 × 8 in, 35 lb, from the products')
+  })
+})
+
+describe("a box's link", () => {
+  const url = 'https://www.uline.com/Product/Detail/S-19096/Corrugated-Boxes-200-Test/48-x-12-x-6-Long-Corrugated-Boxes'
+  const typed = { length: '48', width: '12', height: '6', weight: '30' }
+
+  test('is read trimmed, and a blank one is no link at all', () => {
+    expect(boxInputOf({ ...typed, buyUrl: ` ${url} ` })).toEqual({ lengthIn: 48, widthIn: 12, heightIn: 6, weightLb: 30, buyUrl: url })
+    expect(boxInputOf({ ...typed, buyUrl: '  ' })).toEqual({ lengthIn: 48, widthIn: 12, heightIn: 6, weightLb: 30 })
+  })
+
+  test('comes back as typed text, and is left out when there is none', () => {
+    const box = { lengthIn: 48, widthIn: 12, heightIn: 6, weightLb: 30 }
+    expect(boxTextOf({ ...box, buyUrl: url })).toEqual({ ...typed, buyUrl: url })
+    expect(boxTextOf(box)).toEqual(typed)
+  })
+
+  test('is saved with the box, and a bad one is marked by its own key', () => {
+    const save = (buyUrl: string) => checkSetup({ kind: 'parcel', differBy: null, groups: [{ value: null, boxes: [boxInputOf({ ...typed, buyUrl })] }] })
+    expect(save(url)).toMatchObject({ ok: true, plan: { product: { boxes: [{ buyUrl: url }] } } })
+    expect(save('uline.com/S-19096')).toEqual({ ok: false, fields: { 'groups.0.boxes.0.buyUrl': 'The link must start with https://.' } })
+  })
+
+  test('is named by its Uline number and the words of its address, or by its site', () => {
+    expect(buyLabel(url)).toBe('Uline S-19096, 48 x 12 x 6 Long Corrugated Boxes')
+    expect(buyLabel('https://www.uline.com/Product/Detail/S-19096')).toBe('Uline S-19096')
+    expect(buyLabel('https://www.uline.com/BL_2104/Long-Boxes')).toBe('Uline')
+    expect(buyLabel('https://www.example.com/box/12')).toBe('example.com')
+    expect(buyLabel('javascript:alert(1)')).toBeNull()
   })
 })
