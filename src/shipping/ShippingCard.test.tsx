@@ -267,3 +267,14 @@ describe('where a box is bought', () => {
     expect(vi.mocked(saveProductShipping).mock.calls).toEqual([[{ id: 'p1', kind: 'parcel', differBy: null, groups: [{ value: null, boxes: [box(48, 12, 6, 30)] }] }]])
   })
 })
+
+test('boxes that differ by an option: each value shows its own box link', () => {
+  const url = 'https://www.uline.com/Product/Detail/S-14224/Moving-Boxes/18-x-6-x-45-275-lb-FOL-Side-Loading-Corrugated-Guitar-Boxes'
+  const boxed = (weightLb: number) => ({ kind: 'parcel' as const, boxes: [{ ...box(46.2, 18.5, 6.5, weightLb), buyUrl: url }] })
+  const sizes = [['Small', 31], ['Medium', 40], ['Large', 49]] as const
+  const variants = ['Birch', 'Oak'].flatMap((finish) => sizes.map(([size, weight]) => v(`${finish} ${size}`, [finish, size], boxed(weight))))
+  draw(rack({ shipping: boxed(31), variants }))
+  const links = screen.getAllByRole('link', { name: /^Uline S-14224, 18 x 6 x 45/ })
+  expect(links).toHaveLength(3)
+  for (const link of links) expect(link).toHaveAttribute('href', url)
+})
