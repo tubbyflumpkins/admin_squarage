@@ -82,6 +82,20 @@ test('boxes, too big, differ by an option, back to the same boxes, freight: each
   expect(await unsetCount(page)).toBe(before)
   await expect(page.getByRole('link', { name: `${PREFIX}Rack` })).toContainText('Boxes')
 
+  // Where the box is bought: typed, saved with the box, a link by its Uline name after a reload; cleared, it is gone
+  const uline = 'https://www.uline.com/Product/Detail/S-19096/Corrugated-Boxes-200-Test/48-x-12-x-6-Long-Corrugated-Boxes'
+  await page.goto(`/products/${id}`)
+  await shipping.getByLabel('Link to buy this box (optional)').fill(uline)
+  await shipping.getByRole('button', { name: 'Save' }).click()
+  await expect(shipping.getByText('Saved')).toBeVisible()
+  await page.reload()
+  await expect(shipping.getByRole('link', { name: /Uline S-19096, 48 x 12 x 6 Long Corrugated Boxes/ })).toHaveAttribute('href', uline)
+  expect((await stored(id)).product.boxes).toEqual([{ lengthIn: 40, widthIn: 12.5, heightIn: 10, weightLb: 12, buyUrl: uline }])
+  await shipping.getByLabel('Link to buy this box (optional)').fill('')
+  await shipping.getByRole('button', { name: 'Save' }).click()
+  await expect(shipping.getByText('Saved')).toBeVisible()
+  await expect.poll(async () => (await stored(id)).product.boxes).toEqual([{ lengthIn: 40, widthIn: 12.5, heightIn: 10, weightLb: 12 }])
+
   // A box past what UPS or FedEx carry: said under the box, and nothing is written
   await page.goto(`/products/${id}`)
   await shipping.getByLabel('Length').fill('120')
